@@ -1,0 +1,15 @@
+# 部署包已在本机构建前端，运行镜像不包含 Node、测试和业务数据。
+FROM python:3.13-slim
+RUN groupadd --gid 10001 taskcenter && useradd --uid 10001 --gid 10001 --create-home taskcenter && mkdir -p /data && chown taskcenter:taskcenter /data
+WORKDIR /app
+COPY backend/requirements.lock /tmp/requirements.lock
+RUN python -m venv /app/.venv && /app/.venv/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements.lock && rm /tmp/requirements.lock
+COPY backend/ /app/backend/
+COPY skills/devflow-subscription/ /app/skills/devflow-subscription/
+COPY scripts/codex_runner.py scripts/codex_supervisor.py /app/scripts/
+COPY frontend-dist/ /app/backend/src/task_center/static/
+ENV PYTHONPATH=/app/backend/src PATH=/app/.venv/bin:$PATH TASK_CENTER_DATA_DIR=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 MALLOC_ARENA_MAX=2
+USER 10001:10001
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=4)"
+CMD ["python","-m","uvicorn","task_center.production:app","--host","0.0.0.0","--port","8000","--workers","1","--limit-concurrency","600","--backlog","500","--timeout-keep-alive","2"]

@@ -66,13 +66,13 @@ def test_reassign_keeps_original_work_and_draft_missing(ctx):
     from task_center.services import TaskService
     db,admin,a,b,_=ctx;m=TaskService(db,principal_for_user(admin)); t=m.create_task({'title':'待完善','project_id':'project','owner_team_id':'team'})
     assert 'assignee_id' in t['missing_fields']
-    with pytest.raises(AppError) as e:m.action(t['id'],'publish',{'expected_version':1})
-    assert e.value.code=='VALIDATION_ERROR'
+    published=m.action(t['id'],'publish',{'expected_version':1})
+    assert published['status']=='todo' and published['acceptor_id']=='admin'
     t=draft(db,admin);t=m.action(t['id'],'publish',{'expected_version':1})
     s=TaskService(db,principal_for_user(a));w=s.log_work(t['id'],{'work_date':'2026-12-10','minutes':90})
     t=m.action(t['id'],'reassign',{'expected_version':t['version'],'assignee_id':'bob','reason':'调整'})
     assert db.get(WorkLog,w['id']).user_id=='alice'
-    assert s.list_tasks()==[]
+    assert t['id'] not in {row['id'] for row in s.list_tasks()}
 
 def test_invalid_state_and_scope(ctx):
     from task_center.services import TaskService
@@ -145,14 +145,13 @@ def test_common_list_batches_related_data(ctx):
     assert len(rows)==100
     assert len(statements)<30,len(statements)
 
-def test_publish_requires_deliverable_but_not_due_date(ctx):
+def test_simple_task_publishes_without_delivery_requirements(ctx):
     from task_center.services import TaskService
     db,admin,a,b,_=ctx;svc=TaskService(db,principal_for_user(admin))
-    t=svc.create_task(dict(title='交付要求',project_id='project',owner_team_id='team',assignee_id='alice',acceptor_id='admin',acceptance_criteria='正确'))
-    with pytest.raises(AppError) as e:svc.action(t['id'],'publish',{'expected_version':1})
-    assert e.value.code=='VALIDATION_ERROR' and 'deliverable' in e.value.details['missing_fields']
-    t=svc.update_task(t['id'],{'expected_version':1,'deliverable':'说明及可验证的成果'})
-    assert svc.action(t['id'],'publish',{'expected_version':t['version']})['status']=='todo'
+    t=svc.create_task(dict(title='新加txt文件',project_id='project',owner_team_id='team',owner_ids=['alice']))
+    result=svc.action(t['id'],'publish',{'expected_version':t['version']})
+    assert result['status']=='todo' and result['acceptor_id']=='alice'
+    assert not result['deliverable'] and not result['acceptance_criteria'] and not result['due_date']
 
 def test_reschedule_retains_all_plan_dates(ctx):
     from task_center.services import TaskService
@@ -191,12 +190,11 @@ def test_collaborators_cannot_read_other_persons_work_details(ctx):
     assert not [e for e in sa.list_events(t['id']) if e['action']=='worklog' and e['actor_id']=='bob']
     assert len(m.list_worklogs(t['id']))==2
 
-def test_whitespace_delivery_requirements_are_missing(ctx):
+def test_whitespace_optional_delivery_requirements_do_not_block_publish(ctx):
     from task_center.services import TaskService
     db,admin,a,b,_=ctx;svc=TaskService(db,principal_for_user(admin));t=draft(db,admin)
     t=svc.update_task(t['id'],{'expected_version':1,'deliverable':' \n ','acceptance_criteria':'  '})
-    with pytest.raises(AppError) as e:svc.action(t['id'],'publish',{'expected_version':t['version']})
-    assert set(e.value.details['missing_fields'])=={'deliverable','acceptance_criteria'}
+    assert svc.action(t['id'],'publish',{'expected_version':t['version']})['status']=='todo'
 
 def test_standalone_draft_human_edit_is_protected(ctx):
     from task_center.services import TaskService

@@ -41,6 +41,10 @@ def manages_project(db,actor,project_id):
 def require_project_manager(db,actor,project_id):
     if not manages_project(db,actor,project_id):raise AppError('FORBIDDEN','需要该项目管理权限',403)
 
+def require_management_access(db,actor):
+    managed=db.scalar(select(ProjectMember.id).where(ProjectMember.user_id==actor.id,ProjectMember.role=="manager"))
+    if actor.agent_id or (actor.role not in ("admin","manager") and not managed):raise AppError("FORBIDDEN","需要项目管理权限",403)
+
 def visible_customers(db,actor):
     if actor.role=='admin' and not actor.agent_id:return list(db.scalars(select(Customer).order_by(Customer.name)))
     ids=[p['id'] for p in TaskService(db,actor).get_visible_projects()]
@@ -60,7 +64,26 @@ class WorkspaceService:
         ids=[p['id'] for p in TaskService(self.db,self.actor).get_visible_projects()]
         return [serialize(w) for w in self.db.scalars(select(UserWorkspace).where(UserWorkspace.user_id==self.actor.id,UserWorkspace.project_id.in_(ids)))]
 
-    def save(self,data):
+    def status(self):
+        projects=TaskService(self.db,self.actor).get_visible_projects()
+        items=[{**self.context(p['id']),'project_name':p['name'],'configuration_required':True} for p in projects]
+        return {'projects':items,'missing_count':sum(not p['workspace_configured'] for p in items)}
+
+    def save_batch(self,data):
+        items=data.get('items')
+        if not isinstance(items,list) or not items or len(items)>100:raise AppError('VALIDATION_ERROR','批量配置须包含1至100项')
+        seen=set()
+        for item in items:
+            if not isinstance(item,dict):raise AppError('VALIDATION_ERROR','每项配置须为对象')
+            self._project(item.get('project_id'),item.get('customer_id') or None)
+            validate_directory(item.get('local_directory'))
+            key=(item.get('project_id'),item.get('customer_id') or '')
+            if key in seen:raise AppError('VALIDATION_ERROR','批量配置不能重复项目及客户')
+            seen.add(key)
+        rows=[self.save(item,commit=False) for item in items]
+        self.db.commit();return {'items':rows,**self.status()}
+
+    def save(self,data,commit=True):
         project_id=data.get('project_id');customer_id=data.get('customer_id') or None
         self._project(project_id,customer_id)
         directory=validate_directory(data.get('local_directory'))
@@ -71,7 +94,9 @@ class WorkspaceService:
         if not row:row=UserWorkspace(id=uid(),user_id=self.actor.id,project_id=project_id,customer_id=customer_id,customer_key=key,local_directory=directory);self.db.add(row)
         else:row.local_directory=directory
         self.db.add(AuditEvent(actor_id=self.actor.id,action='workspace.configure',details={'project_id':project_id,'customer_id':customer_id}))
-        self.db.commit();return serialize(row)
+        self.db.flush()
+        if commit:self.db.commit()
+        return serialize(row)
 
     def delete(self,ident):
         row=self.db.get(UserWorkspace,ident)
@@ -79,7 +104,9 @@ class WorkspaceService:
         self.db.delete(row);self.db.commit();return {'ok':True}
 
     def context(self,project_id,customer_id=None):
-        project=self._project(project_id,customer_id)
+        # 任务客户可独立选择；没有分支关联时仍可读任务并继承本人项目目录。
+        project=self._project(project_id)
+        if customer_id and not self.db.get(Customer,customer_id):raise AppError('VALIDATION_ERROR','客户不存在')
         link=self.db.scalar(select(ProjectCustomer).where(ProjectCustomer.project_id==project_id,ProjectCustomer.customer_id==customer_id)) if customer_id else None
         row=self.db.scalar(select(UserWorkspace).where(UserWorkspace.user_id==self.actor.id,UserWorkspace.project_id==project_id,UserWorkspace.customer_key==(customer_id or '')))
         inherited=False
@@ -94,7 +121,7 @@ def customers(actor=Depends(get_principal),db=Depends(get_db)):
 
 @router.post('/customers')
 def create_customer(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    if actor.role not in ('admin','manager') or actor.agent_id:raise AppError('FORBIDDEN','需要主管权限',403)
+    require_management_access(db,actor)
     name=str(data.get('name','')).strip()
     if not name or len(name)>200:raise AppError('VALIDATION_ERROR','客户名称须为1–200字')
     if db.scalar(select(Customer.id).where(Customer.name==name)):raise AppError('CONFLICT','客户名称已存在',409)
@@ -144,3 +171,9 @@ def save_workspace(data:dict,actor=Depends(get_principal),db=Depends(get_db)):re
 
 @router.delete('/workspaces/{ident}')
 def delete_workspace(ident:str,actor=Depends(get_principal),db=Depends(get_db)):return WorkspaceService(db,actor).delete(ident)
+
+@router.get('/workspaces/status')
+def workspace_status(actor=Depends(get_principal),db=Depends(get_db)):return WorkspaceService(db,actor).status()
+
+@router.put('/workspaces/batch')
+def batch_workspaces(data:dict,actor=Depends(get_principal),db=Depends(get_db)):return WorkspaceService(db,actor).save_batch(data)

@@ -83,9 +83,9 @@ def route_account(db, task=None, team_id=None):
 
 def enqueue_notification(db, task, action, recipients=None):
     """Only flush: caller owns the surrounding task transaction."""
-    from task_center.models import User
+    from task_center.models import User,TaskCollaborator
     account=route_account(db,task)
-    targets=recipients if recipients is not None else ([task.assignee_id] if task.assignee_id else [])
+    targets=recipients if recipients is not None else list(dict.fromkeys(([task.assignee_id] if task.assignee_id else [])+list(db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id==task.id)))))
     if isinstance(targets,(str,bytes)): targets=[targets]
     for target in targets:
         user=target if isinstance(target,User) else db.get(User,str(target))
@@ -142,6 +142,10 @@ def send_message(account,recipient,subject,body):
 
 def check_recipient_scope(db,note,user):
     from task_center.models import Team,TeamMember,Task
+    if note.dedupe_key.startswith('personal:'):
+        from task_center.integrations.personal_reporting import check_personal_delivery
+        check_personal_delivery(db,note,user)
+        return
     if not note.dedupe_key.startswith('weekly:'):
         if note.task_id:
             from task_center.services import TaskService
@@ -163,7 +167,10 @@ def check_recipient_scope(db,note,user):
     if not snapshot: raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','周报快照已不可用',403)
     svc=TaskService(db,principal_for_user(user))
     from task_center.integrations.reporting import check_weekly_authorization
-    try: check_weekly_authorization(db,principal_for_user(user),snapshot.data)
+    try:
+        from task_center.extended import require_complete_team_scope
+        require_complete_team_scope(db,principal_for_user(user),note.team_id)
+        check_weekly_authorization(db,principal_for_user(user),snapshot.data)
     except AppError: raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','周报附件或字段权限已变化',403)
     for item in snapshot.data.get('tasks',[]):
         if not svc.can_access(db.get(Task,item['id'])): raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','收件人不再拥有周报完整项目范围',403)

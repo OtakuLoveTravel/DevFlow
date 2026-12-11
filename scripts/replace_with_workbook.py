@@ -59,6 +59,8 @@ def stage(source,output,existing):
         raise ValueError('新旧卷必须位于互不包含的目录')
     if output.exists():raise ValueError('暂存输出目录必须不存在，禁止覆盖已有目录')
     if not source.is_file():raise ValueError('源工作簿不存在')
+    output.parent.mkdir(parents=True,exist_ok=True)
+    output.mkdir(mode=0o700)
     # All application imports see only the new output volume.
     os.environ['TASK_CENTER_DATA_DIR']=str(output)
     os.environ['TASK_CENTER_DATABASE_URL']='sqlite:///'+str(output/'db'/'task-center.sqlite3')
@@ -130,4 +132,5 @@ if __name__=='__main__':
     args=parser.parse_args()
     try:print(json.dumps(stage(args.source,args.output,args.existing_data),ensure_ascii=False,indent=2))
     except Exception as exc:
-        print('暂存失败：'+str(exc),file=sys.stderr);sys.exit(1)
+        message = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        print('暂存失败：'+message,file=sys.stderr);sys.exit(1)

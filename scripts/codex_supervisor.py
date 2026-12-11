@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Lightweight one-minute lease supervision, without a model invocation."""
+import argparse
+import hashlib
+import json
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend' / 'src'))
+from task_center.agent_runner.runner import atomic_json
+
+
+def service_plist(python, script, config_path, config):
+    root = Path(config_path).resolve().parent
+    identity = config.get('credential_id')
+    label = 'com.devflow.codex-supervisor'
+    if identity:
+        label += '-' + hashlib.sha256(identity.encode()).hexdigest()[:16]
+    return {'Label':label,
+            'ProgramArguments':[str(python),str(script),'--config',str(Path(config_path).resolve())],
+            'WorkingDirectory':config['controller_directory'], 'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':30,
+            'StandardOutPath':str(root/'supervisor.stdout.log'),'StandardErrorPath':str(root/'supervisor.stderr.log')}
+
+
+def main():
+    p=argparse.ArgumentParser(description='独立租约监督；每分钟检查，不启动开发会话')
+    p.add_argument('--config',required=True)
+    p.add_argument('--print-plist',action='store_true')
+    args=p.parse_args(); path=Path(args.config).resolve();config=json.loads(path.read_text())
+    if args.print_plist:
+        import plistlib
+        sys.stdout.buffer.write(plistlib.dumps(service_plist(sys.executable,Path(__file__).resolve(),path,config)))
+        return
+    stop=threading.Event()
+    for signum in (signal.SIGTERM,signal.SIGINT):signal.signal(signum,lambda *_:stop.set())
+    runner=Path(__file__).with_name('codex_runner.py')
+    while not stop.is_set():
+        health={'pid':__import__('os').getpid(),'checked_at':time.time()}
+        try:
+            result=subprocess.run([sys.executable,str(runner),'--config',str(path),'supervise'],
+                cwd=config['controller_directory'],capture_output=True,text=True,timeout=55)
+            payload=json.loads(result.stdout) if result.stdout else {}
+            health.update(ok=result.returncode==0 and not payload.get('issues'),code=payload.get('code'),issue_count=len(payload.get('issues',[])))
+        except Exception as error:
+            health.update(ok=False,code=type(error).__name__)
+        atomic_json(path.parent/'supervisor-health.json',health)
+        stop.wait(60)
+
+
+if __name__=='__main__':main()

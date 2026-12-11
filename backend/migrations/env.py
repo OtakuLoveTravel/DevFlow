@@ -1,6 +1,7 @@
 from alembic import context
 from sqlalchemy import engine_from_config,pool
 from task_center.core.database import Base
+from task_center import deployment_models
 from task_center import models
 from task_center.integrations import records
 from task_center.entrypoints.mcp import models as mcp_models

@@ -672,3 +672,37 @@ def test_customer_context_and_pause_revoke_agent_lease(mcp_db):
     with pytest.raises(AppError) as err:
         dispatch(mcp_db['token'],'update_progress',{'request_id':'stale-paused-lease','task_id':t['id'],'expected_version':resumed['version'],'lease_id':claimed['lease_id'],'progress':20})
     assert err.value.code=='LEASE_EXPIRED'
+
+def test_remote_revokes_agent_lease_and_blocks_cached_replay(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch
+    from task_center.services import TaskService
+    from task_center.models import Task
+    from task_center.core.errors import AppError
+    task=published_task(mcp_db)
+    args={'request_id':'remote-claim','task_id':task['id'],'expected_version':task['version']}
+    claimed=dispatch(mcp_db['token'],'claim_task',args)['data']
+    with mcp_db['factory']() as db:
+        row=db.get(Task,task['id'])
+        TaskService(db,mcp_db['admin']).action(row.id,'set_execution_mode',{'expected_version':row.version,'execution_mode':'remote'})
+    for name,payload in [('claim_task',args),('renew_claim',{'request_id':'remote-renew','task_id':task['id'],'lease_id':claimed['lease_id'],'lease_version':claimed['lease_version']}),('update_progress',{'request_id':'remote-progress','task_id':task['id'],'lease_id':claimed['lease_id'],'expected_version':claimed['version'],'progress':10})]:
+        with pytest.raises(AppError) as err:dispatch(mcp_db['token'],name,payload)
+        assert err.value.code=='AGENT_EXECUTION_FORBIDDEN'
+    result=dispatch(mcp_db['token'],'get_task',{'task_id':task['id']})['data']
+    assert result['execution_mode']=='remote' and result['agent_executable'] is False
+    assert 'claim_task' not in result['allowed_actions']
+
+
+def test_mcp_precise_worklog_optional_minutes_preserves_idempotency(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch
+    from task_center.effort import effective_worklogs
+    task=published_task(mcp_db)
+    claim=dispatch(mcp_db['token'],'claim_task',{'request_id':'interval-claim','task_id':task['id'],'expected_version':task['version']})['data']
+    args={'request_id':'interval-work','task_id':task['id'],'lease_id':claim['lease_id'],'work_date':'2026-12-07','started_at':'2026-12-07T23:00:00+08:00','ended_at':'2026-12-08T01:00:00+08:00'}
+    result=dispatch(mcp_db['token'],'log_work',args)
+    assert result['data']['minutes']==120
+    assert dispatch(mcp_db['token'],'log_work',args)==result
+    second=dispatch(mcp_db['token'],'log_work',dict(args,request_id='interval-work-2',started_at='2026-12-07T23:30:00+08:00',ended_at='2026-12-08T01:30:00+08:00'))
+    with mcp_db['factory']() as db:
+        rows=effective_worklogs(db,[task['id']]);assert sum(w.minutes for w in rows)==150
+        assert {w.work_date for w in rows}=={'2026-12-07','2026-12-08'}
+        assert sum(w.raw_minutes for w in rows)==240

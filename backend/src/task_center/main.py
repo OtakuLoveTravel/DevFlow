@@ -18,10 +18,14 @@ from task_center.core.database import init_db,SessionLocal
 from task_center.core.errors import AppError
 from task_center.api import router
 from task_center.extended import router as extended_router,initialize_from_environment,recover_generation_runs,scheduler_tick
+from task_center.deployments import router as deployment_router
 from task_center.workspace import router as workspace_router
 from task_center.imports import router as imports_router
+from task_center.dashboard_analysis import router as dashboard_router
+from task_center.file_preview import router as file_preview_router
 from task_center.entrypoints.mcp.api import router as mcp_router
 from task_center.entrypoints.mcp.server import create_mcp_app
+from task_center.agent_subscription import router as subscription_router
 
 logger=logging.getLogger('task_center')
 mcp_app=create_mcp_app()
@@ -63,7 +67,8 @@ async def request_context(request:Request,call_next):
     response.headers['X-Request-ID']=request.state.request_id
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['Referrer-Policy']='same-origin'
-    response.headers['X-Frame-Options']='DENY'
+    # 仅已授权的附件预览响应允许本系统同源嵌入，其他页面继续拒绝嵌入。
+    response.headers['X-Frame-Options']=response.headers.get('X-Frame-Options','DENY')
     if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
     return response
 
@@ -86,7 +91,8 @@ async def storage_error(request,exc):
     return JSONResponse({'code':'STORAGE_BUSY' if busy else 'STORAGE_ERROR','message':'存储忙，请稍后重试' if busy else '存储暂不可用','request_id':getattr(request.state,'request_id','')},status_code=503)
 
 app.include_router(router);app.include_router(extended_router);app.include_router(mcp_router)
-app.include_router(workspace_router);app.include_router(imports_router)
+app.include_router(subscription_router)
+app.include_router(file_preview_router);app.include_router(dashboard_router);app.include_router(deployment_router);app.include_router(workspace_router);app.include_router(imports_router)
 app.mount('/mcp',mcp_app)
 
 @app.get('/health/live')

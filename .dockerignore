@@ -1,5 +1,6 @@
 .git
 .env
+.keys
 .venv
 data
 .agent-tmp

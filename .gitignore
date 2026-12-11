@@ -12,3 +12,6 @@ data/
 *.sqlite3*
 test-results/
 playwright-report/
+
+/项目部署情况/
+.keys/

@@ -1,0 +1,4 @@
+interface:
+  display_name: "DevFlow 个人任务订阅"
+  short_description: "订阅个人平台任务，绑定自己的账户和Key，管理指定项目会话及定时扫描"
+  default_prompt: "使用 $devflow-subscription 订阅我提供的任务平台地址，以本人的账户名称和Agent Key初始化个人任务配置，并保留我当前的启停选择。"

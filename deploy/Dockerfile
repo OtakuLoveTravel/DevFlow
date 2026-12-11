@@ -16,9 +16,11 @@ RUN groupadd --gid 10001 taskcenter && useradd --uid 10001 --gid 10001 --create-
 WORKDIR /app
 COPY --from=python-build /app/.venv /app/.venv
 COPY backend/ /app/backend/
+COPY skills/devflow-subscription/ /app/skills/devflow-subscription/
+COPY scripts/codex_runner.py scripts/codex_supervisor.py /app/scripts/
 COPY --from=web /build/frontend/dist /app/backend/src/task_center/static
 ENV PYTHONPATH=/app/backend/src PATH=/app/.venv/bin:$PATH TASK_CENTER_DATA_DIR=/data PYTHONUNBUFFERED=1
 USER 10001:10001
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready')"
-CMD ["python","-m","uvicorn","task_center.main:app","--host","0.0.0.0","--port","8000","--workers","1"]
+CMD ["python","-m","uvicorn","task_center.production:app","--host","0.0.0.0","--port","8000","--workers","1","--limit-concurrency","600","--backlog","500","--timeout-keep-alive","2"]

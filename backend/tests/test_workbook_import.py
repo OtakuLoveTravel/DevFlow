@@ -61,10 +61,12 @@ def test_apply_is_idempotent_preserves_admin_and_historical_evidence(tmp_path):
     assert db.scalar(select(func.count()).select_from(WorkLog))==0
     assert db.scalar(select(func.count()).select_from(ProjectMember))==5
     t=db.get(Task,r['created_task_ids'][0]);assert t.estimated_minutes==720 and t.accepted_at is None
-    assert t.actual_release_at=='2026-01-04T00:00:00+08:00'
+    assert t.actual_release_at is None and t.test_date is None
+    assert t.actual_test_at=='2026-01-03T00:00:00+08:00'
     assert db.scalar(select(User).where(User.username=='开发甲')).email is None
     assert db.scalar(select(User).where(User.username=='开发甲')).must_change_password
     assert db.scalar(select(Delivery)).links==['https://example.com/spec']
+    assert db.scalar(select(Delivery)).created_at=='2026-01-04T00:00:00+08:00'
     assert all(x.shared for x in db.scalars(select(File)))
     second=mod.apply_workbook(db,a,p,tmp_path/'volume')
     assert second['batch_id']==r['batch_id'] and second['credentials']==[]
@@ -188,3 +190,30 @@ def test_offline_stage_keeps_admin_and_connections_backs_up_without_switch(tmp_p
         assert c.execute('select count(*) from web_sessions').fetchone()[0]==0
         assert json.loads(c.execute('select team_ids from mail_accounts').fetchone()[0])!=['old-team']
         assert json.loads(c.execute('select value from settings where key="llm"').fetchone()[0])=={'model':'preserved'}
+
+
+@pytest.mark.parametrize('priority,expected',[('P0','urgent'),('P1','normal'),('P2','low')])
+def test_source_priority_mapping(tmp_path,priority,expected):
+    from openpyxl import load_workbook
+    path=workbook(tmp_path);book=load_workbook(path);book.active['G2']=priority;book.save(path)
+    assert importer().parse_workbook(path)['records'][0]['normalized']['priority']==expected
+
+def test_source_real_name_does_not_reuse_maintenance_admin(tmp_path):
+    from sqlalchemy import select
+    from task_center.models import User
+    m=importer();db,a=database(tmp_path)
+    admin=db.get(User,a.id);admin.name='开发甲';db.commit()
+    result=m.apply_workbook(db,a,m.parse_workbook(workbook(tmp_path)),tmp_path/'vol')
+    assert len(result['credentials'])==5
+    assert db.scalar(select(User).where(User.username=='开发甲')).role=='member'
+    assert db.get(User,a.id).username=='admin'
+
+def test_import_defaults_chinese_initial_login_and_source_creator_ownership(tmp_path):
+    from sqlalchemy import select
+    from task_center.models import Task,TaskOwner,User
+    parsed=importer().parse_workbook(workbook(tmp_path));db,a=database(tmp_path)
+    result=importer().apply_workbook(db,a,parsed,tmp_path/'volume')
+    task=db.scalar(select(Task).where(Task.source_row==2));creator=db.scalar(select(User).where(User.username=='提出者'))
+    assert list(db.scalars(select(TaskOwner.user_id).where(TaskOwner.task_id==task.id)))==[creator.id]
+    assert task.completed_at.startswith('2026-01-04') and task.accepted_at is None
+    assert all(row['temp_password']=='123456' for row in result['credentials'])

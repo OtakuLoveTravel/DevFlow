@@ -37,6 +37,7 @@ class TeamMember(Base):
 
 class Project(Base):
     __tablename__ = "projects"
+    status = Column(String,nullable=False,default="active")
     id = pk(); name = Column(String, nullable=False); description = Column(Text, default=""); mail_account_id = Column(String, nullable=True)
     git_url=Column(Text,default='')
 
@@ -95,6 +96,7 @@ class Task(Base):
     id = pk(); number = Column(String, unique=True, nullable=False); title = Column(String, nullable=False)
     type = Column(String, default="development"); priority = Column(String, default="normal")
     project_id = fk("projects"); owner_team_id = fk("teams"); assignee_id = fk("users", True); acceptor_id = fk("users", True)
+    execution_mode = Column(String, nullable=False, default="standard")
     status = Column(String, default="draft"); version = Column(Integer, default=1)
     description = Column(Text, default=""); acceptance_criteria = Column(Text, default=""); estimated_minutes = Column(Integer, default=0)
     deliverable=Column(Text,default='');recommendation_id=fk('assignee_recommendations',True)
@@ -103,9 +105,15 @@ class Task(Base):
     progress = Column(Integer, default=0); blocked_reason = Column(Text, default=""); blocked_until = Column(String, nullable=True)
     require_file = Column(Boolean, default=False); fields = Column(JSON, default=dict)
     created_by = fk("users"); created_at = Column(String, default=now); updated_at = Column(String, default=now)
+    completed_at = Column(String, nullable=True)
     accepted_at = Column(String, nullable=True); actual_release_at = Column(String, nullable=True); milestone_id = fk("milestones", True)
     actual_start_at=Column(String,nullable=True);actual_test_at=Column(String,nullable=True)
     customer_id=fk('customers',True);source_status=Column(Text,default='');source_batch_id=fk('import_batches',True);source_row=Column(Integer,nullable=True)
+
+class TaskOwner(Base):
+    __tablename__ = "task_owners"
+    __table_args__ = (UniqueConstraint("task_id", "user_id"),)
+    id = pk(); task_id = fk("tasks"); user_id = fk("users")
 
 class TaskCollaborator(Base):
     __tablename__ = "task_collaborators"
@@ -121,6 +129,7 @@ class WorkLog(Base):
     __tablename__ = "work_logs"
     id = pk(); task_id = fk("tasks"); user_id = fk("users"); work_date = Column(String); minutes = Column(Integer)
     note = Column(Text, default=""); created_at = Column(String, default=now)
+    started_at = Column(String, nullable=True); ended_at = Column(String, nullable=True)
 
 class Delivery(Base):
     __tablename__ = "deliveries"
@@ -160,3 +169,17 @@ class TaskFile(Base):
     __tablename__='task_files'
     __table_args__=(UniqueConstraint('task_id','file_id'),)
     id=pk();task_id=fk('tasks');file_id=fk('files');shared=Column(Boolean,default=False)
+
+class DateEffort(Base):
+    """显式计算的任务日期投入；绝不伪装为手工填报。"""
+    __tablename__ = 'date_efforts'
+    task_id = Column(String, ForeignKey('tasks.id'), primary_key=True)
+    basis = Column(String, nullable=False)
+    start_date = Column(String, nullable=True)
+    end_date = Column(String, nullable=True)
+    daily_minutes = Column(Integer, nullable=False, default=480)
+    participants = Column(JSON, nullable=False, default=list)
+    total_minutes = Column(Integer, nullable=False, default=0)
+    status = Column(String, nullable=False)
+    reason = Column(String, nullable=False, default='')
+    calculated_at = Column(String, nullable=False, default=now)

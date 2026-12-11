@@ -4,7 +4,10 @@ import {useRoute,useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
 import {Grid,List,User,Calendar,DataAnalysis,ChatDotRound,Setting,SwitchButton,Plus,ArrowRight,Search,Connection,Loading} from '@element-plus/icons-vue'
 import {useWorkspace} from './stores/workspace'
-import {isManager} from './domain'
+import {useAssistantLauncher} from './composables/useAssistantLauncher'
+import {isManager,canCreateTasks,workspaceChecklist,today} from './domain'
+import DeploymentsPanel from './components/DeploymentsPanel.vue'
+import CustomersPanel from './components/CustomersPanel.vue'
 import Dashboard from './components/Dashboard.vue'
 import TasksPanel from './components/TasksPanel.vue'
 import TimelinePanel from './components/TimelinePanel.vue'
@@ -13,11 +16,13 @@ import OrganizationPanel from './components/OrganizationPanel.vue'
 import AssistantPanel from './components/AssistantPanel.vue'
 import SettingsPanel from './components/SettingsPanel.vue'
 const store=useWorkspace(),route=useRoute(),router=useRouter()
+const {assistantOpen,assistantVisited,openAssistant,closeAssistant}=useAssistantLauncher(()=>store.user,()=>route.path,path=>router.replace(path))
 const loginForm=ref({identifier:'',password:''}),logging=ref(false),createKey=ref(0)
-const nav=[{path:'/',label:'工作总览',icon:Grid},{path:'/tasks',label:'任务中心',icon:List},{path:'/mine',label:'我的任务',icon:User},{path:'/timeline',label:'计划与甘特',icon:Calendar},{path:'/reports',label:'报表与周报',icon:DataAnalysis},{path:'/assistant',label:'Agent 助手',icon:ChatDotRound},{path:'/organization',label:'团队与项目',icon:Connection},{path:'/settings',label:'系统设置',icon:Setting}]
-const activePath=computed(()=>route.path.startsWith('/tasks/')?'/tasks':route.path)
+const nav=[{path:'/',label:'工作总览',icon:Grid},{path:'/tasks',label:'任务中心',icon:List},{path:'/mine',label:'我的任务',icon:User},{path:'/timeline',label:'计划与甘特',icon:Calendar},{path:'/reports',label:'报表与周报',icon:DataAnalysis},{path:'/organization',label:'团队与项目',icon:Connection},{path:'/deployments',label:'实施管理',icon:Connection},{path:'/customers',label:'客户档案',icon:Connection},{path:'/branches',label:'Git 分支',icon:Connection},{path:'/settings',label:'系统设置',icon:Setting}]
+const missingWorkspaces=computed(()=>workspaceChecklist(store.projects,store.workspaces).filter(p=>!p.configured).length)
+const activePath=computed(()=>route.path==='/assistant'?'/':route.path.startsWith('/tasks/')?'/tasks':route.path)
 const current=computed(()=>nav.find(n=>n.path===activePath.value)||nav[0]!)
-const dateText=new Date().toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',month:'long',day:'numeric',weekday:'long'})
+const dateText=today()
 async function login(){logging.value=true;try{await store.login(loginForm.value.identifier,loginForm.value.password);ElMessage.success('登录成功')}catch(e){ElMessage.error((e as Error).message)}finally{logging.value=false}}
 async function logout(){try{await store.logout()}catch(e){ElMessage.error((e as Error).message)}}
 async function newTask(){if(activePath.value!='/tasks')await router.push('/tasks');createKey.value++}
@@ -34,17 +39,22 @@ onMounted(()=>store.restore())
  </div>
  <div v-else-if="store.user.must_change_password" class="boot-state"><h2>首次登录，请修改临时密码</h2><p>修改后即可进入工作空间。</p><el-form style="width:min(380px,90vw)" label-position="top" @submit.prevent="changePassword"><el-form-item label="当前临时密码"><el-input v-model="passwordForm.current" type="password" show-password autocomplete="current-password"/></el-form-item><el-form-item label="新密码（至少8位）"><el-input v-model="passwordForm.next" type="password" show-password autocomplete="new-password"/></el-form-item><el-form-item label="确认新密码"><el-input v-model="passwordForm.confirm" type="password" show-password autocomplete="new-password"/></el-form-item><el-button native-type="submit" type="primary" :loading="changingPassword">修改密码并进入</el-button><el-button @click="logout">退出登录</el-button></el-form></div>
  <div v-else class="app-shell">
-  <aside class="sidebar"><RouterLink to="/" class="brand"><div class="brand-mark">D</div><div><strong>DevFlow</strong><span>研发任务中心</span></div></RouterLink><div class="workspace-badge"><span class="workspace-dot"></span>组织工作空间<span class="version-badge">v0.1</span></div><div class="nav-label">工作空间</div><nav><RouterLink v-for="item in nav.filter(n=>n.path!='/organization'||isManager(store.user!))" :key="item.path" :to="item.path" :class="{active:activePath===item.path}"><el-icon><component :is="item.icon"/></el-icon><span>{{item.label}}</span><span v-if="item.path==='/assistant'" class="ai-tag">AI</span></RouterLink></nav><div class="sidebar-bottom"><div class="sidebar-tip"><span class="tip-symbol">↗</span><b>保持专注，持续交付</b><p>用清晰的计划，把想法变成结果。</p></div><div class="profile"><div class="avatar">{{store.user.name?.slice(0,1)}}</div><div><b>{{store.user.name}}</b><span>{{isManager(store.user)?'主管工作台':'成员工作台'}}</span></div><el-button text :icon="SwitchButton" title="退出登录" aria-label="退出登录" @click="logout"/></div></div></aside>
+  <aside class="sidebar"><RouterLink to="/" class="brand"><div class="brand-mark">D</div><div><strong>DevFlow</strong><span>研发任务中心</span></div></RouterLink><nav><RouterLink v-for="item in nav.filter(n=>!['/organization','/customers','/branches'].includes(n.path)||isManager(store.user!))" :key="item.path" :to="item.path" :title="item.label" :aria-label="item.label" :class="{active:activePath===item.path}"><el-icon><component :is="item.icon"/></el-icon><span>{{item.label}}</span><span v-if="item.path==='/assistant'" class="ai-tag">AI</span></RouterLink></nav><div class="sidebar-bottom"><div class="profile"><div class="avatar">{{store.user.name?.slice(0,1)}}</div><div><b>{{store.user.name}}</b><span>{{isManager(store.user)?'主管工作台':'成员工作台'}}</span></div><el-button text :icon="SwitchButton" title="退出登录" aria-label="退出登录" @click="logout"/></div></div></aside>
   <main class="main"><header class="topbar"><div class="breadcrumb">工作空间 <span>/</span><b>{{current.label}}</b></div><div class="topbar-right"><span class="date-text">{{dateText}}</span><el-tag type="success" effect="plain" round size="small">在线</el-tag><div class="mini-avatar">{{store.user.name?.slice(0,1)}}</div></div></header>
-   <section class="page-content"><div class="page-heading"><div><span class="eyebrow">{{activePath==='/assistant'?'AI WORKSPACE':'TEAM WORKSPACE'}}</span><h1>{{current.label}}</h1><p>{{ {'/':'把握团队节奏，让工作进展清晰可见。','/tasks':'从需求到验收，在同一处推进每项工作。','/mine':'专注你的下一步，记录每一次交付。','/timeline':'统一计划日期，识别依赖与时间冲突。','/reports':'让任务和工时成为可追溯的团队汇报。','/assistant':'从材料与想法出发，一起整理可执行的任务。','/organization':'维护协作关系，让合适的人负责合适的工作。','/settings':'管理连接、授权与工作空间运行状态。'}[activePath] }}</p></div><div class="heading-actions"><el-select v-if="!['/settings','/assistant','/organization'].includes(activePath)" v-model="store.projectId" placeholder="全部项目" clearable style="width:180px"><el-option v-for="p in store.projects" :key="p.id" :label="p.name" :value="p.id"/></el-select><el-select v-if="!['/settings','/assistant','/organization'].includes(activePath)" v-model="store.customerId" placeholder="全部客户" clearable style="width:150px"><el-option v-for="c in store.customers.filter(c=>!store.projectId||store.projectCustomers.some(r=>r.project_id===store.projectId&amp;&amp;r.customer_id===c.id))" :key="c.id" :label="c.name" :value="c.id"/></el-select><el-button v-if="isManager(store.user)&&['/','/tasks','/mine'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">新建任务</el-button></div></div>
+   <section class="page-content" :class="{'task-workspace':['/tasks','/mine'].includes(activePath)}"><el-alert v-if="missingWorkspaces" type="warning" :closable="false"><template #title>本人还有 {{missingWorkspaces}} 个项目未配置本地目录 <RouterLink to="/settings" class="text-link">前往系统设置 → 个人工作区</RouterLink></template></el-alert><div v-if="!['/settings','/assistant','/organization'].includes(activePath)" class="page-controls" aria-label="工作区筛选与操作"><div class="heading-actions"><el-select filterable v-if="!['/settings','/assistant','/organization'].includes(activePath)" v-model="store.projectId" placeholder="全部项目" clearable style="width:180px"><el-option v-for="p in store.projects" :key="p.id" :label="p.name" :value="p.id"/></el-select><el-select filterable v-if="!['/settings','/assistant','/organization'].includes(activePath)" v-model="store.customerId" placeholder="全部客户" clearable style="width:150px"><el-option v-for="c in store.customers.filter(c=>!store.projectId||store.projectCustomers.some(r=>r.project_id===store.projectId&amp;&amp;r.customer_id===c.id))" :key="c.id" :label="c.name" :value="c.id"/></el-select><el-button v-if="canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">新建任务</el-button></div></div>
+    <div class="page-body" :class="{'page-body--list':['/tasks','/mine','/customers','/branches','/deployments','/organization','/settings'].includes(activePath)}">
     <Dashboard v-if="activePath==='/'" @open-task="id=>router.push('/tasks/'+id)"/>
     <TasksPanel v-else-if="activePath==='/tasks'||activePath==='/mine'" :mine="activePath==='/mine'" :create-key="createKey"/>
     <TimelinePanel v-else-if="activePath==='/timeline'"/>
     <ReportsPanel v-else-if="activePath==='/reports'"/>
-    <AssistantPanel v-else-if="activePath==='/assistant'"/>
     <OrganizationPanel v-else-if="activePath==='/organization'"/>
+    <DeploymentsPanel v-else-if="activePath==='/deployments'"/>
+    <CustomersPanel v-else-if="activePath==='/customers'||activePath==='/branches'" :mode="activePath==='/customers'?'customers':'branches'"/>
     <SettingsPanel v-else-if="activePath==='/settings'"/>
-   </section><footer class="main-footer"><span>DevFlow · 让协作有迹可循</span><span>所有业务日期使用北京时间</span></footer>
+    </div>
+   </section>
   </main>
+  <button class="assistant-launcher" aria-label="打开智能助手" :aria-expanded="assistantOpen" aria-controls="intelligent-assistant" @click="openAssistant"><el-icon><ChatDotRound/></el-icon><span>智能助手</span></button>
+  <el-dialog v-model="assistantOpen" title="智能助手" width="min(1100px,96vw)" align-center class="assistant-floating assistant-dialog" :destroy-on-close="false" :close-on-click-modal="false" :close-on-press-escape="true" @close="closeAssistant"><div id="intelligent-assistant" class="assistant-dialog-content"><AssistantPanel v-if="assistantVisited"/></div></el-dialog>
  </div>
 </template>

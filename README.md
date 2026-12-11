@@ -27,9 +27,21 @@ Python + Vue 的内部研发任务管理系统。统一需求、缺陷、开发�
 
 真实环境复制 `deploy/.env.example` 至仓库根 `.env`，设置 `TASK_CENTER_SEED_DEMO=0`，首次启动提供管理员邮箱及至少12位密码。已有数据不重复初始化、不重设密码。`.env`、数据卷及验证临时文件均被 Git 忽略。
 
+当前活动卷已替换为用户提供的真实台账，演示账户表仅适用于新建演示环境。使用已登记的用户名登录，初始密码由管理员受控交付，首次登录必须修改。数据迁入结果、配置位置及恢复方式见 [真实台账迁入](docs/data-import.md)。
+
+最新并行工时、个人待办、精简任务表单、永久令牌、实施说明和紧凑布局见 [本轮验收记录](docs/overlap-effort-and-interface-acceptance.md)。
+
+列表关键词搜索、工作总览、项目甘特、个人/团队周报及计划投入去重的最新调整见 [页面与周报验收](docs/page-search-height-acceptance.md)。
+
+新建任务可选择、拖入或粘贴截图/文件，保存时上传，失败可补传，详见 [任务附件说明](docs/task-attachments.md)。
+
+智能助手支持项目、客户、主责团队选择，客户随会话保存并由任务草稿继承，详见 [助手客户范围](docs/assistant-customer.md)。
+
+最新全对话逐项核对、日期投入、客户项目实施权限及周报授权修复见 [全对话验收记录](docs/full-conversation-acceptance.md)。项目协作背景见 [项目协作验收](docs/project-workflow.md)。
+
 ## 功能入口
 
-- **任务中心**：按项目、团队、类型、状态搜索；创建草稿、推荐负责人、确认发布、改派延期取消、登记工时和阻塞、上传成果、退回与逐版本验收。
+- **任务中心**：按项目、客户、团队、类型、状态搜索；创建草稿、推荐负责人、确认发布、改派延期取消、登记工时和阻塞、上传成果、退回与逐版本验收。
 - **文件附件**：来源默认不向成员开放；主管可逐任务分享。同一材料可关联多张工单。发布后固定模板关系，历史产出保留。
 - **报表与周报**：月度、年度、自定义区间、截至日期分析；Word/Excel明细及汇报；周报订阅、不可变快照、通知投递记录。业务日期使用北京时间，统计区间为 `[start,end)`。
 - **Agent 助手**：私有会话、附件证据、流式响应、停止重试、两供应商多模型、草稿编辑与部分发布、授权任务进展和结果回填。模型不可用不影响手工业务。
@@ -49,6 +61,12 @@ LLM支持OpenAI Responses、Anthropic Messages；经明确配置也支持兼容�
 未验证的收件地址不发送业务邮件；成员在「系统设置→本人邮箱」申请验证码完成验证。系统不读取收件箱。SMTP发送结果不确定时进入待核对状态，不自动盲目重发。
 
 ## 第三方 Agent 在线 MCP
+
+Codex、Claude Code、CodeBuddy 等客户端的每 5 分钟扫描、任务会话、每半小时进度回报、多轮验证及代码提交方案见 [第三方智能体自动执行任务对接指南](docs/external-agent-integration.md)。该指南区分已有接口与待实施的本地调度能力。
+
+Codex 本机扫描与指定项目会话已开始接入，配置、命令、定时任务和远程平台迁移边界见 [Codex 执行器操作说明](docs/codex-runner-operations.md)。
+
+105远程部署提供 [个人智能体订阅与Skill](docs/agent-subscription.md)，每人使用自己的账户名称和Agent Key。订阅入口为 `http://192.168.1.105:8000/agent-subscription`；当前保持暂停，部署后需本人明确启用。
 
 入口：[http://127.0.0.1:8000/mcp](http://127.0.0.1:8000/mcp)。在「系统设置→在线 MCP」创建绑定成员、项目、scope和到期时间的独立凭证。密钥仅创建/轮换时显示，客户端使用 `Authorization: Bearer …`。
 
@@ -84,6 +102,8 @@ TASK_CENTER_DATA_DIR=/path/to/new-data PYTHONPATH=backend/src .venv/bin/python -
 启动先执行Alembic迁移，已存在卷升级前生成数据库备份，迁移失败终止启动。上线升级前仍应生成包含附件的完整在线备份。健康检查为 `/health/live` 和 `/health/ready`。
 
 ## 单容器部署
+
+105服务器携带现有数据的部署目录、500 MB容器限制、维护与恢复命令见[105部署说明](docs/deploy-105.md)。
 
 ```bash
 docker compose -f deploy/compose.yaml up --build -d

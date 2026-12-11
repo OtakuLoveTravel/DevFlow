@@ -32,7 +32,7 @@ TaskService.get_task 返回customer_name与execution_context {git_url,git_branch
 
 `apply_workbook(db: Session, actor: Principal, parsed: dict, data_dir: Path, *, batch_id: str|None=None) -> dict` 负责事务与幂等；支持db.info['defer_commit']=True仅flush。创建默认Team成都研发部、所有项目/客户关系、原表实际参与人项目授权、Task/Collaborator/Plan/Delivery（仅真实存在的历史证据）/Event/ImportRow与批次。保留maintenance admin actor，不自行删旧库。返回 `{batch_id,summary,created_task_ids,credentials:[{username,name,temp_password}],...}`。stage新库中同函数导入后主Agent切换。
 
-原来源行843任务，不合并同标题；原行845空业务内容归档不建任务。保留原状态、6种日期、开发多人员、测试、签字、超链接104个和DISPIMG引用图片21处。原文件22份media整体保留，不把公式当执行指令。人天*480为预计分钟，不乘人力，不造实际WorkLog。未区分需求BUG的原表默认requirement并留原字段。历史缺验收标准/交付物留空，不调用publish补造；已结束记录无真实日期时accepted_at保持None且留警告。
+原来源行843任务，不合并同标题；原行845空业务内容归档不建任务。保留原状态、6种日期、开发多人员、测试、签字、超链接104个和DISPIMG引用图片21处。原文件21份图片整体保留（另一个media条目为目录），不把公式当执行指令。人天*480为预计分钟，不乘人力，不造实际WorkLog。未区分需求BUG的原表默认requirement并留原字段。历史缺验收标准/交付物留空，不调用publish补造；已结束记录无真实日期时accepted_at保持None且留警告。
 
 ## 约束和验证
 

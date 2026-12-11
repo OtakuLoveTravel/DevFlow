@@ -84,7 +84,7 @@ def test_admin_reset_once_and_identity_privilege(api_ctx):
     result = c.post('/api/v1/users/'+person['id']+'/reset-password', json={})
     assert result.status_code == 200, result.text
     temp = result.json()['temp_password']
-    assert len(temp) >= 12
+    assert temp == '123456'
     assert 'temp_password' not in c.get('/api/v1/users').text
     login('alice')
     assert c.post('/api/v1/users/'+person['id']+'/reset-password', json={}).status_code == 403
@@ -179,3 +179,67 @@ def test_password_change_race_does_not_accept_same_old_password_twice(api_ctx):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(change, ('FirstNewPassword!', 'SecondNewPassword!')))
     assert sorted(results) == ['CONFLICT', 'ok']
+
+
+def test_admin_initial_email_saved_unverified_without_mail(api_ctx, monkeypatch):
+    from task_center.models import AuditEvent
+    from task_center.integrations import mail
+    c,login,factory,_=api_ctx
+    def forbidden_send(*args):raise AssertionError('初始邮箱录入不得发信')
+    monkeypatch.setattr(mail,'send_message',forbidden_send)
+    login('admin');person=create_person(c)
+    result=c.post('/api/v1/users/'+person['id']+'/initial-email',json={'email':'  INITIAL@example.com '})
+    assert result.status_code==200,result.text
+    assert result.json()['email']=='initial@example.com'
+    assert result.json()['email_verified'] is False
+    assert 'password_hash' not in result.json()
+    with factory() as db:
+        assert db.scalar(select(EmailVerification).where(EmailVerification.user_id==person['id'])) is None
+        event=db.scalar(select(AuditEvent).where(AuditEvent.action=='user.email.initial',AuditEvent.actor_id=='admin'))
+        assert event.details['user_id']==person['id']
+    assert c.post('/api/v1/users/'+person['id']+'/initial-email',json={'email':'overwrite@example.com'}).status_code==409
+    assert c.post('/api/v1/users/bob/initial-email',json={'email':'overwrite@example.com'}).status_code==409
+
+
+def test_initial_email_rejects_permissions_conflicts_and_invalid_input(api_ctx):
+    import pytest
+    from task_center.identity import assign_initial_email
+    from task_center.core.security import Principal
+    from task_center.core.errors import AppError
+    c,login,factory,_=api_ctx
+    login('admin');person=create_person(c)
+    for email in ('not-an-email', None, ''):
+        assert c.post('/api/v1/users/'+person['id']+'/initial-email',json={'email':email}).status_code==400
+    assert c.post('/api/v1/users/'+person['id']+'/initial-email',json={'email':'BOB@example.local'}).status_code==409
+    assert c.post('/api/v1/users/missing/initial-email',json={'email':'new@example.com'}).status_code==404
+    with factory() as db:
+        db.get(User,person['id']).email_verified=True;db.commit()
+    assert c.post('/api/v1/users/'+person['id']+'/initial-email',json={'email':'new@example.com'}).status_code==409
+    login('alice')
+    assert c.post('/api/v1/users/'+person['id']+'/initial-email',json={'email':'new@example.com'}).status_code==403
+    with factory() as db:
+        with pytest.raises(AppError) as error:
+            assign_initial_email(db,Principal('admin','admin','admin',agent_id='agent'),person['id'],'new@example.com')
+        assert error.value.code=='FORBIDDEN'
+
+
+def test_initial_email_concurrent_assignment_cannot_overwrite(api_ctx):
+    from concurrent.futures import ThreadPoolExecutor
+    from task_center.identity import assign_initial_email
+    from task_center.core.security import Principal
+    from task_center.core.errors import AppError
+    from task_center.models import AuditEvent
+    c,login,factory,_=api_ctx
+    login('admin');person=create_person(c)
+    def assign(email):
+        with factory() as db:
+            try:
+                assign_initial_email(db,Principal('admin','admin','admin'),person['id'],email)
+                return 'ok'
+            except AppError as exc:
+                db.rollback();return exc.code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(assign,('first@example.com','second@example.com')))
+    assert sorted(results)==['IDENTITY_CONFLICT','ok']
+    with factory() as db:
+        assert len(list(db.scalars(select(AuditEvent).where(AuditEvent.action=='user.email.initial'))))==1
