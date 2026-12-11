@@ -59,7 +59,7 @@ def mcp_db(tmp_path, monkeypatch):
         db.flush()
         db.add_all([Team(id='team1', name='一队', manager_id='admin'), Team(id='team2', name='二队', manager_id='admin'), Project(id='p1', name='项目一'), Project(id='p2', name='项目二')])
         db.flush()
-        db.add_all([TeamMember(team_id='team1', user_id='alice', role='member'), TeamMember(team_id='team2', user_id='bob', role='member'), ProjectMember(project_id='p1', user_id='alice', role='member'), ProjectMember(project_id='p2', user_id='bob', role='member'), ProjectTeam(project_id='p1', team_id='team1'), ProjectTeam(project_id='p2', team_id='team2')])
+        db.add_all([TeamMember(team_id='team1', user_id='alice', role='member'), TeamMember(team_id='team2', user_id='bob', role='member'), ProjectMember(project_id='p1', user_id='admin', role='manager'), ProjectMember(project_id='p2', user_id='admin', role='manager'), ProjectMember(project_id='p1', user_id='alice', role='member'), ProjectMember(project_id='p2', user_id='bob', role='member'), ProjectTeam(project_id='p1', team_id='team1'), ProjectTeam(project_id='p2', team_id='team2')])
         db.commit()
         credential = issue_credential(db, admin, {'name': '测试执行Agent', 'user_id': 'alice', 'project_ids': ['p1'], 'scopes': ['tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'worklogs:write', 'files:read', 'files:write', 'results:submit', 'recommendations:read']})
     yield {'factory': factory, 'token': credential['token'], 'credential_id': credential['id'], 'admin': admin, 'tmp_path': tmp_path}
@@ -74,7 +74,7 @@ def new_draft(context, title='MCP 新增任务', **overrides):
 
 def published_task(context, **overrides):
     from task_center.services import TaskService
-    data = new_draft(context, assignee_id='alice', acceptor_id='admin', acceptance_criteria='测试通过并提交证据', due_date='2026-12-31', **overrides)
+    data = new_draft(context, **{'assignee_id': 'alice', 'acceptor_id': 'admin', 'acceptance_criteria': '测试通过并提交证据', 'deliverable': '提交修改成果及测试证据', 'due_date': '2026-12-31', **overrides})
     with context['factory']() as db:
         return TaskService(db, context['admin']).action(data['id'], 'publish', {'expected_version': data['version']})
 
@@ -438,3 +438,237 @@ def test_task_type_grant_narrowing_blocks_old_create_replay(mcp_db):
     with pytest.raises(AppError) as denied:
         dispatch(mcp_db['token'], 'update_task', {'request_id': 'change-type', 'task_id': task['id'], 'expected_version': task['version'], 'patch': {'type': 'development'}})
     assert denied.value.code == 'FORBIDDEN'
+
+
+def test_linked_template_is_indexed_and_readable_without_direct_task_id(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch
+    from task_center.models import File, TaskFile
+    task = published_task(mcp_db)
+    with mcp_db['factory']() as db:
+        db.add(File(id='linked-template', task_id=None, kind='template', filename='template.txt', storage_key='template-key', sha256='x', size=10, content_type='text/plain', shared=True, created_by='admin', text='已固定的模板版本', parse_status='parsed', ready=True))
+        db.flush()
+        db.add(TaskFile(task_id=task['id'], file_id='linked-template', shared=False))
+        db.commit()
+    result = dispatch(mcp_db['token'], 'get_task', {'task_id': task['id']})['data']
+    assert 'linked-template' in {file['id'] for file in result['files']}
+    text = dispatch(mcp_db['token'], 'get_file_text', {'file_id': 'linked-template'})['data']
+    assert text['text'] == '已固定的模板版本'
+
+
+def test_source_grant_cannot_bypass_a_link_to_an_out_of_scope_project(mcp_db):
+    from task_center.entrypoints.mcp.service import issue_credential
+    from task_center.models import File, TaskFile
+    from task_center.services import TaskService
+    from task_center.core.errors import AppError
+    with mcp_db['factory']() as db:
+        outside = TaskService(db, mcp_db['admin']).create_task({'title': '项目二的来源', 'project_id': 'p2', 'owner_team_id': 'team2', 'type': 'requirement'})
+        db.add(File(id='outside-linked-source', task_id=None, kind='source', filename='source.txt', storage_key='source-key', sha256='x', size=10, content_type='text/plain', shared=False, created_by='admin', text='项目二材料', parse_status='parsed', ready=True))
+        db.flush()
+        db.add(TaskFile(task_id=outside['id'], file_id='outside-linked-source', shared=False))
+        db.commit()
+        with pytest.raises(AppError) as denied:
+            issue_credential(db, mcp_db['admin'], {'name': '禁止跨项目来源', 'user_id': 'alice', 'project_ids': ['p1'], 'scopes': ['files:read'], 'source_file_ids': ['outside-linked-source']})
+    assert denied.value.code == 'FORBIDDEN'
+
+
+def test_agent_draft_can_link_only_its_authorized_sources_and_templates(mcp_db):
+    from sqlalchemy import select
+    from task_center.entrypoints.mcp.service import dispatch, issue_credential
+    from task_center.models import File, TaskFile
+    existing = published_task(mcp_db)
+    with mcp_db['factory']() as db:
+        db.add_all([File(id='grant-source', kind='source', filename='private.txt', storage_key='source-link-key', sha256='x', size=10, content_type='text/plain', shared=False, created_by='admin', text='授权来源', parse_status='parsed', ready=True), File(id='reuse-template', kind='template', filename='template.txt', storage_key='template-link-key', sha256='y', size=10, content_type='text/plain', shared=True, created_by='admin', text='模板', parse_status='parsed', ready=True)])
+        db.flush(); db.add(TaskFile(task_id=existing['id'], file_id='reuse-template', shared=False)); db.commit()
+        granted = issue_credential(db, mcp_db['admin'], {'name': '有来源的规划Agent', 'user_id': 'alice', 'project_ids': ['p1'], 'scopes': ['tasks:create', 'tasks:read', 'files:read'], 'source_file_ids': ['grant-source']})
+    args = {'request_id': 'linked-draft', 'task': {'title': '引用授权文件起草', 'project_id': 'p1', 'owner_team_id': 'team1', 'type': 'document', 'source_file_ids': ['grant-source'], 'template_file_ids': ['reuse-template']}}
+    draft = dispatch(granted['token'], 'create_task', args)['data']
+    assert draft['source_file_ids'] == ['grant-source']
+    assert draft['template_file_ids'] == ['reuse-template']
+    with mcp_db['factory']() as db:
+        assert db.get(File, 'grant-source').shared is False
+        link = db.scalar(select(TaskFile).where(TaskFile.task_id == draft['id'], TaskFile.file_id == 'grant-source'))
+        assert link.shared is False
+    from task_center.core.errors import AppError
+    with pytest.raises(AppError) as denied:
+        dispatch(mcp_db['token'], 'create_task', {**args, 'request_id': 'no-source-grant'})
+    assert denied.value.code in ('NOT_FOUND', 'FORBIDDEN')
+
+
+def test_explicit_source_grant_is_rechecked_after_file_links_change_project(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch, issue_credential
+    from task_center.models import File, TaskFile
+    from task_center.services import TaskService
+    from task_center.core.errors import AppError
+    with mcp_db['factory']() as db:
+        db.add(File(id='source-moved', kind='source', filename='source.txt', storage_key='moved-key', sha256='x', size=10, content_type='text/plain', shared=False, created_by='admin', text='来源', parse_status='parsed', ready=True)); db.commit()
+        grant = issue_credential(db, mcp_db['admin'], {'name': '来源范围重检', 'user_id': 'alice', 'project_ids': ['p1'], 'scopes': ['files:read'], 'source_file_ids': ['source-moved']})
+        outside = TaskService(db, mcp_db['admin']).create_task({'title': '后来绑定其他项目', 'project_id': 'p2', 'owner_team_id': 'team2', 'type': 'requirement'})
+        db.add(TaskFile(task_id=outside['id'], file_id='source-moved', shared=False)); db.commit()
+    with pytest.raises(AppError) as denied:
+        dispatch(grant['token'], 'get_file_text', {'file_id': 'source-moved'})
+    assert denied.value.code == 'NOT_FOUND'
+
+
+def test_batch_drafts_link_granted_source_once_per_task_and_replay(mcp_db):
+    from sqlalchemy import select, func
+    from task_center.entrypoints.mcp.service import dispatch, issue_credential
+    from task_center.models import File, TaskFile
+    with mcp_db['factory']() as db:
+        db.add(File(id='batch-source', kind='source', filename='requirements.txt', storage_key='batch-source-key', sha256='x', size=10, content_type='text/plain', shared=False, created_by='admin', text='批量需求', parse_status='parsed', ready=True)); db.commit()
+        granted = issue_credential(db, mcp_db['admin'], {'name': '批量来源草稿', 'user_id': 'alice', 'project_ids': ['p1'], 'scopes': ['tasks:create', 'files:read'], 'source_file_ids': ['batch-source']})
+    args = {'request_id': 'batch-links', 'project_id': 'p1', 'drafts': [{'client_item_id': str(index), 'title': f'来源任务{index}', 'owner_team_id': 'team1', 'type': 'requirement', 'source_file_ids': ['batch-source']} for index in range(2)]}
+    result = dispatch(granted['token'], 'draft_tasks', args)
+    assert len(result['data']['items']) == 2
+    assert dispatch(granted['token'], 'draft_tasks', args) == result
+    with mcp_db['factory']() as db:
+        assert db.scalar(select(func.count()).select_from(TaskFile).where(TaskFile.file_id == 'batch-source')) == 2
+        assert not any(link.shared for link in db.scalars(select(TaskFile).where(TaskFile.file_id == 'batch-source')))
+
+
+def test_file_sharing_and_task_type_grant_must_match_same_link(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch, issue_credential
+    from task_center.models import File, TaskFile
+    from task_center.core.errors import AppError
+    allowed = published_task(mcp_db, title='允许类型A', type='requirement')
+    disallowed = published_task(mcp_db, title='禁止类型B', type='bug')
+    with mcp_db['factory']() as db:
+        db.add(File(id='mixed-sharing-source', kind='source', filename='mixed.txt', storage_key='mixed-sharing-key', sha256='x', size=10, content_type='text/plain', shared=False, created_by='admin', text='类型B的分享不得借给类型A', parse_status='parsed', ready=True)); db.flush()
+        db.add_all([TaskFile(task_id=allowed['id'], file_id='mixed-sharing-source', shared=False), TaskFile(task_id=disallowed['id'], file_id='mixed-sharing-source', shared=True)]); db.commit()
+        credential = issue_credential(db, mcp_db['admin'], {'name': '只准类型A', 'user_id': 'alice', 'project_ids': ['p1'], 'task_types': ['requirement'], 'scopes': ['tasks:read', 'files:read']})
+    with pytest.raises(AppError) as denied:
+        dispatch(credential['token'], 'get_file_text', {'file_id': 'mixed-sharing-source'})
+    assert denied.value.code == 'NOT_FOUND'
+    task = dispatch(credential['token'], 'get_task', {'task_id': allowed['id']})['data']
+    assert 'mixed-sharing-source' not in {item['id'] for item in task['files']}
+    with mcp_db['factory']() as db:
+        explicit = issue_credential(db, mcp_db['admin'], {'name': '类型A显式原件授权', 'user_id': 'alice', 'project_ids': ['p1'], 'task_types': ['requirement'], 'scopes': ['tasks:read', 'files:read'], 'source_file_ids': ['mixed-sharing-source']})
+    assert dispatch(explicit['token'], 'get_file_text', {'file_id': 'mixed-sharing-source'})['data']['text'] == '类型B的分享不得借给类型A'
+
+
+def test_change_status_confirms_claim_started_task_without_side_effects(mcp_db):
+    from sqlalchemy import select, func
+    from task_center.entrypoints.mcp.service import dispatch
+    from task_center.models import TaskEvent
+    from task_center.core.errors import AppError
+    task = published_task(mcp_db)
+    claim = dispatch(mcp_db['token'], 'claim_task', {'request_id': 'claim-status', 'task_id': task['id'], 'expected_version': task['version']})['data']
+    with mcp_db['factory']() as db:
+        before = db.scalar(select(func.count()).select_from(TaskEvent).where(TaskEvent.task_id == task['id']))
+    args = {'request_id': 'confirm-status', 'task_id': task['id'], 'expected_version': claim['version'], 'lease_id': claim['lease_id'], 'target_status': 'in_progress'}
+    confirmed = dispatch(mcp_db['token'], 'change_task_status', args)
+    assert confirmed['data']['status'] == 'in_progress'
+    assert confirmed['data']['version'] == claim['version']
+    assert dispatch(mcp_db['token'], 'change_task_status', args) == confirmed
+    assert dispatch(mcp_db['token'], 'change_task_status', {**args, 'request_id': 'confirm-again'})['data']['version'] == claim['version']
+    with mcp_db['factory']() as db:
+        after = db.scalar(select(func.count()).select_from(TaskEvent).where(TaskEvent.task_id == task['id']))
+    assert before == after
+    with pytest.raises(AppError) as denied:
+        dispatch(mcp_db['token'], 'change_task_status', {**args, 'request_id': 'stale-confirm', 'expected_version': task['version']})
+    assert denied.value.code == 'VERSION_CONFLICT'
+
+
+def test_mcp_draft_contract_accepts_explicit_deliverable(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch
+    draft = dispatch(mcp_db['token'], 'create_task', {'request_id': 'deliverable-draft', 'task': {'title': '明确交付物', 'project_id': 'p1', 'owner_team_id': 'team1', 'type': 'document', 'deliverable': '提交包含测试证据的报告'}})['data']
+    assert draft['deliverable'] == '提交包含测试证据的报告'
+
+
+def test_human_task_edit_locks_draft_against_mcp_and_keeps_cross_entry_revisions(mcp_db):
+    from sqlalchemy import select
+    from task_center.entrypoints.mcp.service import dispatch, issue_credential
+    from task_center.integrations.records import Conversation, DraftMeta, DraftRevision
+    from task_center.services import TaskService
+    from task_center.core.errors import AppError
+    with mcp_db['factory']() as db:
+        draft = TaskService(db, mcp_db['admin']).create_task({'title': '模型建议标题', 'project_id': 'p1', 'owner_team_id': 'team1', 'type': 'development'})
+        conversation = Conversation(owner_id='admin', project_id='p1', owner_team_id='team1'); db.add(conversation); db.flush()
+        meta = DraftMeta(task_id=draft['id'], conversation_id=conversation.id, source_key='cross-entry-source', locked_fields=[]); db.add(meta); db.commit()
+        changed = TaskService(db, mcp_db['admin']).update_task(draft['id'], {'expected_version': draft['version'], 'title': '人工确认标题'})
+        db.refresh(meta)
+        assert 'title' in meta.locked_fields
+        assert db.scalar(select(DraftRevision).where(DraftRevision.task_id == draft['id'], DraftRevision.version == changed['version'], DraftRevision.source == 'human')) is not None
+        credential = issue_credential(db, mcp_db['admin'], {'name': '同主管的MCP', 'user_id': 'admin', 'project_ids': ['p1'], 'scopes': ['tasks:read', 'tasks:create', 'tasks:write']})
+    with pytest.raises(AppError) as denied:
+        dispatch(credential['token'], 'update_task', {'request_id': 'overwrite-human-title', 'task_id': draft['id'], 'expected_version': changed['version'], 'patch': {'title': 'Agent覆盖人工标题'}})
+    assert denied.value.code == 'FIELD_LOCKED'
+    allowed = dispatch(credential['token'], 'update_task', {'request_id': 'fill-unlocked-description', 'task_id': draft['id'], 'expected_version': changed['version'], 'patch': {'description': '仅补充未锁定的说明'}})['data']
+    assert allowed['title'] == '人工确认标题'
+    assert allowed['description'] == '仅补充未锁定的说明'
+    with mcp_db['factory']() as db:
+        assert db.scalar(select(DraftRevision).where(DraftRevision.task_id == draft['id'], DraftRevision.version == allowed['version'], DraftRevision.source == 'agent')) is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('protocol', ['modern', 'legacy'])
+async def test_official_sdk_change_status_succeeds_after_automatic_claim_start(mcp_db, protocol):
+    import httpx2
+    from fastapi import FastAPI
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from task_center.entrypoints.mcp.server import create_mcp_app
+    task = published_task(mcp_db, title='SDK显式状态确认')
+    mcp_app = create_mcp_app(); app = FastAPI(); app.mount('/mcp', mcp_app)
+    async with mcp_app.session_manager.run():
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), headers={'Authorization': f"Bearer {mcp_db['token']}"}, follow_redirects=True) as http:
+            async with streamable_http_client('http://testserver/mcp/', http_client=http) as streams:
+                async with ClientSession(*streams) as client:
+                    await (client.discover() if protocol == 'modern' else client.initialize())
+                    claimed = await client.call_tool('claim_task', {'request_id': 'sdk-status-claim', 'task_id': task['id'], 'expected_version': task['version']})
+                    assert not claimed.is_error
+                    claim = claimed.structured_content['data']
+                    confirmed = await client.call_tool('change_task_status', {'request_id': 'sdk-status-confirm', 'task_id': task['id'], 'expected_version': claim['version'], 'lease_id': claim['lease_id'], 'target_status': 'in_progress'})
+                    assert not confirmed.is_error
+                    assert confirmed.structured_content['data']['status'] == 'in_progress'
+                    assert confirmed.structured_content['data']['version'] == claim['version']
+
+
+def test_change_status_starts_todo_task_with_preexisting_valid_lease(mcp_db):
+    from datetime import datetime, timedelta, timezone
+    from task_center.entrypoints.mcp.models import TaskLease
+    from task_center.entrypoints.mcp.service import dispatch
+    task = published_task(mcp_db)
+    with mcp_db['factory']() as db:
+        lease = TaskLease(id='preexisting-todo-lease', task_id=task['id'], credential_id=mcp_db['credential_id'], assignee_id='alice', active=True, expires_at=(datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat())
+        db.add(lease); db.commit()
+    started = dispatch(mcp_db['token'], 'change_task_status', {'request_id': 'explicit-todo-start', 'task_id': task['id'], 'expected_version': task['version'], 'lease_id': lease.id, 'target_status': 'in_progress'})['data']
+    assert started['status'] == 'in_progress'
+    assert started['version'] == task['version'] + 1
+
+
+def test_mcp_recommendation_selection_keeps_recommendation_audit(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch
+    candidates = dispatch(mcp_db['token'], 'recommend_assignees', {'project_id': 'p1', 'skills': []})['data']
+    assert candidates
+    recommendation_id = candidates[0]['recommendation_id']
+    draft = dispatch(mcp_db['token'], 'create_task', {'request_id': 'recommended-draft', 'task': {'title': '带推荐依据的草稿', 'project_id': 'p1', 'owner_team_id': 'team1', 'type': 'development', 'assignee_id': 'alice', 'recommendation_id': recommendation_id}})['data']
+    assert draft['recommendation_id'] == recommendation_id
+    events = dispatch(mcp_db['token'], 'list_task_events', {'task_id': draft['id']})['data']['items']
+    chosen = next(event for event in events if event['action'] == 'recommendation_selection')
+    assert chosen['details']['recommendation_id'] == recommendation_id
+    assert chosen['details']['selected_user_id'] == 'alice'
+
+def test_customer_context_and_pause_revoke_agent_lease(mcp_db):
+    from task_center.models import Customer,ProjectCustomer,Task,User
+    from task_center.workspace import WorkspaceService
+    from task_center.core.security import principal_for_user
+    from task_center.services import TaskService
+    from task_center.entrypoints.mcp.service import dispatch
+    from task_center.core.errors import AppError
+    with mcp_db['factory']() as db:
+        db.add(Customer(id='customer',name='客户'));db.flush();db.add(ProjectCustomer(project_id='p1',customer_id='customer',git_branch='customer/test'));db.commit()
+        WorkspaceService(db,principal_for_user(db.get(User,'alice'))).save({'project_id':'p1','customer_id':'customer','local_directory':'~/work'})
+    t=published_task(mcp_db,customer_id='customer')
+    rows=dispatch(mcp_db['token'],'list_my_tasks',{'customer_id':'customer'})['data']
+    assert t['id'] in str(rows)
+    detail=dispatch(mcp_db['token'],'get_task',{'task_id':t['id']})['data']
+    assert detail['execution_context']['git_branch']=='customer/test'
+    assert detail['execution_context']['local_directory']=='~/work'
+    claimed=dispatch(mcp_db['token'],'claim_task',{'request_id':'claim-customer','task_id':t['id'],'expected_version':t['version']})['data']
+    with mcp_db['factory']() as db:
+        obj=db.get(Task,t['id']);s=TaskService(db,mcp_db['admin'])
+        paused=s.action(t['id'],'pause',{'expected_version':obj.version})
+        resumed=s.action(t['id'],'resume',{'expected_version':paused['version']})
+    with pytest.raises(AppError) as err:
+        dispatch(mcp_db['token'],'update_progress',{'request_id':'stale-paused-lease','task_id':t['id'],'expected_version':resumed['version'],'lease_id':claimed['lease_id'],'progress':20})
+    assert err.value.code=='LEASE_EXPIRED'

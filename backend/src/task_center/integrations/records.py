@@ -152,7 +152,7 @@ class DraftMeta(Base):
     __tablename__ = 'drafts'
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
     task_id: Mapped[str] = mapped_column(String, unique=True)
-    conversation_id: Mapped[str] = mapped_column(String, index=True)
+    conversation_id: Mapped[str | None] = mapped_column(String, index=True, nullable=True)
     source_key: Mapped[str] = mapped_column(String, unique=True)
     locked_fields: Mapped[list] = mapped_column(JSON, default=list)
 
@@ -190,4 +190,15 @@ class BackupManifest(Base):
     storage_key: Mapped[str] = mapped_column(String)
     manifest: Mapped[dict] = mapped_column(JSON)
     created_by: Mapped[str] = mapped_column(String)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class AssistantToolOperation(Base):
+    __tablename__ = 'assistant_tool_operations'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    source_key: Mapped[str] = mapped_column(String, unique=True)
+    actor_id: Mapped[str] = mapped_column(String, index=True)
+    tool: Mapped[str] = mapped_column(String)
+    args_hash: Mapped[str] = mapped_column(String)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[str] = mapped_column(String, default=now)

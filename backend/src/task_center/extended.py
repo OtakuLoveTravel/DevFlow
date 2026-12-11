@@ -20,10 +20,10 @@ from task_center.core.security import get_principal, principal_for_user, require
 from task_center.models import User, Team, TeamMember, Project, ProjectTeam, ProjectMember, Task, File, AuditEvent
 from task_center.services import TaskService, serialize
 from task_center.integrations.records import (Setting, MailAccount, Notification, NotificationAttempt, ReportSnapshot, ReportSubscription, Conversation, Message, GenerationRun, GenerationEvent, DraftMeta, DraftRevision, ExportJob, BackupManifest, now, uid)
-from task_center.integrations.reporting import summary, build_excel, build_word, SHANGHAI
+from task_center.integrations.reporting import summary, build_excel, build_word, SHANGHAI, export_authorization, check_export_authorization, check_weekly_authorization, in_period
 from task_center.integrations.mail import enqueue_notification, account_view, encrypt_secret, allowed_mail_hosts, send_message, process_outbox, route_account
 from task_center.integrations.providers import model_config, public_config, config_defaults, resolve_provider, stream_provider
-from task_center.integrations.assistant import conversation_for, run_for, start_run, recover_generation_runs
+from task_center.integrations.assistant import conversation_for, run_for, start_run, recover_generation_runs, cancel_generation
 from task_center.integrations.operations import create_backup, operation_status
 
 router=APIRouter(prefix='/api/v1')
@@ -53,6 +53,7 @@ def _owned_account(db,actor,account_id):
     require_manager(actor)
     account=db.get(MailAccount,account_id)
     if not account or account.owner_id!=actor.id: raise AppError('NOT_FOUND','未找到本人的发信账号',404)
+    if actor.role!='admin' and (account.secret_env or account.secret_file or account.oauth_client_secret_env): raise AppError('FORBIDDEN','部署凭证引用仅组织管理员可维护和使用',403)
     return account
 
 
@@ -75,11 +76,37 @@ def initialize_from_environment():
 
 
 @router.get('/reports/summary')
-def reports_summary(start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal)):
-    return summary(db,actor,locals_filters(start=start,end=end,team_id=team_id,project_id=project_id))
+def reports_summary(start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal),customer_id:str|None=None):
+    return summary(db,actor,locals_filters(start=start,end=end,team_id=team_id,project_id=project_id,customer_id=customer_id))
 
 
 def locals_filters(**kwargs): return {k:v for k,v in kwargs.items() if v is not None and v!=''}
+
+
+def require_complete_team_scope(db,actor,team_id):
+    projects=list(db.scalars(select(ProjectTeam.project_id).where(ProjectTeam.team_id==team_id)))
+    if actor.role=='admin': return sorted(projects)
+    service=TaskService(db,actor)
+    if any(not service.project_access(pid) or not service.manages(Task(project_id=pid,owner_team_id=team_id)) for pid in projects):
+        raise AppError('SNAPSHOT_SCOPE_INCOMPLETE','生成全队周报需要全部团队项目的管理权限；当前可预览已授权范围',403)
+    return sorted(projects)
+
+
+def weekly_members(data,start,next_start):
+    """Classify the captured snapshot only, never fetch newer task contents."""
+    tasks=data.get('tasks',[])
+    active=[t for t in tasks if t['status'] not in ('draft','cancelled','accepted')]
+    data['carryover']=[t for t in active if not t.get('start_date') or t['start_date']<next_start]
+    end=(date.fromisoformat(next_start)+timedelta(days=7)).isoformat()
+    data['next_week']=[t for t in active if t.get('start_date') and next_start<=t['start_date']<end]
+    data['blocked_tasks']=[t for t in active if t.get('blocked_reason')]
+    accepted=[t for t in tasks if t['status']=='accepted' and in_period(t.get('accepted_at'),start,next_start)]
+    rows=[]
+    for item in data.get('by_member',[]):
+        ident=item.get('user_id')
+        rows.append(dict(item,accepted=[t for t in accepted if t.get('assignee_id')==ident],blocked=[t for t in data['blocked_tasks'] if t.get('assignee_id')==ident],carryover=[t for t in data['carryover'] if t.get('assignee_id')==ident],next_week=[t for t in data['next_week'] if t.get('assignee_id')==ident]))
+    data['members']=rows
+    return data
 
 
 def weekly_snapshot(db,actor,team_id,week_start=None,recipients=None,generate=False):
@@ -91,6 +118,7 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=None,generate=Fa
     end=start+timedelta(days=7); next_start=end.isoformat()
     key=f'{team_id}:{start.isoformat()}'
     snapshot=db.scalar(select(ReportSnapshot).where(ReportSnapshot.snapshot_key==key))
+    if generate: complete_projects=require_complete_team_scope(db,actor,team_id)
     if snapshot:
         # Snapshot contents retain the original data scope; cached data never grants access.
         service=TaskService(db,actor)
@@ -99,6 +127,8 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=None,generate=Fa
         for work in snapshot.data.get('worklogs',[]):
             task=db.get(Task,work.get('task_id'))
             if not task or task.project_id not in allowed_projects: raise AppError('FORBIDDEN','周报授权范围已变化，请联系主管重新核对',403)
+        try: check_weekly_authorization(db,actor,snapshot.data)
+        except AppError as exc: raise AppError('SNAPSHOT_SCOPE_CHANGED','周报附件或字段授权已变化，请联系主管核对',403) from exc
         data=dict(snapshot.data); data['snapshot_id']=snapshot.id; data['snapshot']=True; data['cutoff']=snapshot.cutoff
     else:
         data=summary(db,actor,{'team_id':team_id,'start':start.isoformat(),'end':next_start})
@@ -107,7 +137,10 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=None,generate=Fa
         data['next_week']=[t for t in active if t.get('start_date') and next_start<=t['start_date']<(end+timedelta(days=7)).isoformat()]
         data['blocked_tasks']=[t for t in active if t.get('blocked_reason')]
         data['team_id']=team_id; data['team_name']=team.name; data['week_start']=start.isoformat(); data['snapshot']=False; data['cutoff']=now()
+        weekly_members(data,start.isoformat(),next_start)
         if generate:
+            data['_authorization']=export_authorization(db,actor,data)
+            data['_team_project_ids']=complete_projects
             snapshot=ReportSnapshot(snapshot_key=key,team_id=team_id,week_start=start.isoformat(),cutoff=data['cutoff'],data=data,created_by=actor.id)
             db.add(snapshot); db.flush(); data=dict(data,snapshot_id=snapshot.id,snapshot=True)
     if generate:
@@ -124,7 +157,8 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=None,generate=Fa
                 counts=data['totals']; body=f"团队：{team.name}\n周起始：{start.isoformat()}\n快照截止：{data['cutoff']}\n本周验收：{counts['accepted_in_period']}\n实际工时：{counts['actual_minutes']} 分钟\n受阻：{counts['blocked']}\n结转：{len(data.get('carryover',[]))}\n下周计划：{len(data.get('next_week',[]))}\n请登录任务中心查看逐人成果及明细。"
                 db.add(Notification(dedupe_key=dedupe,team_id=team_id,account_id=account.id if account else None,recipient=address,recipient_user_id=user.id,subject=f'{team.name} 周报 {start.isoformat()}',body=body,status='pending' if ready else 'preview',error='' if ready else '发件人或收件人未验证，仅预览'))
         db.commit()
-    return data
+    weekly_members(data,start.isoformat(),next_start)
+    return {k:v for k,v in data.items() if not k.startswith('_')}
 
 
 @router.get('/reports/weekly')
@@ -137,14 +171,25 @@ def generate_weekly(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
     return weekly_snapshot(db,actor,body.get('team_id'),body.get('week_start'),body.get('recipients'),True)
 
 
+@router.get('/reports/weekly/export')
+def export_weekly(team_id:str,week_start:str|None=None,format:str='xlsx',db=Depends(get_db),actor=Depends(get_principal)):
+    if format not in ('xlsx','docx'): raise AppError('VALIDATION_ERROR','周报只支持 Word 或 Excel 导出')
+    report=weekly_snapshot(db,actor,team_id,week_start)
+    if not report.get('snapshot'): raise AppError('SNAPSHOT_NOT_FOUND','该周尚未生成固定快照，请先生成周报',404)
+    _audit(db,actor,'weekly_export',{'team_id':team_id,'week_start':report['week_start'],'snapshot_id':report['snapshot_id'],'format':format}); db.commit()
+    content=build_excel(report) if format=='xlsx' else build_word(report)
+    mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' if format=='xlsx' else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    return Response(content,media_type=mime,headers={'Content-Disposition':f'attachment; filename="weekly-{report["week_start"]}.{format}"','X-Content-Type-Options':'nosniff'})
+
+
 def _export_report(db,actor,filters):
     return summary(db,actor,dict(filters))
 
 
 @router.get('/exports')
-def export_now(format:str='xlsx',task_id:str|None=None,task_ids:str|None=None,start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal)):
+def export_now(format:str='xlsx',task_id:str|None=None,task_ids:str|None=None,start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal),customer_id:str|None=None):
     if format not in ('xlsx','docx'): raise AppError('VALIDATION_ERROR','只支持 Word 或 Excel 导出')
-    filters=locals_filters(task_id=task_id,task_ids=task_ids,start=start,end=end,team_id=team_id,project_id=project_id)
+    filters=locals_filters(task_id=task_id,task_ids=task_ids,start=start,end=end,team_id=team_id,project_id=project_id,customer_id=customer_id)
     report=_export_report(db,actor,dict(filters)); _audit(db,actor,'export',{'format':format,'filters':filters,'task_ids':[t['id'] for t in report['tasks']]}); db.commit()
     content=build_excel(report) if format=='xlsx' else build_word(report)
     mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' if format=='xlsx' else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -155,7 +200,7 @@ def export_now(format:str='xlsx',task_id:str|None=None,task_ids:str|None=None,st
 def create_export_job(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
     fmt=body.get('format','xlsx')
     if fmt not in ('xlsx','docx'): raise AppError('VALIDATION_ERROR','导出格式不正确')
-    filters=body.get('filters') or {}; report=_export_report(db,actor,dict(filters))
+    filters=body.get('filters') or {}; report=_export_report(db,actor,dict(filters)); report['_authorization']=export_authorization(db,actor,report)
     job=ExportJob(owner_id=actor.id,format=fmt,filters=filters,task_ids=[t['id'] for t in report['tasks']],report_data=report); db.add(job); db.commit()
     return {k:v for k,v in serialize(job).items() if k!='report_data'}
 
@@ -169,10 +214,7 @@ def list_export_jobs(db=Depends(get_db),actor=Depends(get_principal)):
 def download_export_job(job_id:str,db=Depends(get_db),actor=Depends(get_principal)):
     job=db.get(ExportJob,job_id)
     if not job or job.owner_id!=actor.id: raise AppError('NOT_FOUND','未找到导出',404)
-    for tid in job.task_ids: TaskService(db,actor).get_task(tid)
-    for work in job.report_data.get('worklogs',[]):
-        task=db.get(Task,work.get('task_id'))
-        if not task or not TaskService(db,actor).project_access(task.project_id): raise AppError('FORBIDDEN','工时所属项目授权已变化',403)
+    check_export_authorization(db,actor,job.report_data)
     if job.status!='complete': raise AppError('EXPORT_NOT_READY','导出尚未完成',409)
     return FileResponse(DATA_DIR/'snapshots'/job.storage_key,filename=f'task-report.{job.format}',headers={'X-Content-Type-Options':'nosniff'})
 
@@ -211,6 +253,7 @@ def list_mail_accounts(db=Depends(get_db),actor=Depends(get_principal)):
 
 
 def _mail_values(db,actor,body):
+    if actor.role!='admin' and any(body.get(key) for key in ('secret_env','secret_file','oauth_client_secret_env')): raise AppError('FORBIDDEN','普通主管只能保存自己的加密授权，不可引用部署密钥',403)
     allowed={'email','name','smtp_host','smtp_port','security','auth_type','secret_env','secret_file','oauth_token_url','oauth_client_id','oauth_client_secret_env','team_ids'}
     data={k:v for k,v in body.items() if k in allowed}
     if data.get('security')=='ssl': data['security']='tls'
@@ -328,7 +371,12 @@ def update_model_config(body:dict,db=Depends(get_db),actor=Depends(get_principal
         if not isinstance(p.get('models',[]),list) or any(not isinstance(m,str) or not m.strip() for m in p.get('models',[])): raise AppError('VALIDATION_ERROR','模型名单不正确')
         if p.get('api_mode','responses') not in ('responses','messages','chat_completions'): raise AppError('VALIDATION_ERROR','API 模式不正确')
     if not isinstance(body.get('timeout_seconds',60),int) or not 1<=body.get('timeout_seconds',60)<=300 or not isinstance(body.get('max_concurrency',2),int) or not 1<=body.get('max_concurrency',2)<=4: raise AppError('VALIDATION_ERROR','超时须为1–300秒，并发须为1–4')
+    grants=body.get('sensitive_grants',[])
+    if not isinstance(grants,list): raise AppError('VALIDATION_ERROR','敏感材料批准规则须为数组')
+    for grant in grants:
+        if not isinstance(grant,dict) or set(grant)!={'project_id','provider'} or grant.get('provider') not in names or not db.get(Project,grant.get('project_id')): raise AppError('VALIDATION_ERROR','敏感材料规则必须绑定有效项目和供应商')
     clean={k:body[k] for k in ('providers','default_provider','default_model','timeout_seconds','max_concurrency','allowed_hosts','allow_sensitive') if k in body}
+    clean['sensitive_grants']=grants
     clean['providers']=[{k:v for k,v in p.items() if k in ('name','base_url','models','api_key_env','api_key_file','api_mode')} for p in body['providers']]
     row=db.get(Setting,'model_config')
     if row: row.value=clean
@@ -429,7 +477,7 @@ async def stream_events(conversation_id:str,run_id:str,request:Request,after:int
 def stop_generation(conversation_id:str,run_id:str,db=Depends(get_db),actor=Depends(get_principal)):
     run=run_for(db,actor,conversation_id,run_id)
     if run.status in ('pending','running'): run.cancelled=True
-    db.commit(); return serialize(run)
+    db.commit(); cancel_generation(run_id); return serialize(run)
 
 
 @router.post('/conversations/{conversation_id}/runs/{run_id}/retry')
@@ -448,13 +496,14 @@ def retry_generation(conversation_id:str,run_id:str,db=Depends(get_db),actor=Dep
 def edit_draft(draft_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
     meta=db.get(DraftMeta,draft_id) or db.scalar(select(DraftMeta).where(DraftMeta.task_id==draft_id))
     if not meta: raise AppError('NOT_FOUND','未找到草稿',404)
-    conversation_for(db,actor,meta.conversation_id)
+    if meta.conversation_id: conversation_for(db,actor,meta.conversation_id)
+    TaskService(db,actor).get_task(meta.task_id)
     task=db.get(Task,meta.task_id)
     if task.status!='draft': raise AppError('INVALID_TRANSITION','已发布工单不能再通过草稿接口修改',409)
     patch=body.get('patch') or {k:v for k,v in body.items() if k!='expected_version'}
     db.info['defer_commit']=True
     result=TaskService(db,actor).update_task(task.id,dict(patch,expected_version=body.get('expected_version')))
-    meta.locked_fields=list(set(meta.locked_fields)|set(patch)); db.add(DraftRevision(task_id=task.id,version=result['version'],source='human',fields=result)); db.commit(); return dict(result,locked_fields=meta.locked_fields)
+    db.commit(); db.refresh(meta); return dict(result,locked_fields=meta.locked_fields)
 
 
 @router.post('/drafts/publish')
@@ -465,7 +514,7 @@ def publish_drafts(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
     for tid in ids:
         try:
             meta=db.scalar(select(DraftMeta).where(DraftMeta.task_id==tid))
-            if meta: conversation_for(db,actor,meta.conversation_id)
+            if meta and meta.conversation_id: conversation_for(db,actor,meta.conversation_id)
             task=TaskService(db,actor).get_task(tid)
             if task['status']!='draft': results.append({'task_id':tid,'ok':True,'task':task,'already_published':True}); continue
             result=TaskService(db,actor).action(tid,'publish',{'expected_version':versions.get(tid)})
@@ -508,10 +557,7 @@ def _process_export_jobs():
             try:
                 if not user or not user.active: raise AppError('FORBIDDEN','导出用户已停用',403)
                 actor=principal_for_user(user); svc=TaskService(db,actor)
-                for tid in job.task_ids: svc.get_task(tid)
-                for work in job.report_data.get('worklogs',[]):
-                    task=db.get(Task,work.get('task_id'))
-                    if not task or not svc.project_access(task.project_id): raise AppError('FORBIDDEN','工时所属项目授权已变化',403)
+                check_export_authorization(db,actor,job.report_data)
                 report=job.report_data
                 data=build_excel(report) if job.format=='xlsx' else build_word(report)
                 key=f'{job.id}.{job.format}'; temporary=DATA_DIR/'snapshots'/(key+'.tmp'); temporary.write_bytes(data); temporary.replace(DATA_DIR/'snapshots'/key)

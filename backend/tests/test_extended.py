@@ -40,7 +40,7 @@ def test_smtp_missing_secret_does_not_send():
 
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, func
 from sqlalchemy.orm import sessionmaker
 from task_center.core.database import Base
 from task_center.core.security import principal_for_user
@@ -71,7 +71,7 @@ def ext_ctx(tmp_path,monkeypatch):
 
 def ext_draft(db,admin,title='测试任务'):
     from task_center.services import TaskService
-    return TaskService(db,principal_for_user(admin)).create_task({'title':title,'project_id':'project','owner_team_id':'team','assignee_id':'alice','acceptor_id':'admin','acceptance_criteria':'结果正确'})
+    return TaskService(db,principal_for_user(admin)).create_task({'title':title,'project_id':'project','owner_team_id':'team','assignee_id':'alice','acceptor_id':'admin','acceptance_criteria':'结果正确','deliverable':'可复现验证结果与交付说明'})
 
 
 def test_outbox_preview_is_transactional_and_deduplicated(ext_ctx):
@@ -337,3 +337,321 @@ def test_model_partial_eof_is_error_not_success(monkeypatch):
     assert next(stream)=={'type':'text_delta','text':'部分文字'}
     with pytest.raises(AppError) as error: list(stream)
     assert error.value.code=='MODEL_STREAM_INTERRUPTED'
+
+
+def test_async_export_rejects_revoked_attachment_scope(ext_ctx,monkeypatch):
+    from task_center import extended
+    from task_center.models import File
+    db,admin,alice,bob,_,root=ext_ctx; task=ext_draft(db,admin)
+    from task_center.services import TaskService
+    task=TaskService(db,principal_for_user(admin)).action(task['id'],'publish',{'expected_version':1})
+    member=db.scalar(select(ProjectMember).where(ProjectMember.user_id=='alice')); member.role='manager'
+    source=File(id='secret-source',task_id=task['id'],kind='source',filename='机密.docx',storage_key='secret',sha256='x',size=1,shared=False,created_by=admin.id,ready=True); db.add(source); db.commit()
+    actor=principal_for_user(alice); job=extended.create_export_job({'format':'xlsx'},db,actor)
+    monkeypatch.setattr(extended,'DATA_DIR',root); extended._process_export_jobs(); db.expire_all()
+    member=db.scalar(select(ProjectMember).where(ProjectMember.user_id=='alice')); member.role='member'; db.commit()
+    with pytest.raises(AppError) as error: extended.download_export_job(job['id'],db,actor)
+    assert error.value.code=='EXPORT_SCOPE_CHANGED'
+
+
+def test_weekly_outbox_rechecks_recipient_team_role(ext_ctx,monkeypatch):
+    from task_center.extended import weekly_snapshot
+    from task_center.integrations import mail
+    db,admin,alice,bob,factory,_=ext_ctx; bob.role='manager'; bob.email_verified=True
+    member=db.scalar(select(TeamMember).where(TeamMember.user_id==bob.id)); member.role='manager'
+    account=MailAccount(owner_id=admin.id,email='sender@test',smtp_host='smtp.qq.com',status='active',verified_at='2026-12-11',team_ids=['team']); db.add(account); db.flush(); db.get(Team,'team').default_mail_account_id=account.id; db.commit()
+    ext_draft(db,admin); weekly_snapshot(db,principal_for_user(admin),'team','2026-12-07',['b@test'],True)
+    member.role='member'; db.commit(); sent=[]
+    import task_center.core.database as database
+    monkeypatch.setattr(database,'SessionLocal',factory); monkeypatch.setattr(mail,'send_message',lambda *args:sent.append(args[1]))
+    mail.process_outbox(); db.expire_all()
+    row=db.scalar(select(Notification).where(Notification.recipient=='b@test'))
+    assert sent==[]
+    assert row.status=='needs_attention'
+
+
+def test_restore_resets_regenerable_export_cache(ext_ctx,monkeypatch):
+    from task_center import extended
+    from task_center.integrations.operations import create_backup,restore_backup
+    db,admin,alice,bob,_,root=ext_ctx; ext_draft(db,admin); actor=principal_for_user(admin)
+    job=extended.create_export_job({'format':'xlsx'},db,actor); monkeypatch.setattr(extended,'DATA_DIR',root); extended._process_export_jobs()
+    backup=create_backup(db,actor); target=root/'new-volume'; restore_backup(root/'backups'/backup['storage_key'],target)
+    import sqlite3
+    with sqlite3.connect(target/'db'/'task-center.sqlite3') as restored:
+        row=restored.execute('select status,storage_key from export_jobs where id=?',(job['id'],)).fetchone()
+    assert row==('pending','')
+
+
+def test_builtin_write_tools_use_durable_logical_idempotence(ext_ctx):
+    from task_center.integrations.assistant import execute_tool
+    from task_center.services import TaskService
+    db,admin,alice,bob,_,_=ext_ctx; manager=TaskService(db,principal_for_user(admin))
+    task=ext_draft(db,admin); task=manager.action(task['id'],'publish',{'expected_version':1}); worker=TaskService(db,principal_for_user(alice)); task=worker.action(task['id'],'start',{'expected_version':task['version']})
+    conv=Conversation(owner_id=alice.id,project_id='project',owner_team_id='team'); db.add(conv); db.commit(); actor=principal_for_user(alice); run=SimpleNamespace(logical_id='write-input')
+    db.info['defer_commit']=True
+    progress={'name':'update_progress','arguments':{'task_id':task['id'],'expected_version':task['version'],'progress':80,'note':'完成主要实现'}}
+    first=execute_tool(db,actor,conv,run,progress); db.commit(); second=execute_tool(db,actor,conv,run,progress); db.commit()
+    assert first==second and first['progress']==80
+    work={'name':'log_work','arguments':{'task_id':task['id'],'work_date':'2026-12-11','minutes':45}}
+    w=execute_tool(db,actor,conv,run,work); db.commit(); assert execute_tool(db,actor,conv,run,work)==w; db.commit()
+    assert db.scalar(select(func.count(WorkLog.id)))==1
+    delivery={'name':'submit_result','arguments':{'task_id':task['id'],'expected_version':first['version'],'summary':'已完成并申请人工验收','worklog_ids':[w['id']]}}
+    result=execute_tool(db,actor,conv,run,delivery); db.commit(); replay=execute_tool(db,actor,conv,run,delivery); db.commit()
+    assert result==replay and result['status']=='pending_review'
+
+
+def test_stop_closes_registered_provider_response():
+    from task_center.integrations.assistant import register_response,cancel_generation
+    closed=[]; response=SimpleNamespace(close=lambda:closed.append(True))
+    register_response('run-active',response); cancel_generation('run-active'); register_response('run-active',None)
+    assert closed==[True]
+
+
+def test_model_generated_tasks_keep_authorized_source_references(ext_ctx):
+    from task_center.integrations.assistant import persist_drafts
+    from task_center.services import TaskService
+    from task_center.models import File
+    db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin)
+    file=File(id='conversation-source',kind='source',filename='requirements.docx',storage_key='conversation-source',sha256='x',size=1,shared=False,created_by=admin.id,ready=True); db.add(file)
+    conv=Conversation(owner_id=admin.id,project_id='project',owner_team_id='team'); db.add(conv); db.flush(); msg=Message(conversation_id=conv.id,role='user',content='生成两单',file_ids=[file.id]); db.add(msg); db.flush(); db.info['defer_commit']=True
+    tasks=persist_drafts(db,actor,conv,SimpleNamespace(logical_id='sources',message_id=msg.id),[{'title':'任务一'},{'title':'任务二'}]); db.commit()
+    service=TaskService(db,actor)
+    assert all([f.id for f in service.task_files(t['id'])]==[file.id] for t in tasks)
+
+
+@pytest.mark.parametrize('provider,mode,event',[
+    ('anthropic','messages','{"type":"content_block_delta","delta":{"type":"text_delta","text":"部分"}}'),
+    ('openai','chat_completions','{"choices":[{"delta":{"content":"部分"},"finish_reason":null}]}'),
+    ('openai','responses','{"type":"response.incomplete","response":{"status":"incomplete"}}')])
+def test_all_model_modes_reject_premature_stream_end(monkeypatch,provider,mode,event):
+    import httpx
+    from task_center.integrations.providers import stream_provider
+    original=httpx.Client; monkeypatch.setenv('MODEL_TEST_SECRET','present')
+    transport=httpx.MockTransport(lambda request:httpx.Response(200,content='data: '+event+'\n\n'))
+    monkeypatch.setattr(httpx,'Client',lambda **kw:original(transport=transport,**kw))
+    with pytest.raises(AppError) as error: list(stream_provider({'timeout_seconds':5},{'name':provider,'api_mode':mode,'base_url':'https://example.test/v1','api_key_env':'MODEL_TEST_SECRET'},'model',[{'role':'user','content':'测试'}],tools=False))
+    assert error.value.code=='MODEL_STREAM_INTERRUPTED'
+
+
+def test_builtin_tools_reject_other_users_tasks_and_changed_replay(ext_ctx):
+    from task_center.integrations.assistant import execute_tool
+    from task_center.services import TaskService
+    db,admin,alice,bob,_,_=ext_ctx; manager=TaskService(db,principal_for_user(admin))
+    task=ext_draft(db,admin); task=manager.action(task['id'],'publish',{'expected_version':1})
+    conv=Conversation(owner_id=bob.id,project_id='project',owner_team_id='team'); db.add(conv); db.commit()
+    tool={'name':'log_work','arguments':{'task_id':task['id'],'work_date':'2026-12-11','minutes':45}}
+    with pytest.raises(AppError) as error: execute_tool(db,principal_for_user(bob),conv,SimpleNamespace(logical_id='x'),tool)
+    assert error.value.code=='NOT_FOUND'; db.rollback()
+    conv.owner_id=alice.id; db.commit(); db.info['defer_commit']=True
+    execute_tool(db,principal_for_user(alice),conv,SimpleNamespace(logical_id='x'),tool); db.commit()
+    tool['arguments']['minutes']=60
+    with pytest.raises(AppError) as error: execute_tool(db,principal_for_user(alice),conv,SimpleNamespace(logical_id='x'),tool)
+    assert error.value.code=='IDEMPOTENCY_KEY_REUSED'
+    assert db.scalar(select(func.sum(WorkLog.minutes)))==45
+
+
+def test_project_actual_minutes_use_original_worklog_project(ext_ctx):
+    from task_center.integrations.reporting import summary
+    from task_center.services import TaskService
+    db,admin,alice,bob,_,_=ext_ctx; t=ext_draft(db,admin); manager=TaskService(db,principal_for_user(admin)); t=manager.action(t['id'],'publish',{'expected_version':1})
+    TaskService(db,principal_for_user(alice)).log_work(t['id'],{'work_date':'2026-12-11','minutes':95})
+    manager.action(t['id'],'reassign',{'expected_version':t['version'],'assignee_id':'bob','reason':'接力'})
+    report=summary(db,principal_for_user(admin),{'start':'2026-12-01','end':'2027-01-01'})
+    assert report['by_project'][0]['actual_minutes']==95
+    own=summary(db,principal_for_user(alice),{})
+    assert own['by_project'][0]['actual_minutes']==95
+    assert own['by_project'][0]['tasks']==0
+
+
+def test_weekly_export_uses_fixed_snapshot_and_requires_existing_snapshot(ext_ctx):
+    from task_center.extended import export_weekly,weekly_snapshot
+    from openpyxl import load_workbook
+    db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin)
+    with pytest.raises(AppError) as error: export_weekly('team','2026-12-07','xlsx',db,actor)
+    assert error.value.code=='SNAPSHOT_NOT_FOUND'
+    ext_draft(db,admin,'快照原始内容'); weekly_snapshot(db,actor,'team','2026-12-07',['admin@test'],True)
+    ext_draft(db,admin,'快照后新增内容')
+    response=export_weekly('team','2026-12-07','xlsx',db,actor)
+    workbook=load_workbook(BytesIO(response.body)); values=[str(cell) for row in workbook['任务明细'].values for cell in row]
+    assert '快照原始内容' in values and '快照后新增内容' not in values
+    word=export_weekly('team','2026-12-07','docx',db,actor)
+    assert word.body.startswith(b'PK')
+
+
+def test_weekly_snapshot_rejects_revoked_attachment_and_field_scope(ext_ctx):
+    from task_center.extended import weekly_snapshot
+    from task_center.services import TaskService
+    from task_center.models import File
+    db,admin,alice,bob,_,_=ext_ctx; admin.role='manager'; db.commit(); actor=principal_for_user(admin); svc=TaskService(db,actor)
+    t=ext_draft(db,admin); t=svc.update_task(t['id'],{'expected_version':1,'assignee_id':admin.id}); t=svc.action(t['id'],'publish',{'expected_version':t['version']})
+    db.add(File(id='private-weekly-source',task_id=t['id'],kind='source',filename='private.docx',storage_key='private-weekly-source',size=1,sha256='x',shared=False,created_by=admin.id,ready=True)); db.commit()
+    weekly_snapshot(db,actor,'team','2026-12-07',['admin@test'],True)
+    db.scalar(select(ProjectMember).where(ProjectMember.user_id==admin.id)).role='member'; db.scalar(select(TeamMember).where(TeamMember.user_id==admin.id)).role='member'; db.commit()
+    assert TaskService(db,actor).get_task(t['id'])['id']==t['id']
+    with pytest.raises(AppError) as error: weekly_snapshot(db,actor,'team','2026-12-07')
+    assert error.value.code=='SNAPSHOT_SCOPE_CHANGED'
+
+
+def test_narrow_project_supervisor_cannot_fix_incomplete_team_snapshot(ext_ctx):
+    from task_center.extended import weekly_snapshot
+    from task_center.integrations.records import ReportSnapshot
+    db,admin,alice,bob,_,_=ext_ctx; admin.role='manager'; db.add(Project(id='other-project',name='未授权同队项目')); db.flush(); db.add(ProjectTeam(project_id='other-project',team_id='team')); db.commit()
+    with pytest.raises(AppError) as error: weekly_snapshot(db,principal_for_user(admin),'team','2026-12-07',['admin@test'],True)
+    assert error.value.code=='SNAPSHOT_SCOPE_INCOMPLETE'
+    assert db.scalar(select(func.count(ReportSnapshot.id)))==0
+
+
+@pytest.mark.parametrize('reference',[{'secret_env':'DEPLOY_SMTP_SECRET'},{'secret_file':'/run/secrets/private'},{'oauth_client_secret_env':'DEPLOY_OAUTH_CLIENT'}])
+def test_nonadmin_cannot_reference_deployment_mail_credentials(ext_ctx,reference):
+    from task_center.extended import _mail_values
+    db,admin,alice,bob,_,_=ext_ctx; alice.role='manager'; db.commit()
+    with pytest.raises(AppError) as error: _mail_values(db,principal_for_user(alice),reference)
+    assert error.value.code=='FORBIDDEN'
+
+
+def test_sensitive_policy_requires_exact_project_provider_grant(ext_ctx):
+    from task_center.integrations.assistant import _context
+    from task_center.models import File
+    db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin)
+    file=File(id='sensitive-material',kind='source',filename='sensitive.docx',storage_key='sensitive-material',size=1,sha256='x',text='敏感材料',shared=False,sensitive=True,created_by=admin.id,ready=True,parse_status='parsed'); db.add(file)
+    conv=Conversation(owner_id=admin.id,project_id='project',owner_team_id='team'); db.add(conv); db.flush(); msg=Message(conversation_id=conv.id,role='user',content='分析',file_ids=[file.id]); db.add(msg); db.flush()
+    setting=Setting(key='model_config',value={'allow_sensitive':True,'sensitive_grants':[]}); db.add(setting); db.commit(); run=SimpleNamespace(message_id=msg.id,provider='openai')
+    with pytest.raises(AppError) as error: _context(db,actor,conv,run)
+    assert error.value.code=='SENSITIVE_FILE_FORBIDDEN'
+    setting.value={'allow_sensitive':True,'sensitive_grants':[{'project_id':'project','provider':'anthropic'}]}; db.commit()
+    with pytest.raises(AppError): _context(db,actor,conv,run)
+    setting.value={'allow_sensitive':True,'sensitive_grants':[{'project_id':'project','provider':'openai'}]}; db.commit()
+    assert any('敏感材料' in entry.get('content','') for entry in _context(db,actor,conv,run))
+
+
+def test_worklog_visibility_uses_task_management_not_global_role(ext_ctx):
+    from task_center.services import TaskService
+    from task_center.integrations.reporting import summary
+    db,admin,alice,bob,_,_=ext_ctx; manager=TaskService(db,principal_for_user(admin))
+    task=ext_draft(db,admin); task=manager.action(task['id'],'publish',{'expected_version':1})
+    TaskService(db,principal_for_user(alice)).log_work(task['id'],{'work_date':'2026-12-11','minutes':30,'note':'原成员私有工时备注'})
+    manager.action(task['id'],'reassign',{'expected_version':task['version'],'assignee_id':'bob','reason':'协作'})
+    TaskService(db,principal_for_user(bob)).log_work(task['id'],{'work_date':'2026-12-11','minutes':10})
+    bob.role='manager'; db.commit()
+    report=summary(db,principal_for_user(bob),{})
+    assert report['totals']['actual_minutes']==10
+    assert '原成员私有工时备注' not in str(report)
+    assert not any(event['action']=='worklog' and event['actor_id']=='alice' for event in report['tasks'][0]['events'])
+    bob.role='member'; db.scalar(select(ProjectMember).where(ProjectMember.user_id==bob.id)).role='manager'; db.commit()
+    assert summary(db,principal_for_user(bob),{})['totals']['actual_minutes']==40
+
+
+def test_task_outbox_stops_after_recipient_leaves_project(ext_ctx,monkeypatch):
+    from task_center.integrations import mail
+    from task_center.services import TaskService
+    db,admin,alice,bob,factory,_=ext_ctx
+    account=MailAccount(owner_id=admin.id,email='sender@test',smtp_host='smtp.qq.com',status='active',verified_at='2026-12-11',team_ids=['team']); db.add(account); db.flush(); db.get(Team,'team').default_mail_account_id=account.id; db.commit()
+    task=ext_draft(db,admin); TaskService(db,principal_for_user(admin)).action(task['id'],'publish',{'expected_version':1})
+    db.query(ProjectMember).filter_by(project_id='project',user_id='alice').delete(); db.commit(); sent=[]
+    import task_center.core.database as database
+    monkeypatch.setattr(database,'SessionLocal',factory); monkeypatch.setattr(mail,'send_message',lambda *args:sent.append(args[1]))
+    mail.process_outbox(); db.expire_all()
+    assert sent==[]
+    assert db.scalar(select(Notification).where(Notification.task_id==task['id'])).status=='needs_attention'
+
+
+def test_weekly_member_classification_uses_beijing_acceptance_date(ext_ctx):
+    from task_center.extended import weekly_snapshot
+    db,admin,alice,bob,_,_=ext_ctx; t=ext_draft(db,admin); task=db.get(Task,t['id']); task.status='accepted'; task.accepted_at='2026-12-06T16:30:00+00:00'; db.commit()
+    report=weekly_snapshot(db,principal_for_user(admin),'team','2026-12-07')
+    member=next(m for m in report['members'] if m['user_id']==alice.id)
+    assert [x['id'] for x in member['accepted']]==[t['id']]
+
+
+def test_sensitive_policy_is_rechecked_after_grant_revocation(ext_ctx):
+    from task_center.integrations.assistant import validate_external_files
+    from task_center.models import File
+    db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin)
+    f=File(id='policy-changing',kind='source',filename='sensitive.txt',storage_key='policy-changing',size=1,sha256='x',sensitive=True,created_by=admin.id,ready=True); db.add(f)
+    conv=Conversation(owner_id=admin.id,project_id='project',owner_team_id='team'); db.add(conv); db.flush(); msg=Message(conversation_id=conv.id,role='user',content='分析',file_ids=[f.id]); db.add(msg); db.flush()
+    row=Setting(key='model_config',value={'allow_sensitive':True,'sensitive_grants':[{'project_id':'project','provider':'openai'}],'allowed_hosts':['approved.test']}); db.add(row); db.commit(); run=SimpleNamespace(message_id=msg.id)
+    validate_external_files(db,actor,conv,run,'openai','https://approved.test/v1')
+    row.value={'allow_sensitive':True,'sensitive_grants':[],'allowed_hosts':['approved.test']}; db.commit()
+    with pytest.raises(AppError) as error: validate_external_files(db,actor,conv,run,'openai','https://approved.test/v1')
+    assert error.value.code=='SENSITIVE_FILE_FORBIDDEN'
+
+
+def test_same_scope_team_supervisor_can_read_admin_snapshot(ext_ctx):
+    from task_center.extended import weekly_snapshot
+    db,admin,alice,bob,_,_=ext_ctx; ext_draft(db,admin)
+    original=weekly_snapshot(db,principal_for_user(admin),'team','2026-12-07',['admin@test'],True)
+    bob.role='manager'; db.scalar(select(TeamMember).where(TeamMember.user_id==bob.id)).role='manager'; db.scalar(select(ProjectMember).where(ProjectMember.user_id==bob.id)).role='manager'; db.commit()
+    result=weekly_snapshot(db,principal_for_user(bob),'team','2026-12-07')
+    assert result['snapshot_id']==original['snapshot_id']
+    assert len(result['tasks'])==1
+
+
+def test_reassign_notice_to_former_owner_requires_current_project_access(ext_ctx,monkeypatch):
+    from task_center.services import TaskService
+    from task_center.integrations import mail
+    from task_center.integrations.records import Notification
+    db,admin,alice,bob,factory,_=ext_ctx
+    t=ext_draft(db,admin); manager=TaskService(db,principal_for_user(admin)); t=manager.action(t['id'],'publish',{'expected_version':1})
+    db.query(Notification).delete(); t=manager.action(t['id'],'reassign',{'expected_version':t['version'],'assignee_id':'bob','reason':'接力'})
+    note=db.scalar(select(Notification).where(Notification.recipient_user_id=='alice'))
+    mail.check_recipient_scope(db,note,alice)
+    db.query(ProjectMember).filter_by(project_id='project',user_id='alice').delete(); db.commit()
+    with pytest.raises(AppError) as error: mail.check_recipient_scope(db,note,alice)
+    assert error.value.code=='MAIL_RECIPIENT_SCOPE_CHANGED'
+
+
+def test_builtin_read_tool_cannot_cross_conversation_project(ext_ctx):
+    from task_center.integrations.assistant import execute_tool
+    db,admin,alice,bob,_,_=ext_ctx; t=ext_draft(db,admin)
+    db.add(Project(id='second-project',name='其他项目')); db.add(Conversation(id='other-conv',owner_id=admin.id,project_id='second-project',owner_team_id='team')); db.commit()
+    with pytest.raises(AppError) as error: execute_tool(db,principal_for_user(admin),db.get(Conversation,'other-conv'),SimpleNamespace(logical_id='cross-read'),{'name':'get_task','arguments':{'task_id':t['id']}})
+    assert error.value.code=='FORBIDDEN'
+
+
+def test_export_keeps_all_rescheduled_plan_dates(ext_ctx):
+    from task_center.services import TaskService
+    from task_center.integrations.reporting import summary,build_excel
+    from openpyxl import load_workbook
+    db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin); svc=TaskService(db,actor)
+    t=ext_draft(db,admin); t=svc.update_task(t['id'],{'expected_version':1,'test_date':'2026-12-15','review_date':'2026-12-16','release_date':'2026-12-17'}); t=svc.action(t['id'],'publish',{'expected_version':t['version']}); svc.action(t['id'],'reschedule',{'expected_version':t['version'],'release_date':'2026-12-20','reason':'延后上线'})
+    report=summary(db,actor,{}); book=load_workbook(BytesIO(build_excel(report))); values=list(book['计划变更'].values)
+    assert values[0][4:7]==('预计测试','预计验收','预计上线')
+    assert values[1][4:7]==('2026-12-15','2026-12-16','2026-12-17')
+    assert values[2][4:7]==('2026-12-15','2026-12-16','2026-12-20')
+
+
+def test_sensitive_material_requires_all_original_project_grants(ext_ctx):
+    from task_center.integrations.assistant import validate_external_files
+    from task_center.models import File,TaskFile
+    from task_center.services import TaskService
+    db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin); svc=TaskService(db,actor)
+    task_a=ext_draft(db,admin,'A项目原始来源')
+    for pid in ('project-b','project-c'):
+        db.add(Project(id=pid,name=pid)); db.flush(); db.add(ProjectTeam(project_id=pid,team_id='team')); db.add(ProjectMember(project_id=pid,user_id=admin.id,role='manager'))
+    db.commit(); task_c=svc.create_task({'title':'C项目关联来源','project_id':'project-c','owner_team_id':'team'})
+    f=File(id='multi-project-sensitive',task_id=task_a['id'],kind='source',filename='sensitive.txt',storage_key='multi-project-sensitive',size=1,sha256='x',sensitive=True,created_by=admin.id,ready=True); db.add(f); db.flush(); db.add(TaskFile(task_id=task_c['id'],file_id=f.id,shared=False))
+    conv=Conversation(owner_id=admin.id,project_id='project-b',owner_team_id='team'); db.add(conv); db.flush(); msg=Message(conversation_id=conv.id,role='user',content='不能借B的批准外发A/C原文',file_ids=[f.id]); db.add(msg); db.flush()
+    setting=Setting(key='model_config',value={'allow_sensitive':True,'sensitive_grants':[{'project_id':'project-b','provider':'openai'}]}); db.add(setting); db.commit(); run=SimpleNamespace(message_id=msg.id)
+    with pytest.raises(AppError) as error: validate_external_files(db,actor,conv,run,'openai')
+    assert error.value.code=='SENSITIVE_FILE_FORBIDDEN'
+    setting.value={'allow_sensitive':True,'sensitive_grants':[{'project_id':pid,'provider':'openai'} for pid in ('project','project-b')]}; db.commit()
+    with pytest.raises(AppError): validate_external_files(db,actor,conv,run,'openai')
+    setting.value={'allow_sensitive':True,'sensitive_grants':[{'project_id':pid,'provider':'openai'} for pid in ('project','project-b','project-c')]}; db.commit()
+    validate_external_files(db,actor,conv,run,'openai')
+
+
+def test_standalone_draft_metadata_does_not_require_fake_conversation(ext_ctx):
+    from task_center.services import TaskService
+    from task_center.extended import edit_draft,publish_drafts
+    db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin); service=TaskService(db,actor)
+    task=ext_draft(db,admin,'独立草稿')
+    task=service.update_task(task['id'],{'expected_version':task['version'],'title':'独立草稿人工确认'})
+    meta=db.scalar(select(DraftMeta).where(DraftMeta.task_id==task['id']))
+    assert meta is not None and meta.conversation_id is None
+    changed=edit_draft(meta.id,{'expected_version':task['version'],'patch':{'description':'无需伪造会话的编辑'}},db,actor)
+    assert changed['description']=='无需伪造会话的编辑'
+    published=publish_drafts({'task_ids':[task['id']],'versions':{task['id']:changed['version']}},db,actor)
+    assert published[0]['ok'] is True and published[0]['task']['status']=='todo'
+    assert db.scalar(select(func.count(Conversation.id)))==0
+    with pytest.raises(AppError) as error: edit_draft(meta.id,{'expected_version':published[0]['task']['version'],'patch':{'title':'越权'}},db,principal_for_user(bob))
+    assert error.value.code=='NOT_FOUND'

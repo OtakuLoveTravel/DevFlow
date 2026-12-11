@@ -18,6 +18,8 @@ from task_center.core.database import init_db,SessionLocal
 from task_center.core.errors import AppError
 from task_center.api import router
 from task_center.extended import router as extended_router,initialize_from_environment,recover_generation_runs,scheduler_tick
+from task_center.workspace import router as workspace_router
+from task_center.imports import router as imports_router
 from task_center.entrypoints.mcp.api import router as mcp_router
 from task_center.entrypoints.mcp.server import create_mcp_app
 
@@ -40,6 +42,9 @@ async def lifespan(app):
     if os.getenv('TASK_CENTER_SEED_DEMO')=='1':
         from task_center.seed import seed_demo
         seed_demo()
+    else:
+        from task_center.seed import initialize_admin
+        initialize_admin()
     initialize_from_environment();recover_generation_runs()
     async with mcp_app.session_manager.run():
         worker=asyncio.create_task(scheduler_loop())
@@ -81,6 +86,7 @@ async def storage_error(request,exc):
     return JSONResponse({'code':'STORAGE_BUSY' if busy else 'STORAGE_ERROR','message':'存储忙，请稍后重试' if busy else '存储暂不可用','request_id':getattr(request.state,'request_id','')},status_code=503)
 
 app.include_router(router);app.include_router(extended_router);app.include_router(mcp_router)
+app.include_router(workspace_router);app.include_router(imports_router)
 app.mount('/mcp',mcp_app)
 
 @app.get('/health/live')

@@ -9,11 +9,17 @@ from task_center.integrations.records import Setting
 
 DEFAULT_HOSTS=['api.openai.com','api.anthropic.com']
 TOOLS=[
- {'name':'draft_tasks','description':'将有证据支持的任务保存为未发布草稿，缺失信息保持空白。','parameters':{'type':'object','properties':{'drafts':{'type':'array','items':{'type':'object','properties':{'title':{'type':'string'},'description':{'type':'string'},'acceptance_criteria':{'type':'string'},'type':{'type':'string'},'evidence':{'type':'array','items':{'type':'string'}}},'required':['title']}}},'required':['drafts']}},
+ {'name':'draft_tasks','description':'将有证据支持的任务保存为未发布草稿，缺失信息保持空白。','parameters':{'type':'object','properties':{'drafts':{'type':'array','items':{'type':'object','properties':{'title':{'type':'string'},'description':{'type':'string'},'acceptance_criteria':{'type':'string'},'deliverable':{'type':'string'},'type':{'type':'string'},'evidence':{'type':'array','items':{'type':'string'}}},'required':['title']}}},'required':['drafts']}},
  {'name':'recommend_assignees','description':'按项目权限、技能、容量与可用性推荐负责人，不派发。','parameters':{'type':'object','properties':{'skills':{'type':'array','items':{'type':'string'}},'estimated_minutes':{'type':'integer'}}}},
  {'name':'list_my_tasks','description':'查询本人可见任务。','parameters':{'type':'object','properties':{'status':{'type':'string'}}}},
  {'name':'get_task','description':'读取授权工单详情。','parameters':{'type':'object','properties':{'task_id':{'type':'string'}},'required':['task_id']}}
 ]
+
+TOOLS.extend([
+ {'name':'update_progress','description':'更新当前用户获准任务的进展或阻塞，不改变验收状态。每条用户消息对同一任务只执行一次。','parameters':{'type':'object','properties':{'task_id':{'type':'string'},'expected_version':{'type':'integer'},'progress':{'type':'integer','minimum':0,'maximum':100},'note':{'type':'string'},'blocked_reason':{'type':'string'},'blocked_until':{'type':'string'}},'required':['task_id','expected_version','progress']}},
+ {'name':'log_work','description':'登记当前用户本人实际工时，按任务与发生日期幂等；每条用户消息同日同任务只记一次。','parameters':{'type':'object','properties':{'task_id':{'type':'string'},'work_date':{'type':'string'},'minutes':{'type':'integer','minimum':1,'maximum':1440},'note':{'type':'string'}},'required':['task_id','work_date','minutes']}},
+ {'name':'submit_result','description':'创建交付版本并送人工验收，必须提供说明与获准产出文件/证据；不会自行验收。','parameters':{'type':'object','properties':{'task_id':{'type':'string'},'expected_version':{'type':'integer'},'summary':{'type':'string'},'file_ids':{'type':'array','items':{'type':'string'}},'links':{'type':'array','items':{'type':'object','properties':{'kind':{'type':'string'},'url':{'type':'string'}}}},'test_evidence':{'type':'string'},'worklog_ids':{'type':'array','items':{'type':'string'}}},'required':['task_id','expected_version','summary']}}
+])
 
 
 def config_defaults():
@@ -22,7 +28,7 @@ def config_defaults():
     allowed_models=[m.strip() for m in os.getenv('LLM_MODELS',model).split(',') if m.strip()]
     if model and model not in allowed_models: allowed_models.insert(0,model)
     host=urlparse(custom).hostname
-    return {'providers':[{'name':'openai','base_url':custom or 'https://api.openai.com/v1','models':allowed_models,'api_key_env':'LLM_API_KEY' if custom else 'OPENAI_API_KEY','api_key_file':'','api_mode':os.getenv('LLM_API_MODE','responses')},{'name':'anthropic','base_url':'https://api.anthropic.com/v1','models':[],'api_key_env':'ANTHROPIC_API_KEY','api_key_file':'','api_mode':'messages'}],'default_provider':'openai','default_model':model,'timeout_seconds':60,'max_concurrency':2,'allowed_hosts':list(dict.fromkeys(DEFAULT_HOSTS+([host] if host else []))),'allow_sensitive':False}
+    return {'providers':[{'name':'openai','base_url':custom or 'https://api.openai.com/v1','models':allowed_models,'api_key_env':'LLM_API_KEY' if custom else 'OPENAI_API_KEY','api_key_file':'','api_mode':os.getenv('LLM_API_MODE','responses')},{'name':'anthropic','base_url':'https://api.anthropic.com/v1','models':[],'api_key_env':'ANTHROPIC_API_KEY','api_key_file':'','api_mode':'messages'}],'default_provider':'openai','default_model':model,'timeout_seconds':60,'max_concurrency':2,'allowed_hosts':list(dict.fromkeys(DEFAULT_HOSTS+([host] if host else []))),'allow_sensitive':False,'sensitive_grants':[]}
 
 
 def model_config(db):
@@ -95,7 +101,7 @@ def _anthropic_input(messages):
     return system,result
 
 
-def stream_provider(config,provider,model,messages,cancel=None,tools=True):
+def stream_provider(config,provider,model,messages,cancel=None,tools=True,on_response=None):
     """Yield text_delta/tool_call/usage from three explicit API modes."""
     base=provider['base_url'].rstrip('/'); key=get_secret(provider); kind=provider['name']; mode=provider.get('api_mode','responses')
     headers={'Content-Type':'application/json'}
@@ -117,6 +123,8 @@ def stream_provider(config,provider,model,messages,cancel=None,tools=True):
     try:
         with httpx.Client(timeout=httpx.Timeout(timeout,read=min(timeout,30)),follow_redirects=False) as client:
             with client.stream('POST',endpoint,headers=headers,json=payload) as response:
+                if on_response: on_response(response)
+                if cancel and cancel(): return
                 if response.status_code>=400: raise AppError('MODEL_REQUEST_FAILED',f'模型服务返回 HTTP {response.status_code}，请检查模型、API 模式和授权',502)
                 for line in response.iter_lines():
                     if cancel and cancel(): return
@@ -155,6 +163,7 @@ def stream_provider(config,provider,model,messages,cancel=None,tools=True):
                         elif typ=='response.completed':
                             terminal=True
                             yield {'type':'usage','usage':event.get('response',{}).get('usage',{})}
+                        elif typ=='response.incomplete': raise AppError('MODEL_STREAM_INTERRUPTED','模型输出未完成，已保留部分输出，请重试',502)
                         elif typ in ('error','response.failed'): raise AppError('MODEL_REQUEST_FAILED','模型流返回错误',502)
         if not terminal and not (cancel and cancel()): raise AppError('MODEL_STREAM_INTERRUPTED','模型流在结束事件前中断，已保留部分输出，请重试',502)
         for item in partial.values():
@@ -162,6 +171,11 @@ def stream_provider(config,provider,model,messages,cancel=None,tools=True):
             except json.JSONDecodeError: raise AppError('MODEL_TOOL_INVALID','模型工具参数不是有效 JSON，草稿已保留',502)
             yield {'type':'tool_call','id':item['id'],'name':item['name'],'arguments':args}
     except httpx.TimeoutException:
+        if cancel and cancel(): return
         raise AppError('MODEL_TIMEOUT','模型请求超时，已保留输出，可重试',504)
     except httpx.HTTPError:
+        if cancel and cancel(): return
         raise AppError('MODEL_UNAVAILABLE','模型服务暂不可用，已保留输出',502)
+
+    finally:
+        if on_response: on_response(None)

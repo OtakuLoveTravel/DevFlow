@@ -17,7 +17,7 @@ from sqlalchemy.exc import OperationalError
 from task_center.core import database
 from task_center.core.errors import AppError
 from task_center.core.security import Principal, require_manager
-from task_center.models import AuditEvent, File, Milestone, PlanVersion, Project, ProjectMember, ProjectTeam, Task, TaskEvent, Team, User
+from task_center.models import AuditEvent, File, Milestone, PlanVersion, Project, ProjectMember, ProjectTeam, Task, TaskEvent, TaskFile, Team, User, Customer, ProjectCustomer
 from task_center.services import TaskService, serialize
 from .models import AgentCredential, AgentUpload, IdempotencyRecord, TaskLease, new_id, now
 from .tools import TOOL_SCHEMAS
@@ -63,12 +63,42 @@ def authenticate(db, token: str) -> tuple[AgentCredential, Principal]:
     user = db.get(User, credential.user_id)
     if not user or not user.active:
         raise AppError('UNAUTHENTICATED', '代表成员已禁用', 401)
+    if user.must_change_password:raise AppError('PASSWORD_CHANGE_REQUIRED','请先登录网页修改初始密码',428)
     live_projects = set(credential.project_ids)
     if user.role not in ('admin', 'organization_admin'):
         memberships = set(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)).all())
         live_projects &= memberships
     actor = Principal(id=user.id, role=user.role, name=user.name, agent_id=credential.id, scopes=list(credential.scopes), project_ids=list(live_projects))
     return credential, actor
+
+
+def file_contexts(db, file):
+    """Direct and immutable linked task contexts, with no unscoped fallback."""
+    ids = set(db.scalars(select(TaskFile.task_id).where(TaskFile.file_id == file.id)))
+    if file.task_id:
+        ids.add(file.task_id)
+    return [task for task in (db.get(Task, ident) for ident in ids) if task is not None]
+
+
+def _visible_file_contexts(db, file, actor, projects, credential=None, require_readable=False):
+    service = TaskService(db, actor)
+    visible = []
+    for task in file_contexts(db, file):
+        if task.project_id not in projects or not service.can_access(task):
+            continue
+        if credential and credential.task_types and task.type not in credential.task_types:
+            continue
+        if require_readable:
+            explicit = db.scalar(select(ProjectMember.id).where(ProjectMember.project_id == task.project_id, ProjectMember.user_id == actor.id))
+            if actor.role == 'admin' and not explicit and (file.sensitive or file.kind == 'source'):
+                continue
+            if not service.manages(task) and file.kind == 'source':
+                link = db.scalar(select(TaskFile).where(TaskFile.task_id == task.id, TaskFile.file_id == file.id))
+                shared = (file.task_id == task.id and file.shared) or (link and link.shared)
+                if not shared:
+                    continue
+        visible.append(task)
+    return visible
 
 
 def issue_credential(db, actor: Principal, data: dict) -> dict:
@@ -112,11 +142,13 @@ def issue_credential(db, actor: Principal, data: dict) -> dict:
         raise AppError('VALIDATION_ERROR', '来源文件授权不得超过100个')
     for file_id in source_file_ids:
         file = db.get(File, file_id)
-        if not file or file.kind != 'source' or not TaskService(db, actor).file_access(file):
+        if not file or file.kind != 'source' or not file.ready or not TaskService(db, actor).file_access(file):
             raise AppError('FORBIDDEN', '来源文件不存在或无权授权', 403)
-        task = db.get(Task, file.task_id) if file.task_id else None
-        if task and task.project_id not in projects:
-            raise AppError('FORBIDDEN', '来源文件不在授权项目范围', 403)
+        contexts = file_contexts(db, file)
+        if contexts and not _visible_file_contexts(db, file, actor, projects, require_readable=True):
+            raise AppError('FORBIDDEN', '来源文件不在可见的授权项目范围', 403)
+        if not contexts and actor.role != 'admin':
+            raise AppError('FORBIDDEN', '未关联来源仅组织管理员可显式授权', 403)
     token = 'tc_agent_' + secrets.token_urlsafe(36)
     credential = AgentCredential(id=new_id(), name=name, user_id=user.id, token_hash=token_digest(token), project_ids=projects, scopes=scopes, task_types=types, source_file_ids=source_file_ids, created_by=actor.id, expires_at=(datetime.now(timezone.utc) + timedelta(days=days)).isoformat())
     db.add(credential)
@@ -149,23 +181,28 @@ def authorized_file(db, credential, actor, file_id):
     file = db.get(File, file_id)
     if not file or not file.ready:
         raise AppError('NOT_FOUND', '文件不存在或未授权', 404)
+    contexts = file_contexts(db, file)
+    visible = _visible_file_contexts(db, file, actor, actor.project_ids, credential)
     if file.kind == 'source' and file.id in credential.source_file_ids:
-        # A separate, explicit grant does not share the source with all members.
-        # Recheck both the issuing manager and the project's current membership.
+        # The explicit grant adds Agent read access, never member sharing.
+        # Linked sources remain bound to a currently visible in-scope task.
         issuer = db.get(User, credential.created_by)
         if not issuer or not issuer.active or not actor.project_ids:
             raise AppError('NOT_FOUND', '来源授权已失效', 404)
         issuer_actor = Principal(id=issuer.id, role=issuer.role, name=issuer.name)
-        task = db.get(Task, file.task_id) if file.task_id else None
-        if task and task.project_id not in actor.project_ids:
-            raise AppError('NOT_FOUND', '来源文件不在授权项目范围', 404)
+        if contexts and (not visible or not _visible_file_contexts(db, file, issuer_actor, actor.project_ids, require_readable=True)):
+            raise AppError('NOT_FOUND', '来源文件不在可见的授权项目范围', 404)
+        if not contexts and issuer.role != 'admin':
+            raise AppError('NOT_FOUND', '未关联来源授权已失效', 404)
         if not TaskService(db, issuer_actor).file_access(file):
             raise AppError('NOT_FOUND', '来源授权已失效', 404)
         return file
-    if not file.task_id:
+    if not contexts:
+        if file.kind != 'source' and file.created_by == actor.id and TaskService(db, actor).file_access(file):
+            return file
         raise AppError('NOT_FOUND', '文件不存在或未授权', 404)
-    scoped_task(db, credential, actor, file.task_id)
-    if not TaskService(db, actor).file_access(file):
+    readable = _visible_file_contexts(db, file, actor, actor.project_ids, credential, require_readable=True)
+    if not readable or not TaskService(db, actor).file_access(file):
         raise AppError('NOT_FOUND', '文件不存在或未授权', 404)
     return file
 
@@ -183,7 +220,7 @@ def lease_is_current(db, lease, task):
         return False
     if user.role not in ('admin', 'organization_admin') and not db.scalar(select(ProjectMember.id).where(ProjectMember.project_id == task.project_id, ProjectMember.user_id == user.id)):
         return False
-    invalidating = db.scalar(select(TaskEvent.id).where(TaskEvent.task_id == task.id, TaskEvent.action.in_(['reassign', 'cancel']), TaskEvent.created_at > lease.created_at).limit(1))
+    invalidating = db.scalar(select(TaskEvent.id).where(TaskEvent.task_id == task.id, TaskEvent.action.in_(['reassign', 'cancel', 'pause']), TaskEvent.created_at > lease.created_at).limit(1))
     return not bool(invalidating)
 
 
@@ -227,7 +264,15 @@ def _check_replay_access(db, credential, actor, args):
     if project and project not in actor.project_ids:
         raise AppError('FORBIDDEN', '项目未授权', 403)
     proposed = ([args['task']] if 'task' in args else args.get('drafts', []))
-    if credential.task_types and any(item.get('type') not in credential.task_types for item in proposed):
+    if args.get('patch'):
+        proposed = [*proposed, args['patch']]
+    for item in proposed:
+        ids = [*item.get('source_file_ids', []), *item.get('template_file_ids', [])]
+        if ids:
+            ensure_scope(credential, 'files:read')
+            for file_id in ids:
+                authorized_file(db, credential, actor, file_id)
+    if credential.task_types and any(item.get('type') and item['type'] not in credential.task_types for item in proposed):
         raise AppError('FORBIDDEN', '任务类型未授权', 403)
     if args.get('upload_id'):
         upload = db.get(AgentUpload, args['upload_id'])
@@ -278,15 +323,16 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
 
 
 def _execute(db, credential, actor, name, a):
-    service = TaskService(db, actor)
+    service = TaskService(db, actor, file_authorizer=lambda file: bool(authorized_file(db, credential, actor, file.id)))
     if name == 'list_projects':
         projects = [p for p in service.get_visible_projects() if p['id'] in credential.project_ids]
         for project in projects:
+            project['customer_links'] = [{**serialize(link),'customer_name':db.get(Customer,link.customer_id).name} for link in db.scalars(select(ProjectCustomer).where(ProjectCustomer.project_id==project['id']))]
             project['teams'] = [{'id': team.id, 'name': team.name} for team in db.scalars(select(Team).join(ProjectTeam, ProjectTeam.team_id == Team.id).where(ProjectTeam.project_id == project['id']))]
             project['milestones'] = [serialize(milestone) for milestone in db.scalars(select(Milestone).where(Milestone.project_id == project['id']))]
         return _page(sorted(projects, key=lambda row: (row.get('updated_at', row.get('created_at', '')), row['id'])), a)
     if name == 'list_my_tasks':
-        rows = service.list_tasks({'mine': True, 'project_id': a.get('project_id')})
+        rows = service.list_tasks({'mine': True, 'project_id': a.get('project_id'), 'customer_id': a.get('customer_id')})
         rows = [row for row in rows if row['project_id'] in credential.project_ids and (not credential.task_types or row['type'] in credential.task_types)]
         if a.get('status'):
             rows = [row for row in rows if row['status'] in a['status']]
@@ -304,7 +350,7 @@ def _execute(db, credential, actor, name, a):
     if name == 'get_task':
         task = scoped_task(db, credential, actor, a['task_id'])
         result = service.get_task(task.id)
-        files = db.scalars(select(File).where(File.task_id == task.id)).all()
+        files = service.task_files(task.id)
         visible = []
         for file in files:
             try:
@@ -331,7 +377,7 @@ def _execute(db, credential, actor, name, a):
                 if 'tasks:claim' in credential.scopes:
                     actions.extend(['renew_claim', 'release_claim'])
                 if 'tasks:write' in credential.scopes:
-                    actions.extend(['update_task', 'update_progress'])
+                    actions.extend(['update_task', 'update_progress', 'change_task_status'])
                 if 'worklogs:write' in credential.scopes:
                     actions.append('log_work')
                 if 'files:write' in credential.scopes:
@@ -425,6 +471,13 @@ def _execute(db, credential, actor, name, a):
         if name == 'log_work':
             return service.log_work(task.id, {key: a[key] for key in ['work_date', 'minutes', 'note'] if key in a})
         if name == 'change_task_status':
+            if task.version != a['expected_version']:
+                raise AppError('VERSION_CONFLICT', '任务已更新，请刷新后重新决策', 409, {'current_version': task.version})
+            # claim_task keeps its historical auto-start behavior. An explicit
+            # confirmation of that target state is side-effect free, but still
+            # requires the current task version and an active execution lease.
+            if task.status == 'in_progress':
+                return _result_task(service.get_task(task.id))
             return _result_task(service.action(task.id, 'start', {'expected_version': a['expected_version']}))
         data = {key: value for key, value in a.items() if key not in ('request_id', 'task_id', 'lease_id')}
         if name == 'update_progress':

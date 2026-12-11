@@ -3,6 +3,8 @@ import hashlib
 import io
 import os
 import zipfile
+from xml.etree import ElementTree
+import anyio
 from pathlib import Path
 from fastapi import UploadFile
 from sqlalchemy import select, func
@@ -13,6 +15,7 @@ from task_center.services import TaskService, serialize
 
 MAX_FILE = int(os.getenv('TASK_CENTER_MAX_FILE_BYTES',20*1024*1024))
 MAX_STORAGE = int(os.getenv('TASK_CENTER_MAX_STORAGE_BYTES',10*1024**3))
+PARSE_LIMITER=anyio.CapacityLimiter(2)
 TYPES={'.txt':'text/plain','.md':'text/plain','.csv':'text/csv','.json':'application/json','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}
 
 def validate_and_parse(filename,raw):
@@ -28,7 +31,11 @@ def validate_and_parse(filename,raw):
             for info in infos:
                 name=info.filename.lower()
                 if 'vbaproject' in name or '/embeddings/' in name or name.endswith(('.exe','.js','.vbs')):raise AppError('FILE_REJECTED','文档含宏、嵌入程序或脚本')
-                if name.endswith('.rels') and b'TargetMode="External"' in z.read(info):raise AppError('FILE_REJECTED','文档含外部引用')
+                if name.endswith('.rels'):
+                    rels=z.read(info)
+                    if b'<!DOCTYPE' in rels.upper() or b'<!ENTITY' in rels.upper():raise AppError('FILE_REJECTED','文档关系含禁止的实体声明')
+                    root=ElementTree.fromstring(rels)
+                    if any(str(r.attrib.get('TargetMode','')).lower()=='external' for r in root.iter()):raise AppError('FILE_REJECTED','文档含外部引用')
             if ext=='.docx':
                 from docx import Document
                 doc=Document(io.BytesIO(raw));pieces=[]
@@ -78,8 +85,6 @@ async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',sha
         if kind!='output' and not service.manages(task):raise AppError('FORBIDDEN','来源与模板仅主管可上传',403)
         if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
         if kind=='output' and task.status not in ('todo','in_progress') and not service.manages(task):raise AppError('INVALID_TRANSITION','当前状态不能上传产出')
-        count=db.scalar(select(func.count(File.id)).where(File.task_id==task_id)) or 0
-        if count>=20:raise AppError('QUOTA_EXCEEDED','单任务最多20个附件')
     elif actor.role not in ('admin','manager') or actor.agent_id:raise AppError('FORBIDDEN','只有主管可上传未关联材料',403)
     raw=await upload.read(MAX_FILE+1)
     if not raw:raise AppError('FILE_REJECTED','不能上传空文件')
@@ -87,7 +92,14 @@ async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',sha
     used=db.scalar(select(func.sum(File.size))) or 0
     if used+len(raw)>MAX_STORAGE:raise AppError('QUOTA_EXCEEDED','总存储容量不足')
     filename=Path((upload.filename or 'file').replace('\\','/')).name[:200]
-    content_type,text,status,evidence=validate_and_parse(filename,raw)
+    content_type,text,status,evidence=await anyio.to_thread.run_sync(validate_and_parse,filename,raw,limiter=PARSE_LIMITER)
+    service.write_lock()
+    if task_id:
+        task=service._load(task_id,True);db.refresh(task)
+        if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
+        if len(service.task_files(task_id))>=20:raise AppError('QUOTA_EXCEEDED','单任务最多20个附件')
+    used=db.scalar(select(func.sum(File.size))) or 0
+    if used+len(raw)>MAX_STORAGE:raise AppError('QUOTA_EXCEEDED','总存储容量不足')
     storage_key=uid();path=DATA_DIR/'files'/storage_key
     try:
         with open(path,'xb') as f:f.write(raw)

@@ -23,23 +23,26 @@ CHANGE = {**LEASE, 'expected_version': VERSION}
 LEASE_SECONDS = {'type': 'integer', 'minimum': 60, 'maximum': 1800, 'default': 900}
 TASK_FIELDS = {
     'title': {'type': 'string', 'minLength': 1, 'maxLength': 300},
-    'project_id': TASK_ID, 'owner_team_id': TASK_ID,
+    'project_id': TASK_ID, 'owner_team_id': TASK_ID, 'customer_id': {'type':['string','null']},
     'type': {'type': 'string', 'enum': ['requirement', 'bug', 'development', 'document']},
     'priority': {'type': 'string', 'enum': ['low', 'normal', 'high', 'urgent']},
-    'description': STRING, 'acceptance_criteria': STRING,
+    'description': STRING, 'acceptance_criteria': STRING, 'deliverable': STRING,
     'assignee_id': {'type': ['string', 'null']}, 'acceptor_id': {'type': ['string', 'null']},
     'start_date': {'type': ['string', 'null']}, 'due_date': {'type': ['string', 'null']},
     'test_date': {'type': ['string', 'null']}, 'review_date': {'type': ['string', 'null']}, 'release_date': {'type': ['string', 'null']},
     'estimated_minutes': {'type': 'integer', 'minimum': 0}, 'require_file': {'type': 'boolean'},
     'fields': {'type': 'object'}, 'collaborator_ids': {'type': 'array', 'items': TASK_ID},
     'milestone_id': {'type': ['string', 'null']},
+    'recommendation_id': {'type': ['string', 'null']},
     'dependency_ids': {'type': 'array', 'items': TASK_ID},
+    'source_file_ids': {'type': 'array', 'maxItems': 20, 'items': TASK_ID},
+    'template_file_ids': {'type': 'array', 'maxItems': 20, 'items': TASK_ID},
     'source_task_id': {'type': ['string', 'null']},
 }
 TASK_INPUT = schema(TASK_FIELDS, ['title', 'project_id', 'owner_team_id', 'type'])
 TOOL_SCHEMAS = {
     'list_projects': schema(PAGE),
-    'list_my_tasks': schema({**PAGE, 'project_id': TASK_ID, 'status': {'type': 'array', 'items': STRING}, 'updated_since': STRING}),
+    'list_my_tasks': schema({**PAGE, 'project_id': TASK_ID, 'customer_id': TASK_ID, 'status': {'type': 'array', 'items': STRING}, 'updated_since': STRING}),
     'get_task': schema(TASK, ['task_id']),
     'list_task_events': schema({**TASK, 'after_event_id': STRING, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100}}, ['task_id']),
     'create_task': write({'task': TASK_INPUT}, ['task']),
@@ -71,7 +74,7 @@ TOOL_DESCRIPTIONS = {
     'renew_claim': '延长自己持有的执行租约。',
     'release_claim': '释放自己的执行租约，不回滚任务状态。',
     'update_progress': '回填进度及阻塞原因，不改变主状态。',
-    'change_task_status': '将待开始任务标记进行中；送验必须调用 submit_result。',
+    'change_task_status': '将待开始任务标记进行中；领取已自动开始时按当前版本作无副作用确认。送验必须调用 submit_result。',
     'log_work': '登记代表成员的实际工时，重复请求不会重复计时。',
     'get_file_text': '读取授权文件解析文本与证据；原件默认不向成员开放。',
     'prepare_upload': '为产出申请受控 HTTP 上传地址；需另用 Bearer 认证上传文件。',

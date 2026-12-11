@@ -12,7 +12,7 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import select, update
 from task_center.core.errors import AppError
-from task_center.integrations.records import MailAccount, Notification, NotificationAttempt, Setting, now, uid
+from task_center.integrations.records import MailAccount, Notification, NotificationAttempt, Setting, ReportSnapshot, now, uid
 
 
 def encryption_key():
@@ -67,6 +67,7 @@ def check_account_route(db, account, team_id):
         raise AppError('MAIL_ACCOUNT_UNAVAILABLE','发件账号尚未验证或已失效')
     owner=db.get(User,account.owner_id)
     if not owner or not owner.active: raise AppError('MAIL_ACCOUNT_UNAVAILABLE','邮箱所有者已停用')
+    if owner.role!='admin' and (account.secret_env or account.secret_file or account.oauth_client_secret_env): raise AppError('MAIL_ACCOUNT_UNAVAILABLE','部署凭证账号所有者已不再具备管理员授权')
     if team_id and team_id not in account.team_ids: raise AppError('MAIL_ROUTE_FORBIDDEN','发件账号未授权当前团队')
     if account.smtp_host.lower() not in allowed_mail_hosts(db): raise AppError('MAIL_HOST_FORBIDDEN','SMTP 出口不在允许名单')
 
@@ -139,6 +140,38 @@ def send_message(account,recipient,subject,body):
             except Exception: smtp.close()
 
 
+def check_recipient_scope(db,note,user):
+    from task_center.models import Team,TeamMember,Task
+    if not note.dedupe_key.startswith('weekly:'):
+        if note.task_id:
+            from task_center.services import TaskService
+            from task_center.core.security import principal_for_user
+            task=db.get(Task,note.task_id); service=TaskService(db,principal_for_user(user))
+            if not task or not service.project_access(task.project_id): raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','收件人的项目权限已失效',403)
+            action=note.dedupe_key.split(':')[2] if note.dedupe_key.startswith('task:') else ''
+            if action!='reassign' and not service.can_access(task): raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','收件人已不再参与当前任务',403)
+        return
+    from task_center.services import TaskService
+    from task_center.core.security import principal_for_user
+    team=db.get(Team,note.team_id)
+    member=db.scalar(select(TeamMember).where(TeamMember.team_id==note.team_id,TeamMember.user_id==user.id))
+    if user.role not in ('admin','manager') or not team or not (team.manager_id==user.id or (member and member.role=='manager')):
+        raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','收件人已不再是对应团队主管',403)
+    parts=note.dedupe_key.split(':')
+    snapshot_key=':'.join(parts[1:3])
+    snapshot=db.scalar(select(ReportSnapshot).where(ReportSnapshot.snapshot_key==snapshot_key))
+    if not snapshot: raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','周报快照已不可用',403)
+    svc=TaskService(db,principal_for_user(user))
+    from task_center.integrations.reporting import check_weekly_authorization
+    try: check_weekly_authorization(db,principal_for_user(user),snapshot.data)
+    except AppError: raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','周报附件或字段权限已变化',403)
+    for item in snapshot.data.get('tasks',[]):
+        if not svc.can_access(db.get(Task,item['id'])): raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','收件人不再拥有周报完整项目范围',403)
+    for work in snapshot.data.get('worklogs',[]):
+        task=db.get(Task,work.get('task_id'))
+        if not task or not svc.project_access(task.project_id): raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','周报工时范围授权已变化',403)
+
+
 def process_outbox():
     from task_center.core.database import SessionLocal
     from task_center.models import User
@@ -159,7 +192,8 @@ def process_outbox():
             try:
                 check_account_route(db,account,note.team_id)
                 user=db.get(User,note.recipient_user_id) if note.recipient_user_id else db.scalar(select(User).where(User.email==note.recipient))
-                if not user or not user.active or not user.email_verified: raise AppError('RECIPIENT_UNVERIFIED','收件人地址未验证或账号已停用')
+                if not user or not user.active or not user.email_verified or not user.email or user.email.lower()!=note.recipient.lower(): raise AppError('RECIPIENT_UNVERIFIED','收件人邮箱已变更、未验证或账号已停用')
+                check_recipient_scope(db,note,user)
                 # Per-account bounded rate: at most 30 emails in a rolling minute.
                 cutoff=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat()
                 recent=db.scalars(select(Notification.id).where(Notification.account_id==account.id,Notification.sent_at>=cutoff)).all()
@@ -170,7 +204,7 @@ def process_outbox():
             except AppError as exc:
                 error=exc.message
                 if exc.code=='MAIL_UNCERTAIN': status='uncertain'
-                elif exc.code in ('MAIL_AUTH_FAILED','MAIL_ACCOUNT_UNAVAILABLE','RECIPIENT_UNVERIFIED','MAIL_ROUTE_FORBIDDEN','MAIL_HOST_FORBIDDEN','MAIL_SECRET_MISSING','MAIL_SECRET_INVALID'): status='needs_attention'
+                elif exc.code in ('MAIL_AUTH_FAILED','MAIL_ACCOUNT_UNAVAILABLE','RECIPIENT_UNVERIFIED','MAIL_ROUTE_FORBIDDEN','MAIL_HOST_FORBIDDEN','MAIL_SECRET_MISSING','MAIL_SECRET_INVALID','MAIL_RECIPIENT_SCOPE_CHANGED'): status='needs_attention'
                 else: status='retry' if note.attempts<4 else 'failed'
             except Exception:
                 status='failed'; error='通知处理失败，请管理员检查日志'

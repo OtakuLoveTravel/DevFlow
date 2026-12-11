@@ -37,7 +37,7 @@ def api_ctx(tmp_path,monkeypatch):
     app.dependency_overrides.clear();engine.dispose()
 
 def make_task(c):
-    result=c.post('/api/v1/tasks',json={'title':'API缺陷','type':'bug','project_id':'project','owner_team_id':'team','assignee_id':'alice','acceptor_id':'admin','acceptance_criteria':'测试通过'})
+    result=c.post('/api/v1/tasks',json={'title':'API缺陷','type':'bug','project_id':'project','owner_team_id':'team','assignee_id':'alice','acceptor_id':'admin','acceptance_criteria':'测试通过','deliverable':'缺陷修复及测试报告'})
     assert result.status_code==200,result.text
     return result.json()
 
@@ -92,3 +92,38 @@ def test_api_workflow_and_detail_history(api_ctx):
     result=c.post(f"/api/v1/tasks/{t['id']}/accept",json={'expected_version':t['version']});assert result.json()['status']=='accepted'
     assert len(c.get(f"/api/v1/tasks/{t['id']}/deliveries").json())==1
     assert len(c.get(f"/api/v1/tasks/{t['id']}/events").json())>=4
+
+def test_project_manager_can_edit_member_profile_not_identity(api_ctx):
+    c,login,factory,_=api_ctx
+    with factory() as db:
+        db.get(User,'bob').role='manager'
+        db.scalar(select(ProjectMember).where(ProjectMember.user_id=='bob')).role='manager';db.commit()
+    login('bob')
+    result=c.patch('/api/v1/users/alice',json={'skills':['Python'],'weekly_capacity':1800,'available':False,'responsibilities':'接口开发'})
+    assert result.status_code==200,result.text
+    assert result.json()['responsibilities']=='接口开发'
+    assert c.patch('/api/v1/users/alice',json={'role':'admin'}).status_code==403
+
+def test_project_collaboration_exposes_only_necessary_progress(api_ctx):
+    c,login,_,_=api_ctx;login('admin');t=make_task(c)
+    c.post(f"/api/v1/tasks/{t['id']}/publish",json={'expected_version':1});login('bob')
+    assert c.get('/api/v1/tasks/'+t['id']).status_code==404
+    result=c.get('/api/v1/projects/project/progress');assert result.status_code==200,result.text
+    row=next(x for x in result.json()['tasks'] if x['id']==t['id'])
+    assert not row['can_open'] and row['status']=='todo'
+    assert not {'acceptance_criteria','fields','description','worklogs','deliverable'}&set(row)
+    assert c.get('/api/v1/projects/secret/progress').status_code==404
+
+def test_email_verification_cannot_borrow_revoked_deployment_account(api_ctx,monkeypatch):
+    from task_center.integrations import mail
+    from task_center.integrations.records import MailAccount
+    c,login,factory,_=api_ctx;login('alice');sent=[]
+    monkeypatch.setattr(mail,'send_message',lambda *args:sent.append(args))
+    with factory() as db:
+        db.get(User,'alice').email='alice@example.com'
+        db.get(User,'bob').role='manager'
+        account=MailAccount(id='revoked-reference',owner_id='bob',email='owner@example.com',smtp_host='smtp.qq.com',smtp_port=465,security='tls',auth_type='password',secret_env='SMTP_PASSWORD',team_ids=['team'],status='active',verified_at='2026-12-11T00:00:00+00:00')
+        db.add(account);db.get(Team,'team').default_mail_account_id=account.id;db.commit()
+    result=c.post('/api/v1/auth/email-verification/request')
+    assert result.status_code==400,result.text
+    assert result.json()['code']=='MAIL_ACCOUNT_UNAVAILABLE' and sent==[]

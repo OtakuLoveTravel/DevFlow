@@ -11,6 +11,7 @@ from task_center.core.errors import AppError
 from task_center.models import *
 from task_center.services import TaskService,serialize,check_date
 from task_center.files import save_upload,public_file
+from task_center import identity
 
 router=APIRouter(prefix='/api/v1')
 
@@ -30,8 +31,10 @@ def allowed_teams(db,actor):
 
 @router.post('/auth/login')
 def login(data:dict,response:Response,request:Request,db=Depends(get_db)):
-    email=str(data.get('email','')).lower().strip();password=data.get('password','')
-    user=db.scalar(select(User).where(User.email==email))
+    identifier=data.get('identifier',data.get('email',''));password=data.get('password','')
+    if not isinstance(identifier,str) or not identifier.strip():raise AppError('INVALID_CREDENTIALS','账号或密码错误',401)
+    identifier=identifier.strip()
+    user=db.scalar(select(User).where(or_(User.username==identifier, (User.email==identifier.lower()) & or_(User.email_verified==True,User.username.is_(None)))))
     if not user or not user.active or not isinstance(password,str) or not verify_password(password,user.password_hash):raise AppError('INVALID_CREDENTIALS','邮箱或密码错误',401)
     token=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(24)
     db.add(WebSession(token_hash=hashlib.sha256(token.encode()).hexdigest(),user_id=user.id,csrf=csrf,expires_at=(datetime.now(timezone.utc)+timedelta(hours=12)).isoformat()));db.commit()
@@ -47,38 +50,53 @@ def me(request:Request,actor=Depends(get_principal),db=Depends(get_db)):
 def logout(request:Request,response:Response,actor=Depends(get_principal),db=Depends(get_db)):
     token=request.cookies.get('tc_session','');db.query(WebSession).filter(WebSession.token_hash==hashlib.sha256(token.encode()).hexdigest()).delete();db.commit();response.delete_cookie('tc_session',path='/');return {'ok':True}
 
+@router.post('/auth/password/change')
+def change_password(data:dict,request:Request,actor=Depends(get_principal),db=Depends(get_db)):
+    token=request.cookies.get('tc_session','')
+    user=identity.change_password(db,db.get(User,actor.id),data.get('current_password'),data.get('new_password'),hashlib.sha256(token.encode()).hexdigest())
+    return user_public(user)
+
+@router.post('/auth/email/bind/request')
+def request_email_binding(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
+    return identity.request_binding(db,actor,data.get('email'))
+
+@router.post('/auth/email/bind/confirm')
+def confirm_email_binding(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
+    return identity.confirm_binding(db,actor,data.get('token'))
+
 @router.post('/auth/email-verification/request')
 def request_email_verification(actor=Depends(get_principal),db=Depends(get_db)):
-    from task_center.integrations.mail import route_account,send_message
     user=db.get(User,actor.id)
     if user.email_verified:return {'verified':True}
-    if user.email.endswith('.local') or user.email.endswith('@test'):raise AppError('EMAIL_NOT_DELIVERABLE','演示邮箱不能实际发信，请管理员建立真实邮箱账号')
-    recent=db.scalar(select(EmailVerification).where(EmailVerification.user_id==actor.id).order_by(EmailVerification.expires_at.desc()))
-    if recent and recent.expires_at>(datetime.now(timezone.utc)+timedelta(minutes=14)).isoformat():raise AppError('RATE_LIMITED','请一分钟后再请求验证',429)
-    account=None
-    for team_id in TaskService(db,actor).team_ids():
-        candidate=route_account(db,team_id=team_id)
-        if candidate and candidate.status=='active' and candidate.verified_at:account=candidate;break
-    if account is None:raise AppError('MAIL_NOT_CONFIGURED','团队尚无已验证的可用发信账号，暂不能发送验证邮件',503)
-    token=secrets.token_urlsafe(32)
-    verification=EmailVerification(user_id=user.id,token_hash=hashlib.sha256(token.encode()).hexdigest(),expires_at=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat())
-    # No DB write lock is held over SMTP. Insert the verification only after send succeeds.
-    db.commit()
-    send_message(account,user.email,'研发任务中心：验证收件邮箱','请在任务中心邮箱验证入口输入此验证码（15分钟有效）：\n'+token+'\n若非本人操作，请忽略。')
-    db.add(verification);db.commit();return {'sent':True,'expires_in_seconds':900}
+    if not user.email:raise AppError('VALIDATION_ERROR','请先申请绑定本人邮箱')
+    return identity.request_binding(db,actor,user.email)
 
 @router.post('/auth/email-verification/confirm')
 def confirm_email_verification(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    token=data.get('token','')
-    if not isinstance(token,str) or not 20<=len(token)<=100:raise AppError('VALIDATION_ERROR','邮箱验证码格式不正确')
-    row=db.scalar(select(EmailVerification).where(EmailVerification.user_id==actor.id,EmailVerification.token_hash==hashlib.sha256(token.encode()).hexdigest()))
-    if not row or row.expires_at<datetime.now(timezone.utc).isoformat():raise AppError('VALIDATION_ERROR','邮箱验证码错误或已过期')
-    user=db.get(User,actor.id);user.email_verified=True;db.query(EmailVerification).filter(EmailVerification.user_id==actor.id).delete();db.commit();return {'verified':True}
+    return identity.confirm_binding(db,actor,data.get('token'),legacy=True)
+
+@router.post('/users/{ident}/reset-password')
+def reset_password(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
+    if actor.role!='admin' or actor.agent_id:raise AppError('FORBIDDEN','仅组织管理员可重置密码',403)
+    user=db.get(User,ident)
+    if not user:raise AppError('NOT_FOUND','用户不存在',404)
+    temp_password=secrets.token_urlsafe(18)
+    user.password_hash=hash_password(temp_password);user.must_change_password=True
+    identity.revoke_credentials(db,ident)
+    db.add(AuditEvent(actor_id=actor.id,action='user.password.reset',details={'user_id':ident}));db.commit()
+    return {'temp_password':temp_password,'user':user_public(user)}
 
 @router.get('/bootstrap')
 def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
     service=TaskService(db,actor);projects=service.get_visible_projects();ids=[p['id'] for p in projects]
-    return {'user':user_public(db.get(User,actor.id)),'teams':[serialize(t) for t in allowed_teams(db,actor)],'projects':projects,'users':[user_public(u) for u in allowed_users(db,actor)],'templates':[serialize(t) for t in db.scalars(select(FieldTemplate))],'milestones':[serialize(x) for x in db.scalars(select(Milestone).where(Milestone.project_id.in_(ids)))]}
+    for p in projects:
+        p['members']=[serialize(m) for m in db.scalars(select(ProjectMember).where(ProjectMember.project_id==p['id']))]
+        p['team_ids']=list(db.scalars(select(ProjectTeam.team_id).where(ProjectTeam.project_id==p['id'])))
+        p['customer_links']=[serialize(link) for link in db.scalars(select(ProjectCustomer).where(ProjectCustomer.project_id==p['id']))]
+    teams=[{**serialize(t),'members':[serialize(m) for m in db.scalars(select(TeamMember).where(TeamMember.team_id==t.id))]} for t in allowed_teams(db,actor)]
+    links=list(db.scalars(select(ProjectCustomer).where(ProjectCustomer.project_id.in_(ids))))
+    customer_query=select(Customer) if actor.role=='admin' and not actor.agent_id else select(Customer).where(Customer.id.in_([link.customer_id for link in links]))
+    return {'customers':[serialize(c) for c in db.scalars(customer_query)],'project_customers':[serialize(link) for link in links],'user':user_public(db.get(User,actor.id)),'teams':teams,'projects':projects,'users':[user_public(u) for u in allowed_users(db,actor)],'templates':[serialize(t) for t in db.scalars(select(FieldTemplate))],'milestones':[serialize(x) for x in db.scalars(select(Milestone).where(Milestone.project_id.in_(ids)))]}
 
 @router.get('/users')
 def users(actor=Depends(get_principal),db=Depends(get_db)):return [user_public(u) for u in allowed_users(db,actor)]
@@ -86,31 +104,44 @@ def users(actor=Depends(get_principal),db=Depends(get_db)):return [user_public(u
 @router.post('/users')
 def create_user(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     if actor.role!='admin':raise AppError('FORBIDDEN','仅组织管理员可创建账户',403)
-    email=str(data.get('email','')).lower().strip();name=str(data.get('name','')).strip();password=data.get('password','')
-    if '@' not in email or not name or not isinstance(password,str) or len(password)<8:raise AppError('VALIDATION_ERROR','请提供姓名、有效邮箱和至少8位密码')
-    if db.scalar(select(User.id).where(User.email==email)):raise AppError('VALIDATION_ERROR','邮箱已存在')
+    email=identity.normalize_email(data.get('email'),optional=True);username=identity.normalize_username(data.get('username'));name=str(data.get('name','')).strip();password=data.get('password','')
+    if not (username or email) or not name or not isinstance(password,str) or not 8<=len(password)<=1024:raise AppError('VALIDATION_ERROR','请提供姓名、账号或邮箱和至少8位密码')
+    identity.identity_available(db,username=username,email=email)
     role=data.get('role','member')
     if role not in ('admin','manager','member'):raise AppError('VALIDATION_ERROR','角色无效')
-    user=User(email=email,name=name,password_hash=hash_password(password),role=role,skills=data.get('skills',[]),weekly_capacity=data.get('weekly_capacity',2400),email_verified=False)
-    db.add(user);db.commit();return user_public(user)
+    if not isinstance(data.get('skills',[]),list) or not all(isinstance(s,str) for s in data.get('skills',[])):raise AppError('VALIDATION_ERROR','技能必须为字符串列表')
+    capacity=data.get('weekly_capacity',2400)
+    if not isinstance(capacity,int) or isinstance(capacity,bool) or not 0<=capacity<=10080:raise AppError('VALIDATION_ERROR','周容量超出范围')
+    user=User(email=email,username=username,must_change_password=bool(data.get('must_change_password',bool(username))),name=name,password_hash=hash_password(password),role=role,skills=data.get('skills',[]),weekly_capacity=capacity,email_verified=False,responsibilities=str(data.get('responsibilities',''))[:10000],available=bool(data.get('available',True)))
+    db.add(user);identity.commit_identity(db);return user_public(user)
 
 @router.patch('/users/{ident}')
 def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     user=db.get(User,ident)
     if not user:raise AppError('NOT_FOUND','用户不存在',404)
     if actor.role!='admin':
-        if ident!=actor.id or set(data)-{'skills','weekly_capacity','available'}:raise AppError('FORBIDDEN','无权修改该用户',403)
+        profile={'skills','weekly_capacity','available','responsibilities'}
+        managed_projects=select(ProjectMember.project_id).where(ProjectMember.user_id==actor.id,ProjectMember.role=='manager')
+        managed_teams=select(TeamMember.team_id).where(TeamMember.user_id==actor.id,TeamMember.role=='manager')
+        target_in_project=db.scalar(select(ProjectMember.id).where(ProjectMember.user_id==ident,ProjectMember.project_id.in_(managed_projects)))
+        target_in_team=db.scalar(select(TeamMember.id).where(TeamMember.user_id==ident,TeamMember.team_id.in_(managed_teams)))
+        if (ident!=actor.id and not (target_in_project or target_in_team)) or set(data)-profile:raise AppError('FORBIDDEN','仅可维护获授权成员的职责、技能、容量和可用性',403)
+    if 'email' in data:raise AppError('VALIDATION_ERROR','邮箱须由本人通过验证码绑定')
+    if 'username' in data:
+        username=identity.normalize_username(data['username'])
+        if not username and not user.email:raise AppError('VALIDATION_ERROR','账号与邮箱不能同时为空')
+        identity.identity_available(db,username=username,exclude=ident);user.username=username
     for k in ('name','role','active','skills','weekly_capacity','available','responsibilities'):
         if k in data:
             if k=='role' and data[k] not in ('admin','manager','member'):raise AppError('VALIDATION_ERROR','角色无效')
-            if k=='skills' and not isinstance(data[k],list):raise AppError('VALIDATION_ERROR','技能格式无效')
+            if k=='skills' and (not isinstance(data[k],list) or any(not isinstance(s,str) for s in data[k])):raise AppError('VALIDATION_ERROR','技能须为字符串数组')
             if k=='weekly_capacity' and (not isinstance(data[k],int) or not 0<=data[k]<=10080):raise AppError('VALIDATION_ERROR','周容量超出范围')
             if k=='active' and ident==actor.id and not data[k]:raise AppError('VALIDATION_ERROR','不能停用当前账户')
             setattr(user,k,data[k])
     if data.get('password'):
-        if len(data['password'])<8:raise AppError('VALIDATION_ERROR','密码至少8位')
-        user.password_hash=hash_password(data['password']);db.query(WebSession).filter(WebSession.user_id==ident).delete()
-    db.add(AuditEvent(actor_id=actor.id,action='user.update',details={'user_id':ident,'fields':list(data)}));db.commit();return user_public(user)
+        if not isinstance(data['password'],str) or not 8<=len(data['password'])<=1024:raise AppError('VALIDATION_ERROR','密码至少8位')
+        user.password_hash=hash_password(data['password']);user.must_change_password=True;identity.revoke_credentials(db,ident)
+    db.add(AuditEvent(actor_id=actor.id,action='user.update',details={'user_id':ident,'fields':list(data)}));identity.commit_identity(db);return user_public(user)
 
 @router.get('/teams')
 def teams(actor=Depends(get_principal),db=Depends(get_db)):
@@ -160,6 +191,7 @@ def projects(actor=Depends(get_principal),db=Depends(get_db)):
     for p in rows:
         p['members']=[serialize(m) for m in db.scalars(select(ProjectMember).where(ProjectMember.project_id==p['id']))]
         p['team_ids']=list(db.scalars(select(ProjectTeam.team_id).where(ProjectTeam.project_id==p['id'])))
+        p['customer_links']=[serialize(link) for link in db.scalars(select(ProjectCustomer).where(ProjectCustomer.project_id==p['id']))]
     return rows
 
 @router.post('/projects')
@@ -168,9 +200,24 @@ def create_project(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     if not data.get('name'):raise AppError('VALIDATION_ERROR','项目名称不能为空')
     team_ids=data.get('team_ids',[])
     for tid in team_ids:team_manage(db,actor,tid)
-    p=Project(name=data['name'],description=data.get('description',''));db.add(p);db.flush();db.add(ProjectMember(project_id=p.id,user_id=actor.id,role='manager'))
+    from task_center.workspace import validate_git_url
+    git_url=validate_git_url(data.get('git_url',''))
+    p=Project(name=data['name'],description=data.get('description',''),git_url=git_url);db.add(p);db.flush();db.add(ProjectMember(project_id=p.id,user_id=actor.id,role='manager'))
     for tid in team_ids:db.add(ProjectTeam(project_id=p.id,team_id=tid))
     db.commit();return serialize(p)
+
+@router.get('/projects/{ident}/progress')
+def project_progress(ident:str,actor=Depends(get_principal),db=Depends(get_db),customer_id:str|None=None):
+    svc=TaskService(db,actor)
+    if not svc.project_access(ident):raise AppError('NOT_FOUND','项目不存在或未授权',404)
+    query=select(Task).where(Task.project_id==ident,Task.status.not_in(['draft','cancelled']))
+    if customer_id:query=query.where(Task.customer_id==customer_id)
+    rows=list(db.scalars(query))
+    names=dict(db.execute(select(User.id,User.name)).all())
+    fields=('id','number','title','type','status','progress','project_id','owner_team_id','assignee_id','start_date','due_date','milestone_id','customer_id')
+    items=[{**{k:getattr(t,k) for k in fields},'can_open':svc.can_access(t),'assignee_name':names.get(t.assignee_id,'未分配')} for t in rows]
+    accepted=sum(t.status=='accepted' for t in rows)
+    return {'project_id':ident,'tasks':items,'totals':{'effective':len(rows),'accepted':accepted,'progress':round(accepted/len(rows)*100,1) if rows else 0,'planned_minutes':sum(t.estimated_minutes for t in rows)}}
 
 def project_manage(db,actor,ident):
     p=db.get(Project,ident)
@@ -182,6 +229,9 @@ def project_manage(db,actor,ident):
 @router.patch('/projects/{ident}')
 def patch_project(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     p=project_manage(db,actor,ident)
+    if 'git_url' in data:
+        from task_center.workspace import validate_git_url
+        p.git_url=validate_git_url(data['git_url'])
     for k in ('name','description','mail_account_id'):
         if k in data:setattr(p,k,data[k])
     db.commit();return serialize(p)
@@ -217,7 +267,11 @@ def availability(actor=Depends(get_principal),db=Depends(get_db)):
 @router.post('/availability')
 def create_availability(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     user_id=data.get('user_id',actor.id)
-    if user_id!=actor.id and actor.role!='admin':raise AppError('FORBIDDEN','只能维护本人请假',403)
+    if user_id!=actor.id and actor.role!='admin':
+        managed_projects=select(ProjectMember.project_id).where(ProjectMember.user_id==actor.id,ProjectMember.role=='manager')
+        managed_teams=select(TeamMember.team_id).where(TeamMember.user_id==actor.id,TeamMember.role=='manager')
+        authorized=db.scalar(select(ProjectMember.id).where(ProjectMember.user_id==user_id,ProjectMember.project_id.in_(managed_projects))) or db.scalar(select(TeamMember.id).where(TeamMember.user_id==user_id,TeamMember.team_id.in_(managed_teams)))
+        if not authorized:raise AppError('FORBIDDEN','无权维护该成员请假',403)
     if not db.get(User,user_id):raise AppError('VALIDATION_ERROR','用户不存在')
     for k in ('start_date','end_date'):
         if not data.get(k):raise AppError('VALIDATION_ERROR','缺少请假日期')
@@ -296,10 +350,17 @@ async def upload_file(file:UploadFile=Upload(...),task_id:str|None=Form(None),ki
 
 @router.get('/files')
 def list_files(task_id:str|None=None,actor=Depends(get_principal),db=Depends(get_db)):
-    service=TaskService(db,actor);q=select(File)
-    if task_id:q=q.where(File.task_id==task_id);service.get_task(task_id)
-    else:q=q.where(File.created_by==actor.id)
-    return [public_file(f) for f in db.scalars(q) if service.file_access(f)]
+    service=TaskService(db,actor)
+    if task_id:service.get_task(task_id);rows=service.task_files(task_id)
+    else:rows=list(db.scalars(select(File).where(File.created_by==actor.id)))
+    result=[]
+    for f in rows:
+        if service.file_access(f):
+            item=public_file(f)
+            link=db.scalar(select(TaskFile).where(TaskFile.task_id==task_id,TaskFile.file_id==f.id)) if task_id else None
+            if link:item['shared']=link.shared;item['task_id']=task_id
+            result.append(item)
+    return result
 
 @router.get('/files/{ident}/download')
 def download(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
@@ -319,6 +380,14 @@ def file_text(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
 @router.patch('/files/{ident}')
 def patch_file(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     f=db.get(File,ident);service=TaskService(db,actor)
+    linked_task=data.get('task_id')
+    link=db.scalar(select(TaskFile).where(TaskFile.task_id==linked_task,TaskFile.file_id==ident)) if linked_task else None
+    if link:
+        task=service._load(linked_task)
+        if not service.manages(task):raise AppError('FORBIDDEN','无附件授权权限',403)
+        if 'shared' in data:link.shared=bool(data['shared'])
+        if 'sensitive' in data:f.sensitive=bool(data['sensitive'])
+        db.add(AuditEvent(actor_id=actor.id,action='file.permissions',details={'file_id':ident,'task_id':linked_task}));db.commit();return dict(public_file(f),shared=link.shared,task_id=linked_task)
     if not f or (f.task_id and not service.manages(db.get(Task,f.task_id))) or (not f.task_id and f.created_by!=actor.id):raise AppError('NOT_FOUND','附件不存在或无权访问',404)
     for key in ('shared','sensitive'):
         if key in data:setattr(f,key,bool(data[key]))

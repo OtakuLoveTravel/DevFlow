@@ -47,5 +47,8 @@ def get_principal(request: Request, db=Depends(get_db)):
         raise AppError("UNAUTHENTICATED", "账号已禁用", 401)
     if request.method not in ("GET", "HEAD", "OPTIONS") and not hmac.compare_digest(request.headers.get("x-csrf-token", ""), session.csrf):
         raise AppError("CSRF_INVALID", "请求校验失败，请重新登录", 403)
+    allowed = {'/api/v1/auth/me', '/api/v1/auth/logout', '/api/v1/auth/password/change'}
+    if user.must_change_password and request.url.path not in allowed:
+        raise AppError("PASSWORD_CHANGE_REQUIRED", "首次登录请先修改密码", 428)
     request.state.principal = principal_for_user(user)
     return request.state.principal

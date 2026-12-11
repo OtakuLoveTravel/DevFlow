@@ -1,0 +1,10 @@
+.git
+.env
+.venv
+data
+.agent-tmp
+.superpowers
+**/__pycache__
+**/node_modules
+**/dist
+**/.pytest_cache

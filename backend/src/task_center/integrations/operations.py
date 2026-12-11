@@ -62,6 +62,12 @@ def restore_backup(backup_dir,target_dir):
     for folder in ('db','files','tmp','snapshots','backups'): (target/folder).mkdir(exist_ok=True)
     shutil.copy2(database,target/'db'/'task-center.sqlite3')
     for row in manifest['files']: shutil.copy2(backup/'files'/row['storage_key'],target/'files'/row['storage_key'])
+    # Export artifacts are regenerable caches; keep original report_data but never
+    # leave restored records pointing at files that were intentionally not backed up.
+    with sqlite3.connect(target/'db'/'task-center.sqlite3') as restored_db:
+        exists=restored_db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='export_jobs'").fetchone()
+        if exists:
+            restored_db.execute("UPDATE export_jobs SET status='pending',storage_key='',locked_until=NULL,error='' WHERE status IN ('complete','running')")
     return {'restored':True,'files':len(manifest['files']),'backup_id':manifest['id']}
 
 

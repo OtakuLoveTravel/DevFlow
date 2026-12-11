@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event,select
 from sqlalchemy.orm import sessionmaker
 from task_center.core.database import Base
 from task_center.core.security import principal_for_user, hash_password, verify_password
@@ -26,7 +26,7 @@ def ctx(tmp_path):
 
 def draft(db, admin):
     from task_center.services import TaskService
-    return TaskService(db, principal_for_user(admin)).create_task(dict(title="修复问题",project_id="project",owner_team_id="team",assignee_id="alice",acceptor_id="admin",acceptance_criteria="结果正确",due_date="2026-12-20"))
+    return TaskService(db, principal_for_user(admin)).create_task(dict(title="修复问题",project_id="project",owner_team_id="team",assignee_id="alice",acceptor_id="admin",acceptance_criteria="结果正确",deliverable="修复代码与测试证据",due_date="2026-12-20"))
 
 def test_password():
     h = hash_password("Secret123!")
@@ -132,3 +132,88 @@ def test_attachment_binding_cannot_exceed_quota(ctx):
     db.commit()
     with pytest.raises(AppError) as e:TaskService(db,principal_for_user(admin)).create_task(dict(title='overflow',project_id='project',owner_team_id='team',template_file_ids=ids))
     assert e.value.code=='QUOTA_EXCEEDED'
+
+def test_common_list_batches_related_data(ctx):
+    from task_center.services import TaskService
+    db,admin,a,b,_=ctx
+    for i in range(100):db.add(Task(id=f'perf{i}',number=f'TC-P{i}',title='查询容量',project_id='project',owner_team_id='team',assignee_id='alice',status='todo',created_by='admin'))
+    db.commit();statements=[]
+    def count_sql(*args):statements.append(args[2])
+    event.listen(db.get_bind(),'before_cursor_execute',count_sql)
+    try:rows=TaskService(db,principal_for_user(admin)).list_tasks()
+    finally:event.remove(db.get_bind(),'before_cursor_execute',count_sql)
+    assert len(rows)==100
+    assert len(statements)<30,len(statements)
+
+def test_publish_requires_deliverable_but_not_due_date(ctx):
+    from task_center.services import TaskService
+    db,admin,a,b,_=ctx;svc=TaskService(db,principal_for_user(admin))
+    t=svc.create_task(dict(title='交付要求',project_id='project',owner_team_id='team',assignee_id='alice',acceptor_id='admin',acceptance_criteria='正确'))
+    with pytest.raises(AppError) as e:svc.action(t['id'],'publish',{'expected_version':1})
+    assert e.value.code=='VALIDATION_ERROR' and 'deliverable' in e.value.details['missing_fields']
+    t=svc.update_task(t['id'],{'expected_version':1,'deliverable':'说明及可验证的成果'})
+    assert svc.action(t['id'],'publish',{'expected_version':t['version']})['status']=='todo'
+
+def test_reschedule_retains_all_plan_dates(ctx):
+    from task_center.services import TaskService
+    db,admin,a,b,_=ctx;svc=TaskService(db,principal_for_user(admin));t=draft(db,admin)
+    t=svc.update_task(t['id'],{'expected_version':1,'test_date':'2026-12-15','review_date':'2026-12-16','release_date':'2026-12-17'})
+    t=svc.action(t['id'],'publish',{'expected_version':t['version']})
+    t=svc.action(t['id'],'reschedule',{'expected_version':t['version'],'release_date':'2026-12-19','reason':'窗口调整'})
+    assert t['plan_versions'][0]['release_date']=='2026-12-17'
+    assert t['plan_versions'][1]['release_date']=='2026-12-19'
+
+def test_recommendation_override_is_audited(ctx):
+    from task_center.models import TaskEvent
+    from task_center.services import TaskService
+    db,admin,a,b,_=ctx;svc=TaskService(db,principal_for_user(admin));candidates=svc.recommend({'project_id':'project','skills':[]})
+    rid=candidates[0]['recommendation_id']
+    t=svc.create_task(dict(title='有推荐的草稿',project_id='project',owner_team_id='team',assignee_id='alice',recommendation_id=rid))
+    ev=db.scalar(select(TaskEvent).where(TaskEvent.task_id==t['id'],TaskEvent.action=='recommendation_selection'))
+    assert ev.details['recommendation_id']==rid and ev.details['selected_user_id']=='alice'
+
+def test_actual_test_and_start_are_separate_from_plan(ctx):
+    from task_center.services import TaskService
+    db,admin,a,b,_=ctx;svc=TaskService(db,principal_for_user(admin));t=draft(db,admin)
+    t=svc.action(t['id'],'publish',{'expected_version':1});t=svc.action(t['id'],'start',{'expected_version':t['version']})
+    assert t['actual_start_at'] and not t['actual_test_at']
+    t=svc.action(t['id'],'record_test',{'expected_version':t['version'],'actual_test_at':'2026-12-11T16:30:00+08:00','note':'集成测试通过'})
+    assert t['actual_test_at']=='2026-12-11T16:30:00+08:00' and t['status']=='in_progress'
+
+def test_collaborators_cannot_read_other_persons_work_details(ctx):
+    from task_center.services import TaskService
+    from task_center.models import TaskCollaborator
+    db,admin,a,b,_=ctx;m=TaskService(db,principal_for_user(admin));t=draft(db,admin)
+    db.add(TaskCollaborator(task_id=t['id'],user_id='bob'));db.commit();t=m.action(t['id'],'publish',{'expected_version':1})
+    sa=TaskService(db,principal_for_user(a));sb=TaskService(db,principal_for_user(b))
+    sa.log_work(t['id'],{'minutes':10,'work_date':'2026-12-11'});sb.log_work(t['id'],{'minutes':20,'work_date':'2026-12-11','note':'不向其他成员展示的工时说明'})
+    assert {r['user_id'] for r in sa.list_worklogs(t['id'])}=={'alice'}
+    assert not [e for e in sa.list_events(t['id']) if e['action']=='worklog' and e['actor_id']=='bob']
+    assert len(m.list_worklogs(t['id']))==2
+
+def test_whitespace_delivery_requirements_are_missing(ctx):
+    from task_center.services import TaskService
+    db,admin,a,b,_=ctx;svc=TaskService(db,principal_for_user(admin));t=draft(db,admin)
+    t=svc.update_task(t['id'],{'expected_version':1,'deliverable':' \n ','acceptance_criteria':'  '})
+    with pytest.raises(AppError) as e:svc.action(t['id'],'publish',{'expected_version':t['version']})
+    assert set(e.value.details['missing_fields'])=={'deliverable','acceptance_criteria'}
+
+def test_standalone_draft_human_edit_is_protected(ctx):
+    from task_center.services import TaskService
+    from task_center.core.security import Principal
+    from task_center.integrations.records import DraftMeta,DraftRevision
+    db,admin,a,b,_=ctx;svc=TaskService(db,principal_for_user(admin));t=draft(db,admin)
+    t=svc.update_task(t['id'],{'expected_version':1,'title':'人工确认'})
+    meta=db.scalar(select(DraftMeta).where(DraftMeta.task_id==t['id']))
+    assert meta and meta.conversation_id is None and 'title' in meta.locked_fields
+    actor=Principal('admin','admin','主管',agent_id='test',scopes=['tasks:create','tasks:write'],project_ids=['project'])
+    with pytest.raises(AppError) as e:TaskService(db,actor).update_task(t['id'],{'expected_version':t['version'],'title':'不应覆盖'})
+    assert e.value.code=='FIELD_LOCKED'
+
+def test_second_manager_can_confirm_existing_recommendation(ctx):
+    from task_center.services import TaskService
+    db,admin,a,b,_=ctx;svc=TaskService(db,principal_for_user(admin));rec=svc.recommend({'project_id':'project'})
+    t=svc.create_task(dict(title='接手确认',project_id='project',owner_team_id='team',assignee_id='alice',recommendation_id=rec[0]['recommendation_id']))
+    b.role='manager';db.scalar(select(ProjectMember).where(ProjectMember.project_id=='project',ProjectMember.user_id=='bob')).role='manager';db.commit()
+    updated=TaskService(db,principal_for_user(b)).update_task(t['id'],{'expected_version':1,'assignee_id':'bob'})
+    assert updated['assignee_id']=='bob'

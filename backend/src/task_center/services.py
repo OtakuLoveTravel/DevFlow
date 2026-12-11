@@ -1,10 +1,12 @@
 """入口无关的业务用例：Web、MCP、对话草稿共享权限和状态规则。"""
 from datetime import date, datetime, timezone
 from urllib.parse import urlparse
+from collections import defaultdict
+from zoneinfo import ZoneInfo
 from sqlalchemy import select, update, func, or_
 from task_center.models import (User, Team, TeamMember, Project, ProjectMember, ProjectTeam, Task,
     TaskCollaborator, TaskDependency, WorkLog, Delivery, TaskReview, TaskEvent, PlanVersion,
-    File, Milestone, Availability, AuditEvent, now, uid)
+    File, TaskFile, Milestone, Availability, AuditEvent, AssigneeRecommendation, Customer, ProjectCustomer, now, uid)
 from task_center.core.errors import AppError
 
 TYPES = {"requirement", "bug", "development", "document"}
@@ -18,12 +20,35 @@ def check_date(value, name):
         try: date.fromisoformat(value)
         except (TypeError, ValueError): raise AppError("VALIDATION_ERROR", f"{name} 必须为 YYYY-MM-DD")
 
+def has_value(value):
+    return bool(value.strip()) if isinstance(value,str) else bool(value)
+
 class TaskService:
-    def __init__(self, db, actor): self.db, self.actor = db, actor
+    def __init__(self, db, actor, file_authorizer=None):
+        self.db, self.actor = db, actor
+        self.file_authorizer=file_authorizer
+        self._view_cache=None
 
     def finish(self):
         if self.db.info.get("defer_commit"): self.db.flush()
         else: self.db.commit()
+
+    def write_lock(self):
+        if not self.db.info.get('defer_commit'):
+            raw=self.db.connection().connection.driver_connection
+            if not raw.in_transaction:self.db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+
+    def task_files(self,task_id):
+        if self._view_cache is not None:return self._view_cache['files'].get(task_id,[])
+        ids=select(TaskFile.file_id).where(TaskFile.task_id==task_id)
+        return list(self.db.scalars(select(File).where(or_(File.task_id==task_id,File.id.in_(ids)))))
+
+    def file_visible(self,file):
+        if self.file_access(file):return True
+        if self.file_authorizer:
+            try:return bool(self.file_authorizer(file))
+            except AppError:return False
+        return False
 
     def team_ids(self):
         return list(self.db.scalars(select(TeamMember.team_id).where(TeamMember.user_id == self.actor.id)))
@@ -38,6 +63,7 @@ class TaskService:
         return [serialize(p) for p in self.db.scalars(q)]
 
     def project_access(self, project_id):
+        if self._view_cache is not None:return project_id in self._view_cache['projects']
         if not self.db.get(Project,project_id): return False
         if self.actor.agent_id and project_id not in self.actor.project_ids: return False
         if self.actor.role=="admin": return True
@@ -46,6 +72,10 @@ class TaskService:
     def manages(self, task):
         if self.actor.agent_id: return False
         if self.actor.role=="admin": return True
+        if self._view_cache is not None:
+            pm=self._view_cache['project_roles'].get(task.project_id)
+            tm=self._view_cache['team_roles'].get(task.owner_team_id)
+            return bool(pm=='manager' or (pm and tm=='manager'))
         pm=self.db.scalar(select(ProjectMember).where(ProjectMember.project_id==task.project_id,ProjectMember.user_id==self.actor.id))
         tm=self.db.scalar(select(TeamMember).where(TeamMember.team_id==task.owner_team_id,TeamMember.user_id==self.actor.id))
         return bool((pm and pm.role=="manager") or (pm and tm and tm.role=="manager"))
@@ -53,7 +83,7 @@ class TaskService:
     def can_access(self, task, write=False):
         if not task or not self.project_access(task.project_id): return False
         if self.manages(task): return True
-        collaborator=bool(self.db.scalar(select(TaskCollaborator.id).where(TaskCollaborator.task_id==task.id,TaskCollaborator.user_id==self.actor.id)))
+        collaborator=self.actor.id in self._view_cache['collaborators'].get(task.id,[]) if self._view_cache is not None else bool(self.db.scalar(select(TaskCollaborator.id).where(TaskCollaborator.task_id==task.id,TaskCollaborator.user_id==self.actor.id)))
         if task.status=="draft":
             return task.created_by==self.actor.id and (not self.actor.agent_id or "tasks:create" in self.actor.scopes)
         if write: return task.assignee_id==self.actor.id or collaborator
@@ -66,54 +96,87 @@ class TaskService:
 
     def task_dict(self, task):
         data=serialize(task)
-        data['collaborator_ids']=list(self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id==task.id)))
-        data['dependency_ids']=list(self.db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id==task.id)))
-        data['template_file_ids']=list(self.db.scalars(select(File.id).where(File.task_id==task.id,File.kind=='template')))
-        data['plan_versions']=[serialize(p) for p in self.db.scalars(select(PlanVersion).where(PlanVersion.task_id==task.id).order_by(PlanVersion.version))]
-        data['missing_fields']=[k for k in ('assignee_id','acceptor_id','acceptance_criteria') if not getattr(task,k)]
+        data['collaborator_ids']=self._view_cache['collaborators'].get(task.id,[]) if self._view_cache is not None else list(self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id==task.id)))
+        data['dependency_ids']=self._view_cache['dependencies'].get(task.id,[]) if self._view_cache is not None else list(self.db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id==task.id)))
+        attached=self.task_files(task.id)
+        data['template_file_ids']=[f.id for f in attached if f.kind=='template']
+        data['source_file_ids']=[f.id for f in attached if f.kind=='source' and self.file_visible(f)]
+        data['plan_versions']=self._view_cache['plans'].get(task.id,[]) if self._view_cache is not None else [serialize(p) for p in self.db.scalars(select(PlanVersion).where(PlanVersion.task_id==task.id).order_by(PlanVersion.version))]
+        data['customer_name']=self._view_cache['customers'].get(task.customer_id,'') if self._view_cache is not None else (self.db.get(Customer,task.customer_id).name if task.customer_id and self.db.get(Customer,task.customer_id) else '')
+        data['missing_fields']=[k for k in ('assignee_id','acceptor_id','acceptance_criteria','deliverable') if not has_value(getattr(task,k))]
         actions=[]
         if self.manages(task):
             if task.status=='draft': actions+=['publish','edit']
+            if task.status in ('todo','in_progress','pending_review'): actions+=['pause']
+            if task.status=='paused': actions+=['resume']
             if task.status not in ('accepted','cancelled'): actions+=['reassign','reschedule','cancel']
         if self.can_access(task,True) and task.status!='draft':
             if task.status=='todo':actions+=['start']
             if task.status in ('todo','in_progress'):actions+=['progress','worklog']
             if task.status=='in_progress':actions+=['submit']
+            if task.status in ('in_progress','pending_review','accepted'):actions+=['record_test']
         if not self.actor.agent_id and (self.manages(task) or task.acceptor_id==self.actor.id) and task.status=='pending_review':actions+=['accept','reject']
         if not self.actor.agent_id and self.manages(task) and task.status=='accepted':actions+=['release']
         data['allowed_actions']=actions
-        data['assignee_name']=self.db.get(User,task.assignee_id).name if task.assignee_id and self.db.get(User,task.assignee_id) else ''
-        data['project_name']=self.db.get(Project,task.project_id).name
-        data['team_name']=self.db.get(Team,task.owner_team_id).name
+        if self._view_cache is not None:
+            data['assignee_name']=self._view_cache['users'].get(task.assignee_id,'')
+            data['project_name']=self._view_cache['projects'].get(task.project_id,'')
+            data['team_name']=self._view_cache['teams'].get(task.owner_team_id,'')
+        else:
+            data['assignee_name']=self.db.get(User,task.assignee_id).name if task.assignee_id and self.db.get(User,task.assignee_id) else ''
+            data['project_name']=self.db.get(Project,task.project_id).name
+            data['team_name']=self.db.get(Team,task.owner_team_id).name
         return data
 
-    def get_task(self, task_id): return self.task_dict(self._load(task_id))
+    def get_task(self, task_id):
+        task=self._load(task_id);data=self.task_dict(task)
+        from task_center.workspace import WorkspaceService
+        data['execution_context']=WorkspaceService(self.db,self.actor).context(task.project_id,task.customer_id)
+        return data
 
     def list_tasks(self, filters=None):
         filters=filters or {};q=select(Task).order_by(Task.created_at.desc(),Task.id.desc())
         project_ids=[p['id'] for p in self.get_visible_projects()]
         q=q.where(Task.project_id.in_(project_ids))
-        for key,column in (('project_id',Task.project_id),('team_id',Task.owner_team_id),('status',Task.status),('type',Task.type)):
+        for key,column in (('project_id',Task.project_id),('team_id',Task.owner_team_id),('customer_id',Task.customer_id),('status',Task.status),('type',Task.type)):
             if filters.get(key):
                 value=filters[key];q=q.where(column.in_(value) if isinstance(value,list) else column==value)
         if filters.get('mine'):q=q.where(or_(Task.assignee_id==self.actor.id,Task.id.in_(select(TaskCollaborator.task_id).where(TaskCollaborator.user_id==self.actor.id))))
         if filters.get('q'):
             needle=str(filters['q'])[:200];q=q.where(or_(Task.title.contains(needle,autoescape=True),Task.number.contains(needle,autoescape=True)))
         if filters.get('updated_since'):q=q.where(Task.updated_at>=filters['updated_since'])
-        return [self.task_dict(t) for t in self.db.scalars(q) if self.can_access(t)]
+        rows=list(self.db.scalars(q));task_ids=[t.id for t in rows]
+        collab=defaultdict(list);deps=defaultdict(list);plans=defaultdict(list);files=defaultdict(list)
+        for r in self.db.scalars(select(TaskCollaborator).where(TaskCollaborator.task_id.in_(task_ids))):collab[r.task_id].append(r.user_id)
+        for r in self.db.scalars(select(TaskDependency).where(TaskDependency.task_id.in_(task_ids))):deps[r.task_id].append(r.depends_on_id)
+        for r in self.db.scalars(select(PlanVersion).where(PlanVersion.task_id.in_(task_ids)).order_by(PlanVersion.version)):plans[r.task_id].append(serialize(r))
+        links=list(self.db.scalars(select(TaskFile).where(TaskFile.task_id.in_(task_ids))))
+        all_files=list(self.db.scalars(select(File).where(or_(File.task_id.in_(task_ids),File.id.in_([x.file_id for x in links])))))
+        by_id={f.id:f for f in all_files}
+        for f in all_files:
+            if f.task_id in task_ids:files[f.task_id].append(f)
+        for link in links:
+            if link.file_id in by_id and by_id[link.file_id] not in files[link.task_id]:files[link.task_id].append(by_id[link.file_id])
+        self._view_cache={'projects':{p['id']:p['name'] for p in self.get_visible_projects()},'customers':dict(self.db.execute(select(Customer.id,Customer.name)).all()),'users':dict(self.db.execute(select(User.id,User.name)).all()),'teams':dict(self.db.execute(select(Team.id,Team.name)).all()),'project_roles':dict(self.db.execute(select(ProjectMember.project_id,ProjectMember.role).where(ProjectMember.user_id==self.actor.id)).all()),'team_roles':dict(self.db.execute(select(TeamMember.team_id,TeamMember.role).where(TeamMember.user_id==self.actor.id)).all()),'collaborators':collab,'dependencies':deps,'plans':plans,'files':files}
+        try:return [self.task_dict(t) for t in rows if self.can_access(t)]
+        finally:self._view_cache=None
 
     def _validate(self, data):
         if 'title' in data and (not isinstance(data['title'],str) or not data['title'].strip() or len(data['title'])>300):raise AppError('VALIDATION_ERROR','标题须为1–300字')
         if 'type' in data and data['type'] not in TYPES:raise AppError('VALIDATION_ERROR','不支持的任务类型')
         if 'priority' in data and data['priority'] not in PRIORITIES:raise AppError('VALIDATION_ERROR','不支持的优先级')
-        for key in ('start_date','due_date','test_date','review_date','release_date'):
+        for key in ('start_date','due_date','test_date','review_date','release_date','blocked_until'):
             check_date(data.get(key),key)
         if data.get('start_date') and data.get('due_date') and data['start_date']>data['due_date']:raise AppError('VALIDATION_ERROR','完成日期不能早于开始日期')
         for key in ('estimated_minutes','progress'):
             if key in data and (isinstance(data[key],bool) or not isinstance(data[key],int) or data[key]<0 or data[key]>(100 if key=='progress' else 1000000)):raise AppError('VALIDATION_ERROR',f'{key} 超出范围')
         if 'fields' in data and not isinstance(data['fields'],dict):raise AppError('VALIDATION_ERROR','类型字段必须为对象')
+        for key in ('description','acceptance_criteria','deliverable','blocked_reason'):
+            if key in data and (not isinstance(data[key],str) or len(data[key])>100000):raise AppError('VALIDATION_ERROR',f'{key} 必须为不超过100000字的文本')
 
     def _members(self, task, data):
+        customer_id=data.get('customer_id',getattr(task,'customer_id',None))
+        if customer_id and not self.db.scalar(select(ProjectCustomer.id).where(ProjectCustomer.project_id==task.project_id,ProjectCustomer.customer_id==customer_id)):raise AppError('VALIDATION_ERROR','客户未关联到当前项目')
         for key in ('assignee_id','acceptor_id'):
             member_id=data.get(key,getattr(task,key,None))
             if member_id:
@@ -139,28 +202,38 @@ class TaskService:
 
     def create_task(self,data):
         self._validate(data)
+        if set(data.get('fields',{}))&{'source','_paused_from'}:raise AppError('FIELD_LOCKED','来源档案及暂停状态由系统维护',409)
         for key in ('project_id','owner_team_id','title'):
             if not data.get(key):raise AppError('VALIDATION_ERROR',f'缺少 {key}')
         if not self.project_access(data['project_id']):raise AppError('FORBIDDEN','无项目权限',403)
         prototype=Task(project_id=data['project_id'],owner_team_id=data['owner_team_id'])
         if not self.actor.agent_id and not self.manages(prototype):raise AppError('FORBIDDEN','需要项目管理权限',403)
         if self.actor.agent_id and 'tasks:create' not in self.actor.scopes:raise AppError('FORBIDDEN','无新增草稿权限',403)
-        permitted={'title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','acceptance_criteria','estimated_minutes','start_date','due_date','test_date','review_date','release_date','require_file','fields','milestone_id'}
+        permitted={'title','type','priority','project_id','owner_team_id','customer_id','assignee_id','acceptor_id','description','acceptance_criteria','deliverable','estimated_minutes','start_date','due_date','test_date','review_date','release_date','require_file','fields','milestone_id','recommendation_id'}
         task=Task(id=uid(),number='TC-'+uid()[:10].upper(),created_by=self.actor.id,**{k:v for k,v in data.items() if k in permitted})
         self._members(task,data)
         if task.milestone_id:
             milestone=self.db.get(Milestone,task.milestone_id)
             if not milestone or milestone.project_id!=task.project_id:raise AppError('VALIDATION_ERROR','里程碑不属于该项目')
-        self.db.add(task);self.db.flush();self._relations(task,data);self._event(task,'create')
+        self.db.add(task);self.db.flush();self._relations(task,data);self._event(task,'create');self._recommendation_event(task,binding_new=True)
         self.finish();return self.task_dict(task)
 
     def _relations(self, task, data):
-        if 'template_file_ids' in data:
-            if task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定')
-            for ident in data['template_file_ids']:
+        existing_ids={f.id for f in self.task_files(task.id)}
+        attachments=[]
+        for kind,key in [('template','template_file_ids'),('source','source_file_ids')]:
+            if key not in data:continue
+            if task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板及来源关系固定')
+            ids=data[key]
+            if not isinstance(ids,list) or any(not isinstance(i,str) for i in ids):raise AppError('VALIDATION_ERROR','附件编号须为数组')
+            if len(set(ids)|existing_ids)>20:raise AppError('QUOTA_EXCEEDED','单任务最多20个附件')
+            for ident in set(ids):
                 file=self.db.get(File,ident)
-                if not file or file.kind!='template' or file.created_by!=self.actor.id or file.task_id not in (None,task.id):raise AppError('VALIDATION_ERROR','模板文件无效或无权关联')
-                file.task_id=task.id
+                allowed=file and (self.file_access(file) or (self.file_authorizer and self.file_authorizer(file)))
+                if not file or file.kind!=kind or not file.ready or not allowed:raise AppError('VALIDATION_ERROR','文件无效、尚未就绪或无权关联')
+                if ident not in existing_ids:attachments.append(file);existing_ids.add(ident)
+        if len(existing_ids)>20:raise AppError('QUOTA_EXCEEDED','单任务最多20个附件')
+        for file in attachments:self.db.add(TaskFile(task_id=task.id,file_id=file.id,shared=False))
         for key,model,field in [('collaborator_ids',TaskCollaborator,'user_id'),('dependency_ids',TaskDependency,'depends_on_id')]:
             if key not in data:continue
             ids=data[key]
@@ -182,17 +255,49 @@ class TaskService:
 
     def update_task(self,task_id,data):
         task=self._load(task_id,True);self._validate(data)
+        previous_recommendation=task.recommendation_id
+        if 'fields' in data:
+            for key in ('source','_paused_from'):
+                if data['fields'].get(key)!=task.fields.get(key):raise AppError('FIELD_LOCKED','来源档案及暂停状态不可通过编辑修改',409)
         if task.status=='draft':
-            permitted={'title','type','priority','assignee_id','acceptor_id','description','acceptance_criteria','estimated_minutes','start_date','due_date','test_date','review_date','release_date','require_file','fields','milestone_id'}
+            permitted={'title','type','priority','customer_id','assignee_id','acceptor_id','description','acceptance_criteria','deliverable','estimated_minutes','start_date','due_date','test_date','review_date','release_date','require_file','fields','milestone_id','recommendation_id'}
         else:
             permitted={'description','fields'}
             if not self.actor.agent_id:raise AppError('INVALID_TRANSITION','已发布任务请使用专用操作调整')
-        illegal=set(data)-permitted-{'expected_version','collaborator_ids','dependency_ids','template_file_ids'}
+        illegal=set(data)-permitted-{'expected_version','collaborator_ids','dependency_ids','template_file_ids','source_file_ids'}
         if illegal:raise AppError('VALIDATION_ERROR','不允许修改字段',details={'fields':sorted(illegal)})
         if task.status!='draft' and ('collaborator_ids' in data or 'dependency_ids' in data):raise AppError('FORBIDDEN','不能修改已发布任务的协作范围',403)
+        meta=None;changed=[]
+        if task.status=='draft':
+            from task_center.integrations.records import DraftMeta
+            meta=self.db.scalar(select(DraftMeta).where(DraftMeta.task_id==task.id))
+            current=self.task_dict(task)
+            changed=[k for k,v in data.items() if k!='expected_version' and current.get(k)!=v]
+            if meta and (self.actor.agent_id or self.db.info.get('draft_write_source')=='model') and set(changed)&set(meta.locked_fields):raise AppError('FIELD_LOCKED','不能覆盖已人工确认的草稿字段',409,{'fields':sorted(set(changed)&set(meta.locked_fields))})
         self._members(task,data)
         self._mutate(task,data.get('expected_version'),{k:v for k,v in data.items() if k in permitted})
-        self._relations(task,data);self._event(task,'edit');self.finish();return self.task_dict(task)
+        if task.status=='draft' and meta is None:
+            from task_center.integrations.records import DraftMeta
+            meta=DraftMeta(task_id=task.id,conversation_id=None,source_key='standalone-task:'+task.id,locked_fields=[])
+            self.db.add(meta)
+        self._relations(task,data);self._event(task,'edit')
+        if 'recommendation_id' in data or 'assignee_id' in data:self._recommendation_event(task,binding_new=task.recommendation_id!=previous_recommendation)
+        if meta and not self.actor.agent_id and self.db.info.get('draft_write_source')!='model':
+            from task_center.integrations.records import DraftRevision
+            meta.locked_fields=sorted(set(meta.locked_fields)|set(changed))
+            self.db.add(DraftRevision(task_id=task.id,version=task.version,source='human',fields=self.task_dict(task)))
+        elif meta and self.actor.agent_id:
+            from task_center.integrations.records import DraftRevision
+            self.db.add(DraftRevision(task_id=task.id,version=task.version,source='agent',fields=self.task_dict(task)))
+        self.finish();return self.task_dict(task)
+
+    def _recommendation_event(self,task,binding_new=False):
+        if not task.recommendation_id:return
+        rec=self.db.get(AssigneeRecommendation,task.recommendation_id)
+        if not rec or rec.project_id!=task.project_id or (binding_new and rec.actor_id!=self.actor.id):raise AppError('VALIDATION_ERROR','推荐记录无效或无权绑定该项目推荐')
+        maximum=max((r['score'] for r in rec.candidates),default=None)
+        tops=[r['user_id'] for r in rec.candidates if r['score']==maximum]
+        self._event(task,'recommendation_selection',{'recommendation_id':rec.id,'recommendation_actor_id':rec.actor_id,'selected_by':self.actor.id,'candidate_ids':[r['user_id'] for r in rec.candidates],'selected_user_id':task.assignee_id,'top_candidate_ids':tops,'overridden':bool(task.assignee_id and task.assignee_id not in tops)})
 
     def _notify(self,task,action,recipients=None):
         from task_center.extended import enqueue_notification
@@ -200,7 +305,7 @@ class TaskService:
 
     def action(self,task_id,action,data):
         task=self._load(task_id);manager=self.manages(task)
-        manage_actions={'publish','reassign','reschedule','cancel','release'}
+        manage_actions={'publish','reassign','reschedule','cancel','release','pause','resume'}
         if action in manage_actions and not manager:raise AppError('FORBIDDEN','无管理操作权限',403)
         if action in {'accept','reject'}:
             if self.actor.agent_id or not (manager or task.acceptor_id==self.actor.id):raise AppError('FORBIDDEN','无验收权限',403)
@@ -208,15 +313,23 @@ class TaskService:
         current=task.status;values={};details={};delivery=None
         if action=='publish':
             if current!='draft':raise AppError('INVALID_TRANSITION','只有草稿可以发布')
-            missing=[k for k in ('assignee_id','acceptor_id','acceptance_criteria') if not getattr(task,k)]
+            missing=[k for k in ('assignee_id','acceptor_id','acceptance_criteria','deliverable') if not has_value(getattr(task,k))]
             if missing:raise AppError('VALIDATION_ERROR','请先补充发布必填项',details={'missing_fields':missing})
             self._members(task,{})
             values={'status':'todo'}
+        elif action=='pause':
+            if current not in ('todo','in_progress','pending_review'):raise AppError('INVALID_TRANSITION','当前任务不可暂停')
+            values={'status':'paused','fields':{**task.fields,'_paused_from':current}};details={'reason':str(data.get('reason',''))[:10000]}
+        elif action=='resume':
+            if current!='paused':raise AppError('INVALID_TRANSITION','只有暂停任务可以恢复')
+            previous=task.fields.get('_paused_from','todo')
+            if previous not in ('todo','in_progress','pending_review'):previous='todo'
+            values={'status':previous,'fields':{k:v for k,v in task.fields.items() if k!='_paused_from'}}
         elif action=='start':
             if current!='todo':raise AppError('INVALID_TRANSITION','只有待开始任务可以开始')
             deps=list(self.db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id==task.id)))
             if any(self.db.get(Task,d).status!='accepted' for d in deps):raise AppError('DEPENDENCY_BLOCKED','前置任务尚未验收',409)
-            values={'status':'in_progress'}
+            values={'status':'in_progress','actual_start_at':task.actual_start_at or now()}
         elif action=='progress':
             if current not in ('todo','in_progress'):raise AppError('INVALID_TRANSITION','当前任务不可更新进度')
             self._validate(data);values={k:data[k] for k in ('progress','blocked_reason','blocked_until') if k in data}
@@ -228,7 +341,7 @@ class TaskService:
         elif action=='reschedule':
             if current in ('accepted','cancelled','draft'):raise AppError('INVALID_TRANSITION','当前任务不可延期')
             if not data.get('reason'):raise AppError('VALIDATION_ERROR','调整计划须说明原因')
-            self._validate(data);values={k:data[k] for k in ('start_date','due_date','test_date','review_date','release_date') if k in data};details={'reason':data['reason']}
+            self._validate(data);values={k:data[k] for k in ('start_date','due_date','test_date','review_date','release_date') if k in data};details={'reason':data['reason'],'old_plan':{k:getattr(task,k) for k in ('start_date','due_date','test_date','review_date','release_date')}}
             start=values.get('start_date',task.start_date);due=values.get('due_date',task.due_date)
             if start and due and start>due:raise AppError('VALIDATION_ERROR','完成日期不能早于开始日期')
         elif action=='cancel':
@@ -264,17 +377,29 @@ class TaskService:
             if action=='reject' and not data.get('reason'):raise AppError('VALIDATION_ERROR','退回须说明原因')
             values={'status':'accepted','accepted_at':now()} if action=='accept' else {'status':'in_progress','progress':90}
             details={'delivery_id':delivery.id,'reason':data.get('reason','')}
+        elif action=='record_test':
+            if current not in ('in_progress','pending_review','accepted'):raise AppError('INVALID_TRANSITION','当前状态不能登记实际测试')
+            actual=data.get('actual_test_at') or now()
+            try:
+                parsed=datetime.fromisoformat(actual.replace('Z','+00:00'))
+                if not parsed.tzinfo:raise ValueError()
+            except (ValueError,AttributeError,TypeError):raise AppError('VALIDATION_ERROR','实际测试时间须为带时区的 ISO 时间')
+            if not data.get('note'):raise AppError('VALIDATION_ERROR','请填写测试结果或证据说明')
+            values={'actual_test_at':actual};details={'note':str(data['note'])[:10000]}
         elif action=='release':
             if current!='accepted':raise AppError('INVALID_TRANSITION','仅对已验收任务登记上线')
             actual=data.get('actual_release_at') or now()
-            try:datetime.fromisoformat(actual.replace('Z','+00:00'))
+            try:
+                parsed=datetime.fromisoformat(actual.replace('Z','+00:00'))
+                if not parsed.tzinfo:raise ValueError()
             except (ValueError,AttributeError,TypeError):raise AppError('VALIDATION_ERROR','实际上线时间格式无效')
             values={'actual_release_at':actual};details={'note':data.get('note','')}
         else:raise AppError('VALIDATION_ERROR','未知操作')
         old=self._mutate(task,data.get('expected_version'),values)
         if action in ('publish','reschedule'):
             seq=(self.db.scalar(select(func.max(PlanVersion.version)).where(PlanVersion.task_id==task.id)) or 0)+1
-            self.db.add(PlanVersion(task_id=task.id,version=seq,start_date=task.start_date,due_date=task.due_date,reason=data.get('reason','初始发布计划')))
+            self.db.add(PlanVersion(task_id=task.id,version=seq,start_date=task.start_date,due_date=task.due_date,test_date=task.test_date,review_date=task.review_date,release_date=task.release_date,reason=data.get('reason','初始发布计划')))
+            if action=='reschedule':details['new_plan']={k:getattr(task,k) for k in ('start_date','due_date','test_date','review_date','release_date')}
         if action=='submit':self.db.add(delivery)
         if action in ('accept','reject'):self.db.add(TaskReview(task_id=task.id,delivery_id=delivery.id,reviewer_id=self.actor.id,result=action,reason=data.get('reason','')))
         self._event(task,action,details)
@@ -284,7 +409,9 @@ class TaskService:
         self.finish();return self.task_dict(task)
 
     def log_work(self,task_id,data):
+        self.write_lock()
         task=self._load(task_id,True)
+        self.db.refresh(task)
         if task.status not in ('todo','in_progress','pending_review'):raise AppError('INVALID_TRANSITION','当前状态不可登记工时')
         minutes=data.get('minutes')
         if not isinstance(minutes,int) or isinstance(minutes,bool) or not 1<=minutes<=1440:raise AppError('VALIDATION_ERROR','每日工时须为1–1440分钟')
@@ -296,12 +423,13 @@ class TaskService:
         self.db.add(work);self._event(task,'worklog',{'minutes':minutes,'work_date':data['work_date']});self.finish();return serialize(work)
 
     def list_worklogs(self,task_id):
-        self._load(task_id)
-        return [serialize(x) for x in self.db.scalars(select(WorkLog).where(WorkLog.task_id==task_id).order_by(WorkLog.work_date.desc()))]
+        task=self._load(task_id);q=select(WorkLog).where(WorkLog.task_id==task_id)
+        if not self.manages(task):q=q.where(WorkLog.user_id==self.actor.id)
+        return [serialize(x) for x in self.db.scalars(q.order_by(WorkLog.work_date.desc()))]
 
     def list_events(self,task_id):
-        self._load(task_id)
-        return [serialize(x) for x in self.db.scalars(select(TaskEvent).where(TaskEvent.task_id==task_id).order_by(TaskEvent.created_at,TaskEvent.id))]
+        task=self._load(task_id);manager=self.manages(task)
+        return [serialize(x) for x in self.db.scalars(select(TaskEvent).where(TaskEvent.task_id==task_id).order_by(TaskEvent.created_at,TaskEvent.id)) if manager or x.action!='worklog' or x.actor_id==self.actor.id]
 
     def list_deliveries(self,task_id):
         self._load(task_id)
@@ -312,15 +440,26 @@ class TaskService:
 
     def file_access(self,file,write=False):
         if not file:return False
-        if not file.task_id:return file.created_by==self.actor.id
-        task=self.db.get(Task,file.task_id)
-        if not self.can_access(task,write):return False
-        if self.manages(task):return True
-        if write:return task.status in ('todo','in_progress') and file.kind=='output'
-        if file.kind=='source' and not file.shared:return False
-        return True
+        links=list(self.db.scalars(select(TaskFile).where(TaskFile.file_id==file.id)))
+        contexts=[(file.task_id,file.shared)] if file.task_id else []
+        contexts.extend((link.task_id,link.shared) for link in links)
+        if not contexts:return file.created_by==self.actor.id
+        for task_id,shared in contexts:
+            task=self.db.get(Task,task_id)
+            if not self.can_access(task,write):continue
+            explicit=self.db.scalar(select(ProjectMember.id).where(ProjectMember.project_id==task.project_id,ProjectMember.user_id==self.actor.id))
+            if self.actor.role=='admin' and not explicit and (file.sensitive or file.kind=='source'):continue
+            if self.manages(task):return True
+            if write:
+                if task.status in ('todo','in_progress') and file.kind=='output':return True
+                continue
+            if file.kind!='source' or shared:return True
+        return False
 
     def recommend(self,data):
+        if not isinstance(data.get('skills',[]),list) or any(not isinstance(s,str) for s in data.get('skills',[])):raise AppError('VALIDATION_ERROR','推荐技能须为字符串数组')
+        if not isinstance(data.get('estimated_minutes',0),int) or isinstance(data.get('estimated_minutes',0),bool) or data.get('estimated_minutes',0)<0:raise AppError('VALIDATION_ERROR','预计工时须为非负分钟数')
+        check_date(data.get('due_date'),'due_date')
         project_id=data.get('project_id')
         if not self.project_access(project_id):raise AppError('FORBIDDEN','无项目权限',403)
         sample=Task(project_id=project_id,owner_team_id=data.get('owner_team_id'))
@@ -328,7 +467,7 @@ class TaskService:
         skills=set(data.get('skills',[]));results=[]
         users=self.db.scalars(select(User).join(ProjectMember,ProjectMember.user_id==User.id).where(ProjectMember.project_id==project_id,User.active.is_(True),User.available.is_(True)))
         for user in users:
-            day=data.get('due_date') or date.today().isoformat()
+            day=data.get('due_date') or datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
             if self.db.scalar(select(Availability.id).where(Availability.user_id==user.id,Availability.start_date<=day,Availability.end_date>=day)):continue
             active=list(self.db.scalars(select(Task).where(Task.assignee_id==user.id,Task.status.in_(['todo','in_progress','pending_review']))))
             load=sum(t.estimated_minutes for t in active);matched=skills & set(user.skills or [])
@@ -337,4 +476,7 @@ class TaskService:
             results.append({'user_id':user.id,'name':user.name,'score':round(score,2),'skills':user.skills,'matched_skills':sorted(matched),'load_minutes':load,'weekly_capacity':user.weekly_capacity,'over_capacity':load+data.get('estimated_minutes',0)>capacity,'date_conflicts':conflicts,'reason':f'技能匹配{len(matched)}项；当前计划{load}分钟；到期冲突{conflicts}项'})
         results.sort(key=lambda x:(-x['score'],x['user_id']))
         for item in results:item['tied']=sum(1 for x in results if x['score']==item['score'])>1
+        rec=AssigneeRecommendation(id=uid(),actor_id=self.actor.id,project_id=project_id,inputs=dict(data),candidates=[dict(r) for r in results])
+        self.db.add(rec);self.finish()
+        for item in results:item['recommendation_id']=rec.id
         return results

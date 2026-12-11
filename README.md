@@ -1,118 +1,108 @@
-# 研发任务中心
+# DevFlow 研发任务中心
 
-多团队研发任务管理与 AI 协作平台，仓库名为 `boosting-efficiency-with-ai`。通过 Web 工作台和在线 MCP 入口，共享任务、项目权限、工时、交付与审计记录。
+本文件是项目说明与长期协作规范的统一入口，Agent开始工作前同时阅读 [仓库协作约定](AGENTS.md)。
 
-本文是项目说明及长期协作规范的统一入口，适用于人工开发和 AI Agent。最后核对日期：2026-12-11。当前处于开发阶段；功能存在于代码中，不代表已经完成部署、联调或业务验收。
+Python + Vue 的内部研发任务管理系统。统一需求、缺陷、开发与文件任务，支持多团队项目、工时、交付验收、甘特、周期报告、多模型助手和第三方 Agent 在线 MCP。
 
-## 1. 项目说明
+## 本地运行
 
-### 1.1 业务范围
+需要 Python 3.12+（本机验证使用3.13）、Node 22+ 和 uv。首次运行：
 
-- 组织与项目：成员、团队、项目关系、角色授权和人员可用性。
-- 任务协作：需求、缺陷、开发、文件任务，草稿、发布、执行、送验、验收及上线登记。
-- 过程记录：计划、协作者、工时、附件、交付版本与操作事件。
-- 管理能力：看板、周期统计、周报、Word/Excel 导出与邮件通知。
-- AI 协作：材料解析、对话生成任务草稿、人工修订及第三方 Agent 的 MCP 接入。
+```bash
+./scripts/dev.sh
+```
 
-具体边界以需求、接口契约及当前实现核对结果为准，不将设计中的能力直接标记为已交付。
+脚本同步锁定依赖、构建 Vue，并在 [http://127.0.0.1:8000](http://127.0.0.1:8000) 启动一个服务。开发前端热更新可另执行 `npm --prefix frontend run dev`；Vite 代理配置连接后端8000端口。
 
-### 1.2 技术与目录
+显式演示模式包含两个团队、三个项目、一个跨团队成员及合成任务：
 
-| 部分 | 当前技术 | 主要位置 |
+| 身份 | 邮箱 | 演示密码 |
 | --- | --- | --- |
-| 后端 | Python 3.12+、FastAPI、SQLAlchemy 2 | `backend/src/task_center/` |
-| 数据库 | SQLite WAL、Alembic 迁移 | `backend/migrations/` |
-| 前端 | Vue 3、TypeScript、Vite、Pinia、Element Plus | `frontend/src/` |
-| MCP | Python MCP SDK、Streamable HTTP | `backend/src/task_center/entrypoints/mcp/` |
-| 测试 | pytest、HTTPX、Vitest；Playwright 用于浏览器验证 | `backend/tests/`、`frontend/tests/` |
-| 数据文件 | 数据库、附件、快照及备份，默认不纳入 Git | `data/` |
-| 文档 | 架构、接口、需求与阶段计划 | `docs/` 及根目录需求文档 |
+| 组织管理员 | admin@example.local | Admin123! |
+| 产品主管 | manager@example.local | Manager123! |
+| 研发成员 | alice@example.local | Member123! |
+| 跨团队成员 | bob@example.local | Member123! |
 
-后端目录职责：`core/` 提供数据库、身份与错误基础能力；`models.py` 定义核心模型；`services.py` 承载任务业务用例；`api.py` 适配 Web 请求；`files.py` 处理文件；`integrations/` 承载模型、邮件、报表等集成；`main.py` 负责应用组装、启动生命周期与健康检查。
+演示数据只在空库且 `TASK_CENTER_SEED_DEMO=1` 时生成。上述 `.local` 邮箱不会向外发送业务邮件。
 
-### 1.3 文档导航与适用范围
+真实环境复制 `deploy/.env.example` 至仓库根 `.env`，设置 `TASK_CENTER_SEED_DEMO=0`，首次启动提供管理员邮箱及至少12位密码。已有数据不重复初始化、不重设密码。`.env`、数据卷及验证临时文件均被 Git 忽略。
 
-| 文档 | 用途与状态说明 |
-| --- | --- |
-| [Agent 协作入口](AGENTS.md) | 开始工作时必须读取的仓库约定 |
-| [项目架构](docs/architecture.md) | 架构设计依据，文内阶段状态可能早于当前代码 |
-| [开发接口契约](docs/development-contract.md) | 共享模型与模块接口；其中 Agent 文件归属和禁止提交约定属于原并行实施任务 |
-| [MCP 接口契约](docs/mcp-contract.md) | Agent 工具、授权、租约、幂等及验收要求 |
-| [初始实施计划](docs/superpowers/plans/2026-12-11-task-center.md) | 阶段计划，不作为功能验收结果 |
+## 功能入口
 
-根目录另有《研发任务中心-需求文档-v0.2.docx》和《研发任务中心-技术设计-v0.2.docx》，用于追溯需求与设计来源。需求边界、接口设计和代码行为出现差异时，先记录差异及影响，明确本次采用的依据，再修改并同步对应文档。
+- **任务中心**：按项目、团队、类型、状态搜索；创建草稿、推荐负责人、确认发布、改派延期取消、登记工时和阻塞、上传成果、退回与逐版本验收。
+- **文件附件**：来源默认不向成员开放；主管可逐任务分享。同一材料可关联多张工单。发布后固定模板关系，历史产出保留。
+- **报表与周报**：月度、年度、自定义区间、截至日期分析；Word/Excel明细及汇报；周报订阅、不可变快照、通知投递记录。业务日期使用北京时间，统计区间为 `[start,end)`。
+- **Agent 助手**：私有会话、附件证据、流式响应、停止重试、两供应商多模型、草稿编辑与部分发布、授权任务进展和结果回填。模型不可用不影响手工业务。
+- **团队与项目**：职责技能、每周可用容量、请假、跨团队项目邀请和成员授权。停用账户保留历史数据。
+- **系统设置**：模型、个人发信邮箱、收件邮箱验证、通知队列、MCP凭证、在线备份及存储告警。
 
-当前用户指令和适用的 `AGENTS.md` 优先；本文作为长期规范；旧任务中的临时分工不自动延续到新任务。本仓库默认直接在 `master` 开发和提交，不主动创建分支或 worktree。
+## LLM 与邮箱
 
-## 2. 本地开发
+LLM支持OpenAI Responses、Anthropic Messages；经明确配置也支持兼容服务的 Chat Completions。环境变量 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`、`LLM_MODELS` 配置默认兼容服务；其他供应商与模型允许名单在设置中维护。供应商密钥只接受环境变量或密钥文件引用，不回显到前端或写入对话。
 
-### 2.1 环境与依赖
-
-准备 Python 3.12+、Node.js 22.12+ 和 npm。前端采用现有 `package-lock.json` 与 npm；历史设计中的 pnpm 不作为当前安装指令。
-
-以下命令均从仓库根目录执行，适用于 macOS/Linux。后端开发依赖版本范围见 `backend/pyproject.toml`；目前没有已提交的 Python 锁文件，安装结果尚不具备完整版本锁定。
+邮箱支持SMTP TLS/STARTTLS、授权码、OAuth2刷新令牌。配置 `SMTP_HOST`、`SMTP_PORT`、`SMTP_SECURITY`、`SMTP_FROM`、`SMTP_PASSWORD` 后，在设置中向发件账号本人发送测试邮件，再配置团队/项目路由。直接保存授权码时需要数据卷外的 `TASK_CENTER_MAIL_MASTER_KEY`，可运行以下命令生成并安全保存：
 
 ```bash
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -e ./backend 'pytest>=8' 'pytest-asyncio>=0.25' 'playwright>=1.50'
-.venv/bin/python -m pip install python-dotenv
-npm --prefix frontend ci
+.venv/bin/python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
 ```
 
-当前 `main.py` 使用 `python-dotenv` 加载根目录 `.env`，但 `backend/pyproject.toml` 尚未显式声明该依赖，因此暂时单独安装。后续修复依赖声明时须同步更新本节；新增依赖必须正式写入依赖配置，不能长期只存在于个人环境。
+未验证的收件地址不发送业务邮件；成员在「系统设置→本人邮箱」申请验证码完成验证。系统不读取收件箱。SMTP发送结果不确定时进入待核对状态，不自动盲目重发。
 
-### 2.2 配置与启动
+## 第三方 Agent 在线 MCP
 
-`.env` 用于本地配置，不提交真实密钥。默认数据库为根目录 `data/db/task-center.sqlite3`。以下仅列出已在代码中使用的基础配置：
+入口：[http://127.0.0.1:8000/mcp](http://127.0.0.1:8000/mcp)。在「系统设置→在线 MCP」创建绑定成员、项目、scope和到期时间的独立凭证。密钥仅创建/轮换时显示，客户端使用 `Authorization: Bearer …`。
 
-| 环境变量 | 用途 |
-| --- | --- |
-| `TASK_CENTER_DATA_DIR` | 数据根目录，默认仓库根目录的 `data/` |
-| `TASK_CENTER_DATABASE_URL` | 数据库连接，当前实现按 SQLite 配置；不可直接假定兼容其他数据库 |
-| `TASK_CENTER_SEED_DEMO` | 设置为 `1` 时初始化演示数据；仅用于本地演示 |
-| `TASK_CENTER_SKIP_MIGRATIONS` | 设置为 `1` 时走建表路径；正常开发和部署不设置 |
-| `TASK_CENTER_MAIL_MASTER_KEY` / `TASK_CENTER_MAIL_MASTER_KEY_FILE` | 邮件密钥加密配置，按实际使用方式选择 |
-
-模型与 SMTP 配置按集成代码和管理页面配置，示例只使用占位值。启用演示数据会创建已知初始凭据，不得用于真实业务环境。
-
-终端一启动后端；应用启动时会执行 Alembic 迁移，已有数据先确认备份可用。演示数据按需在命令前添加 `TASK_CENTER_SEED_DEMO=1`。
-
-```bash
-.venv/bin/python -m uvicorn task_center.main:app --host 127.0.0.1 --port 8000
+```json
+{
+  "mcpServers": {
+    "task-center": {
+      "type": "http",
+      "url": "http://127.0.0.1:8000/mcp",
+      "headers": {"Authorization": "Bearer <从安全存储读取>"}
+    }
+  }
+}
 ```
 
-确认后端就绪后，在终端二启动前端：
+客户端配置格式按各客户端实际要求调整。服务使用官方MCP SDK的Streamable HTTP，预配置Bearer接入；完整OAuth自动发现不在首期范围。
+
+执行流程：`list_my_tasks → get_task → claim_task → update_progress / log_work → prepare_upload → HTTP PUT → complete_upload → submit_result`。
+
+新增用 `create_task` / `draft_tasks`，均生成草稿。Agent不会自行发布、验收、改派、合并或部署。每个写请求使用唯一 `request_id`，任务修改附 `expected_version`，执行回填附有效 `lease_id`。网络超时以相同请求ID重试，不能换ID重复提交。完整字段和错误见 [MCP契约](docs/mcp-contract.md)。
+
+## 数据与恢复
+
+默认数据位于根目录 `data/`，SQLite采用WAL，本地多线程使用独立Session、短事务和版本检查；同时只能有一个写事务，不支持将数据库放网络共享盘或启动多个服务实例。
+
+在「系统设置→运行与备份」生成在线数据库备份与附件SHA-256清单。将 `data/backups/<备份ID>/` 复制至独立存储；主密钥独立备份。恢复时停止目标服务，并恢复到新的空目录：
 
 ```bash
-npm --prefix frontend run dev -- --strictPort
+.venv/bin/python scripts/restore.py /path/to/backup /path/to/new-data
+TASK_CENTER_DATA_DIR=/path/to/new-data PYTHONPATH=backend/src .venv/bin/python -m uvicorn task_center.main:app --host 127.0.0.1 --port 8000
 ```
 
-| 入口 | 地址 |
-| --- | --- |
-| 前端工作台 | <http://127.0.0.1:5173> |
-| REST 接口文档 | <http://127.0.0.1:8000/docs> |
-| 存活检查 | <http://127.0.0.1:8000/health/live> |
-| 就绪检查 | <http://127.0.0.1:8000/health/ready> |
-| MCP 挂载入口 | <http://127.0.0.1:8000/mcp>，按 MCP 客户端协议接入 |
+启动先执行Alembic迁移，已存在卷升级前生成数据库备份，迁移失败终止启动。上线升级前仍应生成包含附件的完整在线备份。健康检查为 `/health/live` 和 `/health/ready`。
 
-前端由 Vite 将 `/api`、`/mcp` 和 `/health` 代理到后端。健康检查应返回 `status: UP`；端口占用时先确认进程归属，不直接终止其他任务。重启服务时只操作本项目已确认的进程。
-
-### 2.3 测试与构建命令
+## 单容器部署
 
 ```bash
-# 后端完整测试
-.venv/bin/python -m pytest backend/tests
+docker compose -f deploy/compose.yaml up --build -d
+```
 
-# 前端测试
+一个服务、一个本地卷。运行镜像非root且只读，Node仅用于构建；运行时不依赖Redis、独立数据库、Office或Docker socket。默认仅绑定主机回环端口，内网入口由现有HTTPS反向代理提供。配置 `TASK_CENTER_PUBLIC_URL` 后MCP验证对应Host/Origin。
+
+## 验证
+
+```bash
+PYTHONPATH=backend/src .venv/bin/python -m pytest backend/tests -q
 npm --prefix frontend test
-
-# TypeScript 检查和前端构建
 npm --prefix frontend run build
+.venv/bin/python tests/e2e/smoke.py
 ```
 
-按变更影响选择验证范围。依赖安装、浏览器安装和服务启动不是测试通过的证据。当前没有统一的 Playwright 运行脚本，也没有统一的 lint 脚本；不得报告执行了不存在的命令。
+最后一项需要本地服务运行且本机安装Chrome。使用合成演示身份，通过真实页面创建、派发、登记工时、送验和验收；其他测试覆盖退回、必交文件、权限、幂等、并发、两供应商协议事件、通知、迁移及独立恢复。
 
-前端产物位于 `frontend/dist/`，后端启动时可提供该目录内的页面；需先构建、再启动后端，才能正确注册静态资源。此处描述本地运行方式，不代表生产部署方案已验收。
+更多见 [架构设计](docs/architecture.md)、[实施接口](docs/development-contract.md) 与 [验收记录](docs/acceptance.md)。
 
 ## 3. 项目开发规范
 

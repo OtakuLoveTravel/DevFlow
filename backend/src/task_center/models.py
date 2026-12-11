@@ -10,7 +10,8 @@ def fk(table, nullable=False): return Column(String, ForeignKey(f"{table}.id"), 
 
 class User(Base):
     __tablename__ = "users"
-    id = pk(); email = Column(String, unique=True, nullable=False); name = Column(String, nullable=False)
+    id = pk(); email = Column(String, unique=True, nullable=True); name = Column(String, nullable=False)
+    username=Column(String,unique=True,nullable=True);must_change_password=Column(Boolean,default=False)
     password_hash = Column(String, nullable=False); role = Column(String, default="member", nullable=False)
     active = Column(Boolean, default=True); email_verified = Column(Boolean, default=False)
     skills = Column(JSON, default=list); weekly_capacity = Column(Integer, default=2400); available = Column(Boolean, default=True)
@@ -23,6 +24,7 @@ class WebSession(Base):
 class EmailVerification(Base):
     __tablename__ = "email_verifications"
     id = pk(); user_id = fk('users'); token_hash = Column(String,unique=True); expires_at = Column(String)
+    target_email=Column(String,nullable=True)
 
 class Team(Base):
     __tablename__ = "teams"
@@ -36,6 +38,30 @@ class TeamMember(Base):
 class Project(Base):
     __tablename__ = "projects"
     id = pk(); name = Column(String, nullable=False); description = Column(Text, default=""); mail_account_id = Column(String, nullable=True)
+    git_url=Column(Text,default='')
+
+class Customer(Base):
+    __tablename__='customers'
+    id=pk();name=Column(String,unique=True,nullable=False);description=Column(Text,default='')
+
+class ProjectCustomer(Base):
+    __tablename__='project_customers'
+    __table_args__=(UniqueConstraint('project_id','customer_id'),)
+    id=pk();project_id=fk('projects');customer_id=fk('customers');git_branch=Column(String,default='')
+
+class UserWorkspace(Base):
+    __tablename__='user_workspaces'
+    __table_args__=(UniqueConstraint('user_id','project_id','customer_key'),)
+    id=pk();user_id=fk('users');project_id=fk('projects');customer_id=fk('customers',True);customer_key=Column(String,nullable=False,default='');local_directory=Column(Text,nullable=False)
+
+class ImportBatch(Base):
+    __tablename__='import_batches'
+    id=pk();source_name=Column(String,nullable=False);source_sha256=Column(String,unique=True,nullable=False);source_url=Column(Text,default='');source_storage_key=Column(String,nullable=False);status=Column(String,default='preview');summary=Column(JSON,default=dict);created_by=fk('users');created_at=Column(String,default=now)
+
+class ImportRow(Base):
+    __tablename__='import_rows'
+    __table_args__=(UniqueConstraint('batch_id','sheet_name','row_number'),)
+    id=pk();batch_id=fk('import_batches');row_number=Column(Integer,nullable=False);sheet_name=Column(String,nullable=False);raw=Column(JSON,default=dict);task_id=fk('tasks',True);warnings=Column(JSON,default=list)
 
 class ProjectMember(Base):
     __tablename__ = "project_members"
@@ -55,6 +81,10 @@ class FieldTemplate(Base):
     __tablename__ = "field_templates"
     id = pk(); name = Column(String); type = Column(String); fields = Column(JSON, default=dict); version = Column(Integer, default=1)
 
+class AssigneeRecommendation(Base):
+    __tablename__='assignee_recommendations'
+    id=pk();actor_id=fk('users');project_id=fk('projects');inputs=Column(JSON,default=dict);candidates=Column(JSON,default=list);created_at=Column(String,default=now)
+
 class Availability(Base):
     __tablename__ = "availability_periods"
     id = pk(); user_id = fk("users"); start_date = Column(String); end_date = Column(String); reason = Column(String, default="")
@@ -67,12 +97,15 @@ class Task(Base):
     project_id = fk("projects"); owner_team_id = fk("teams"); assignee_id = fk("users", True); acceptor_id = fk("users", True)
     status = Column(String, default="draft"); version = Column(Integer, default=1)
     description = Column(Text, default=""); acceptance_criteria = Column(Text, default=""); estimated_minutes = Column(Integer, default=0)
+    deliverable=Column(Text,default='');recommendation_id=fk('assignee_recommendations',True)
     start_date = Column(String, nullable=True); due_date = Column(String, nullable=True)
     test_date = Column(String, nullable=True); review_date = Column(String, nullable=True); release_date = Column(String, nullable=True)
     progress = Column(Integer, default=0); blocked_reason = Column(Text, default=""); blocked_until = Column(String, nullable=True)
     require_file = Column(Boolean, default=False); fields = Column(JSON, default=dict)
     created_by = fk("users"); created_at = Column(String, default=now); updated_at = Column(String, default=now)
     accepted_at = Column(String, nullable=True); actual_release_at = Column(String, nullable=True); milestone_id = fk("milestones", True)
+    actual_start_at=Column(String,nullable=True);actual_test_at=Column(String,nullable=True)
+    customer_id=fk('customers',True);source_status=Column(Text,default='');source_batch_id=fk('import_batches',True);source_row=Column(Integer,nullable=True)
 
 class TaskCollaborator(Base):
     __tablename__ = "task_collaborators"
@@ -110,6 +143,7 @@ class PlanVersion(Base):
     __tablename__ = "task_plan_versions"
     id = pk(); task_id = fk("tasks"); version = Column(Integer); start_date = Column(String); due_date = Column(String)
     reason = Column(Text); created_at = Column(String, default=now)
+    test_date=Column(String,nullable=True);review_date=Column(String,nullable=True);release_date=Column(String,nullable=True)
 
 class File(Base):
     __tablename__ = "files"
@@ -121,3 +155,8 @@ class File(Base):
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     id = pk(); actor_id = Column(String); action = Column(String); details = Column(JSON, default=dict); created_at = Column(String, default=now)
+
+class TaskFile(Base):
+    __tablename__='task_files'
+    __table_args__=(UniqueConstraint('task_id','file_id'),)
+    id=pk();task_id=fk('tasks');file_id=fk('files');shared=Column(Boolean,default=False)
