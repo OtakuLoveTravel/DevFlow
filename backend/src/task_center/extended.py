@@ -92,6 +92,13 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=None,generate=Fa
     key=f'{team_id}:{start.isoformat()}'
     snapshot=db.scalar(select(ReportSnapshot).where(ReportSnapshot.snapshot_key==key))
     if snapshot:
+        # Snapshot contents retain the original data scope; cached data never grants access.
+        service=TaskService(db,actor)
+        for task in snapshot.data.get('tasks',[]): service.get_task(task['id'])
+        allowed_projects={p['id'] for p in service.get_visible_projects()}
+        for work in snapshot.data.get('worklogs',[]):
+            task=db.get(Task,work.get('task_id'))
+            if not task or task.project_id not in allowed_projects: raise AppError('FORBIDDEN','周报授权范围已变化，请联系主管重新核对',403)
         data=dict(snapshot.data); data['snapshot_id']=snapshot.id; data['snapshot']=True; data['cutoff']=snapshot.cutoff
     else:
         data=summary(db,actor,{'team_id':team_id,'start':start.isoformat(),'end':next_start})
@@ -131,17 +138,7 @@ def generate_weekly(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
 
 
 def _export_report(db,actor,filters):
-    ids=filters.pop('task_ids',None)
-    report=summary(db,actor,filters)
-    if ids:
-        requested=[x for x in ids.split(',') if x] if isinstance(ids,str) else ids
-        svc=TaskService(db,actor)
-        for tid in requested: svc.get_task(tid)
-        report['tasks']=[t for t in report['tasks'] if t['id'] in requested]
-        if len(report['tasks'])!=len(set(requested)): raise AppError('NOT_FOUND','部分工单不在当前导出范围',404)
-        report['filters']['task_ids']=requested
-        included=set(requested); report['worklogs']=[w for w in report.get('worklogs',[]) if w['task_id'] in included]
-    return report
+    return summary(db,actor,dict(filters))
 
 
 @router.get('/exports')
@@ -173,6 +170,9 @@ def download_export_job(job_id:str,db=Depends(get_db),actor=Depends(get_principa
     job=db.get(ExportJob,job_id)
     if not job or job.owner_id!=actor.id: raise AppError('NOT_FOUND','未找到导出',404)
     for tid in job.task_ids: TaskService(db,actor).get_task(tid)
+    for work in job.report_data.get('worklogs',[]):
+        task=db.get(Task,work.get('task_id'))
+        if not task or not TaskService(db,actor).project_access(task.project_id): raise AppError('FORBIDDEN','工时所属项目授权已变化',403)
     if job.status!='complete': raise AppError('EXPORT_NOT_READY','导出尚未完成',409)
     return FileResponse(DATA_DIR/'snapshots'/job.storage_key,filename=f'task-report.{job.format}',headers={'X-Content-Type-Options':'nosniff'})
 
@@ -262,6 +262,8 @@ def test_mail_account(account_id:str,db=Depends(get_db),actor=Depends(get_princi
     try:
         send_message(row,row.email,'研发任务中心：邮箱验证测试','这是发信账号所有者请求的测试邮件。系统仅发送到当前账号本人，不读取收件箱。')
         row.status='active'; row.verified_at=now(); row.last_error=''
+        owner=db.get(User,row.owner_id)
+        if owner and owner.email.lower()==row.email.lower(): owner.email_verified=True
     except AppError as exc:
         row.last_error=exc.message; db.commit(); raise
     _audit(db,actor,'mail_test',{'account_id':row.id,'recipient':row.email}); db.commit(); return dict(account_view(row),sent=True)
@@ -507,6 +509,9 @@ def _process_export_jobs():
                 if not user or not user.active: raise AppError('FORBIDDEN','导出用户已停用',403)
                 actor=principal_for_user(user); svc=TaskService(db,actor)
                 for tid in job.task_ids: svc.get_task(tid)
+                for work in job.report_data.get('worklogs',[]):
+                    task=db.get(Task,work.get('task_id'))
+                    if not task or not svc.project_access(task.project_id): raise AppError('FORBIDDEN','工时所属项目授权已变化',403)
                 report=job.report_data
                 data=build_excel(report) if job.format=='xlsx' else build_word(report)
                 key=f'{job.id}.{job.format}'; temporary=DATA_DIR/'snapshots'/(key+'.tmp'); temporary.write_bytes(data); temporary.replace(DATA_DIR/'snapshots'/key)

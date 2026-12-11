@@ -40,21 +40,37 @@ def checked_period(start, end):
 
 def summary(db, actor, filters=None):
     from task_center.services import TaskService, serialize
-    from task_center.models import User, Project, WorkLog, File, TaskEvent, Delivery, PlanVersion
+    from task_center.models import User, Project, WorkLog, File, TaskEvent, Delivery, PlanVersion, Task
     filters = {k:v for k,v in (filters or {}).items() if v is not None and v != ''}
     start, end = filters.get('start'), filters.get('end')
     checked_period(start,end)
     svc = TaskService(db, actor)
     task_filters = {'team_id':filters.get('team_id'),'project_id':filters.get('project_id')}
-    tasks = svc.list_tasks({k:v for k,v in task_filters.items() if v})
-    if filters.get('task_id'):
-        tasks = [svc.get_task(filters['task_id'])]
+    selected=filters.get('task_ids')
+    if selected and filters.get('task_id'): raise AppError('VALIDATION_ERROR','单条与批量任务筛选不能同时使用')
+    if isinstance(selected,str): selected=[tid.strip() for tid in selected.split(',') if tid.strip()]
+    if selected is not None and (not isinstance(selected,list) or len(selected)>5000 or any(not isinstance(tid,str) for tid in selected)): raise AppError('VALIDATION_ERROR','任务筛选须为最多5000个任务ID')
+    selected=list(dict.fromkeys(selected or []))
+    if filters.get('task_id'): selected=[filters['task_id']]
+    if selected:
+        tasks=[svc.get_task(tid) for tid in selected]
         if any(task_filters.get(k) and t.get('owner_team_id' if k=='team_id' else k) != task_filters[k] for t in tasks for k in task_filters):
             raise AppError('NOT_FOUND','筛选范围内未找到工单',404)
+    else:
+        tasks = svc.list_tasks({k:v for k,v in task_filters.items() if v})
     task_ids = [t['id'] for t in tasks]
     users = {u.id: u.name for u in db.scalars(select(User)).all()}
     projects = {p.id:p.name for p in db.scalars(select(Project)).all()}
     worklogs = db.scalars(select(WorkLog).where(WorkLog.task_id.in_(task_ids))).all() if task_ids else []
+    # Reassignment does not erase the contributor's own work history. Only retain
+    # personal log fields, and only while the underlying project is still authorized.
+    if not selected:
+        projects_allowed=[p['id'] for p in svc.get_visible_projects()]
+        history_query=select(WorkLog).join(Task,Task.id==WorkLog.task_id).where(WorkLog.user_id==actor.id,Task.project_id.in_(projects_allowed))
+        if filters.get('project_id'): history_query=history_query.where(Task.project_id==filters['project_id'])
+        if filters.get('team_id'): history_query=history_query.where(Task.owner_team_id==filters['team_id'])
+        known={w.id for w in worklogs}
+        worklogs.extend(w for w in db.scalars(history_query) if w.id not in known)
     period_logs = [w for w in worklogs if in_period(w.work_date,start,end) and (actor.role in ('admin','manager','supervisor') or w.user_id == actor.id)]
     active = [t for t in tasks if t['status'] not in ('draft','cancelled')]
     accepted = [t for t in active if t['status']=='accepted']

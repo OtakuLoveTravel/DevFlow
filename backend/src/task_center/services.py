@@ -69,6 +69,7 @@ class TaskService:
         data['collaborator_ids']=list(self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id==task.id)))
         data['dependency_ids']=list(self.db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id==task.id)))
         data['template_file_ids']=list(self.db.scalars(select(File.id).where(File.task_id==task.id,File.kind=='template')))
+        data['plan_versions']=[serialize(p) for p in self.db.scalars(select(PlanVersion).where(PlanVersion.task_id==task.id).order_by(PlanVersion.version))]
         data['missing_fields']=[k for k in ('assignee_id','acceptor_id','acceptance_criteria') if not getattr(task,k)]
         actions=[]
         if self.manages(task):
@@ -265,7 +266,10 @@ class TaskService:
             details={'delivery_id':delivery.id,'reason':data.get('reason','')}
         elif action=='release':
             if current!='accepted':raise AppError('INVALID_TRANSITION','仅对已验收任务登记上线')
-            values={'actual_release_at':now()};details={'note':data.get('note','')}
+            actual=data.get('actual_release_at') or now()
+            try:datetime.fromisoformat(actual.replace('Z','+00:00'))
+            except (ValueError,AttributeError,TypeError):raise AppError('VALIDATION_ERROR','实际上线时间格式无效')
+            values={'actual_release_at':actual};details={'note':data.get('note','')}
         else:raise AppError('VALIDATION_ERROR','未知操作')
         old=self._mutate(task,data.get('expected_version'),values)
         if action in ('publish','reschedule'):

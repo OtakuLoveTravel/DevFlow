@@ -82,3 +82,53 @@ def test_invalid_state_and_scope(ctx):
     m=TaskService(db,principal_for_user(admin))
     with pytest.raises(AppError) as e:m.action(t['id'],'accept',{'expected_version':1})
     assert e.value.code=='INVALID_TRANSITION'
+
+def test_concurrent_daily_work_limit(ctx):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from sqlalchemy import func
+    from task_center.services import TaskService
+    db,admin,a,b,factory=ctx;t=draft(db,admin);t=TaskService(db,principal_for_user(admin)).action(t['id'],'publish',{'expected_version':1})
+    barrier=Barrier(2)
+    def enter(_):
+        with factory() as session:
+            barrier.wait()
+            try:
+                TaskService(session,principal_for_user(a)).log_work(t['id'],{'work_date':'2026-12-11','minutes':1000});return 'ok'
+            except AppError as exc:session.rollback();return exc.code
+    with ThreadPoolExecutor(2) as pool:results=list(pool.map(enter,range(2)))
+    assert sorted(results)==['VALIDATION_ERROR','ok']
+    assert db.scalar(select(func.sum(WorkLog.minutes)))==1000
+
+def test_admin_needs_explicit_sensitive_file_project_grant(ctx):
+    from task_center.models import File
+    from task_center.services import TaskService
+    db,admin,a,b,_=ctx;t=draft(db,admin)
+    f=File(id='source',task_id=t['id'],kind='source',filename='s.txt',storage_key='x',created_by='alice',shared=False,sensitive=True,ready=True)
+    db.add(f);db.commit()
+    db.query(ProjectMember).filter_by(project_id='project',user_id='admin').delete();db.commit()
+    assert not TaskService(db,principal_for_user(admin)).file_access(f)
+    db.add(ProjectMember(project_id='project',user_id='admin',role='manager'));db.commit()
+    assert TaskService(db,principal_for_user(admin)).file_access(f)
+
+def test_one_source_can_link_two_tasks_without_auto_share(ctx):
+    from task_center.models import File
+    from task_center.services import TaskService
+    db,admin,a,b,_=ctx
+    f=File(id='source',kind='source',filename='s.txt',storage_key='x',created_by='admin',shared=False,ready=True)
+    db.add(f);db.commit();svc=TaskService(db,principal_for_user(admin))
+    args=dict(title='有来源的任务',project_id='project',owner_team_id='team',source_file_ids=['source'])
+    one=svc.create_task(args);two=svc.create_task(args)
+    assert one['source_file_ids']==two['source_file_ids']==['source']
+    assert not TaskService(db,principal_for_user(a)).file_access(f)
+
+def test_attachment_binding_cannot_exceed_quota(ctx):
+    from task_center.models import File
+    from task_center.services import TaskService
+    db,admin,a,b,_=ctx
+    ids=[]
+    for i in range(21):
+        ident=f'f{i}';ids.append(ident);db.add(File(id=ident,kind='template',filename='t.txt',storage_key=ident,created_by='admin',ready=True))
+    db.commit()
+    with pytest.raises(AppError) as e:TaskService(db,principal_for_user(admin)).create_task(dict(title='overflow',project_id='project',owner_team_id='team',template_file_ids=ids))
+    assert e.value.code=='QUOTA_EXCEEDED'

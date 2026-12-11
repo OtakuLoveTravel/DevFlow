@@ -52,9 +52,20 @@ def is_cancelled(run_id):
         return not run or run.cancelled
 
 
+def fresh_actor(db,actor,conversation=None):
+    from task_center.models import User
+    from task_center.services import TaskService
+    user=db.get(User,actor.id,populate_existing=True)
+    if not user or not user.active: raise AppError('FORBIDDEN','当前身份已被禁用，生成已停止',403)
+    current=principal_for_user(user)
+    if conversation and conversation.project_id and not TaskService(db,current).project_access(conversation.project_id): raise AppError('FORBIDDEN','当前会话项目授权已失效',403)
+    return current
+
+
 def persist_drafts(db,actor,conversation,run,items,namespace="json"):
     from task_center.services import TaskService, serialize
     from task_center.models import Task
+    actor=fresh_actor(db,actor,conversation)
     require_manager(actor)
     if len(items)>30: raise AppError('MODEL_TOOL_INVALID','单次最多生成 30 条草稿')
     if not conversation.project_id or not conversation.owner_team_id: raise AppError('DRAFT_CONTEXT_REQUIRED','请先为会话选择项目和负责团队')
@@ -93,6 +104,7 @@ def persist_drafts(db,actor,conversation,run,items,namespace="json"):
 
 def execute_tool(db,actor,conversation,run,tool):
     from task_center.services import TaskService
+    actor=fresh_actor(db,actor,conversation)
     svc=TaskService(db,actor)
     args=tool['arguments']
     if not isinstance(args,dict): raise AppError('MODEL_TOOL_INVALID','模型工具参数必须是对象')
@@ -164,6 +176,7 @@ def execute_run(run_id):
                 with SessionLocal() as db:
                     run=db.get(GenerationRun,run_id)
                     if run.cancelled: break
+                    fresh_actor(db,actor,db.get(Conversation,run.conversation_id))
                     if typ=='text_delta':
                         full_text+=event['text']; output=db.get(Message,run.output_message_id); output.content=full_text
                         append_event(db,run_id,'text_delta',{'text':event['text']})
@@ -188,6 +201,7 @@ def execute_run(run_id):
                     messages.append({'tool_result':{'id':call['id'],'output':result}})
         with SessionLocal() as db:
             db.info['defer_commit']=True; run=db.get(GenerationRun,run_id)
+            actor=fresh_actor(db,actor,db.get(Conversation,run.conversation_id))
             if run.cancelled:
                 run.status='stopped'; append_event(db,run_id,'stopped',{'status':'stopped'})
             else:

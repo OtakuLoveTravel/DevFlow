@@ -184,7 +184,7 @@ def test_model_adapters_normalize_real_stream_shapes(monkeypatch):
         if request.url.path.endswith('/responses'):
             data='data: {"type":"response.output_text.delta","delta":"回答"}\n\ndata: {"type":"response.completed","response":{"usage":{"output_tokens":1}}}\n\n'
         else:
-            data='data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"回答"}}\n\ndata: {"type":"message_delta","usage":{"output_tokens":1}}\n\n'
+            data='data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"回答"}}\n\ndata: {"type":"message_delta","usage":{"output_tokens":1}}\n\ndata: {"type":"message_stop"}\n\n'
         return httpx.Response(200,content=data,headers={'content-type':'text/event-stream'})
     monkeypatch.setattr(httpx,'Client',lambda *a,**kw:old_client(transport=httpx.MockTransport(transport),**kw))
     for name,mode in [('openai','responses'),('anthropic','messages')]:
@@ -265,3 +265,75 @@ def test_async_export_is_snapshot_and_download_checks_current_permission(ext_ctx
     assert '创建时标题' in values and '之后修改标题' not in values
     with pytest.raises(AppError) as err: extended.download_export_job(job['id'],db,principal_for_user(bob))
     assert err.value.code=='NOT_FOUND'
+
+
+def test_member_summary_keeps_own_work_after_reassignment_without_task_details(ext_ctx):
+    from task_center.services import TaskService
+    from task_center.integrations.reporting import summary
+    db,admin,alice,bob,_,_=ext_ctx; manager=TaskService(db,principal_for_user(admin))
+    t=ext_draft(db,admin,'改派后不可见的任务标题'); t=manager.action(t['id'],'publish',{'expected_version':1})
+    TaskService(db,principal_for_user(alice)).log_work(t['id'],{'work_date':'2026-12-11','minutes':75,'note':'本人实际工作'})
+    manager.action(t['id'],'reassign',{'expected_version':t['version'],'assignee_id':'bob','reason':'接力'})
+    report=summary(db,principal_for_user(alice),{'start':'2026-12-01','end':'2027-01-01'})
+    assert report['totals']['actual_minutes']==75
+    assert report['tasks']==[]
+    assert '改派后不可见的任务标题' not in str(report)
+    assert all(w['user_id']=='alice' for w in report['worklogs'])
+    db.query(ProjectMember).filter_by(project_id='project',user_id='alice').delete(); db.commit()
+    assert summary(db,principal_for_user(alice),{})['totals']['actual_minutes']==0
+
+
+def test_batch_export_totals_match_selected_task_range(ext_ctx):
+    from task_center.services import TaskService
+    from task_center.extended import _export_report
+    db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin); manager=TaskService(db,actor)
+    chosen=ext_draft(db,admin,'选中的任务'); chosen=manager.action(chosen['id'],'publish',{'expected_version':1})
+    other=ext_draft(db,admin,'未选中的任务'); other=manager.action(other['id'],'publish',{'expected_version':1})
+    worker=TaskService(db,principal_for_user(alice)); worker.log_work(chosen['id'],{'work_date':'2026-12-11','minutes':25}); worker.log_work(other['id'],{'work_date':'2026-12-11','minutes':100})
+    report=_export_report(db,actor,{'task_ids':chosen['id']})
+    assert report['totals']['effective']==1
+    assert report['totals']['actual_minutes']==25
+    assert report['by_member'][0]['actual_minutes']==25
+    assert report['by_project'][0]['tasks']==1
+
+
+def test_successful_owner_mail_test_verifies_matching_user_address(ext_ctx,monkeypatch):
+    from task_center import extended
+    db,admin,alice,bob,_,_=ext_ctx; admin.email_verified=False
+    account=MailAccount(owner_id=admin.id,email=admin.email,smtp_host='smtp.qq.com',smtp_port=465,security='tls',secret_env='UNIT_SMTP_SECRET',team_ids=['team']); db.add(account); db.commit()
+    monkeypatch.setattr(extended,'send_message',lambda *a,**kw:None)
+    result=extended.test_mail_account(account.id,db,principal_for_user(admin))
+    assert result['sent'] is True
+    assert db.get(User,admin.id).email_verified is True
+
+
+def test_weekly_snapshot_is_rechecked_after_project_access_revoked(ext_ctx):
+    from task_center.extended import weekly_snapshot
+    db,admin,alice,bob,_,_=ext_ctx; admin.role='manager'; db.commit(); actor=principal_for_user(admin)
+    ext_draft(db,admin,'撤权后不得再读取的任务')
+    weekly_snapshot(db,actor,'team','2026-12-07',['admin@test'],True)
+    db.query(ProjectMember).filter_by(project_id='project',user_id='admin').delete(); db.commit()
+    with pytest.raises(AppError) as error: weekly_snapshot(db,actor,'team','2026-12-07')
+    assert error.value.code in ('FORBIDDEN','NOT_FOUND')
+
+
+def test_disabled_identity_cannot_write_drafts_using_old_principal(ext_ctx):
+    from task_center.integrations.assistant import persist_drafts
+    db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin)
+    conv=Conversation(owner_id=admin.id,project_id='project',owner_team_id='team'); db.add(conv); db.commit()
+    admin.active=False; db.commit()
+    with pytest.raises(AppError) as error: persist_drafts(db,actor,conv,SimpleNamespace(logical_id='disabled-run'),[{'title':'必须拒绝'}])
+    assert error.value.code=='FORBIDDEN'
+    assert list(db.scalars(select(Task)))==[]
+
+
+def test_model_partial_eof_is_error_not_success(monkeypatch):
+    import httpx
+    from task_center.integrations.providers import stream_provider
+    monkeypatch.setenv('MODEL_TEST_SECRET','present'); original=httpx.Client
+    transport=httpx.MockTransport(lambda request:httpx.Response(200,content='data: {"type":"response.output_text.delta","delta":"部分文字"}\n\n'))
+    monkeypatch.setattr(httpx,'Client',lambda **kw:original(transport=transport,**kw))
+    stream=stream_provider({'timeout_seconds':5},{'name':'openai','base_url':'https://example.test/v1','api_key_env':'MODEL_TEST_SECRET'},'model',[{'role':'user','content':'测试'}],tools=False)
+    assert next(stream)=={'type':'text_delta','text':'部分文字'}
+    with pytest.raises(AppError) as error: list(stream)
+    assert error.value.code=='MODEL_STREAM_INTERRUPTED'

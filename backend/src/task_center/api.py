@@ -47,6 +47,34 @@ def me(request:Request,actor=Depends(get_principal),db=Depends(get_db)):
 def logout(request:Request,response:Response,actor=Depends(get_principal),db=Depends(get_db)):
     token=request.cookies.get('tc_session','');db.query(WebSession).filter(WebSession.token_hash==hashlib.sha256(token.encode()).hexdigest()).delete();db.commit();response.delete_cookie('tc_session',path='/');return {'ok':True}
 
+@router.post('/auth/email-verification/request')
+def request_email_verification(actor=Depends(get_principal),db=Depends(get_db)):
+    from task_center.integrations.mail import route_account,send_message
+    user=db.get(User,actor.id)
+    if user.email_verified:return {'verified':True}
+    if user.email.endswith('.local') or user.email.endswith('@test'):raise AppError('EMAIL_NOT_DELIVERABLE','演示邮箱不能实际发信，请管理员建立真实邮箱账号')
+    recent=db.scalar(select(EmailVerification).where(EmailVerification.user_id==actor.id).order_by(EmailVerification.expires_at.desc()))
+    if recent and recent.expires_at>(datetime.now(timezone.utc)+timedelta(minutes=14)).isoformat():raise AppError('RATE_LIMITED','请一分钟后再请求验证',429)
+    account=None
+    for team_id in TaskService(db,actor).team_ids():
+        candidate=route_account(db,team_id=team_id)
+        if candidate and candidate.status=='active' and candidate.verified_at:account=candidate;break
+    if account is None:raise AppError('MAIL_NOT_CONFIGURED','团队尚无已验证的可用发信账号，暂不能发送验证邮件',503)
+    token=secrets.token_urlsafe(32)
+    verification=EmailVerification(user_id=user.id,token_hash=hashlib.sha256(token.encode()).hexdigest(),expires_at=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat())
+    # No DB write lock is held over SMTP. Insert the verification only after send succeeds.
+    db.commit()
+    send_message(account,user.email,'研发任务中心：验证收件邮箱','请在任务中心邮箱验证入口输入此验证码（15分钟有效）：\n'+token+'\n若非本人操作，请忽略。')
+    db.add(verification);db.commit();return {'sent':True,'expires_in_seconds':900}
+
+@router.post('/auth/email-verification/confirm')
+def confirm_email_verification(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
+    token=data.get('token','')
+    if not isinstance(token,str) or not 20<=len(token)<=100:raise AppError('VALIDATION_ERROR','邮箱验证码格式不正确')
+    row=db.scalar(select(EmailVerification).where(EmailVerification.user_id==actor.id,EmailVerification.token_hash==hashlib.sha256(token.encode()).hexdigest()))
+    if not row or row.expires_at<datetime.now(timezone.utc).isoformat():raise AppError('VALIDATION_ERROR','邮箱验证码错误或已过期')
+    user=db.get(User,actor.id);user.email_verified=True;db.query(EmailVerification).filter(EmailVerification.user_id==actor.id).delete();db.commit();return {'verified':True}
+
 @router.get('/bootstrap')
 def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
     service=TaskService(db,actor);projects=service.get_visible_projects();ids=[p['id'] for p in projects]

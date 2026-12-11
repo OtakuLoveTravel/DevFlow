@@ -113,7 +113,7 @@ def stream_provider(config,provider,model,messages,cancel=None,tools=True):
         payload={'model':model,'input':_openai_input(messages),'stream':True}
         if tools: payload['tools']=[dict(type='function',**t) for t in TOOLS]
     timeout=max(1,min(int(config.get('timeout_seconds',60)),300))
-    partial={}
+    partial={}; terminal=False
     try:
         with httpx.Client(timeout=httpx.Timeout(timeout,read=min(timeout,30)),follow_redirects=False) as client:
             with client.stream('POST',endpoint,headers=headers,json=payload) as response:
@@ -122,7 +122,9 @@ def stream_provider(config,provider,model,messages,cancel=None,tools=True):
                     if cancel and cancel(): return
                     if not line.startswith('data:'): continue
                     raw=line[5:].strip()
-                    if raw=='[DONE]': break
+                    if raw=='[DONE]':
+                        if mode=='chat_completions': terminal=True
+                        break
                     try: event=json.loads(raw)
                     except json.JSONDecodeError: continue
                     if kind=='anthropic':
@@ -133,11 +135,13 @@ def stream_provider(config,provider,model,messages,cancel=None,tools=True):
                             delta=event.get('delta',{})
                             if delta.get('type')=='text_delta': yield {'type':'text_delta','text':delta.get('text','')}
                             elif delta.get('type')=='input_json_delta' and event.get('index',0) in partial: partial[event.get('index',0)]['raw']+=delta.get('partial_json','')
+                        elif typ=='message_stop': terminal=True
                         elif typ=='message_delta' and event.get('usage'): yield {'type':'usage','usage':event['usage']}
                         elif typ=='error': raise AppError('MODEL_REQUEST_FAILED','模型流返回错误',502)
                     elif mode=='chat_completions':
                         if event.get('usage'): yield {'type':'usage','usage':event['usage']}
                         for choice in event.get('choices',[]):
+                            if choice.get('finish_reason'): terminal=True
                             delta=choice.get('delta',{})
                             if delta.get('content'): yield {'type':'text_delta','text':delta['content']}
                             for call in delta.get('tool_calls',[]):
@@ -148,8 +152,11 @@ def stream_provider(config,provider,model,messages,cancel=None,tools=True):
                         if typ=='response.output_text.delta': yield {'type':'text_delta','text':event.get('delta','')}
                         elif typ=='response.output_item.done' and event.get('item',{}).get('type')=='function_call':
                             item=event['item']; partial[item.get('call_id')]= {'id':item.get('call_id'),'name':item.get('name'),'raw':item.get('arguments','{}')}
-                        elif typ=='response.completed': yield {'type':'usage','usage':event.get('response',{}).get('usage',{})}
+                        elif typ=='response.completed':
+                            terminal=True
+                            yield {'type':'usage','usage':event.get('response',{}).get('usage',{})}
                         elif typ in ('error','response.failed'): raise AppError('MODEL_REQUEST_FAILED','模型流返回错误',502)
+        if not terminal and not (cancel and cancel()): raise AppError('MODEL_STREAM_INTERRUPTED','模型流在结束事件前中断，已保留部分输出，请重试',502)
         for item in partial.values():
             try: args=json.loads(item['raw'] or '{}')
             except json.JSONDecodeError: raise AppError('MODEL_TOOL_INVALID','模型工具参数不是有效 JSON，草稿已保留',502)

@@ -20,6 +20,10 @@ class WebSession(Base):
     __tablename__ = "web_sessions"
     id = pk(); token_hash = Column(String, unique=True); user_id = fk("users"); csrf = Column(String); expires_at = Column(String)
 
+class EmailVerification(Base):
+    __tablename__ = "email_verifications"
+    id = pk(); user_id = fk('users'); token_hash = Column(String,unique=True); expires_at = Column(String)
+
 class Team(Base):
     __tablename__ = "teams"
     id = pk(); name = Column(String, nullable=False); manager_id = fk("users"); default_mail_account_id = Column(String, nullable=True)
