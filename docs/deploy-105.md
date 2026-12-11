@@ -9,7 +9,7 @@
 | 内网入口 | `http://192.168.1.105:8000` |
 | 部署目录 | `/opt/devflow` |
 | Compose | `/opt/devflow/compose.yaml`，来源[配置模板](../deploy/compose.105.yaml) |
-| 镜像标签 | `devflow-task-center:20261211-weekly-mail-175600` |
+| 镜像标签 | `devflow-task-center:20261211-master-9deced3-180400` |
 | 业务数据 | `/opt/devflow/data`，容器内`/data` |
 | 独立运行配置 | `/opt/devflow/config.env`，权限0600 |
 | 发布镜像选择 | `/opt/devflow/.env`，只保存`DEVFLOW_IMAGE` |
@@ -111,3 +111,16 @@ ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCo
 周报邮件直接展示真实任务内容、进度、工作记录、交付成果、卡点、个人总结和下周建议；团队邮件另含项目和成员情况。旧未发送队列在原授权复核后按同一固定快照更新正文，已发送邮件不会自动重发。授权与正文严格使用同一快照修订版本。详见[邮件与网页刷新说明](weekly-mail-and-manual-refresh.md)。
 
 后端614项、前端176项测试通过，生产构建通过。更新前数据库备份在`/opt/devflow/backups/pre-weekly-mail-20261211/database.sqlite3`；保留此前完整数据/附件备份，未用本机旧库覆盖线上。此次未手动发送真实邮件。
+
+
+## 共同执行MCP与最新版部署（2026-12-11）
+
+应用提交 `9deced3` 已推送至 `origin/master`，镜像为 `devflow-task-center:20261211-master-9deced3-180400`，版本标签记录完整Git SHA。包含本次共同执行修复及master此前已提交的周报邮件/手动刷新改动；在依赖锁指纹一致的基础层上替换完整后端、Skill、脚本和最新生产前端，没有将业务数据或Key打入镜像。
+
+上线前：后端619项、前端176项、MCP/执行器/多执行人专项119项通过，生产构建通过；新镜像在500MB限制、无网络及空临时数据卷内实际完成共同执行人领取、进度、送验，确认主执行人不变。
+
+升级前备份 `/opt/devflow/backups/20261211-master-9deced3-180400`，保留数据库、附件、导入原件与原配置。切换校验约68.9秒，schema仍0017；关键业务表数量及内容哈希一致，19用户、859任务、1凭证、23文件保留。容器healthy、重启0次、OOM=false，内存及swap总限制仍为524288000字节。
+
+真实HTTP与官方SDK只读验证：前端index、Skill及77份代码/前端资源与发布清单一致；返回1张本人为共同执行人而非主执行人的任务，详情与可用操作正确，没有对真实任务执行领取或送验。部署记录位于 `/opt/devflow/releases/20261211-master-9deced3-180400/deployment-verification.json`。
+
+本人客户端已安全重新订阅更新执行器和Skill，保留Key、工作区、历史及原cron ID，容量为6。平台已验收且会话停止的旧执行记录仅做本地归档，没有重复送验；更新时原定时任务实际为PAUSED，已保留该状态并同步本地暂停标记，未擅自启用。
