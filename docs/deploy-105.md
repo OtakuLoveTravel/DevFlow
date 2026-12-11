@@ -9,7 +9,7 @@
 | 内网入口 | `http://192.168.1.105:8000` |
 | 部署目录 | `/opt/devflow` |
 | Compose | `/opt/devflow/compose.yaml`，来源[配置模板](../deploy/compose.105.yaml) |
-| 镜像标签 | `devflow-task-center:20261211-runner-v2-173516` |
+| 镜像标签 | `devflow-task-center:20261211-weekly-mail-175600` |
 | 业务数据 | `/opt/devflow/data`，容器内`/data` |
 | 独立运行配置 | `/opt/devflow/config.env`，权限0600 |
 | 发布镜像选择 | `/opt/devflow/.env`，只保存`DEVFLOW_IMAGE` |
@@ -103,3 +103,11 @@ ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCo
 备份目录 `/opt/devflow/backups/20261211-runner-v2-173516`。schema仍0017；用户、任务、凭证、工作区、项目、成员、租约、文件表内容哈希不变，19用户、859任务、1凭证、22文件保留。容器healthy，memory/swap上限524288000字节，升级校验约71.5秒。
 
 本人新Key已验证并安全写入，未记录明文；更新后的真实客户端inspect、scan均exit 0。重新订阅后原定时任务ID不变，保持其原ACTIVE状态，没有新增重复任务。详情见 [个人订阅](agent-subscription.md)。
+
+## 邮件周报明细与取消网页轮询（2026-12-11）
+
+当前镜像`devflow-task-center:20261211-weekly-mail-175600`继承原Runner更新镜像，增量替换周报邮件生成模块和前端资源。网页不再30秒轮询，保留首次加载、手动刷新和操作后的更新；服务器订阅和Agent调度不变。
+
+周报邮件直接展示真实任务内容、进度、工作记录、交付成果、卡点、个人总结和下周建议；团队邮件另含项目和成员情况。旧未发送队列在原授权复核后按同一固定快照更新正文，已发送邮件不会自动重发。授权与正文严格使用同一快照修订版本。详见[邮件与网页刷新说明](weekly-mail-and-manual-refresh.md)。
+
+后端614项、前端176项测试通过，生产构建通过。更新前数据库备份在`/opt/devflow/backups/pre-weekly-mail-20261211/database.sqlite3`；保留此前完整数据/附件备份，未用本机旧库覆盖线上。此次未手动发送真实邮件。

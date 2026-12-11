@@ -16,7 +16,6 @@ import Dashboard from '../src/components/Dashboard.vue'
 import TasksPanel from '../src/components/TasksPanel.vue'
 import AssistantPanel from '../src/components/AssistantPanel.vue'
 import {useAssistantLauncher} from '../src/composables/useAssistantLauncher'
-import {useAutoRefresh} from '../src/composables/useAutoRefresh'
 vi.mock('element-plus',()=>({ElMessage:{success:vi.fn(),error:vi.fn(),warning:vi.fn(),info:vi.fn()},ElMessageBox:{}}))
 vi.mock('vue-router',()=>({useRoute:()=>({params:{}}),useRouter:()=>({push:vi.fn()})}))
 type Node={children:Node[];parent?:Node;text?:string}
@@ -130,8 +129,8 @@ describe('项目工作流真实组件交互',()=>{
   const {state,app}=mount(DeploymentsPanel,{},'manager');await flush();await state.open({id:'d'});await state.reveal('server');expect(state.revealed.server).toBe('private');await state.save();const request=writes().find(([path])=>String(path)==='/api/v1/deployments/d')!;const body=JSON.parse(String(request[1]!.body));expect(body.expected_version).toBe(3);expect(body).not.toHaveProperty('server_password');expect(state.revealed).toEqual({});app.unmount()
  })
  it('部署人员保存说明时不回写只有项目负责人能修改的关联字段',async()=>{const {state,app}=mount(DeploymentsPanel);await flush();await state.open({id:'d'});state.form.can_manage_deployers=false;await state.save();const body=JSON.parse(String(writes()[0]![1]!.body));expect(body).not.toHaveProperty('deployer_ids');expect(body).not.toHaveProperty('project_id');expect(body).not.toHaveProperty('customer_id');app.unmount()})
- it('自动刷新可取消，隐藏暂停，卸载清除计时器',async()=>{
-  vi.useFakeTimers();const refresh=vi.fn(async()=>{});const {state,app}=mount({setup:()=>useAutoRefresh(refresh)});await vi.advanceTimersByTimeAsync(30000);expect(refresh).toHaveBeenCalledTimes(1);document.hidden=true;await vi.advanceTimersByTimeAsync(30000);expect(refresh).toHaveBeenCalledTimes(1);document.hidden=false;state.autoRefresh=false;await vi.advanceTimersByTimeAsync(30000);expect(refresh).toHaveBeenCalledTimes(1);state.autoRefresh=true;app.unmount();await vi.advanceTimersByTimeAsync(30000);expect(refresh).toHaveBeenCalledTimes(1)
+ it.each([['工作总览',Dashboard],['任务列表',TasksPanel]])('%s停留三分钟不轮询，手动刷新仍可更新',async(_name,component)=>{
+  vi.useFakeTimers();const {state,app}=mount(component,{createKey:0});await flush();vi.mocked(fetch).mockClear();await vi.advanceTimersByTimeAsync(180000);expect(fetch).not.toHaveBeenCalled();await state.load();await flush();expect(fetch).toHaveBeenCalled();app.unmount()
  })
  it('任务待认领筛选只含未分配todo且分页大小变化回第一页',async()=>{
   const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.rows=[{id:'a',status:'todo',assignee_id:null},{id:'b',status:'draft',assignee_id:null},{id:'c',status:'todo',assignee_id:'u'}];state.unassigned=true;await nextTick();expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['a']);state.page=3;state.pageSize=10;await nextTick();expect(state.page).toBe(1);app.unmount()

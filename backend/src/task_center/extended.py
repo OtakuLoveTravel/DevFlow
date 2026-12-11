@@ -181,8 +181,9 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_
             dedupe=f'weekly:{key}:{address.lower()}'
             if not db.scalar(select(Notification).where(Notification.dedupe_key==dedupe)):
                 ready=bool(account and account.status=='active' and account.verified_at and user.email_verified)
-                counts=data['totals']; body=f"团队：{team.name}\n周起始：{start.isoformat()}\n快照截止：{display_time(data['cutoff'])}\n本周验收：{counts['accepted_in_period']}\n实际工时：{counts['actual_minutes']} 分钟\n受阻：{counts['blocked']}\n结转：{len(data.get('carryover',[]))}\n下周计划：{len(data.get('next_week',[]))}\n请登录任务中心查看逐人成果及明细。"
-                db.add(Notification(dedupe_key=dedupe,team_id=team_id,account_id=account.id if account else None,recipient=address,recipient_user_id=user.id,subject=f'{team.name} 周报 {start.isoformat()}',body=body,status='pending' if ready else 'preview',error='' if ready else '发件人或收件人未验证，仅预览'))
+                from task_center.integrations.weekly_mail import render_weekly_email
+                body=render_weekly_email(data)
+                db.add(Notification(dedupe_key=dedupe,team_id=team_id,snapshot_id=snapshot.id,account_id=account.id if account else None,recipient=address,recipient_user_id=user.id,subject=f'{team.name} 周报 {start.isoformat()}',body=body,status='pending' if ready else 'preview',error='' if ready else '发件人或收件人未验证，仅预览'))
         db.commit()
     if snapshot:data.update(revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,recalculation_reason="日期推算投入显式重算" if snapshot.supersedes_id else "")
     weekly_members(data,start.isoformat(),next_start)

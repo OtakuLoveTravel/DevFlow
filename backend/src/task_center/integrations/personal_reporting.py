@@ -109,8 +109,8 @@ def deliver_subscription(db, subscription, week_start):
                 existing.error=reason;existing.status='needs_attention' if reason else 'pending'
             if existing.status in ('preview','needs_attention','failed','uncertain'):errors.append(existing.error)
             continue
-        totals=report['totals']
-        body=f"成员：{subject.name}\n周起始：{report['week_start']}\n快照截止：{display_time(report['cutoff'])}\n本周验收：{totals['accepted_in_period']}\n实际工时：{totals['actual_minutes']} 分钟\n受阻：{totals['blocked']}\n请登录任务中心查看本人完整周报。"
+        from task_center.integrations.weekly_mail import render_weekly_email
+        body=render_weekly_email(report)
         db.add(Notification(dedupe_key=key,team_id=subscription.team_id,subscription_id=subscription.id,snapshot_id=report['snapshot_id'],recipient=subject.email or '',recipient_user_id=subject.id,account_id=account.id if account else None,subject=f"{subject.name} 个人周报 {report['week_start']}",body=body,status='needs_attention' if reason else 'pending',error=reason))
         if reason:errors.append(f'{subject.name}：{reason}')
     subscription.last_error='；'.join(errors)

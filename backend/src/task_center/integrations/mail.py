@@ -161,10 +161,8 @@ def check_recipient_scope(db,note,user):
     member=db.scalar(select(TeamMember).where(TeamMember.team_id==note.team_id,TeamMember.user_id==user.id))
     if user.role not in ('admin','manager') or not team or not (team.manager_id==user.id or (member and member.role=='manager')):
         raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','收件人已不再是对应团队主管',403)
-    parts=note.dedupe_key.split(':')
-    snapshot_key=':'.join(parts[1:3])
-    snapshot=db.scalar(select(ReportSnapshot).where(ReportSnapshot.snapshot_key==snapshot_key))
-    if not snapshot: raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','周报快照已不可用',403)
+    from task_center.integrations.weekly_mail import weekly_mail_snapshot
+    snapshot=weekly_mail_snapshot(db,note)
     svc=TaskService(db,principal_for_user(user))
     from task_center.integrations.reporting import check_weekly_authorization
     try:
@@ -201,6 +199,8 @@ def process_outbox():
                 user=db.get(User,note.recipient_user_id) if note.recipient_user_id else db.scalar(select(User).where(User.email==note.recipient))
                 if not user or not user.active or not user.email_verified or not user.email or user.email.lower()!=note.recipient.lower(): raise AppError('RECIPIENT_UNVERIFIED','收件人邮箱已变更、未验证或账号已停用')
                 check_recipient_scope(db,note,user)
+                from task_center.integrations.weekly_mail import queued_weekly_email
+                note.body=queued_weekly_email(db,note)
                 # Per-account bounded rate: at most 30 emails in a rolling minute.
                 cutoff=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat()
                 recent=db.scalars(select(Notification.id).where(Notification.account_id==account.id,Notification.sent_at>=cutoff)).all()

@@ -31,6 +31,8 @@ Python + Vue 的内部研发任务管理系统。统一需求、缺陷、开发�
 
 最新并行工时、个人待办、精简任务表单、永久令牌、实施说明和紧凑布局见 [本轮验收记录](docs/overlap-effort-and-interface-acceptance.md)。
 
+周报邮件的真实工作明细、进度与个人总结，以及网页改为手动刷新的规则见 [邮件与刷新说明](docs/weekly-mail-and-manual-refresh.md)。
+
 列表关键词搜索、工作总览、项目甘特、个人/团队周报及计划投入去重的最新调整见 [页面与周报验收](docs/page-search-height-acceptance.md)。
 
 新建任务可选择、拖入或粘贴截图/文件，保存时上传，失败可补传，详见 [任务附件说明](docs/task-attachments.md)。
