@@ -1,0 +1,190 @@
+"""Persistent records owned by assistant, delivery notifications and reporting."""
+from datetime import datetime, timezone
+from uuid import uuid4
+from sqlalchemy import Boolean, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+from task_center.core.database import Base
+
+
+def uid():
+    return uuid4().hex
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Setting(Base):
+    __tablename__ = 'settings'
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class MailAccount(Base):
+    __tablename__ = 'mail_accounts'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(String, index=True)
+    email: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String, default='')
+    smtp_host: Mapped[str] = mapped_column(String, default='')
+    smtp_port: Mapped[int] = mapped_column(Integer, default=587)
+    security: Mapped[str] = mapped_column(String, default='starttls')
+    auth_type: Mapped[str] = mapped_column(String, default='password')
+    secret_env: Mapped[str] = mapped_column(String, default='')
+    secret_file: Mapped[str] = mapped_column(String, default='')
+    encrypted_secret: Mapped[str] = mapped_column(Text, default='')
+    oauth_token_url: Mapped[str] = mapped_column(String, default='')
+    oauth_client_id: Mapped[str] = mapped_column(String, default='')
+    oauth_client_secret_env: Mapped[str] = mapped_column(String, default='')
+    team_ids: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String, default='unverified')
+    verified_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default='')
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class Notification(Base):
+    __tablename__ = 'notification_outbox'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    dedupe_key: Mapped[str] = mapped_column(String, unique=True)
+    task_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    team_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    account_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    recipient: Mapped[str] = mapped_column(String)
+    recipient_user_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    subject: Mapped[str] = mapped_column(String)
+    body: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String, default='preview', index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    locked_until: Mapped[str | None] = mapped_column(String, nullable=True)
+    error: Mapped[str] = mapped_column(Text, default='')
+    created_at: Mapped[str] = mapped_column(String, default=now)
+    sent_at: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class NotificationAttempt(Base):
+    __tablename__ = 'notification_attempts'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    notification_id: Mapped[str] = mapped_column(String, index=True)
+    status: Mapped[str] = mapped_column(String)
+    detail: Mapped[str] = mapped_column(Text, default='')
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class ReportSnapshot(Base):
+    __tablename__ = 'report_snapshots'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    snapshot_key: Mapped[str] = mapped_column(String, unique=True)
+    team_id: Mapped[str] = mapped_column(String, index=True)
+    week_start: Mapped[str] = mapped_column(String)
+    cutoff: Mapped[str] = mapped_column(String)
+    data: Mapped[dict] = mapped_column(JSON)
+    created_by: Mapped[str] = mapped_column(String)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class ReportSubscription(Base):
+    __tablename__ = 'report_subscriptions'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(String)
+    team_id: Mapped[str] = mapped_column(String, index=True)
+    recipients: Mapped[list] = mapped_column(JSON, default=list)
+    weekday: Mapped[int] = mapped_column(Integer, default=4)
+    time: Mapped[str] = mapped_column(String, default='17:30')
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_week: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class Conversation(Base):
+    __tablename__ = 'conversations'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(String, index=True)
+    title: Mapped[str] = mapped_column(String, default='新会话')
+    project_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    owner_team_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    model: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+    updated_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class Message(Base):
+    __tablename__ = 'messages'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    conversation_id: Mapped[str] = mapped_column(String, index=True)
+    role: Mapped[str] = mapped_column(String)
+    content: Mapped[str] = mapped_column(Text, default='')
+    file_ids: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class GenerationRun(Base):
+    __tablename__ = 'generation_runs'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    conversation_id: Mapped[str] = mapped_column(String, index=True)
+    message_id: Mapped[str] = mapped_column(String)
+    output_message_id: Mapped[str] = mapped_column(String)
+    logical_id: Mapped[str] = mapped_column(String, index=True)
+    provider: Mapped[str] = mapped_column(String)
+    model: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String, default='pending')
+    cancelled: Mapped[bool] = mapped_column(Boolean, default=False)
+    error: Mapped[str] = mapped_column(Text, default='')
+    usage: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+    completed_at: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class GenerationEvent(Base):
+    __tablename__ = 'generation_events'
+    __table_args__ = (UniqueConstraint('run_id', 'sequence'),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    run_id: Mapped[str] = mapped_column(String, index=True)
+    sequence: Mapped[int] = mapped_column(Integer)
+    type: Mapped[str] = mapped_column(String)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class DraftMeta(Base):
+    __tablename__ = 'drafts'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    task_id: Mapped[str] = mapped_column(String, unique=True)
+    conversation_id: Mapped[str] = mapped_column(String, index=True)
+    source_key: Mapped[str] = mapped_column(String, unique=True)
+    locked_fields: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class DraftRevision(Base):
+    __tablename__ = 'draft_revisions'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    task_id: Mapped[str] = mapped_column(String, index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String)
+    fields: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class ExportJob(Base):
+    __tablename__ = 'export_jobs'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(String, index=True)
+    format: Mapped[str] = mapped_column(String)
+    filters: Mapped[dict] = mapped_column(JSON)
+    task_ids: Mapped[list] = mapped_column(JSON)
+    storage_key: Mapped[str] = mapped_column(String, default='')
+    status: Mapped[str] = mapped_column(String, default='pending')
+    error: Mapped[str] = mapped_column(Text, default='')
+    created_at: Mapped[str] = mapped_column(String, default=now)
+    completed_at: Mapped[str | None] = mapped_column(String, nullable=True)
+
+
+class BackupManifest(Base):
+    __tablename__ = 'backup_manifests'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    storage_key: Mapped[str] = mapped_column(String)
+    manifest: Mapped[dict] = mapped_column(JSON)
+    created_by: Mapped[str] = mapped_column(String)
+    created_at: Mapped[str] = mapped_column(String, default=now)

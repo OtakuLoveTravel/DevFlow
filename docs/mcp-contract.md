@@ -1,0 +1,162 @@
+# 在线 MCP：第三方 Agent 任务接口契约
+
+日期：2026-12-11。状态：接口设计，未实现。关联：[项目架构](architecture.md)。
+
+## 1. 目标与接入
+
+第三方 Agent 不需要操作网页，即可在线发现任务、读取要求和模板、领取执行、回填进展与产出、提交验收、新增后续任务。以 `https://<内网域名>/mcp` 提供真正的 MCP Streamable HTTP，不把普通 REST 接口命名为 MCP。
+
+以官方 SDK 支持的正式协议版本为准，目标验证 2026-07-28 与既有 2025-11-25 客户端的兼容路径。新旧传输在会话与流处理上存在区别，按 SDK/协议适配，不手写混合协议。业务租约、幂等记录与任务版本不依赖 MCP 协议会话。[MCP 传输规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+
+服务支持 tools/list 与 tools/call；可增加只读 resource 模板作为发现便利，但所有关键能力都由工具提供。Origin/Host 允许名单、HTTPS、请求大小与速率限制在入口执行；未带 Origin 的非浏览器客户端仍须鉴权。
+
+## 2. Agent 身份与授权
+
+管理员创建独立 Agent 身份，绑定代表成员、项目范围、允许任务类型、scope 与有效期。执行权不得超过代表成员；计划角色可按单独授予的项目范围起草任务和读取获准材料。凭证只显示一次，数据库保存摘要，支持轮换、过期和立即吊销。
+
+首期支持预配置短期 Bearer token，供支持自定义授权头的第三方客户端连接。这是内网预配置接入，不宣称完整实现 MCP OAuth 授权发现。标准 OAuth 互通作为单独适配：资源元数据、资源 audience 校验及受控授权服务器对接，不把个人邮箱 OAuth 与 MCP OAuth 混为一谈。仅支持 OAuth 自动发现的客户端在该适配完成前不纳入首期兼容名单。[MCP 授权规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
+
+| scope | 能力 |
+| --- | --- |
+| tasks:read | 读取授权任务及必要上下文 |
+| tasks:create | 新增任务草稿及批量草稿 |
+| tasks:claim | 领取、续租和释放自己的可执行任务 |
+| tasks:write | 更新执行字段、进度和阻塞，开始执行 |
+| worklogs:write | 记录代表成员的实际工时，保留 Agent 操作者 |
+| files:read / files:write | 读取已授权文件/上传任务产出 |
+| results:submit | 创建交付版本并送验 |
+| recommendations:read | 对授权项目推荐责任人 |
+
+scope 与对象授权同时成立才允许操作。任务 ID、文件 ID、lease_id 都不是授权凭证。scope 不授予发布、验收、改派或跨项目访问。
+
+## 3. 工具清单
+
+| 工具 | 主要输入 | 结果/规则 |
+| --- | --- | --- |
+| list_projects | cursor、limit | 仅返回 Agent 获准项目，不暴露组织全体名单 |
+| list_my_tasks | project_id、status[]、updated_since、cursor、limit | 默认自己的任务，可返回未到期租约、当前版本、下一页游标 |
+| get_task | task_id | 字段、标准、计划、协作者、可读附件索引、最新交付、allowed_actions |
+| list_task_events | task_id、after_event_id、limit | 事件增量，用于轮询同步；无权时不泄漏事件存在性 |
+| create_task | request_id、task | 新增 draft，返回 task_id、task_number、version |
+| draft_tasks | request_id、project_id、drafts[] | 每条带 client_item_id；批次校验后原子创建，重复请求返回相同映射 |
+| update_task | request_id、task_id、expected_version、patch、lease_id（发布后必填） | 草稿可更新获准字段；发布后只准执行说明、证据等白名单，禁止改负责人/计划/标准 |
+| recommend_assignees | project_id、task_id 或需求字段 | 仅返回获准项目候选、原因、并列标记；不派发 |
+| claim_task | request_id、task_id、expected_version、lease_seconds | 原子获取执行租约；必须是已分配给代表成员且允许 Agent 执行的任务 |
+| renew_claim | request_id、task_id、lease_id、lease_version、lease_seconds | 仅当前持有人续租，返回新 lease_version 与到期时间 |
+| release_claim | request_id、task_id、lease_id、lease_version | 释放租约，任务不因此变成未开始 |
+| update_progress | request_id、task_id、expected_version、lease_id、progress、note、blocked_reason、blocked_until | 原子更新；进度范围 0–100，阻塞不改变主状态 |
+| change_task_status | request_id、task_id、expected_version、lease_id、target_status | 只准 todo→in_progress；pending_review 必须用 submit_result，accepted 必须人工验收 |
+| log_work | request_id、task_id、lease_id、work_date、minutes、note | 独立工时记录，代表成员为填报人，重复请求不重复计时 |
+| get_file_text | file_id、cursor、limit | 按权限返回有界文本、证据定位和解析状态；敏感策略仍生效 |
+| prepare_upload | request_id、task_id、lease_id、filename、size、sha256、content_type | 创建短期 upload_id 与同源受控上传路径，不返回服务器磁盘路径 |
+| complete_upload | request_id、upload_id、lease_id | 校验实际文件和指纹后返回 ready 的 file_id；不能伪造完成 |
+| submit_result | request_id、task_id、expected_version、lease_id、summary、file_ids[]、links[]、test_evidence、worklog_ids[] | 原子新建交付版本并转 pending_review；必交文件缺失拒绝 |
+
+共享任务的可见性与可执行性分开；能读取不表示能领取。协作者只有明确获授执行能力时可使用写工具。上表参数为语义契约，最终 JSON Schema 由 Pydantic 生成，并通过契约测试固定。
+
+## 4. 通用字段与返回
+
+- ID 使用不可预测的字符串；显示编号如 TC-000123。
+- 每个写工具必须传 request_id，建议 UUID；不可用自然语言标题代替。
+- 修改任务必须传 expected_version；当前版本由 get_task 或上次写响应获得。
+- claim 之后，执行性任务变更和送验必须带有效 lease_id；人类主管操作不被 Agent 租约阻挡，但会使旧任务版本失效。
+- 草稿新增与编辑不要求租约。已发布任务的 update_task、log_work、产出上传全流程、进度及送验均要求当前执行租约；上传 ID 绑定 lease_id，失效后不得登记文件。首期 MCP 上传仅用于已发布任务的产出，计划材料由主管 Web 上传并显式授权 Agent 读取。
+- create_task/draft_tasks 创建的 draft 允许缺少负责人、验收人、验收标准或计划，返回 missing_fields。它们与内置 Agent、Web 编辑的是同一个 tasks 草稿实体；人工字段锁与不可变修订统一维护，发布只改变该工单状态，不另建工单。
+- 租约默认 15 分钟，允许 1–30 分钟；建议到期前 5 分钟续租。租约维护只更新租约版本，不无故改变任务内容版本。
+- limit 默认 50，上限 100；游标含稳定排序位置，更新同步采用时间戳与 ID 组合，避免相同时间丢记录。
+- 成功返回结构化 data、request_id，任务写操作同时返回新 version、状态和相关事件 ID；读取只返回白名单字段。
+
+示例为 `tools/call` 中的工具参数，不是直接发往 `/mcp` 的完整协议报文：
+
+```json
+{
+  "name": "submit_result",
+  "arguments": {
+    "request_id": "4c5ca532-c5d0-43b0-86d9-6a0395902820",
+    "task_id": "tsk_example",
+    "expected_version": 7,
+    "lease_id": "lease_example",
+    "summary": "已完成修复，附提交及测试证据，申请验收",
+    "file_ids": ["file_example"],
+    "links": [{"kind": "commit", "url": "https://git.example/repo/commit/example"}],
+    "test_evidence": "已执行项目规定测试，详细结果见附件",
+    "worklog_ids": ["work_example"]
+  }
+}
+```
+
+工具结果示例：
+
+```json
+{
+  "ok": true,
+  "request_id": "4c5ca532-c5d0-43b0-86d9-6a0395902820",
+  "data": {
+    "task_id": "tsk_example",
+    "version": 8,
+    "status": "pending_review",
+    "delivery_id": "delivery_example",
+    "delivery_version": 2
+  }
+}
+```
+
+## 5. 幂等、并发和失联
+
+1. 幂等唯一键为组织 + Agent 主体 + 工具名 + request_id；保存规范化参数散列及结果。
+2. 同一个键、相同参数返回第一次结果；不同参数返回 IDEMPOTENCY_KEY_REUSED，不能静默覆盖。
+3. 权限和身份在重放前重新校验，已吊销/失权者不能通过结果缓存取得旧数据。
+4. 幂等结果与任务变更在同一数据库事务落盘。客户端超时后用相同 request_id 重试，不另生成 ID。
+5. 创建任务及交付的幂等记录与业务记录一同保留；不可因短期清理导致旧请求重复创建。临时上传请求按上传生命周期清理。
+6. 领取使用数据库原子条件更新，比较持有人与到期时间；两 Agent 同时领取只能一个成功。首次领取可原子把 todo 转为 in_progress。
+7. 租约过期允许重新领取，不把已完成的历史事件回滚。旧租约不能继续写或送验。
+8. 改派、取消、账号禁用与授权撤销立即使租约失效。主管验收与重复提交均比较任务/交付版本。
+9. 写请求断线不代表回滚；重试查幂等结果。外部网络调用不进入持锁事务。
+
+## 6. 文件传输
+
+小文本通过 get_file_text 读取；二进制通过 MCP 工具返回的受控上传/下载路径处理，不在 MCP 参数中传大段 base64。
+
+prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upload → submit_result 引用 file_id。上传 ID 绑定主体、任务、用途、大小和到期时间；每一步复核权限。产出文件必须 ready 且归当前任务，其他任务 file_id 不可挪用。
+
+下载同样使用授权 HTTP 请求或有时效、绑定身份的句柄；不暴露公网静态链接。第三方客户端需具备普通 HTTP 文件上传能力；纯 MCP 文本客户端可提交文本和链接，但无法完成要求必交二进制文件的任务，接入验收须说明这一点。
+
+## 7. 第三方 Agent 标准流程
+
+```text
+读取获准项目及自己的任务
+  → get_task，读取标准与获准附件
+  → claim_task，获得租约和新任务版本
+  → 在 Agent 自身授权工作区执行，定期续租/回填进度
+  → log_work，上传文件、登记提交链接和测试证据
+  → submit_result，状态进入待验收，租约结束
+  → 主管退回时读取原因并重新领取、生成下一交付版本
+```
+
+发现后续工作时通过 create_task/draft_tasks 创建可追溯草稿，携带来源任务关联；主管确认发布。重复轮询不自动领取、不触发外部代码执行。自动新增与自动提交不授予自行验收权限。
+
+## 8. 错误约定
+
+| code | 客户端动作 |
+| --- | --- |
+| UNAUTHENTICATED / CREDENTIAL_EXPIRED | 重新配置或刷新授权，不反复执行写操作 |
+| FORBIDDEN / NOT_FOUND | 停止访问；无权对象统一不泄漏详情 |
+| VERSION_CONFLICT | 读取当前任务，理解差异后以新 request_id 发起新决策 |
+| LEASE_CONFLICT / LEASE_EXPIRED | 不继续执行性写入；检查当前持有人，按规则重新领取 |
+| INVALID_TRANSITION | 按 allowed_actions 操作，不盲目重试 |
+| VALIDATION_ERROR / REQUIRED_FILE_MISSING | 修正字段或上传材料后用新 request_id 提交 |
+| IDEMPOTENCY_KEY_REUSED | 恢复原参数，或为新的业务动作生成新 ID |
+| STORAGE_BUSY / RATE_LIMITED | 按 retry_after 有界退避，以相同 request_id 重试 |
+| FILE_REJECTED / QUOTA_EXCEEDED | 报告具体原因，保留任务和已有交付 |
+
+业务错误通过 MCP 工具错误返回结构化 code、request_id、retryable、details；鉴权/协议格式错误使用对应 HTTP/MCP 错误通道。堆栈只进服务端脱敏日志。
+
+## 9. 接入验收
+
+- 用支持自定义 Bearer Header 的真实第三方 MCP 客户端完成发现、读取、新建、领取、进度、上传、送验闭环。
+- 分别验证约定的新旧协议客户端；未验证版本不声称兼容。
+- 并发两次领取/送验只成功一次；超时重放不重复新增任务、工时、交付或通知。
+- 过期租约、旧 version、吊销凭证、跨团队任务、未分享附件、外任务 file_id 均拒绝。
+- 新建默认 draft；Agent 无法把 accepted 作为任意状态写入，也不能借 update_task 改验收标准。
+- 服务重启后任务、租约、幂等结果、交付与审计仍可读取；客户端按已有状态恢复。
+- 以上均为后续实施验收要求，当前未执行接入测试。
