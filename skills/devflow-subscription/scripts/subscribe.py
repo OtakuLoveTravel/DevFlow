@@ -110,7 +110,7 @@ def schedule_descriptor(config,config_path,installed):
 先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账本地finish完成记录并自动送验，再补充本次派发。当前目录必须为 {config['controller_directory']}。本地最多6个任务槽位，同一仓库目录串行；已隔离任务仍占槽。
 只有本次响应dispatches非空时，核对客户端list_projects的ID与目录，按dispatch.target、title、prompt创建独立会话。
 Codex使用create_thread，必须明确projectId和local环境；不可projectless、worktree或最近项目。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
-不重复派发或删除状态；创建结果不确定时停止并报告。暂停时不得领取、执行或自行恢复。草稿不自动发布，协作可见不等于可执行。
+不重复派发或删除状态；创建结果不确定时停止并报告。暂停时不得领取、执行或自行恢复。草稿不自动发布；本人主执行或共同执行人列表包含本人均可依授权执行，不要只筛主执行人；同一任务只有一个有效租约。
 平台变更仅Runner/MCP；不能改用浏览器、人类会话、普通REST或SQL绕过接口。不得自行验收、推送或部署。
 开始后每半小时回报由一分钟监督服务处理，关键事件由任务会话progress。无变化简短记录；持续到用户停用订阅。'''
     return {'name':'DevFlow 个人任务订阅：'+config['account_name'],'kind':'cron','executionEnvironment':'local',

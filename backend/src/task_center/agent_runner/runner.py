@@ -30,6 +30,10 @@ def requirements(task):
     return {key: task.get(key) for key in ('title', 'description', 'acceptance_criteria', 'deliverable', 'require_file', 'fields', 'execution_context', 'files', 'dependency_ids')}
 
 
+def includes_executor(task, user_id):
+    return task.get('assignee_id')==user_id or user_id in (task.get('collaborator_ids') or [])
+
+
 class RunnerError(Exception):
     pass
 
@@ -231,7 +235,7 @@ class Runner:
             old = self.state['jobs'].get(ident)
             if old and old['state'] != 'pending_review':
                 continue
-            if row['status'] not in {'todo', 'in_progress'} or row.get('assignee_id') != self.config['user_id']:
+            if row['status'] not in {'todo', 'in_progress'} or not includes_executor(row,self.config['user_id']):
                 continue
             if row.get('execution_mode') == 'remote' or (row.get('fields') or {}).get('agent_execution_allowed') is False:
                 continue
@@ -291,7 +295,7 @@ class Runner:
             local_valid = local_valid and canonical_remote(git(directory, 'remote', 'get-url', 'origin')) == canonical_remote(context.get('git_url', ''))
         except (RunnerError, OSError, subprocess.SubprocessError):
             local_valid = False
-        if (task.get('id') != job['task_id'] or task['status'] not in {'todo', 'in_progress'} or task.get('assignee_id') != self.config['user_id']
+        if (task.get('id') != job['task_id'] or task['status'] not in {'todo', 'in_progress'} or not includes_executor(task,self.config['user_id'])
                 or task.get('execution_mode') == 'remote' or (task.get('fields') or {}).get('agent_execution_allowed') is False
                 or not lease.get('owned_by_me') or lease.get('lease_id') != job.get('lease_id')
                 or datetime.fromisoformat(lease['expires_at']).timestamp() <= self.now()

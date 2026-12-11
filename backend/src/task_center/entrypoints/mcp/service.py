@@ -112,10 +112,14 @@ def file_contexts(db, file):
     return [task for task in (db.get(Task, ident) for ident in ids) if task is not None]
 
 
+def task_executor(db, task, user_id):
+    return bool(task.assignee_id == user_id or db.scalar(select(TaskCollaborator.id).where(
+        TaskCollaborator.task_id == task.id, TaskCollaborator.user_id == user_id)))
+
+
 def personally_assigned_task(db, actor, task):
     """MCP不继承管理员或项目负责人总览权限，只认本人执行归属。"""
-    return bool(task.assignee_id == actor.id or
-        db.scalar(select(TaskCollaborator.id).where(TaskCollaborator.task_id == task.id, TaskCollaborator.user_id == actor.id)) or
+    return bool(task_executor(db, task, actor.id) or
         (task.status == 'draft' and task.created_by == actor.id))
 
 
@@ -254,7 +258,7 @@ def authorized_file(db, credential, actor, file_id):
 def lease_is_current(db, lease, task):
     if not lease or not lease.active or utc(lease.expires_at) <= datetime.now(timezone.utc):
         return False
-    if task.assignee_id != lease.assignee_id or task.status not in ('todo', 'in_progress') or not agent_executable(task) or db.get(Project,task.project_id).status=='paused':
+    if not task_executor(db, task, lease.assignee_id) or task.status not in ('todo', 'in_progress') or not agent_executable(task) or db.get(Project,task.project_id).status=='paused':
         return False
     owner = db.get(AgentCredential, lease.credential_id)
     user = db.get(User, lease.assignee_id)
@@ -273,7 +277,7 @@ def valid_lease(db, credential, actor, task_id, lease_id):
     lease = db.get(TaskLease, lease_id)
     if not lease or lease.task_id != task.id or lease.credential_id != credential.id:
         raise AppError('LEASE_CONFLICT', '不是当前 Agent 的执行租约', 409)
-    if not lease_is_current(db, lease, task) or task.assignee_id != actor.id:
+    if not lease_is_current(db, lease, task) or lease.assignee_id != actor.id:
         raise AppError('LEASE_EXPIRED', '租约已过期、失权或任务责任/状态已变化', 409)
     return task, lease
 
@@ -425,7 +429,7 @@ def _execute(db, credential, actor, name, a):
         actions = []
         if task.status == 'draft' and task.created_by == actor.id and agent_executable(task) and db.get(Project,task.project_id).status!='paused' and 'tasks:write' in credential.scopes:
             actions.append('update_task')
-        if task.assignee_id == actor.id and task.status in ('todo', 'in_progress') and agent_executable(task) and db.get(Project,task.project_id).status!='paused':
+        if task_executor(db, task, actor.id) and task.status in ('todo', 'in_progress') and agent_executable(task) and db.get(Project,task.project_id).status!='paused':
             held = result['execution_lease']
             if not held and 'tasks:claim' in credential.scopes:
                 actions.append('claim_task')
@@ -492,8 +496,8 @@ def _execute(db, credential, actor, name, a):
         return service.recommend(a)
     if name == 'claim_task':
         task = scoped_task(db, credential, actor, a['task_id'])
-        if (task.assignee_id is not None and task.assignee_id != actor.id) or task.status not in ('todo', 'in_progress'):
-            raise AppError('FORBIDDEN', '只能领取分配给自己的待执行任务', 403)
+        if not task_executor(db, task, actor.id) or task.status not in ('todo', 'in_progress'):
+            raise AppError('FORBIDDEN', '只能领取本人主执行或共同执行的待执行任务', 403)
         if not agent_executable(task):
             raise AppError('FORBIDDEN', '该任务禁止 Agent 执行', 403)
         if task.version != a['expected_version']:

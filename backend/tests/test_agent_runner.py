@@ -545,3 +545,14 @@ async def test_connection_identity_preflight_exposes_401_without_key_leak():
             async with connect('http://testserver/mcp','private-secret',http_client=http,account_name='罗章成'):pass
         assert 'private-secret' not in str(error.value)
     assert calls==['/api/v1/agent-subscription/profile']
+
+
+def test_runner_dispatches_and_keeps_secondary_executor_task(setup_runner):
+    r,p,repo,_=setup_runner;p.task.update(assignee_id='primary',collaborator_ids=['u1'])
+    result=run(r.scan());assert len(result['dispatches'])==1
+    d=result['dispatches'][0]
+    assert run(r.worker_check('t1',d['run_id'],repo,'shared-thread'))['ok']
+    p.task['collaborator_ids']=[]
+    from task_center.agent_runner.runner import RunnerError
+    with pytest.raises(RunnerError,match='EXECUTION_STOPPED'):
+        run(r.worker_check('t1',d['run_id'],repo,'shared-thread'))

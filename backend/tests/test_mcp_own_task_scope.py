@@ -76,3 +76,52 @@ def test_create_replay_cannot_return_task_after_it_is_assigned_elsewhere(mcp_db)
         task=db.get(Task,result['id']);task.status='todo';task.assignee_id='admin';db.commit()
     with pytest.raises(AppError) as error:dispatch(mcp_db['token'],'create_task',args)
     assert error.value.status==404
+
+
+@pytest.mark.parametrize('role',['member','manager','admin'])
+def test_secondary_executor_can_claim_progress_and_submit_without_reassignment(mcp_db,role):
+    from task_center.entrypoints.mcp.models import TaskLease
+    from task_center.entrypoints.mcp.service import issue_credential
+    shared=published_task(mcp_db,title='多执行人领取与送验')
+    with mcp_db['factory']() as db:
+        db.get(User,'alice').role=role
+        db.get(Task,shared['id']).assignee_id='admin'
+        db.add(TaskCollaborator(task_id=shared['id'],user_id='alice'));db.commit()
+        main_token=issue_credential(db,mcp_db['admin'],{'name':'主执行人凭证','user_id':'admin','project_ids':['p1'],'scopes':['tasks:read','tasks:claim']})['token']
+    token=mcp_db['token'];detail=dispatch(token,'get_task',{'task_id':shared['id']})['data']
+    assert 'claim_task' in detail['allowed_actions']
+    claim=dispatch(token,'claim_task',{'request_id':'shared-claim','task_id':shared['id'],'expected_version':detail['version']})['data']
+    with mcp_db['factory']() as db:
+        assert db.get(Task,shared['id']).assignee_id=='admin'
+        assert db.get(TaskLease,claim['lease_id']).assignee_id=='alice'
+    assert dispatch(token,'get_task',{'task_id':shared['id']})['data']['execution_lease']['owned_by_me']
+    with pytest.raises(AppError) as error:
+        dispatch(main_token,'claim_task',{'request_id':'main-compete','task_id':shared['id'],'expected_version':claim['version']})
+    assert error.value.code=='LEASE_CONFLICT'
+    progress=dispatch(token,'update_progress',{'request_id':'shared-progress','task_id':shared['id'],'expected_version':claim['version'],'lease_id':claim['lease_id'],'progress':80,'note':'共同执行人完成开发'})['data']
+    renew=dispatch(token,'renew_claim',{'request_id':'shared-renew','task_id':shared['id'],'lease_id':claim['lease_id'],'lease_version':claim['lease_version']})['data']
+    assert renew['lease_version']==2
+    work=dispatch(token,'log_work',{'request_id':'shared-work','task_id':shared['id'],'lease_id':claim['lease_id'],'work_date':'2026-12-11','minutes':10})['data']
+    assert work['user_id']=='alice'
+    result=dispatch(token,'submit_result',{'request_id':'shared-submit','task_id':shared['id'],'expected_version':progress['version'],'lease_id':claim['lease_id'],'summary':'共同执行成果','test_evidence':'验证通过'})['data']
+    assert result['status']=='pending_review'
+
+
+def test_removing_secondary_executor_revokes_lease_and_file_access(mcp_db):
+    from sqlalchemy import delete
+    from task_center.models import File
+    from task_center.entrypoints.mcp.service import authenticate,authorized_file
+    task=published_task(mcp_db,title='移除共同执行人')
+    with mcp_db['factory']() as db:
+        db.get(Task,task['id']).assignee_id='admin'
+        db.add(TaskCollaborator(task_id=task['id'],user_id='alice'))
+        db.add(File(id='shared-output',task_id=task['id'],kind='output',filename='result.txt',storage_key='shared.txt',size=1,content_type='text/plain',text='共享产出',created_by='admin',ready=True));db.commit()
+    args={'request_id':'shared-revoke-claim','task_id':task['id'],'expected_version':task['version']}
+    claim=dispatch(mcp_db['token'],'claim_task',args)['data']
+    assert dispatch(mcp_db['token'],'get_file_text',{'file_id':'shared-output'})['data']['text']=='共享产出'
+    with mcp_db['factory']() as db:
+        db.execute(delete(TaskCollaborator).where(TaskCollaborator.task_id==task['id'],TaskCollaborator.user_id=='alice'));db.commit()
+    for name,params in [('get_task',{'task_id':task['id']}),('claim_task',args),('renew_claim',{'request_id':'removed-renew','task_id':task['id'],'lease_id':claim['lease_id'],'lease_version':1}),('get_file_text',{'file_id':'shared-output'})]:
+        with pytest.raises(AppError) as error:dispatch(mcp_db['token'],name,params)
+        assert error.value.status==404
+    assert task['id'] not in {t['id'] for t in dispatch(mcp_db['token'],'list_my_tasks',{})['data']['items']}
