@@ -1,0 +1,103 @@
+"""受控附件上传、类型检查及有界解析。"""
+import hashlib
+import io
+import os
+import zipfile
+from pathlib import Path
+from fastapi import UploadFile
+from sqlalchemy import select, func
+from task_center.core.database import DATA_DIR
+from task_center.core.errors import AppError
+from task_center.models import File, Task, AuditEvent, uid
+from task_center.services import TaskService, serialize
+
+MAX_FILE = int(os.getenv('TASK_CENTER_MAX_FILE_BYTES',20*1024*1024))
+MAX_STORAGE = int(os.getenv('TASK_CENTER_MAX_STORAGE_BYTES',10*1024**3))
+TYPES={'.txt':'text/plain','.md':'text/plain','.csv':'text/csv','.json':'application/json','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}
+
+def validate_and_parse(filename,raw):
+    ext=Path(filename).suffix.lower()
+    if ext not in TYPES:raise AppError('FILE_REJECTED','仅支持 DOCX、XLSX、PDF、文本及图片文件')
+    evidence=[];text='';status='parsed'
+    if ext in ('.docx','.xlsx'):
+        try:
+            z=zipfile.ZipFile(io.BytesIO(raw));infos=z.infolist()
+            if len(infos)>3000 or sum(i.file_size for i in infos)>100*1024*1024:raise AppError('FILE_REJECTED','文档解压大小或条目超限')
+            required='word/document.xml' if ext=='.docx' else 'xl/workbook.xml'
+            if required not in z.namelist():raise AppError('FILE_REJECTED','扩展名与实际文档类型不符')
+            for info in infos:
+                name=info.filename.lower()
+                if 'vbaproject' in name or '/embeddings/' in name or name.endswith(('.exe','.js','.vbs')):raise AppError('FILE_REJECTED','文档含宏、嵌入程序或脚本')
+                if name.endswith('.rels') and b'TargetMode="External"' in z.read(info):raise AppError('FILE_REJECTED','文档含外部引用')
+            if ext=='.docx':
+                from docx import Document
+                doc=Document(io.BytesIO(raw));pieces=[]
+                for i,p in enumerate(doc.paragraphs):
+                    if p.text:
+                        loc=f'段落 {i+1}';pieces.append(f'[{loc}] {p.text}');evidence.append({'location':loc,'text':p.text[:2000]})
+                for ti,table in enumerate(doc.tables):
+                    for ri,row in enumerate(table.rows):
+                        line=' | '.join(c.text for c in row.cells);loc=f'表格 {ti+1} 行 {ri+1}'
+                        pieces.append(f'[{loc}] {line}');evidence.append({'location':loc,'text':line[:2000]})
+                text='\n'.join(pieces)
+            else:
+                status='stored';text='Excel 文件已保存，首期不将电子表格单元格作为模型材料自动解析。'
+        except AppError:raise
+        except Exception:raise AppError('FILE_REJECTED','文档损坏或类型不符')
+    elif ext=='.pdf':
+        if not raw.startswith(b'%PDF-'):raise AppError('FILE_REJECTED','PDF 文件签名不匹配')
+        if any(x in raw for x in (b'/JavaScript',b'/JS ',b'/Launch',b'/EmbeddedFile',b'/OpenAction')):raise AppError('FILE_REJECTED','PDF 含可执行动作或嵌入文件')
+        try:
+            from pypdf import PdfReader
+            reader=PdfReader(io.BytesIO(raw))
+            if reader.is_encrypted or len(reader.pages)>1000:raise AppError('FILE_REJECTED','不支持加密或超大 PDF')
+            pieces=[]
+            for i,page in enumerate(reader.pages):
+                value=(page.extract_text() or '')[:100000]
+                pieces.append(f'[页 {i+1}] {value}');evidence.append({'location':f'页 {i+1}','text':value[:2000]})
+            text='\n'.join(pieces)
+            if not any(e['text'].strip() for e in evidence):status='needs_manual';text='扫描件或无可提取文本，请人工补充内容。'
+        except AppError:raise
+        except Exception:raise AppError('FILE_REJECTED','无法读取 PDF')
+    elif ext in ('.png','.jpg','.jpeg'):
+        if ext=='.png' and not raw.startswith(b'\x89PNG\r\n\x1a\n'):raise AppError('FILE_REJECTED','图片签名不匹配')
+        if ext in ('.jpg','.jpeg') and not raw.startswith(b'\xff\xd8\xff'):raise AppError('FILE_REJECTED','图片签名不匹配')
+        status='needs_manual';text='图片已保存，请人工补充文字；首期不进行 OCR。'
+    else:
+        try:text=raw.decode('utf-8-sig')
+        except UnicodeDecodeError:raise AppError('FILE_REJECTED','文本文件须为 UTF-8 编码')
+        if '\0' in text:raise AppError('FILE_REJECTED','文本文件含二进制内容')
+        evidence=[{'location':f'行 {i+1}','text':v[:2000]} for i,v in enumerate(text.splitlines()[:10000]) if v.strip()]
+    return TYPES[ext],text[:1000000],status,evidence[:5000]
+
+async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',shared=False,sensitive=False):
+    service=TaskService(db,actor)
+    if kind not in ('source','template','output'):raise AppError('VALIDATION_ERROR','附件用途无效')
+    if task_id:
+        task=service._load(task_id,True)
+        if kind!='output' and not service.manages(task):raise AppError('FORBIDDEN','来源与模板仅主管可上传',403)
+        if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
+        if kind=='output' and task.status not in ('todo','in_progress') and not service.manages(task):raise AppError('INVALID_TRANSITION','当前状态不能上传产出')
+        count=db.scalar(select(func.count(File.id)).where(File.task_id==task_id)) or 0
+        if count>=20:raise AppError('QUOTA_EXCEEDED','单任务最多20个附件')
+    elif actor.role not in ('admin','manager') or actor.agent_id:raise AppError('FORBIDDEN','只有主管可上传未关联材料',403)
+    raw=await upload.read(MAX_FILE+1)
+    if not raw:raise AppError('FILE_REJECTED','不能上传空文件')
+    if len(raw)>MAX_FILE:raise AppError('QUOTA_EXCEEDED',f'单文件上限 {MAX_FILE//1024//1024} MiB')
+    used=db.scalar(select(func.sum(File.size))) or 0
+    if used+len(raw)>MAX_STORAGE:raise AppError('QUOTA_EXCEEDED','总存储容量不足')
+    filename=Path((upload.filename or 'file').replace('\\','/')).name[:200]
+    content_type,text,status,evidence=validate_and_parse(filename,raw)
+    storage_key=uid();path=DATA_DIR/'files'/storage_key
+    try:
+        with open(path,'xb') as f:f.write(raw)
+        record=File(id=uid(),task_id=task_id,kind=kind,filename=filename,storage_key=storage_key,sha256=hashlib.sha256(raw).hexdigest(),size=len(raw),content_type=content_type,shared=bool(shared) if kind=='source' else True,sensitive=bool(sensitive),created_by=actor.id,text=text,parse_status=status,evidence=evidence,ready=True)
+        db.add(record);db.add(AuditEvent(actor_id=actor.agent_id or actor.id,action='file.upload',details={'file_id':record.id,'task_id':task_id,'kind':kind}));service.finish()
+        return public_file(record)
+    except Exception:
+        db.rollback();path.unlink(missing_ok=True);raise
+
+def public_file(file):
+    data=serialize(file)
+    for key in ('storage_key','text','evidence'):data.pop(key,None)
+    return data

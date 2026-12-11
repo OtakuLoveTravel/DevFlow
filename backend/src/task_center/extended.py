@@ -1,0 +1,553 @@
+"""REST adapters and scheduler for models, reporting, notifications and operations."""
+import asyncio
+from datetime import date, datetime, timedelta, timezone
+from io import BytesIO
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import threading
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response, StreamingResponse, FileResponse
+from sqlalchemy import select, func, text, update
+from sqlalchemy.exc import IntegrityError
+from task_center.core.database import get_db, SessionLocal, DATA_DIR
+from task_center.core.errors import AppError
+from task_center.core.security import get_principal, principal_for_user, require_manager
+from task_center.models import User, Team, TeamMember, Project, ProjectTeam, ProjectMember, Task, File, AuditEvent
+from task_center.services import TaskService, serialize
+from task_center.integrations.records import (Setting, MailAccount, Notification, NotificationAttempt, ReportSnapshot, ReportSubscription, Conversation, Message, GenerationRun, GenerationEvent, DraftMeta, DraftRevision, ExportJob, BackupManifest, now, uid)
+from task_center.integrations.reporting import summary, build_excel, build_word, SHANGHAI
+from task_center.integrations.mail import enqueue_notification, account_view, encrypt_secret, allowed_mail_hosts, send_message, process_outbox, route_account
+from task_center.integrations.providers import model_config, public_config, config_defaults, resolve_provider, stream_provider
+from task_center.integrations.assistant import conversation_for, run_for, start_run, recover_generation_runs
+from task_center.integrations.operations import create_backup, operation_status
+
+router=APIRouter(prefix='/api/v1')
+logger=logging.getLogger(__name__)
+_scheduler_lock=threading.Lock()
+
+
+def register_models():
+    return True
+
+
+def _audit(db,actor,action,details):
+    db.add(AuditEvent(actor_id=actor.id,action=action,details=details))
+
+
+def _manager_team(db,actor,team_id):
+    require_manager(actor)
+    team=db.get(Team,team_id)
+    if not team: raise AppError('NOT_FOUND','未找到团队',404)
+    if actor.role!='admin' and team.manager_id!=actor.id:
+        member=db.scalar(select(TeamMember).where(TeamMember.team_id==team_id,TeamMember.user_id==actor.id,TeamMember.role.in_(['manager','supervisor'])))
+        if not member: raise AppError('FORBIDDEN','无权管理该团队',403)
+    return team
+
+
+def _owned_account(db,actor,account_id):
+    require_manager(actor)
+    account=db.get(MailAccount,account_id)
+    if not account or account.owner_id!=actor.id: raise AppError('NOT_FOUND','未找到本人的发信账号',404)
+    return account
+
+
+def initialize_from_environment():
+    """Called after schema creation and optional demo seed; never sends mail."""
+    with SessionLocal() as db:
+        if os.getenv('LLM_BASE_URL') and not db.get(Setting,'model_config'):
+            db.add(Setting(key='model_config',value=config_defaults()))
+        admin=db.scalar(select(User).where(User.role=='admin',User.active==True))
+        email=os.getenv('SMTP_FROM') or os.getenv('SMTP_USERNAME')
+        if admin and email and os.getenv('SMTP_HOST'):
+            existing=db.scalar(select(MailAccount).where(MailAccount.email==email,MailAccount.owner_id==admin.id))
+            if not existing:
+                teams=list(db.scalars(select(Team)).all())
+                account=MailAccount(owner_id=admin.id,email=email,name='已配置邮箱',smtp_host=os.getenv('SMTP_HOST'),smtp_port=int(os.getenv('SMTP_PORT','465')),security='tls' if os.getenv('SMTP_SECURITY','ssl') in ('ssl','tls') else 'starttls',auth_type='password',secret_env='SMTP_PASSWORD',team_ids=[t.id for t in teams],status='unverified')
+                db.add(account); db.flush()
+                for team in teams:
+                    if not team.default_mail_account_id: team.default_mail_account_id=account.id
+        db.commit()
+
+
+@router.get('/reports/summary')
+def reports_summary(start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal)):
+    return summary(db,actor,locals_filters(start=start,end=end,team_id=team_id,project_id=project_id))
+
+
+def locals_filters(**kwargs): return {k:v for k,v in kwargs.items() if v is not None and v!=''}
+
+
+def weekly_snapshot(db,actor,team_id,week_start=None,recipients=None,generate=False):
+    team=_manager_team(db,actor,team_id)
+    try:
+        start=date.fromisoformat(week_start) if week_start else datetime.now(SHANGHAI).date()
+        start=start-timedelta(days=start.weekday())
+    except (ValueError,TypeError): raise AppError('VALIDATION_ERROR','周起始日期不正确')
+    end=start+timedelta(days=7); next_start=end.isoformat()
+    key=f'{team_id}:{start.isoformat()}'
+    snapshot=db.scalar(select(ReportSnapshot).where(ReportSnapshot.snapshot_key==key))
+    if snapshot:
+        data=dict(snapshot.data); data['snapshot_id']=snapshot.id; data['snapshot']=True; data['cutoff']=snapshot.cutoff
+    else:
+        data=summary(db,actor,{'team_id':team_id,'start':start.isoformat(),'end':next_start})
+        active=[t for t in data['tasks'] if t['status'] not in ('draft','cancelled','accepted')]
+        data['carryover']=[t for t in active if not t.get('start_date') or t['start_date']<next_start]
+        data['next_week']=[t for t in active if t.get('start_date') and next_start<=t['start_date']<(end+timedelta(days=7)).isoformat()]
+        data['blocked_tasks']=[t for t in active if t.get('blocked_reason')]
+        data['team_id']=team_id; data['team_name']=team.name; data['week_start']=start.isoformat(); data['snapshot']=False; data['cutoff']=now()
+        if generate:
+            snapshot=ReportSnapshot(snapshot_key=key,team_id=team_id,week_start=start.isoformat(),cutoff=data['cutoff'],data=data,created_by=actor.id)
+            db.add(snapshot); db.flush(); data=dict(data,snapshot_id=snapshot.id,snapshot=True)
+    if generate:
+        recipients=recipients or [db.get(User,team.manager_id).email]
+        account=route_account(db,team_id=team_id)
+        for address in list(dict.fromkeys(recipients)):
+            user=db.scalar(select(User).where(User.email==address,User.active==True))
+            if not user: raise AppError('RECIPIENT_UNVERIFIED','周报收件人必须是已登记且已授权的成员')
+            if address!=db.get(User,team.manager_id).email:
+                if not db.scalar(select(TeamMember).where(TeamMember.team_id==team_id,TeamMember.user_id==user.id,TeamMember.role.in_(['manager','supervisor']))): raise AppError('FORBIDDEN','周报仅可发送给获准的对应主管',403)
+            dedupe=f'weekly:{key}:{address.lower()}'
+            if not db.scalar(select(Notification).where(Notification.dedupe_key==dedupe)):
+                ready=bool(account and account.status=='active' and account.verified_at and user.email_verified)
+                counts=data['totals']; body=f"团队：{team.name}\n周起始：{start.isoformat()}\n快照截止：{data['cutoff']}\n本周验收：{counts['accepted_in_period']}\n实际工时：{counts['actual_minutes']} 分钟\n受阻：{counts['blocked']}\n结转：{len(data.get('carryover',[]))}\n下周计划：{len(data.get('next_week',[]))}\n请登录任务中心查看逐人成果及明细。"
+                db.add(Notification(dedupe_key=dedupe,team_id=team_id,account_id=account.id if account else None,recipient=address,recipient_user_id=user.id,subject=f'{team.name} 周报 {start.isoformat()}',body=body,status='pending' if ready else 'preview',error='' if ready else '发件人或收件人未验证，仅预览'))
+        db.commit()
+    return data
+
+
+@router.get('/reports/weekly')
+def get_weekly(team_id:str,week_start:str|None=None,db=Depends(get_db),actor=Depends(get_principal)):
+    return weekly_snapshot(db,actor,team_id,week_start)
+
+
+@router.post('/reports/weekly/generate')
+def generate_weekly(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    return weekly_snapshot(db,actor,body.get('team_id'),body.get('week_start'),body.get('recipients'),True)
+
+
+def _export_report(db,actor,filters):
+    ids=filters.pop('task_ids',None)
+    report=summary(db,actor,filters)
+    if ids:
+        requested=[x for x in ids.split(',') if x] if isinstance(ids,str) else ids
+        svc=TaskService(db,actor)
+        for tid in requested: svc.get_task(tid)
+        report['tasks']=[t for t in report['tasks'] if t['id'] in requested]
+        if len(report['tasks'])!=len(set(requested)): raise AppError('NOT_FOUND','部分工单不在当前导出范围',404)
+        report['filters']['task_ids']=requested
+        included=set(requested); report['worklogs']=[w for w in report.get('worklogs',[]) if w['task_id'] in included]
+    return report
+
+
+@router.get('/exports')
+def export_now(format:str='xlsx',task_id:str|None=None,task_ids:str|None=None,start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal)):
+    if format not in ('xlsx','docx'): raise AppError('VALIDATION_ERROR','只支持 Word 或 Excel 导出')
+    filters=locals_filters(task_id=task_id,task_ids=task_ids,start=start,end=end,team_id=team_id,project_id=project_id)
+    report=_export_report(db,actor,dict(filters)); _audit(db,actor,'export',{'format':format,'filters':filters,'task_ids':[t['id'] for t in report['tasks']]}); db.commit()
+    content=build_excel(report) if format=='xlsx' else build_word(report)
+    mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' if format=='xlsx' else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    return Response(content,media_type=mime,headers={'Content-Disposition':f'attachment; filename="task-report.{format}"','X-Content-Type-Options':'nosniff'})
+
+
+@router.post('/exports/jobs')
+def create_export_job(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    fmt=body.get('format','xlsx')
+    if fmt not in ('xlsx','docx'): raise AppError('VALIDATION_ERROR','导出格式不正确')
+    filters=body.get('filters') or {}; report=_export_report(db,actor,dict(filters))
+    job=ExportJob(owner_id=actor.id,format=fmt,filters=filters,task_ids=[t['id'] for t in report['tasks']],report_data=report); db.add(job); db.commit()
+    return {k:v for k,v in serialize(job).items() if k!='report_data'}
+
+
+@router.get('/exports/jobs')
+def list_export_jobs(db=Depends(get_db),actor=Depends(get_principal)):
+    return [{k:v for k,v in serialize(j).items() if k!='report_data'} for j in db.scalars(select(ExportJob).where(ExportJob.owner_id==actor.id).order_by(ExportJob.created_at.desc()))]
+
+
+@router.get('/exports/jobs/{job_id}/download')
+def download_export_job(job_id:str,db=Depends(get_db),actor=Depends(get_principal)):
+    job=db.get(ExportJob,job_id)
+    if not job or job.owner_id!=actor.id: raise AppError('NOT_FOUND','未找到导出',404)
+    for tid in job.task_ids: TaskService(db,actor).get_task(tid)
+    if job.status!='complete': raise AppError('EXPORT_NOT_READY','导出尚未完成',409)
+    return FileResponse(DATA_DIR/'snapshots'/job.storage_key,filename=f'task-report.{job.format}',headers={'X-Content-Type-Options':'nosniff'})
+
+
+@router.get('/report-subscriptions')
+def list_subscriptions(db=Depends(get_db),actor=Depends(get_principal)):
+    require_manager(actor)
+    return [serialize(s) for s in db.scalars(select(ReportSubscription).where(ReportSubscription.owner_id==actor.id))]
+
+
+@router.post('/report-subscriptions')
+def add_subscription(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    _manager_team(db,actor,body.get('team_id')); _validate_subscription(body)
+    row=ReportSubscription(owner_id=actor.id,team_id=body['team_id'],recipients=body.get('recipients',[]),weekday=body.get('weekday',4),time=body.get('time','17:30'),enabled=body.get('enabled',True)); db.add(row); db.commit(); return serialize(row)
+
+
+def _validate_subscription(body):
+    if not isinstance(body.get('weekday',4),int) or not 0<=body.get('weekday',4)<=6 or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',body.get('time','17:30')): raise AppError('VALIDATION_ERROR','周报周期或时间不正确')
+    if not isinstance(body.get('recipients',[]),list) or any(not isinstance(x,str) or '@' not in x for x in body.get('recipients',[])): raise AppError('VALIDATION_ERROR','收件人须为邮箱地址数组')
+
+
+@router.patch('/report-subscriptions/{subscription_id}')
+def change_subscription(subscription_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    row=db.get(ReportSubscription,subscription_id)
+    if not row or row.owner_id!=actor.id: raise AppError('NOT_FOUND','未找到订阅',404)
+    _manager_team(db,actor,row.team_id); data=dict(serialize(row),**body); _validate_subscription(data)
+    for key in ('recipients','weekday','time','enabled'):
+        if key in body: setattr(row,key,body[key])
+    db.commit(); return serialize(row)
+
+
+@router.get('/mail-accounts')
+def list_mail_accounts(db=Depends(get_db),actor=Depends(get_principal)):
+    require_manager(actor)
+    return [account_view(a) for a in db.scalars(select(MailAccount).where(MailAccount.owner_id==actor.id))]
+
+
+def _mail_values(db,actor,body):
+    allowed={'email','name','smtp_host','smtp_port','security','auth_type','secret_env','secret_file','oauth_token_url','oauth_client_id','oauth_client_secret_env','team_ids'}
+    data={k:v for k,v in body.items() if k in allowed}
+    if data.get('security')=='ssl': data['security']='tls'
+    if data.get('security','starttls') not in ('tls','starttls'): raise AppError('VALIDATION_ERROR','只支持 TLS 和 STARTTLS')
+    if data.get('auth_type','password') not in ('password','oauth2'): raise AppError('VALIDATION_ERROR','邮箱授权方式无效')
+    if data.get('email') and ('@' not in data['email'] or '\n' in data['email'] or '\r' in data['email']): raise AppError('VALIDATION_ERROR','发件地址不正确')
+    if data.get('smtp_host') and data['smtp_host'].lower() not in allowed_mail_hosts(db): raise AppError('MAIL_HOST_FORBIDDEN','SMTP 主机不在出口允许名单')
+    if 'smtp_port' in data and (not isinstance(data['smtp_port'],int) or not 1<=data['smtp_port']<=65535): raise AppError('VALIDATION_ERROR','SMTP 端口不正确')
+    for team_id in data.get('team_ids',[]): _manager_team(db,actor,team_id)
+    if body.get('secret'): data['encrypted_secret']=encrypt_secret(body['secret'])
+    return data
+
+
+@router.post('/mail-accounts')
+def add_mail_account(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    require_manager(actor); data=_mail_values(db,actor,body)
+    if not data.get('email') or not data.get('smtp_host'): raise AppError('VALIDATION_ERROR','请填写发件地址和 SMTP 主机')
+    row=MailAccount(owner_id=actor.id,**data); db.add(row); _audit(db,actor,'mail_account_create',{'email':row.email}); db.commit(); return account_view(row)
+
+
+@router.patch('/mail-accounts/{account_id}')
+def change_mail_account(account_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    row=_owned_account(db,actor,account_id); data=_mail_values(db,actor,body)
+    if 'status' in body:
+        if body['status'] not in ('disabled','active'): raise AppError('VALIDATION_ERROR','邮箱状态无效')
+        if body['status']=='active' and not row.verified_at: raise AppError('MAIL_UNVERIFIED','请先发送测试邮件验证账号')
+        row.status=body['status']
+    if any(k in data and getattr(row,k)!=v for k,v in data.items() if k in ('email','smtp_host','smtp_port','security','auth_type','secret_env','secret_file','encrypted_secret')): row.status='unverified'; row.verified_at=None
+    for key,value in data.items(): setattr(row,key,value)
+    if body.get('set_default_team_id'):
+        team=_manager_team(db,actor,body['set_default_team_id'])
+        if team.id not in row.team_ids: raise AppError('MAIL_ROUTE_FORBIDDEN','先将发件账号授权给团队')
+        team.default_mail_account_id=row.id
+    if body.get('project_id'):
+        svc=TaskService(db,actor)
+        project=next((p for p in svc.get_visible_projects() if (p.get('id') if isinstance(p,dict) else p.id)==body['project_id']),None)
+        if not project: raise AppError('FORBIDDEN','无权设置项目发件账号',403)
+        shared_teams=list(db.scalars(select(ProjectTeam.team_id).where(ProjectTeam.project_id==body['project_id'])))
+        if not set(shared_teams).intersection(row.team_ids): raise AppError('MAIL_ROUTE_FORBIDDEN','邮箱未授权项目团队')
+        if not any(svc.manages(Task(project_id=body['project_id'],owner_team_id=tid)) for tid in set(shared_teams).intersection(row.team_ids)): raise AppError('FORBIDDEN','无权管理项目发件账号',403)
+        db.get(Project,body['project_id']).mail_account_id=row.id
+    db.commit(); return account_view(row)
+
+
+@router.post('/mail-accounts/{account_id}/test')
+def test_mail_account(account_id:str,db=Depends(get_db),actor=Depends(get_principal)):
+    row=_owned_account(db,actor,account_id)
+    if row.smtp_host.lower() not in allowed_mail_hosts(db): raise AppError('MAIL_HOST_FORBIDDEN','SMTP 出口未获准')
+    try:
+        send_message(row,row.email,'研发任务中心：邮箱验证测试','这是发信账号所有者请求的测试邮件。系统仅发送到当前账号本人，不读取收件箱。')
+        row.status='active'; row.verified_at=now(); row.last_error=''
+    except AppError as exc:
+        row.last_error=exc.message; db.commit(); raise
+    _audit(db,actor,'mail_test',{'account_id':row.id,'recipient':row.email}); db.commit(); return dict(account_view(row),sent=True)
+
+
+@router.get('/notifications')
+def list_notifications(db=Depends(get_db),actor=Depends(get_principal)):
+    svc=TaskService(db,actor); rows=[]
+    for row in db.scalars(select(Notification).order_by(Notification.created_at.desc()).limit(500)):
+        allowed=row.recipient_user_id==actor.id
+        if actor.role=='admin': allowed=True
+        elif actor.role=='manager' and row.team_id:
+            try: _manager_team(db,actor,row.team_id); allowed=True
+            except AppError: pass
+        if allowed:
+            data=serialize(row); data['attempts_history']=[serialize(a) for a in db.scalars(select(NotificationAttempt).where(NotificationAttempt.notification_id==row.id).order_by(NotificationAttempt.created_at))]; rows.append(data)
+    return rows
+
+
+def _manage_notification(db,actor,notification_id):
+    row=db.get(Notification,notification_id)
+    if not row: raise AppError('NOT_FOUND','未找到通知',404)
+    _manager_team(db,actor,row.team_id)
+    return row
+
+
+@router.post('/notifications/{notification_id}/retry')
+def retry_notification(notification_id:str,db=Depends(get_db),actor=Depends(get_principal)):
+    row=_manage_notification(db,actor,notification_id)
+    if row.status in ('sent','sending','uncertain'): raise AppError('INVALID_TRANSITION','已发送或结果不确定的通知不能直接重发',409)
+    row.status='pending'; row.next_attempt_at=None; row.error=''; db.commit(); return serialize(row)
+
+
+@router.post('/notifications/{notification_id}/resolve')
+def resolve_notification(notification_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    row=_manage_notification(db,actor,notification_id)
+    if row.status!='uncertain': raise AppError('INVALID_TRANSITION','只有结果不确定通知需要人工核对',409)
+    row.status='sent' if body.get('sent') else 'failed'; row.sent_at=now() if body.get('sent') else None
+    row.error='主管已核对发送结果'; _audit(db,actor,'notification_resolve',{'notification_id':row.id,'sent':bool(body.get('sent'))}); db.commit(); return serialize(row)
+
+
+@router.get('/model-config')
+def get_model_config(db=Depends(get_db),actor=Depends(get_principal)):
+    data=public_config(db)
+    if actor.role!='admin':
+        data['providers']=[{k:v for k,v in p.items() if k in ('name','models','configured')} for p in data['providers']]
+        for key in ('allowed_hosts',): data.pop(key,None)
+    return data
+
+
+@router.put('/model-config')
+def update_model_config(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    if actor.role!='admin' or actor.agent_id: raise AppError('FORBIDDEN','仅组织管理员可配置模型',403)
+    if not isinstance(body.get('providers'),list): raise AppError('VALIDATION_ERROR','providers 须为数组')
+    if any(k in json.dumps(body).lower() for k in ('"api_key":','"secret":')): raise AppError('VALIDATION_ERROR','模型密钥只能引用环境变量或密钥文件')
+    names=[]
+    for p in body['providers']:
+        if p.get('name') not in ('openai','anthropic') or p.get('name') in names: raise AppError('VALIDATION_ERROR','供应商须为不重复的 openai/anthropic')
+        names.append(p['name'])
+        parsed=urlparse(p.get('base_url',''))
+        if not parsed.hostname or parsed.hostname not in body.get('allowed_hosts',[]): raise AppError('MODEL_HOST_FORBIDDEN','模型地址须加入允许名单')
+        if not isinstance(p.get('models',[]),list) or any(not isinstance(m,str) or not m.strip() for m in p.get('models',[])): raise AppError('VALIDATION_ERROR','模型名单不正确')
+        if p.get('api_mode','responses') not in ('responses','messages','chat_completions'): raise AppError('VALIDATION_ERROR','API 模式不正确')
+    if not isinstance(body.get('timeout_seconds',60),int) or not 1<=body.get('timeout_seconds',60)<=300 or not isinstance(body.get('max_concurrency',2),int) or not 1<=body.get('max_concurrency',2)<=4: raise AppError('VALIDATION_ERROR','超时须为1–300秒，并发须为1–4')
+    clean={k:body[k] for k in ('providers','default_provider','default_model','timeout_seconds','max_concurrency','allowed_hosts','allow_sensitive') if k in body}
+    clean['providers']=[{k:v for k,v in p.items() if k in ('name','base_url','models','api_key_env','api_key_file','api_mode')} for p in body['providers']]
+    row=db.get(Setting,'model_config')
+    if row: row.value=clean
+    else: db.add(Setting(key='model_config',value=clean))
+    _audit(db,actor,'model_config_update',{'providers':names}); db.commit(); return public_config(db)
+
+
+@router.post('/model-config/test')
+def test_model_config(body:dict|None=None,db=Depends(get_db),actor=Depends(get_principal)):
+    if actor.role!='admin': raise AppError('FORBIDDEN','仅管理员可测试模型',403)
+    config=model_config(db); body=body or {}; provider,model=resolve_provider(config,body.get('provider'),body.get('model'))
+    db.commit(); output=''
+    for event in stream_provider(config,provider,model,[{'role':'user','content':'Reply with OK. This is a connection test without business data.'}],tools=False):
+        if event['type']=='text_delta': output+=event['text']
+    return {'ok':True,'provider':provider['name'],'model':model,'message':output[:500]}
+
+
+@router.get('/conversations')
+def list_conversations(db=Depends(get_db),actor=Depends(get_principal)):
+    return [serialize(c) for c in db.scalars(select(Conversation).where(Conversation.owner_id==actor.id).order_by(Conversation.updated_at.desc()))]
+
+
+@router.post('/conversations')
+def create_conversation(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    project_id=body.get('project_id')
+    if project_id:
+        projects=TaskService(db,actor).get_visible_projects()
+        if project_id not in [(p.get('id') if isinstance(p,dict) else p.id) for p in projects]: raise AppError('FORBIDDEN','无权访问会话项目',403)
+    team_id=body.get('owner_team_id')
+    if team_id and not db.scalar(select(ProjectTeam).where(ProjectTeam.project_id==project_id,ProjectTeam.team_id==team_id)): raise AppError('VALIDATION_ERROR','团队未获项目授权')
+    row=Conversation(owner_id=actor.id,title=str(body.get('title','新会话'))[:200],project_id=project_id,owner_team_id=team_id,provider=body.get('provider'),model=body.get('model')); db.add(row); db.commit(); return serialize(row)
+
+
+@router.get('/conversations/{conversation_id}')
+def get_conversation(conversation_id:str,db=Depends(get_db),actor=Depends(get_principal)):
+    c=conversation_for(db,actor,conversation_id); data=serialize(c)
+    data['messages']=[serialize(m) for m in db.scalars(select(Message).where(Message.conversation_id==c.id).order_by(Message.created_at))]
+    data['runs']=[serialize(r) for r in db.scalars(select(GenerationRun).where(GenerationRun.conversation_id==c.id).order_by(GenerationRun.created_at))]
+    drafts=[]; svc=TaskService(db,actor)
+    for d in db.scalars(select(DraftMeta).where(DraftMeta.conversation_id==c.id)):
+        try: drafts.append(dict(svc.get_task(d.task_id),draft_id=d.id,locked_fields=d.locked_fields))
+        except AppError: continue
+    data['drafts']=drafts; return data
+
+
+@router.post('/conversations/{conversation_id}/messages')
+def add_message(conversation_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    c=conversation_for(db,actor,conversation_id); content=body.get('content','')
+    if not isinstance(content,str) or not content.strip() or len(content)>100000: raise AppError('VALIDATION_ERROR','消息内容不能为空且须少于100000字符')
+    file_ids=body.get('file_ids',[])
+    if not isinstance(file_ids,list) or len(file_ids)>20: raise AppError('VALIDATION_ERROR','最多引用20个附件')
+    svc=TaskService(db,actor)
+    for fid in file_ids:
+        f=db.get(File,fid)
+        if not f or not svc.file_access(f): raise AppError('NOT_FOUND','附件不可访问',404)
+    db.execute(text('BEGIN IMMEDIATE'))
+    logical_id=body.get('request_id') or uid()
+    existing=db.scalar(select(GenerationRun).where(GenerationRun.conversation_id==c.id,GenerationRun.logical_id==logical_id).order_by(GenerationRun.created_at))
+    if existing:
+        previous=db.get(Message,existing.message_id)
+        if previous.content!=content or previous.file_ids!=file_ids: raise AppError('IDEMPOTENCY_KEY_REUSED','相同消息请求编号不能用于不同内容',409)
+        return {'run_id':existing.id,'message_id':existing.message_id,'status':existing.status}
+    config=model_config(db)
+    count=db.scalar(select(func.count()).select_from(GenerationRun).where(GenerationRun.status.in_(['pending','running'])))
+    if count>=config.get('max_concurrency',2): raise AppError('RATE_LIMITED','当前模型调用已达到并发上限，请稍后重试',429)
+    user_msg=Message(conversation_id=c.id,role='user',content=content,file_ids=file_ids); output=Message(conversation_id=c.id,role='assistant',content='',file_ids=[]); db.add_all([user_msg,output]); db.flush()
+    provider=body.get('provider') or c.provider or config.get('default_provider','openai'); model=body.get('model') or c.model or config.get('default_model','')
+    run=GenerationRun(conversation_id=c.id,message_id=user_msg.id,output_message_id=output.id,logical_id=logical_id,provider=provider,model=model); db.add(run); c.updated_at=now(); db.commit(); start_run(run.id)
+    return {'run_id':run.id,'message_id':user_msg.id,'status':'pending'}
+
+
+@router.get('/conversations/{conversation_id}/runs/{run_id}/events')
+async def stream_events(conversation_id:str,run_id:str,request:Request,after:int=0,db=Depends(get_db),actor=Depends(get_principal)):
+    run_for(db,actor,conversation_id,run_id)
+    header=request.headers.get('last-event-id','')
+    if header.isdigit(): after=max(after,int(header))
+    db.commit()
+    async def events():
+        position=after
+        while True:
+            if await request.is_disconnected(): break
+            with SessionLocal() as current:
+                user=current.get(User,actor.id)
+                if not user or not user.active:
+                    yield 'event: error\ndata: '+json.dumps({'code':'UNAUTHENTICATED','message':'账号已禁用'})+'\n\n'; break
+                run=current.get(GenerationRun,run_id)
+                pending=list(current.scalars(select(GenerationEvent).where(GenerationEvent.run_id==run_id,GenerationEvent.sequence>position).order_by(GenerationEvent.sequence)))
+                terminal=not run or run.status in ('complete','error','stopped')
+                payload=[(e.sequence,e.type,e.data) for e in pending]
+            for seq,typ,data in payload:
+                position=seq; yield f'id: {seq}\nevent: {typ}\ndata: '+json.dumps(data,ensure_ascii=False)+'\n\n'
+            if terminal: break
+            yield ': keepalive\n\n'; await asyncio.sleep(.25)
+    return StreamingResponse(events(),media_type='text/event-stream',headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'})
+
+
+@router.post('/conversations/{conversation_id}/runs/{run_id}/stop')
+def stop_generation(conversation_id:str,run_id:str,db=Depends(get_db),actor=Depends(get_principal)):
+    run=run_for(db,actor,conversation_id,run_id)
+    if run.status in ('pending','running'): run.cancelled=True
+    db.commit(); return serialize(run)
+
+
+@router.post('/conversations/{conversation_id}/runs/{run_id}/retry')
+def retry_generation(conversation_id:str,run_id:str,db=Depends(get_db),actor=Depends(get_principal)):
+    old=run_for(db,actor,conversation_id,run_id)
+    if old.status in ('pending','running'): raise AppError('GENERATION_RUNNING','请先停止正在生成的请求',409)
+    db.execute(text('BEGIN IMMEDIATE'))
+    config=model_config(db)
+    count=db.scalar(select(func.count()).select_from(GenerationRun).where(GenerationRun.status.in_(['pending','running'])))
+    if count>=config.get('max_concurrency',2): raise AppError('RATE_LIMITED','当前模型调用已达到并发上限，请稍后重试',429)
+    output=Message(conversation_id=conversation_id,role='assistant',content='',file_ids=[]); db.add(output); db.flush()
+    run=GenerationRun(conversation_id=conversation_id,message_id=old.message_id,output_message_id=output.id,logical_id=old.logical_id,provider=old.provider,model=old.model); db.add(run); db.commit(); start_run(run.id); return {'run_id':run.id,'status':'pending'}
+
+
+@router.patch('/drafts/{draft_id}')
+def edit_draft(draft_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    meta=db.get(DraftMeta,draft_id) or db.scalar(select(DraftMeta).where(DraftMeta.task_id==draft_id))
+    if not meta: raise AppError('NOT_FOUND','未找到草稿',404)
+    conversation_for(db,actor,meta.conversation_id)
+    task=db.get(Task,meta.task_id)
+    if task.status!='draft': raise AppError('INVALID_TRANSITION','已发布工单不能再通过草稿接口修改',409)
+    patch=body.get('patch') or {k:v for k,v in body.items() if k!='expected_version'}
+    db.info['defer_commit']=True
+    result=TaskService(db,actor).update_task(task.id,dict(patch,expected_version=body.get('expected_version')))
+    meta.locked_fields=list(set(meta.locked_fields)|set(patch)); db.add(DraftRevision(task_id=task.id,version=result['version'],source='human',fields=result)); db.commit(); return dict(result,locked_fields=meta.locked_fields)
+
+
+@router.post('/drafts/publish')
+def publish_drafts(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    require_manager(actor); ids=body.get('task_ids',[]); versions=body.get('versions',{})
+    if not isinstance(ids,list) or len(ids)>100: raise AppError('VALIDATION_ERROR','请选择最多100条草稿')
+    results=[]
+    for tid in ids:
+        try:
+            meta=db.scalar(select(DraftMeta).where(DraftMeta.task_id==tid))
+            if meta: conversation_for(db,actor,meta.conversation_id)
+            task=TaskService(db,actor).get_task(tid)
+            if task['status']!='draft': results.append({'task_id':tid,'ok':True,'task':task,'already_published':True}); continue
+            result=TaskService(db,actor).action(tid,'publish',{'expected_version':versions.get(tid)})
+            results.append({'task_id':tid,'ok':True,'task':result})
+        except AppError as exc:
+            db.rollback(); results.append({'task_id':tid,'ok':False,'code':exc.code,'message':exc.message})
+    return results
+
+
+@router.get('/operations/status')
+def get_operation_status(db=Depends(get_db),actor=Depends(get_principal)):
+    if actor.role!='admin': raise AppError('FORBIDDEN','仅组织管理员可查看运维状态',403)
+    return operation_status(db)
+
+
+@router.post('/operations/backup')
+def backup_operation(db=Depends(get_db),actor=Depends(get_principal)):
+    if actor.role!='admin': raise AppError('FORBIDDEN','仅组织管理员可创建备份',403)
+    return create_backup(db,actor)
+
+
+@router.get('/operations/backups')
+def list_backups(db=Depends(get_db),actor=Depends(get_principal)):
+    if actor.role!='admin': raise AppError('FORBIDDEN','仅组织管理员可查看备份',403)
+    return [serialize(b) for b in db.scalars(select(BackupManifest).order_by(BackupManifest.created_at.desc()))]
+
+
+def _process_export_jobs():
+    with SessionLocal() as db:
+        for stale in db.scalars(select(ExportJob).where(ExportJob.status=='running',ExportJob.locked_until<now())): stale.status='pending'
+        db.commit()
+        jobs=list(db.scalars(select(ExportJob).where(ExportJob.status=='pending').limit(3)))
+        ids=[j.id for j in jobs]
+    for job_id in ids:
+        with SessionLocal() as db:
+            claimed=db.execute(update(ExportJob).where(ExportJob.id==job_id,ExportJob.status=='pending').values(status='running',locked_until=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()))
+            db.commit()
+            if claimed.rowcount!=1: continue
+            job=db.get(ExportJob,job_id); user=db.get(User,job.owner_id)
+            try:
+                if not user or not user.active: raise AppError('FORBIDDEN','导出用户已停用',403)
+                actor=principal_for_user(user); svc=TaskService(db,actor)
+                for tid in job.task_ids: svc.get_task(tid)
+                report=job.report_data
+                data=build_excel(report) if job.format=='xlsx' else build_word(report)
+                key=f'{job.id}.{job.format}'; temporary=DATA_DIR/'snapshots'/(key+'.tmp'); temporary.write_bytes(data); temporary.replace(DATA_DIR/'snapshots'/key)
+                job.storage_key=key; job.status='complete'; job.completed_at=now(); _audit(db,actor,'export_job',{'job_id':job.id,'filters':job.filters})
+            except AppError as exc: job.status='failed'; job.error=exc.message
+            except Exception: job.status='failed'; job.error='导出失败，请管理员查看日志'
+            job.locked_until=None; db.commit()
+
+
+def _process_subscriptions():
+    current=datetime.now(SHANGHAI)
+    with SessionLocal() as db:
+        subscriptions=list(db.scalars(select(ReportSubscription).where(ReportSubscription.enabled==True)))
+        ids=[s.id for s in subscriptions]
+    for sid in ids:
+        with SessionLocal() as db:
+            sub=db.get(ReportSubscription,sid); user=db.get(User,sub.owner_id)
+            if not user or not user.active: continue
+            monday=current.date()-timedelta(days=current.weekday())
+            scheduled=datetime.combine(monday+timedelta(days=sub.weekday),datetime.strptime(sub.time,'%H:%M').time(),tzinfo=SHANGHAI)
+            # After downtime generate each missing scheduled week since the subscription existed.
+            earliest=datetime.fromisoformat(sub.created_at).astimezone(SHANGHAI).date()
+            first=monday if not sub.last_week else date.fromisoformat(sub.last_week)+timedelta(days=7)
+            if not sub.last_week:
+                created_monday=earliest-timedelta(days=earliest.weekday()); first=min(first,created_monday)
+            for offset in range(0,53):
+                week=first+timedelta(days=offset*7)
+                if week>monday: break
+                cutoff=datetime.combine(week+timedelta(days=sub.weekday),datetime.strptime(sub.time,'%H:%M').time(),tzinfo=SHANGHAI)
+                if cutoff>current: break
+                try:
+                    weekly_snapshot(db,principal_for_user(user),sub.team_id,week.isoformat(),sub.recipients,True)
+                    sub=db.get(ReportSubscription,sid); sub.last_week=week.isoformat(); db.commit()
+                except AppError:
+                    db.rollback(); logger.warning('Weekly subscription failed subscription_id=%s',sid); break
+
+
+def scheduler_tick():
+    if not _scheduler_lock.acquire(blocking=False): return
+    try:
+        _process_subscriptions(); _process_export_jobs(); process_outbox()
+    except Exception:
+        logger.exception('Scheduler tick failed')
+    finally: _scheduler_lock.release()

@@ -1,0 +1,51 @@
+import hashlib
+import hmac
+import os
+import secrets
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from fastapi import Depends, Request
+from sqlalchemy import select
+from task_center.core.database import get_db
+from task_center.core.errors import AppError
+from task_center.models import User, WebSession
+
+@dataclass
+class Principal:
+    id: str
+    role: str
+    name: str
+    agent_id: str | None = None
+    scopes: list[str] = field(default_factory=list)
+    project_ids: list[str] = field(default_factory=list)
+
+def hash_password(password):
+    salt = os.urandom(16)
+    return salt.hex() + ":" + hashlib.scrypt(password.encode(), salt=salt, n=16384, r=8, p=1).hex()
+
+def verify_password(password, encoded):
+    try:
+        salt, digest = encoded.split(":")
+        return hmac.compare_digest(hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex(), digest)
+    except (ValueError, TypeError):
+        return False
+
+def principal_for_user(user):
+    return Principal(user.id, user.role, user.name)
+
+def require_manager(principal):
+    if principal.role not in ("admin", "manager") or principal.agent_id:
+        raise AppError("FORBIDDEN", "需要主管权限", 403)
+
+def get_principal(request: Request, db=Depends(get_db)):
+    token = request.cookies.get("tc_session", "")
+    session = db.scalar(select(WebSession).where(WebSession.token_hash == hashlib.sha256(token.encode()).hexdigest())) if token else None
+    if not session or session.expires_at <= datetime.now(timezone.utc).isoformat():
+        raise AppError("UNAUTHENTICATED", "请先登录", 401)
+    user = db.get(User, session.user_id)
+    if not user or not user.active:
+        raise AppError("UNAUTHENTICATED", "账号已禁用", 401)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not hmac.compare_digest(request.headers.get("x-csrf-token", ""), session.csrf):
+        raise AppError("CSRF_INVALID", "请求校验失败，请重新登录", 403)
+    request.state.principal = principal_for_user(user)
+    return request.state.principal

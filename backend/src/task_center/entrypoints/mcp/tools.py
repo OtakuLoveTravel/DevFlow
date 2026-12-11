@@ -1,0 +1,80 @@
+"""Public, intentionally narrow MCP tool contracts."""
+from __future__ import annotations
+
+STRING = {'type': 'string'}
+POSITIVE_INT = {'type': 'integer', 'minimum': 1}
+TASK_ID = {'type': 'string', 'minLength': 1}
+REQUEST = {'type': 'string', 'minLength': 1, 'maxLength': 128}
+VERSION = {'type': 'integer', 'minimum': 1}
+
+
+def schema(properties, required=()):
+    return {'type': 'object', 'properties': properties, 'required': list(required), 'additionalProperties': False}
+
+
+def write(properties, required):
+    return schema({'request_id': REQUEST, **properties}, ['request_id', *required])
+
+
+PAGE = {'cursor': STRING, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100}}
+TASK = {'task_id': TASK_ID}
+LEASE = {**TASK, 'lease_id': TASK_ID}
+CHANGE = {**LEASE, 'expected_version': VERSION}
+LEASE_SECONDS = {'type': 'integer', 'minimum': 60, 'maximum': 1800, 'default': 900}
+TASK_FIELDS = {
+    'title': {'type': 'string', 'minLength': 1, 'maxLength': 300},
+    'project_id': TASK_ID, 'owner_team_id': TASK_ID,
+    'type': {'type': 'string', 'enum': ['requirement', 'bug', 'development', 'document']},
+    'priority': {'type': 'string', 'enum': ['low', 'normal', 'high', 'urgent']},
+    'description': STRING, 'acceptance_criteria': STRING,
+    'assignee_id': {'type': ['string', 'null']}, 'acceptor_id': {'type': ['string', 'null']},
+    'start_date': {'type': ['string', 'null']}, 'due_date': {'type': ['string', 'null']},
+    'test_date': {'type': ['string', 'null']}, 'review_date': {'type': ['string', 'null']}, 'release_date': {'type': ['string', 'null']},
+    'estimated_minutes': {'type': 'integer', 'minimum': 0}, 'require_file': {'type': 'boolean'},
+    'fields': {'type': 'object'}, 'collaborator_ids': {'type': 'array', 'items': TASK_ID},
+    'milestone_id': {'type': ['string', 'null']},
+    'dependency_ids': {'type': 'array', 'items': TASK_ID},
+    'source_task_id': {'type': ['string', 'null']},
+}
+TASK_INPUT = schema(TASK_FIELDS, ['title', 'project_id', 'owner_team_id', 'type'])
+TOOL_SCHEMAS = {
+    'list_projects': schema(PAGE),
+    'list_my_tasks': schema({**PAGE, 'project_id': TASK_ID, 'status': {'type': 'array', 'items': STRING}, 'updated_since': STRING}),
+    'get_task': schema(TASK, ['task_id']),
+    'list_task_events': schema({**TASK, 'after_event_id': STRING, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100}}, ['task_id']),
+    'create_task': write({'task': TASK_INPUT}, ['task']),
+    'draft_tasks': write({'project_id': TASK_ID, 'drafts': {'type': 'array', 'minItems': 1, 'maxItems': 50, 'items': schema({'client_item_id': TASK_ID, **TASK_FIELDS}, ['client_item_id', 'title', 'owner_team_id', 'type'])}}, ['project_id', 'drafts']),
+    'update_task': write({**CHANGE, 'patch': schema({key: value for key, value in TASK_FIELDS.items() if key not in ('project_id', 'owner_team_id', 'source_task_id')})}, ['task_id', 'expected_version', 'patch']),
+    'recommend_assignees': schema({'project_id': TASK_ID, 'task_id': TASK_ID, 'skills': {'type': 'array', 'items': STRING}, 'estimated_minutes': {'type': 'integer', 'minimum': 0}, 'due_date': STRING}, ['project_id']),
+    'claim_task': write({**TASK, 'expected_version': VERSION, 'lease_seconds': LEASE_SECONDS}, ['task_id', 'expected_version']),
+    'renew_claim': write({**LEASE, 'lease_version': VERSION, 'lease_seconds': LEASE_SECONDS}, ['task_id', 'lease_id', 'lease_version']),
+    'release_claim': write({**LEASE, 'lease_version': VERSION}, ['task_id', 'lease_id', 'lease_version']),
+    'update_progress': write({**CHANGE, 'progress': {'type': 'integer', 'minimum': 0, 'maximum': 100}, 'note': STRING, 'blocked_reason': STRING, 'blocked_until': {'type': ['string', 'null']}}, ['task_id', 'expected_version', 'lease_id']),
+    'change_task_status': write({**CHANGE, 'target_status': {'type': 'string', 'enum': ['in_progress']}}, ['task_id', 'expected_version', 'lease_id', 'target_status']),
+    'log_work': write({**LEASE, 'work_date': {'type': 'string', 'pattern': '^\\d{4}-\\d{2}-\\d{2}$'}, 'minutes': {'type': 'integer', 'minimum': 1, 'maximum': 1440}, 'note': STRING}, ['task_id', 'lease_id', 'work_date', 'minutes']),
+    'get_file_text': schema({'file_id': TASK_ID, 'cursor': STRING, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50000}}, ['file_id']),
+    'prepare_upload': write({**LEASE, 'filename': {'type': 'string', 'minLength': 1, 'maxLength': 255}, 'size': {'type': 'integer', 'minimum': 1, 'maximum': 20971520}, 'sha256': {'type': 'string', 'pattern': '^[0-9a-fA-F]{64}$'}, 'content_type': STRING}, ['task_id', 'lease_id', 'filename', 'size', 'sha256', 'content_type']),
+    'complete_upload': write({'upload_id': TASK_ID, 'lease_id': TASK_ID}, ['upload_id', 'lease_id']),
+    'submit_result': write({**CHANGE, 'summary': {'type': 'string', 'minLength': 1}, 'file_ids': {'type': 'array', 'items': TASK_ID}, 'links': {'type': 'array', 'items': {'type': 'object'}}, 'test_evidence': STRING, 'worklog_ids': {'type': 'array', 'items': TASK_ID}}, ['task_id', 'expected_version', 'lease_id', 'summary']),
+}
+
+TOOL_DESCRIPTIONS = {
+    'list_projects': '列出当前 Agent 获授权的项目。',
+    'list_my_tasks': '读取代表成员的任务；支持状态、项目、更新时间与游标分页。',
+    'get_task': '读取任务标准、当前版本、计划、授权附件与可用操作。',
+    'list_task_events': '读取授权任务的事件增量。',
+    'create_task': '新增一张任务草稿，信息可待补充；不会发布或通知。',
+    'draft_tasks': '原子创建多张任务草稿，按 client_item_id 返回稳定映射。',
+    'update_task': '修改草稿；已发布任务只允许执行说明字段并要求有效租约。',
+    'recommend_assignees': '按项目权限、技能和负载推荐责任人，不自动派发。',
+    'claim_task': '原子领取分配给代表成员的可执行任务，获得有时效执行租约。',
+    'renew_claim': '延长自己持有的执行租约。',
+    'release_claim': '释放自己的执行租约，不回滚任务状态。',
+    'update_progress': '回填进度及阻塞原因，不改变主状态。',
+    'change_task_status': '将待开始任务标记进行中；送验必须调用 submit_result。',
+    'log_work': '登记代表成员的实际工时，重复请求不会重复计时。',
+    'get_file_text': '读取授权文件解析文本与证据；原件默认不向成员开放。',
+    'prepare_upload': '为产出申请受控 HTTP 上传地址；需另用 Bearer 认证上传文件。',
+    'complete_upload': '校验上传内容并登记文件，返回可供送验使用的 file_id。',
+    'submit_result': '保存新的交付版本和证据并送验；只进入待验收，不自行验收。',
+}

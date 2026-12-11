@@ -1,0 +1,17 @@
+[project]
+name = "task-center"
+version = "0.1.0"
+description = "多团队研发任务中心与在线 MCP"
+requires-python = ">=3.12"
+dependencies = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "sqlalchemy>=2.0", "alembic>=1.13", "python-multipart>=0.0.20", "httpx>=0.28", "python-docx>=1.1", "openpyxl>=3.1", "pypdf>=5", "cryptography>=44", "mcp>=1.20"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.25", "playwright>=1.50"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+asyncio_mode = "auto"

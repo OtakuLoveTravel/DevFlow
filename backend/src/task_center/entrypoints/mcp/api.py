@@ -1,0 +1,134 @@
+"""Browser credential administration and bearer-protected artifact transfer."""
+from __future__ import annotations
+
+import hashlib
+import io
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, Request, UploadFile
+from sqlalchemy import select
+from starlette.datastructures import Headers
+from starlette.responses import FileResponse
+
+from task_center.core import database
+from task_center.core.database import get_db
+from task_center.core.errors import AppError
+from task_center.core.security import get_principal, require_manager
+from task_center.models import AuditEvent, File
+from task_center.services import TaskService
+from .models import AgentCredential, AgentUpload, TaskLease
+from .server import bearer
+from .service import authorized_file, authenticate, credential_public, ensure_scope, issue_credential, scoped_task, utc, valid_lease
+
+router = APIRouter(prefix='/api/v1', tags=['Agent MCP'])
+
+
+@router.get('/agent-credentials')
+def list_credentials(db=Depends(get_db), actor=Depends(get_principal)):
+    require_manager(actor)
+    query = select(AgentCredential)
+    if actor.role != 'admin':
+        query = query.where(AgentCredential.created_by == actor.id)
+    return [credential_public(row) for row in db.scalars(query).all()]
+
+
+@router.post('/agent-credentials')
+def create_credential(data: dict, db=Depends(get_db), actor=Depends(get_principal)):
+    return issue_credential(db, actor, data)
+
+
+@router.delete('/agent-credentials/{credential_id}')
+def revoke_credential(credential_id: str, db=Depends(get_db), actor=Depends(get_principal)):
+    require_manager(actor)
+    credential = db.get(AgentCredential, credential_id)
+    if not credential or (actor.role != 'admin' and credential.created_by != actor.id):
+        raise AppError('NOT_FOUND', '凭证不存在', 404)
+    credential.active = False
+    db.add(AuditEvent(actor_id=actor.id, action='agent.credential.revoke', details={'credential_id': credential.id}))
+    for lease in db.scalars(select(TaskLease).where(TaskLease.credential_id == credential.id, TaskLease.active == True)):
+        lease.active = False
+    db.commit()
+    return {'id': credential.id, 'active': False}
+
+
+@router.put('/agent/uploads/{upload_id}')
+async def upload_artifact(upload_id: str, request: Request):
+    token = bearer(request.headers)
+    # Authenticate before reading the body. Streaming enforces the limit even
+    # without a Content-Length or when the sender lies about its size.
+    with database.SessionLocal() as db:
+        credential, actor = authenticate(db, token)
+        ensure_scope(credential, 'files:write')
+        upload = db.get(AgentUpload, upload_id)
+        if not upload or upload.credential_id != credential.id:
+            raise AppError('NOT_FOUND', '上传不存在', 404)
+        valid_lease(db, credential, actor, upload.task_id, upload.lease_id)
+        if utc(upload.expires_at) <= datetime.now(timezone.utc):
+            raise AppError('LEASE_EXPIRED', '上传已过期', 409)
+        expected_size, expected_digest = upload.size, upload.sha256
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > expected_size or size > 20 * 1024 * 1024:
+            raise AppError('FILE_REJECTED', '文件大小超出声明或上限', 413)
+        chunks.append(chunk)
+    content = b''.join(chunks)
+    if size != expected_size or hashlib.sha256(content).hexdigest() != expected_digest:
+        raise AppError('FILE_REJECTED', '文件大小或 SHA-256 不匹配')
+    from task_center.files import save_upload
+    with database.SessionLocal() as db:
+        try:
+            db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+            db.info['defer_commit'] = True
+            credential, actor = authenticate(db, token)
+            upload = db.get(AgentUpload, upload_id)
+            if not upload or upload.credential_id != credential.id:
+                raise AppError('NOT_FOUND', '上传不存在', 404)
+            valid_lease(db, credential, actor, upload.task_id, upload.lease_id)
+            if upload.file_id:
+                return {'upload_id': upload.id, 'received': True}
+            stream = UploadFile(filename=upload.filename, file=io.BytesIO(content), headers=Headers({'content-type': upload.content_type}))
+            result = await save_upload(db, actor, stream, upload.task_id, kind='output')
+            upload.file_id = result['id'] if isinstance(result, dict) else result.id
+            upload.received = True
+            db.commit()
+            return {'upload_id': upload.id, 'received': True}
+        except Exception:
+            db.rollback()
+            raise
+
+
+@router.get('/agent/files/{file_id}/download')
+def download_artifact(file_id: str, request: Request):
+    with database.SessionLocal() as db:
+        credential, actor = authenticate(db, bearer(request.headers))
+        ensure_scope(credential, 'files:read')
+        file = authorized_file(db, credential, actor, file_id)
+        root = (database.DATA_DIR / 'files').resolve()
+        path = (root / file.storage_key).resolve()
+        if not path.is_relative_to(root) or not path.is_file() or not file.ready:
+            raise AppError('NOT_FOUND', '文件内容不可用', 404)
+        return FileResponse(path, media_type=file.content_type or 'application/octet-stream', filename=file.filename, headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store'})
+
+
+@router.post('/agent-credentials/{credential_id}/rotate')
+def rotate_credential(credential_id: str, data: dict | None = None, db=Depends(get_db), actor=Depends(get_principal)):
+    """Replace the secret without changing identity, leases or replay history."""
+    import secrets
+    from datetime import timedelta
+    from .service import token_digest
+    require_manager(actor)
+    credential = db.get(AgentCredential, credential_id)
+    if not credential or (actor.role != 'admin' and credential.created_by != actor.id):
+        raise AppError('NOT_FOUND', '凭证不存在', 404)
+    days = (data or {}).get('expires_in_days', 7)
+    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 90:
+        raise AppError('VALIDATION_ERROR', '有效期必须为 1–90 天')
+    if not credential.active:
+        raise AppError('INVALID_TRANSITION', '已吊销凭证不能轮换，请重新创建独立身份')
+    token = 'tc_agent_' + secrets.token_urlsafe(36)
+    credential.token_hash = token_digest(token)
+    credential.expires_at = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+    db.add(AuditEvent(actor_id=actor.id, action='agent.credential.rotate', details={'credential_id': credential.id}))
+    db.commit()
+    return {**credential_public(credential), 'token': token}

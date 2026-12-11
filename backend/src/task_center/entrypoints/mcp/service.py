@@ -1,0 +1,432 @@
+"""Agent authorization, durable replay and atomic execution leases.
+
+All task rules go through TaskService; this module adds agent-specific constraints.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from jsonschema import Draft202012Validator
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
+
+from task_center.core import database
+from task_center.core.errors import AppError
+from task_center.core.security import Principal, require_manager
+from task_center.models import AuditEvent, File, Milestone, PlanVersion, Project, ProjectMember, ProjectTeam, Task, TaskEvent, Team, User
+from task_center.services import TaskService, serialize
+from .models import AgentCredential, AgentUpload, IdempotencyRecord, TaskLease, new_id, now
+from .tools import TOOL_SCHEMAS
+
+SCOPES = {'tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'worklogs:write', 'files:read', 'files:write', 'results:submit', 'recommendations:read'}
+TOOL_SCOPE = {
+    'list_projects': 'tasks:read', 'list_my_tasks': 'tasks:read', 'get_task': 'tasks:read',
+    'list_task_events': 'tasks:read', 'create_task': 'tasks:create', 'draft_tasks': 'tasks:create',
+    'update_task': 'tasks:write', 'recommend_assignees': 'recommendations:read',
+    'claim_task': 'tasks:claim', 'renew_claim': 'tasks:claim', 'release_claim': 'tasks:claim',
+    'update_progress': 'tasks:write', 'change_task_status': 'tasks:write', 'log_work': 'worklogs:write',
+    'get_file_text': 'files:read', 'prepare_upload': 'files:write', 'complete_upload': 'files:write',
+    'submit_result': 'results:submit',
+}
+WRITE_TOOLS = {'create_task', 'draft_tasks', 'update_task', 'claim_task', 'renew_claim', 'release_claim', 'update_progress', 'change_task_status', 'log_work', 'prepare_upload', 'complete_upload', 'submit_result'}
+
+
+def utc(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if parsed.tzinfo is None:
+        raise ValueError('timezone required')
+    return parsed.astimezone(timezone.utc)
+
+
+def validate_request_id(request_id: str) -> str:
+    if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 128:
+        raise AppError('VALIDATION_ERROR', 'request_id 必须为 1–128 字符的唯一编号')
+    return request_id
+
+
+def token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def authenticate(db, token: str) -> tuple[AgentCredential, Principal]:
+    if not token:
+        raise AppError('UNAUTHENTICATED', '需要独立 Agent Bearer 凭证', 401)
+    credential = db.scalar(select(AgentCredential).where(AgentCredential.token_hash == token_digest(token)))
+    if not credential or not credential.active:
+        raise AppError('UNAUTHENTICATED', 'Agent 凭证无效或已吊销', 401)
+    if utc(credential.expires_at) <= datetime.now(timezone.utc):
+        raise AppError('CREDENTIAL_EXPIRED', 'Agent 凭证已过期', 401)
+    user = db.get(User, credential.user_id)
+    if not user or not user.active:
+        raise AppError('UNAUTHENTICATED', '代表成员已禁用', 401)
+    live_projects = set(credential.project_ids)
+    if user.role not in ('admin', 'organization_admin'):
+        memberships = set(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)).all())
+        live_projects &= memberships
+    actor = Principal(id=user.id, role=user.role, name=user.name, agent_id=credential.id, scopes=list(credential.scopes), project_ids=list(live_projects))
+    return credential, actor
+
+
+def issue_credential(db, actor: Principal, data: dict) -> dict:
+    require_manager(actor)
+    if actor.agent_id:
+        raise AppError('FORBIDDEN', 'Agent 不能管理凭证', 403)
+    user = db.get(User, data.get('user_id'))
+    if not user or not user.active:
+        raise AppError('VALIDATION_ERROR', '代表成员不存在或已禁用')
+    if not isinstance(data.get('name'), str):
+        raise AppError('VALIDATION_ERROR', '请填写凭证名称')
+    name = data['name'].strip()
+    for key in ('project_ids', 'scopes', 'task_types', 'source_file_ids'):
+        value = data.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+            raise AppError('VALIDATION_ERROR', f'{key} 必须为字符串列表')
+    projects = list(dict.fromkeys(data.get('project_ids', [])))
+    scopes = list(dict.fromkeys(data.get('scopes', [])))
+    if not name or len(name) > 100 or not projects or not scopes or not set(scopes) <= SCOPES:
+        raise AppError('VALIDATION_ERROR', '请填写名称、授权项目及有效 scope')
+    allowed = {p['id'] for p in TaskService(db, actor).get_visible_projects()}
+    if not set(projects) <= allowed:
+        raise AppError('FORBIDDEN', '不能授予未获授权的项目', 403)
+    # The owner must also hold project membership; an administrator may represent
+    # itself but cannot turn a normal member into a cross-project administrator.
+    memberships = set(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)).all())
+    if user.role not in ('admin', 'organization_admin') and not set(projects) <= memberships:
+        raise AppError('FORBIDDEN', '代表成员没有所选项目权限', 403)
+    days = data.get('expires_in_days', 7)
+    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 90:
+        raise AppError('VALIDATION_ERROR', '有效期必须为 1–90 天')
+    types = data.get('task_types', [])
+    if not isinstance(types, list) or not set(types) <= {'requirement', 'bug', 'development', 'document'}:
+        raise AppError('VALIDATION_ERROR', '任务类型授权无效')
+    source_file_ids = list(dict.fromkeys(data.get('source_file_ids', [])))
+    if len(source_file_ids) > 100:
+        raise AppError('VALIDATION_ERROR', '来源文件授权不得超过100个')
+    for file_id in source_file_ids:
+        file = db.get(File, file_id)
+        if not file or file.kind != 'source' or not TaskService(db, actor).file_access(file):
+            raise AppError('FORBIDDEN', '来源文件不存在或无权授权', 403)
+        task = db.get(Task, file.task_id) if file.task_id else None
+        if task and task.project_id not in projects:
+            raise AppError('FORBIDDEN', '来源文件不在授权项目范围', 403)
+    token = 'tc_agent_' + secrets.token_urlsafe(36)
+    credential = AgentCredential(id=new_id(), name=name, user_id=user.id, token_hash=token_digest(token), project_ids=projects, scopes=scopes, task_types=types, source_file_ids=source_file_ids, created_by=actor.id, expires_at=(datetime.now(timezone.utc) + timedelta(days=days)).isoformat())
+    db.add(credential)
+    db.add(AuditEvent(actor_id=actor.id, action='agent.credential.create', details={'credential_id': credential.id, 'user_id': user.id, 'project_ids': projects, 'scopes': scopes, 'source_file_ids': source_file_ids}))
+    db.commit()
+    return {**credential_public(credential), 'token': token}
+
+
+def credential_public(credential) -> dict:
+    return {key: getattr(credential, key) for key in ['id', 'name', 'user_id', 'project_ids', 'scopes', 'task_types', 'source_file_ids', 'active', 'expires_at', 'created_at']}
+
+
+def ensure_scope(credential, scope):
+    if scope not in credential.scopes:
+        raise AppError('FORBIDDEN', f'缺少 {scope} 授权', 403)
+
+
+def scoped_task(db, credential, actor, task_id, write=False):
+    task = db.get(Task, task_id)
+    if not task or task.project_id not in credential.project_ids:
+        raise AppError('NOT_FOUND', '任务不存在或未授权', 404)
+    if credential.task_types and task.type not in credential.task_types:
+        raise AppError('NOT_FOUND', '任务不存在或未授权', 404)
+    if not TaskService(db, actor).can_access(task, write=write):
+        raise AppError('NOT_FOUND', '任务不存在或未授权', 404)
+    return task
+
+
+def authorized_file(db, credential, actor, file_id):
+    file = db.get(File, file_id)
+    if not file or not file.ready:
+        raise AppError('NOT_FOUND', '文件不存在或未授权', 404)
+    if file.kind == 'source' and file.id in credential.source_file_ids:
+        # A separate, explicit grant does not share the source with all members.
+        # Recheck both the issuing manager and the project's current membership.
+        issuer = db.get(User, credential.created_by)
+        if not issuer or not issuer.active or not actor.project_ids:
+            raise AppError('NOT_FOUND', '来源授权已失效', 404)
+        issuer_actor = Principal(id=issuer.id, role=issuer.role, name=issuer.name)
+        task = db.get(Task, file.task_id) if file.task_id else None
+        if task and task.project_id not in actor.project_ids:
+            raise AppError('NOT_FOUND', '来源文件不在授权项目范围', 404)
+        if not TaskService(db, issuer_actor).file_access(file):
+            raise AppError('NOT_FOUND', '来源授权已失效', 404)
+        return file
+    if not file.task_id:
+        raise AppError('NOT_FOUND', '文件不存在或未授权', 404)
+    scoped_task(db, credential, actor, file.task_id)
+    if not TaskService(db, actor).file_access(file):
+        raise AppError('NOT_FOUND', '文件不存在或未授权', 404)
+    return file
+
+
+def valid_lease(db, credential, actor, task_id, lease_id):
+    task = scoped_task(db, credential, actor, task_id, write=True)
+    lease = db.get(TaskLease, lease_id)
+    if not lease or lease.task_id != task.id or lease.credential_id != credential.id:
+        raise AppError('LEASE_CONFLICT', '不是当前 Agent 的执行租约', 409)
+    if not lease.active or utc(lease.expires_at) <= datetime.now(timezone.utc):
+        raise AppError('LEASE_EXPIRED', '租约已过期或失效', 409)
+    if task.assignee_id != lease.assignee_id or task.assignee_id != actor.id or task.status not in ('todo', 'in_progress'):
+        raise AppError('LEASE_EXPIRED', '任务责任或状态已变化，租约失效', 409)
+    invalidating = db.scalar(select(TaskEvent.id).where(TaskEvent.task_id == task.id, TaskEvent.action.in_(['reassign', 'cancel']), TaskEvent.created_at > lease.created_at).limit(1))
+    if invalidating:
+        raise AppError('LEASE_EXPIRED', '任务已改派或取消，请重新领取', 409)
+    return task, lease
+
+
+def _page(items, args):
+    limit = args.get('limit', 50)
+    start = 0
+    cursor = args.get('cursor')
+    if cursor:
+        try:
+            previous = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
+            matches = [i for i, row in enumerate(items) if [row.get('updated_at', row.get('created_at', '')), row['id']] > previous]
+            start = matches[0] if matches else len(items)
+        except (ValueError, TypeError, KeyError):
+            raise AppError('VALIDATION_ERROR', '分页游标无效')
+    selected = items[start:start+limit]
+    next_cursor = None
+    if start + limit < len(items) and selected:
+        last = selected[-1]
+        next_cursor = base64.urlsafe_b64encode(json.dumps([last.get('updated_at', last.get('created_at', '')), last['id']]).encode()).decode()
+    return {'items': selected, 'next_cursor': next_cursor}
+
+
+def _result_task(data):
+    return {**data, 'task_id': data['id'], 'task_number': data.get('number')}
+
+
+def _check_replay_access(db, credential, actor, args):
+    if args.get('task_id'):
+        scoped_task(db, credential, actor, args['task_id'])
+    project = args.get('project_id') or args.get('task', {}).get('project_id')
+    if project and project not in actor.project_ids:
+        raise AppError('FORBIDDEN', '项目未授权', 403)
+    if args.get('upload_id'):
+        upload = db.get(AgentUpload, args['upload_id'])
+        if not upload or upload.credential_id != credential.id:
+            raise AppError('NOT_FOUND', '上传不存在或未授权', 404)
+        scoped_task(db, credential, actor, upload.task_id)
+
+
+def dispatch(token: str, name: str, args: dict | None = None) -> dict:
+    args = args or {}
+    request_id = args.get('request_id')
+    if name not in TOOL_SCHEMAS:
+        raise AppError('VALIDATION_ERROR', '未知 MCP 工具')
+    errors = sorted(Draft202012Validator(TOOL_SCHEMAS[name]).iter_errors(args), key=lambda error: str(error.path))
+    if errors:
+        raise AppError('VALIDATION_ERROR', '工具参数无效', details={'errors': [error.message for error in errors[:10]]})
+    write = name in WRITE_TOOLS
+    with database.SessionLocal() as db:
+        try:
+            if write:
+                db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+                db.info['defer_commit'] = True
+            credential, actor = authenticate(db, token)
+            ensure_scope(credential, TOOL_SCOPE[name])
+            _check_replay_access(db, credential, actor, args)
+            if write:
+                validate_request_id(request_id)
+                digest = hashlib.sha256(json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+                previous = db.scalar(select(IdempotencyRecord).where(IdempotencyRecord.credential_id == credential.id, IdempotencyRecord.tool == name, IdempotencyRecord.request_id == request_id))
+                if previous:
+                    if previous.parameter_hash != digest:
+                        raise AppError('IDEMPOTENCY_KEY_REUSED', '相同 request_id 已用于不同参数', 409)
+                    return previous.result
+            data = _execute(db, credential, actor, name, args)
+            result = {'ok': True, 'request_id': request_id, 'data': data}
+            if write:
+                db.add(IdempotencyRecord(credential_id=credential.id, tool=name, request_id=request_id, parameter_hash=digest, result=result))
+                db.commit()
+            return result
+        except OperationalError as error:
+            db.rollback()
+            if 'locked' in str(error).lower() or 'busy' in str(error).lower():
+                raise AppError('STORAGE_BUSY', '存储繁忙，请使用相同 request_id 有界重试', 503, {'retry_after': 1}) from error
+            raise
+        except Exception:
+            db.rollback()
+            raise
+
+
+def _execute(db, credential, actor, name, a):
+    service = TaskService(db, actor)
+    if name == 'list_projects':
+        projects = [p for p in service.get_visible_projects() if p['id'] in credential.project_ids]
+        for project in projects:
+            project['teams'] = [{'id': team.id, 'name': team.name} for team in db.scalars(select(Team).join(ProjectTeam, ProjectTeam.team_id == Team.id).where(ProjectTeam.project_id == project['id']))]
+            project['milestones'] = [serialize(milestone) for milestone in db.scalars(select(Milestone).where(Milestone.project_id == project['id']))]
+        return _page(sorted(projects, key=lambda row: (row.get('updated_at', row.get('created_at', '')), row['id'])), a)
+    if name == 'list_my_tasks':
+        rows = service.list_tasks({'mine': True, 'project_id': a.get('project_id')})
+        rows = [row for row in rows if row['project_id'] in credential.project_ids and (not credential.task_types or row['type'] in credential.task_types)]
+        if a.get('status'):
+            rows = [row for row in rows if row['status'] in a['status']]
+        if a.get('updated_since'):
+            try:
+                since = utc(a['updated_since'])
+            except (ValueError, TypeError):
+                raise AppError('VALIDATION_ERROR', 'updated_since 必须为 ISO 时间')
+            rows = [row for row in rows if utc(row['updated_at']) >= since]
+        for row in rows:
+            lease = db.scalar(select(TaskLease).where(TaskLease.task_id == row['id'], TaskLease.active == True))
+            if lease and utc(lease.expires_at) > datetime.now(timezone.utc):
+                row['execution_lease'] = {'expires_at': lease.expires_at, 'owned_by_me': lease.credential_id == credential.id, **({'lease_id': lease.id, 'lease_version': lease.version} if lease.credential_id == credential.id else {})}
+        return _page(sorted(rows, key=lambda row: (row.get('updated_at', ''), row['id'])), a)
+    if name == 'get_task':
+        task = scoped_task(db, credential, actor, a['task_id'])
+        result = service.get_task(task.id)
+        files = db.scalars(select(File).where(File.task_id == task.id)).all()
+        visible = []
+        for file in files:
+            try:
+                authorized_file(db, credential, actor, file.id)
+                visible.append({**{key: getattr(file, key) for key in ['id', 'kind', 'filename', 'size', 'content_type', 'parse_status', 'created_at']}, 'download_url': f'/api/v1/agent/files/{file.id}/download'})
+            except AppError:
+                pass
+        result['files'] = visible
+        lease = db.scalar(select(TaskLease).where(TaskLease.task_id == task.id, TaskLease.active == True))
+        result['execution_lease'] = None
+        if lease and utc(lease.expires_at) > datetime.now(timezone.utc):
+            result['execution_lease'] = {'expires_at': lease.expires_at, 'owned_by_me': lease.credential_id == credential.id, **({'lease_id': lease.id, 'lease_version': lease.version} if lease.credential_id == credential.id else {})}
+        deliveries = service.list_deliveries(task.id)
+        result['latest_delivery'] = deliveries[0] if deliveries else None
+        result['plan_versions'] = [serialize(plan) for plan in db.scalars(select(PlanVersion).where(PlanVersion.task_id == task.id).order_by(PlanVersion.version))]
+        result['allowed_actions'] = (['claim', 'progress', 'submit'] if task.assignee_id == actor.id and task.status in ('todo', 'in_progress') else ['update'] if task.status == 'draft' and task.created_by == actor.id else [])
+        return result
+    if name == 'list_task_events':
+        rows = service.list_events(a['task_id'])
+        if a.get('after_event_id'):
+            found = next((i for i, row in enumerate(rows) if row['id'] == a['after_event_id']), None)
+            if found is None:
+                raise AppError('VALIDATION_ERROR', '事件游标不存在')
+            rows = rows[found+1:]
+        return {'items': rows[:a.get('limit', 50)], 'has_more': len(rows) > a.get('limit', 50)}
+    if name in ('create_task', 'draft_tasks'):
+        items = [a['task']] if name == 'create_task' else a['drafts']
+        if name == 'draft_tasks':
+            ids = [item['client_item_id'] for item in items]
+            if len(ids) != len(set(ids)):
+                raise AppError('VALIDATION_ERROR', 'client_item_id 不得重复')
+        results = []
+        for item in items:
+            item = dict(item)
+            item.pop('client_item_id', None)
+            if name == 'draft_tasks':
+                item['project_id'] = a['project_id']
+            if item['project_id'] not in credential.project_ids:
+                raise AppError('FORBIDDEN', '草稿项目未授权', 403)
+            if credential.task_types and item['type'] not in credential.task_types:
+                raise AppError('FORBIDDEN', '任务类型未授权', 403)
+            source = item.pop('source_task_id', None)
+            if source:
+                scoped_task(db, credential, actor, source)
+                item['fields'] = {**item.get('fields', {}), 'source_task_id': source}
+            created = _result_task(service.create_task(item))
+            results.append(created)
+        if name == 'create_task':
+            return results[0]
+        return {'items': [{**result, 'client_item_id': item['client_item_id']} for result, item in zip(results, items)]}
+    if name == 'update_task':
+        task = scoped_task(db, credential, actor, a['task_id'], write=True)
+        patch = dict(a['patch'])
+        if task.status != 'draft':
+            valid_lease(db, credential, actor, task.id, a.get('lease_id'))
+            if not set(patch) <= {'description'}:
+                raise AppError('FORBIDDEN', '发布后 Agent 只能更新执行说明，不能修改计划、标准或责任人', 403)
+        patch['expected_version'] = a['expected_version']
+        return _result_task(service.update_task(task.id, patch))
+    if name == 'recommend_assignees':
+        if a['project_id'] not in credential.project_ids:
+            raise AppError('FORBIDDEN', '项目未授权', 403)
+        return service.recommend(a)
+    if name == 'claim_task':
+        task = scoped_task(db, credential, actor, a['task_id'], write=True)
+        if task.assignee_id != actor.id or task.status not in ('todo', 'in_progress'):
+            raise AppError('FORBIDDEN', '只能领取分配给自己的待执行任务', 403)
+        if task.fields.get('agent_execution_allowed') is False:
+            raise AppError('FORBIDDEN', '该任务禁止 Agent 执行', 403)
+        if task.version != a['expected_version']:
+            raise AppError('VERSION_CONFLICT', '任务已更新，请刷新后重新决策', 409)
+        existing = db.scalar(select(TaskLease).where(TaskLease.task_id == task.id))
+        if existing and existing.active and utc(existing.expires_at) > datetime.now(timezone.utc):
+            raise AppError('LEASE_CONFLICT', '任务已有有效执行租约', 409)
+        if task.status == 'todo':
+            updated = service.action(task.id, 'start', {'expected_version': task.version})
+        else:
+            updated = service.get_task(task.id)
+        if existing:
+            db.delete(existing)
+            db.flush()
+        lease = TaskLease(id=new_id(), task_id=task.id, credential_id=credential.id, assignee_id=actor.id, version=1, active=True, expires_at=(datetime.now(timezone.utc)+timedelta(seconds=a.get('lease_seconds', 900))).isoformat(), created_at=now())
+        db.add(lease)
+        db.flush()
+        return {**_result_task(updated), 'lease_id': lease.id, 'lease_version': lease.version, 'expires_at': lease.expires_at}
+    if name in ('renew_claim', 'release_claim'):
+        task, lease = valid_lease(db, credential, actor, a['task_id'], a['lease_id'])
+        if lease.version != a['lease_version']:
+            raise AppError('VERSION_CONFLICT', '租约版本已变化', 409)
+        lease.version += 1
+        if name == 'renew_claim':
+            lease.expires_at = (datetime.now(timezone.utc)+timedelta(seconds=a.get('lease_seconds', 900))).isoformat()
+        else:
+            lease.active = False
+        return {'task_id': task.id, 'lease_id': lease.id, 'lease_version': lease.version, 'expires_at': lease.expires_at, 'active': lease.active}
+    if name in ('update_progress', 'change_task_status', 'log_work', 'submit_result'):
+        task, lease = valid_lease(db, credential, actor, a['task_id'], a['lease_id'])
+        if name == 'log_work':
+            return service.log_work(task.id, {key: a[key] for key in ['work_date', 'minutes', 'note'] if key in a})
+        if name == 'change_task_status':
+            return _result_task(service.action(task.id, 'start', {'expected_version': a['expected_version']}))
+        data = {key: value for key, value in a.items() if key not in ('request_id', 'task_id', 'lease_id')}
+        if name == 'update_progress':
+            return _result_task(service.action(task.id, 'progress', data))
+        result = _result_task(service.action(task.id, 'submit', data))
+        lease.active = False
+        deliveries = service.list_deliveries(task.id)
+        if deliveries:
+            result['delivery_id'] = deliveries[0]['id']
+            result['delivery_version'] = deliveries[0]['version']
+        return result
+    if name == 'get_file_text':
+        file = authorized_file(db, credential, actor, a['file_id'])
+        offset = 0
+        if a.get('cursor'):
+            try:
+                offset = int(a['cursor'])
+                if offset < 0:
+                    raise ValueError()
+            except ValueError:
+                raise AppError('VALIDATION_ERROR', '文件游标无效')
+        limit = a.get('limit', 20000)
+        text = file.text or ''
+        return {'file_id': file.id, 'text': text[offset:offset+limit], 'evidence': file.evidence, 'parse_status': file.parse_status, 'next_cursor': str(offset+limit) if len(text) > offset+limit else None}
+    if name == 'prepare_upload':
+        valid_lease(db, credential, actor, a['task_id'], a['lease_id'])
+        upload = AgentUpload(id=new_id(), credential_id=credential.id, task_id=a['task_id'], lease_id=a['lease_id'], filename=a['filename'], size=a['size'], sha256=a['sha256'].lower(), content_type=a['content_type'], expires_at=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat())
+        db.add(upload)
+        db.flush()
+        return {'upload_id': upload.id, 'upload_url': f'/api/v1/agent/uploads/{upload.id}', 'method': 'PUT', 'expires_at': upload.expires_at}
+    if name == 'complete_upload':
+        upload = db.get(AgentUpload, a['upload_id'])
+        if not upload or upload.credential_id != credential.id:
+            raise AppError('NOT_FOUND', '上传不存在', 404)
+        valid_lease(db, credential, actor, upload.task_id, a['lease_id'])
+        if upload.lease_id != a['lease_id'] or utc(upload.expires_at) <= datetime.now(timezone.utc):
+            raise AppError('LEASE_EXPIRED', '上传句柄已失效', 409)
+        if not upload.file_id or not upload.received:
+            raise AppError('VALIDATION_ERROR', '文件尚未完成受控上传')
+        file = db.get(File, upload.file_id)
+        if not file or not file.ready:
+            raise AppError('FILE_REJECTED', '文件未通过校验')
+        return {'upload_id': upload.id, 'file_id': file.id, 'ready': True}
+    raise AppError('VALIDATION_ERROR', '工具尚未注册')
