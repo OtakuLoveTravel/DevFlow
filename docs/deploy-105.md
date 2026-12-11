@@ -9,7 +9,7 @@
 | 内网入口 | `http://192.168.1.105:8000` |
 | 部署目录 | `/opt/devflow` |
 | Compose | `/opt/devflow/compose.yaml`，来源[配置模板](../deploy/compose.105.yaml) |
-| 镜像标签 | `devflow-task-center:20261211-180000` |
+| 镜像标签 | `devflow-task-center:20261211-runner-v2-173516` |
 | 业务数据 | `/opt/devflow/data`，容器内`/data` |
 | 独立运行配置 | `/opt/devflow/config.env`，权限0600 |
 | 发布镜像选择 | `/opt/devflow/.env`，只保存`DEVFLOW_IMAGE` |
@@ -94,3 +94,12 @@ ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCo
 最新镜像`devflow-task-center:20261211-180000`仅增量替换MCP服务与工具说明。MCP所有人（含管理员）仅访问本人主执行、共同执行任务及本人草稿；不再开放未分配任务池或负责人总览。详情、任务附件、活动和写入统一检查，幂等创建回放也重新核对任务归属。网页管理员权限及凭证管理权限不变。
 
 本轮全量后端601项通过，最终归属与既有工作流/历史查询相关37项通过。部署前一致性数据库快照在`/opt/devflow/backups/pre-mcp-own-scope-20261211/database.sqlite3`；未改动任务、用户或现有令牌。
+
+
+## 六任务与重新订阅更新（2026-12-11）
+
+现已增量更新到 `devflow-task-center:20261211-runner-v2-173516`，基础为此前在用的 `devflow-task-center:20261211-180000`，仅叠加订阅资源与执行器修复。新增六槽位、finish本地完成对账送验、重新订阅原位更新，以及授权失败的稳定脱敏错误码。
+
+备份目录 `/opt/devflow/backups/20261211-runner-v2-173516`。schema仍0017；用户、任务、凭证、工作区、项目、成员、租约、文件表内容哈希不变，19用户、859任务、1凭证、22文件保留。容器healthy，memory/swap上限524288000字节，升级校验约71.5秒。
+
+本人新Key已验证并安全写入，未记录明文；更新后的真实客户端inspect、scan均exit 0。重新订阅后原定时任务ID不变，保持其原ACTIVE状态，没有新增重复任务。详情见 [个人订阅](agent-subscription.md)。
