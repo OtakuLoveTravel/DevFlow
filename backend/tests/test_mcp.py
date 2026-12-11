@@ -191,6 +191,10 @@ async def test_official_sdk_client_lists_and_creates_tasks(mcp_db, protocol):
                     result = await client.call_tool('create_task', {'request_id': 'sdk-create', 'task': {'title': '真实 MCP SDK 草稿', 'project_id': 'p1', 'owner_team_id': 'team1', 'type': 'development'}})
                     assert result.is_error is False
                     assert result.structured_content['data']['status'] == 'draft'
+                    failure = await client.call_tool('get_task', {'task_id': 'missing-or-unauthorized'})
+                    assert failure.is_error is True
+                    assert failure.structured_content['code'] == 'NOT_FOUND'
+                    assert failure.structured_content['retryable'] is False
 
 
 def test_unshared_source_text_and_file_index_are_not_disclosed(mcp_db):
@@ -384,3 +388,53 @@ def test_token_rotation_preserves_identity_and_idempotency_history(mcp_db):
     mcp_db['token'] = changed['token']
     replay = new_draft(mcp_db)
     assert replay['id'] == original['id']
+
+
+def test_reassignment_invalidates_old_lease_and_allows_new_owner_immediately(mcp_db):
+    from sqlalchemy import select
+    from task_center.entrypoints.mcp.service import dispatch, issue_credential
+    from task_center.core.errors import AppError
+    from task_center.models import ProjectMember
+    from task_center.services import TaskService
+    task = published_task(mcp_db)
+    claimed = dispatch(mcp_db['token'], 'claim_task', {'request_id': 'claim-a', 'task_id': task['id'], 'expected_version': task['version']})['data']
+    with mcp_db['factory']() as db:
+        db.add(ProjectMember(project_id='p1', user_id='bob', role='member'))
+        db.commit()
+        reassigned = TaskService(db, mcp_db['admin']).action(task['id'], 'reassign', {'expected_version': claimed['version'], 'assignee_id': 'bob', 'reason': '调整责任'})
+        bob = issue_credential(db, mcp_db['admin'], {'name': '乙执行 Agent', 'user_id': 'bob', 'project_ids': ['p1'], 'scopes': ['tasks:read', 'tasks:claim', 'tasks:write']})
+    with pytest.raises(AppError) as denied:
+        dispatch(mcp_db['token'], 'update_progress', {'request_id': 'old-owner-write', 'task_id': task['id'], 'expected_version': reassigned['version'], 'lease_id': claimed['lease_id'], 'progress': 20})
+    assert denied.value.code in ('NOT_FOUND', 'LEASE_EXPIRED')
+    claim_b = dispatch(bob['token'], 'claim_task', {'request_id': 'claim-b', 'task_id': task['id'], 'expected_version': reassigned['version']})['data']
+    assert claim_b['lease_id'] != claimed['lease_id']
+
+
+def test_manager_cannot_delegate_another_member_using_readonly_project_membership(mcp_db):
+    from task_center.core.security import Principal
+    from task_center.entrypoints.mcp.service import issue_credential
+    from task_center.models import User
+    from task_center.core.errors import AppError
+    with mcp_db['factory']() as db:
+        db.get(User, 'alice').role = 'manager'
+        db.commit()
+        with pytest.raises(AppError) as denied:
+            issue_credential(db, Principal('alice', 'manager', '只读主管'), {'name': '越权代表管理员', 'user_id': 'admin', 'project_ids': ['p1'], 'scopes': ['tasks:read']})
+    assert denied.value.code == 'FORBIDDEN'
+
+
+def test_task_type_grant_narrowing_blocks_old_create_replay(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch
+    from task_center.entrypoints.mcp.models import AgentCredential
+    from task_center.core.errors import AppError
+    new_draft(mcp_db)
+    with mcp_db['factory']() as db:
+        db.get(AgentCredential, mcp_db['credential_id']).task_types = ['bug']
+        db.commit()
+    with pytest.raises(AppError) as denied:
+        new_draft(mcp_db)
+    assert denied.value.code == 'FORBIDDEN'
+    task = new_draft(mcp_db, title='类型受限的缺陷', type='bug')
+    with pytest.raises(AppError) as denied:
+        dispatch(mcp_db['token'], 'update_task', {'request_id': 'change-type', 'task_id': task['id'], 'expected_version': task['version'], 'patch': {'type': 'development'}})
+    assert denied.value.code == 'FORBIDDEN'

@@ -72,7 +72,7 @@ def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_d
     if not user:raise AppError('NOT_FOUND','用户不存在',404)
     if actor.role!='admin':
         if ident!=actor.id or set(data)-{'skills','weekly_capacity','available'}:raise AppError('FORBIDDEN','无权修改该用户',403)
-    for k in ('name','role','active','skills','weekly_capacity','available'):
+    for k in ('name','role','active','skills','weekly_capacity','available','responsibilities'):
         if k in data:
             if k=='role' and data[k] not in ('admin','manager','member'):raise AppError('VALIDATION_ERROR','角色无效')
             if k=='skills' and not isinstance(data[k],list):raise AppError('VALIDATION_ERROR','技能格式无效')

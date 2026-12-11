@@ -1,0 +1,104 @@
+import asyncio
+from contextlib import asynccontextmanager
+import logging
+import os
+from pathlib import Path
+import uuid
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parents[3]/'.env')
+
+from fastapi import FastAPI,Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse,FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError,OperationalError
+from task_center.core.database import init_db,SessionLocal
+from task_center.core.errors import AppError
+from task_center.api import router
+from task_center.extended import router as extended_router,initialize_from_environment,recover_generation_runs,scheduler_tick
+from task_center.entrypoints.mcp.api import router as mcp_router
+from task_center.entrypoints.mcp.server import create_mcp_app
+
+logger=logging.getLogger('task_center')
+mcp_app=create_mcp_app()
+
+async def scheduler_loop():
+    while True:
+        try:await asyncio.to_thread(scheduler_tick)
+        except asyncio.CancelledError:raise
+        except Exception:logger.exception('background tick failed')
+        await asyncio.sleep(15)
+
+@asynccontextmanager
+async def lifespan(app):
+    if os.getenv('TASK_CENTER_SKIP_MIGRATIONS')=='1':init_db()
+    else:
+        from task_center.migrate import migrate
+        migrate()
+    if os.getenv('TASK_CENTER_SEED_DEMO')=='1':
+        from task_center.seed import seed_demo
+        seed_demo()
+    initialize_from_environment();recover_generation_runs()
+    async with mcp_app.session_manager.run():
+        worker=asyncio.create_task(scheduler_loop())
+        try:yield
+        finally:
+            worker.cancel()
+            try:await worker
+            except asyncio.CancelledError:pass
+
+app=FastAPI(title='研发任务中心',version='0.1.0',lifespan=lifespan)
+
+@app.middleware('http')
+async def request_context(request:Request,call_next):
+    request.state.request_id=uuid.uuid4().hex
+    response=await call_next(request)
+    response.headers['X-Request-ID']=request.state.request_id
+    response.headers['X-Content-Type-Options']='nosniff'
+    response.headers['Referrer-Policy']='same-origin'
+    response.headers['X-Frame-Options']='DENY'
+    if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
+    return response
+
+@app.exception_handler(AppError)
+async def app_error(request,exc):
+    return JSONResponse({'code':exc.code,'message':exc.message,'details':exc.details,'request_id':getattr(request.state,'request_id','')},status_code=exc.status)
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request,exc):
+    return JSONResponse({'code':'VALIDATION_ERROR','message':'请求参数格式错误','details':[{'location':list(e['loc']),'message':e['msg']} for e in exc.errors()],'request_id':getattr(request.state,'request_id','')},status_code=422)
+
+@app.exception_handler(IntegrityError)
+async def integrity_error(request,exc):
+    return JSONResponse({'code':'CONFLICT','message':'记录已存在或关联约束冲突','request_id':getattr(request.state,'request_id','')},status_code=409)
+
+@app.exception_handler(OperationalError)
+async def storage_error(request,exc):
+    busy='locked' in str(exc).lower() or 'busy' in str(exc).lower()
+    if not busy:logger.error('storage failure request=%s',getattr(request.state,'request_id',''))
+    return JSONResponse({'code':'STORAGE_BUSY' if busy else 'STORAGE_ERROR','message':'存储忙，请稍后重试' if busy else '存储暂不可用','request_id':getattr(request.state,'request_id','')},status_code=503)
+
+app.include_router(router);app.include_router(extended_router);app.include_router(mcp_router)
+app.mount('/mcp',mcp_app)
+
+@app.get('/health/live')
+def live():return {'status':'UP'}
+
+@app.get('/health/ready')
+def ready():
+    with SessionLocal() as db:db.execute(text('SELECT 1'))
+    return {'status':'UP','database':'sqlite-wal'}
+
+static=Path(__file__).parent/'static'
+dev_dist=Path(__file__).resolve().parents[3]/'frontend'/'dist'
+web_dir=static if (static/'index.html').exists() else dev_dist
+if (web_dir/'assets').is_dir():app.mount('/assets',StaticFiles(directory=web_dir/'assets'),name='assets')
+
+@app.get('/{path:path}',include_in_schema=False)
+def spa(path:str):
+    if path.startswith(('api/','mcp','health/')):return JSONResponse({'code':'NOT_FOUND','message':'接口不存在'},status_code=404)
+    index=web_dir/'index.html'
+    if not index.is_file():return JSONResponse({'message':'前端尚未构建，请执行 pnpm --dir frontend build'},status_code=503)
+    return FileResponse(index,headers={'Cache-Control':'no-cache'})

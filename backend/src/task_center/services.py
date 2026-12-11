@@ -68,6 +68,7 @@ class TaskService:
         data=serialize(task)
         data['collaborator_ids']=list(self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id==task.id)))
         data['dependency_ids']=list(self.db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id==task.id)))
+        data['template_file_ids']=list(self.db.scalars(select(File.id).where(File.task_id==task.id,File.kind=='template')))
         data['missing_fields']=[k for k in ('assignee_id','acceptor_id','acceptance_criteria') if not getattr(task,k)]
         actions=[]
         if self.manages(task):
@@ -153,6 +154,12 @@ class TaskService:
         self.finish();return self.task_dict(task)
 
     def _relations(self, task, data):
+        if 'template_file_ids' in data:
+            if task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定')
+            for ident in data['template_file_ids']:
+                file=self.db.get(File,ident)
+                if not file or file.kind!='template' or file.created_by!=self.actor.id or file.task_id not in (None,task.id):raise AppError('VALIDATION_ERROR','模板文件无效或无权关联')
+                file.task_id=task.id
         for key,model,field in [('collaborator_ids',TaskCollaborator,'user_id'),('dependency_ids',TaskDependency,'depends_on_id')]:
             if key not in data:continue
             ids=data[key]
@@ -179,7 +186,7 @@ class TaskService:
         else:
             permitted={'description','fields'}
             if not self.actor.agent_id:raise AppError('INVALID_TRANSITION','已发布任务请使用专用操作调整')
-        illegal=set(data)-permitted-{'expected_version','collaborator_ids','dependency_ids'}
+        illegal=set(data)-permitted-{'expected_version','collaborator_ids','dependency_ids','template_file_ids'}
         if illegal:raise AppError('VALIDATION_ERROR','不允许修改字段',details={'fields':sorted(illegal)})
         if task.status!='draft' and ('collaborator_ids' in data or 'dependency_ids' in data):raise AppError('FORBIDDEN','不能修改已发布任务的协作范围',403)
         self._members(task,data)
@@ -212,6 +219,7 @@ class TaskService:
         elif action=='progress':
             if current not in ('todo','in_progress'):raise AppError('INVALID_TRANSITION','当前任务不可更新进度')
             self._validate(data);values={k:data[k] for k in ('progress','blocked_reason','blocked_until') if k in data}
+            details={'note':str(data.get('note',''))[:10000]}
         elif action=='reassign':
             if current in ('accepted','cancelled','draft'):raise AppError('INVALID_TRANSITION','当前任务不可改派')
             if not data.get('reason') or not data.get('assignee_id'):raise AppError('VALIDATION_ERROR','改派须提供新负责人和原因')

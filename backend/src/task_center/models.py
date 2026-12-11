@@ -14,6 +14,7 @@ class User(Base):
     password_hash = Column(String, nullable=False); role = Column(String, default="member", nullable=False)
     active = Column(Boolean, default=True); email_verified = Column(Boolean, default=False)
     skills = Column(JSON, default=list); weekly_capacity = Column(Integer, default=2400); available = Column(Boolean, default=True)
+    responsibilities = Column(Text, default="")
 
 class WebSession(Base):
     __tablename__ = "web_sessions"

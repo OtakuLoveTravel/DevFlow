@@ -92,6 +92,10 @@ def issue_credential(db, actor: Principal, data: dict) -> dict:
     allowed = {p['id'] for p in TaskService(db, actor).get_visible_projects()}
     if not set(projects) <= allowed:
         raise AppError('FORBIDDEN', '不能授予未获授权的项目', 403)
+    if actor.role != 'admin' and actor.id != user.id:
+        managed_projects = set(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == actor.id, ProjectMember.role == 'manager')).all())
+        if not set(projects) <= managed_projects:
+            raise AppError('FORBIDDEN', '为其他成员配置 Agent 需要明确的项目管理授权', 403)
     # The owner must also hold project membership; an administrator may represent
     # itself but cannot turn a normal member into a cross-project administrator.
     memberships = set(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)).all())
@@ -166,18 +170,30 @@ def authorized_file(db, credential, actor, file_id):
     return file
 
 
+def lease_is_current(db, lease, task):
+    if not lease or not lease.active or utc(lease.expires_at) <= datetime.now(timezone.utc):
+        return False
+    if task.assignee_id != lease.assignee_id or task.status not in ('todo', 'in_progress') or task.fields.get('agent_execution_allowed') is False:
+        return False
+    owner = db.get(AgentCredential, lease.credential_id)
+    user = db.get(User, lease.assignee_id)
+    if not owner or not owner.active or utc(owner.expires_at) <= datetime.now(timezone.utc) or not user or not user.active:
+        return False
+    if owner.user_id != user.id or task.project_id not in owner.project_ids or (owner.task_types and task.type not in owner.task_types):
+        return False
+    if user.role not in ('admin', 'organization_admin') and not db.scalar(select(ProjectMember.id).where(ProjectMember.project_id == task.project_id, ProjectMember.user_id == user.id)):
+        return False
+    invalidating = db.scalar(select(TaskEvent.id).where(TaskEvent.task_id == task.id, TaskEvent.action.in_(['reassign', 'cancel']), TaskEvent.created_at > lease.created_at).limit(1))
+    return not bool(invalidating)
+
+
 def valid_lease(db, credential, actor, task_id, lease_id):
     task = scoped_task(db, credential, actor, task_id, write=True)
     lease = db.get(TaskLease, lease_id)
     if not lease or lease.task_id != task.id or lease.credential_id != credential.id:
         raise AppError('LEASE_CONFLICT', '不是当前 Agent 的执行租约', 409)
-    if not lease.active or utc(lease.expires_at) <= datetime.now(timezone.utc):
-        raise AppError('LEASE_EXPIRED', '租约已过期或失效', 409)
-    if task.assignee_id != lease.assignee_id or task.assignee_id != actor.id or task.status not in ('todo', 'in_progress'):
-        raise AppError('LEASE_EXPIRED', '任务责任或状态已变化，租约失效', 409)
-    invalidating = db.scalar(select(TaskEvent.id).where(TaskEvent.task_id == task.id, TaskEvent.action.in_(['reassign', 'cancel']), TaskEvent.created_at > lease.created_at).limit(1))
-    if invalidating:
-        raise AppError('LEASE_EXPIRED', '任务已改派或取消，请重新领取', 409)
+    if not lease_is_current(db, lease, task) or task.assignee_id != actor.id:
+        raise AppError('LEASE_EXPIRED', '租约已过期、失权或任务责任/状态已变化', 409)
     return task, lease
 
 
@@ -210,6 +226,9 @@ def _check_replay_access(db, credential, actor, args):
     project = args.get('project_id') or args.get('task', {}).get('project_id')
     if project and project not in actor.project_ids:
         raise AppError('FORBIDDEN', '项目未授权', 403)
+    proposed = ([args['task']] if 'task' in args else args.get('drafts', []))
+    if credential.task_types and any(item.get('type') not in credential.task_types for item in proposed):
+        raise AppError('FORBIDDEN', '任务类型未授权', 403)
     if args.get('upload_id'):
         upload = db.get(AgentUpload, args['upload_id'])
         if not upload or upload.credential_id != credential.id:
@@ -279,7 +298,7 @@ def _execute(db, credential, actor, name, a):
             rows = [row for row in rows if utc(row['updated_at']) >= since]
         for row in rows:
             lease = db.scalar(select(TaskLease).where(TaskLease.task_id == row['id'], TaskLease.active == True))
-            if lease and utc(lease.expires_at) > datetime.now(timezone.utc):
+            if lease_is_current(db, lease, db.get(Task, row['id'])):
                 row['execution_lease'] = {'expires_at': lease.expires_at, 'owned_by_me': lease.credential_id == credential.id, **({'lease_id': lease.id, 'lease_version': lease.version} if lease.credential_id == credential.id else {})}
         return _page(sorted(rows, key=lambda row: (row.get('updated_at', ''), row['id'])), a)
     if name == 'get_task':
@@ -296,12 +315,30 @@ def _execute(db, credential, actor, name, a):
         result['files'] = visible
         lease = db.scalar(select(TaskLease).where(TaskLease.task_id == task.id, TaskLease.active == True))
         result['execution_lease'] = None
-        if lease and utc(lease.expires_at) > datetime.now(timezone.utc):
+        if lease_is_current(db, lease, task):
             result['execution_lease'] = {'expires_at': lease.expires_at, 'owned_by_me': lease.credential_id == credential.id, **({'lease_id': lease.id, 'lease_version': lease.version} if lease.credential_id == credential.id else {})}
         deliveries = service.list_deliveries(task.id)
         result['latest_delivery'] = deliveries[0] if deliveries else None
         result['plan_versions'] = [serialize(plan) for plan in db.scalars(select(PlanVersion).where(PlanVersion.task_id == task.id).order_by(PlanVersion.version))]
-        result['allowed_actions'] = (['claim', 'progress', 'submit'] if task.assignee_id == actor.id and task.status in ('todo', 'in_progress') else ['update'] if task.status == 'draft' and task.created_by == actor.id else [])
+        actions = []
+        if task.status == 'draft' and task.created_by == actor.id and 'tasks:write' in credential.scopes:
+            actions.append('update_task')
+        if task.assignee_id == actor.id and task.status in ('todo', 'in_progress') and task.fields.get('agent_execution_allowed') is not False:
+            held = result['execution_lease']
+            if not held and 'tasks:claim' in credential.scopes:
+                actions.append('claim_task')
+            elif held and held['owned_by_me']:
+                if 'tasks:claim' in credential.scopes:
+                    actions.extend(['renew_claim', 'release_claim'])
+                if 'tasks:write' in credential.scopes:
+                    actions.extend(['update_task', 'update_progress'])
+                if 'worklogs:write' in credential.scopes:
+                    actions.append('log_work')
+                if 'files:write' in credential.scopes:
+                    actions.append('prepare_upload')
+                if 'results:submit' in credential.scopes and task.status == 'in_progress':
+                    actions.append('submit_result')
+        result['allowed_actions'] = actions
         return result
     if name == 'list_task_events':
         rows = service.list_events(a['task_id'])
@@ -339,6 +376,8 @@ def _execute(db, credential, actor, name, a):
     if name == 'update_task':
         task = scoped_task(db, credential, actor, a['task_id'], write=True)
         patch = dict(a['patch'])
+        if credential.task_types and patch.get('type', task.type) not in credential.task_types:
+            raise AppError('FORBIDDEN', '不能将草稿改为未授权任务类型', 403)
         if task.status != 'draft':
             valid_lease(db, credential, actor, task.id, a.get('lease_id'))
             if not set(patch) <= {'description'}:
@@ -358,7 +397,7 @@ def _execute(db, credential, actor, name, a):
         if task.version != a['expected_version']:
             raise AppError('VERSION_CONFLICT', '任务已更新，请刷新后重新决策', 409)
         existing = db.scalar(select(TaskLease).where(TaskLease.task_id == task.id))
-        if existing and existing.active and utc(existing.expires_at) > datetime.now(timezone.utc):
+        if lease_is_current(db, existing, task):
             raise AppError('LEASE_CONFLICT', '任务已有有效执行租约', 409)
         if task.status == 'todo':
             updated = service.action(task.id, 'start', {'expected_version': task.version})
