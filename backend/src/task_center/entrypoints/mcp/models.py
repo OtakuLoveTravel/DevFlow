@@ -28,7 +28,7 @@ class AgentCredential(Base):
     task_types: Mapped[list] = mapped_column(JSON, default=list)
     source_file_ids: Mapped[list] = mapped_column(JSON, default=list)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
-    expires_at: Mapped[str] = mapped_column(String, nullable=False)
+    expires_at: Mapped[str | None] = mapped_column(String, nullable=True)
     created_by: Mapped[str] = mapped_column(String, ForeignKey('users.id'), nullable=False)
     created_at: Mapped[str] = mapped_column(String, default=now)
 

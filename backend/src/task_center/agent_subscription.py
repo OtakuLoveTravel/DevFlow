@@ -1,0 +1,97 @@
+"""Public, secret-free Agent bootstrap and individually authenticated profile."""
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import zipfile
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response
+from sqlalchemy import select
+
+from task_center.core.database import get_db
+from task_center.core.errors import AppError
+from task_center.entrypoints.mcp.server import bearer
+from task_center.entrypoints.mcp.service import authenticate, ensure_scope, _credential_projects
+from task_center.models import Project, User, UserWorkspace
+
+router = APIRouter(tags=['Agent 订阅'])
+ROOT = Path(__file__).resolve().parents[3]
+SKILL = ROOT/'skills/devflow-subscription'
+
+
+def public_base():
+    value = os.getenv('TASK_CENTER_PUBLIC_URL', 'http://192.168.1.105:8000').rstrip('/')
+    url = urlsplit(value)
+    if url.scheme not in {'http','https'} or not url.hostname or url.username or url.password or url.query or url.fragment or url.path:
+        raise AppError('SUBSCRIPTION_URL_INVALID','请配置不含路径或凭证的平台公开地址',503)
+    return value
+
+
+def bundle_bytes():
+    # Explicit allowlist: never archive runtime directories, settings or credentials.
+    files = {p: 'devflow-subscription/'+str(p.relative_to(SKILL)) for p in [SKILL/'SKILL.md', SKILL/'agents/openai.yaml', SKILL/'scripts/subscribe.py']}
+    for p in (ROOT/'backend/src/task_center/agent_runner').glob('*.py'):
+        files[p] = 'devflow-subscription/runtime/backend/src/task_center/agent_runner/'+p.name
+    for name in ('codex_runner.py','codex_supervisor.py'):
+        files[ROOT/'scripts'/name] = 'devflow-subscription/runtime/scripts/'+name
+    output = io.BytesIO()
+    with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as archive:
+        for path,name in sorted(files.items(), key=lambda pair:pair[1]):
+            info = zipfile.ZipInfo(name,(2026,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
+            archive.writestr(info,path.read_bytes())
+        archive.writestr('devflow-subscription/runtime/requirements.txt','mcp>=2.3,<3\n')
+    return output.getvalue()
+
+
+@router.get('/agent-subscription')
+@router.get('/agent-subscription/',include_in_schema=False)
+def subscription():
+    base = public_base()
+    skill = (SKILL/'SKILL.md').read_bytes()
+    package = bundle_bytes()
+    bootstrap = (SKILL/'scripts/subscribe.py').read_bytes()
+    return {'schema_version':1,'name':'DevFlow 个人智能体订阅','base_url':base,
+        'mcp_url':base+'/mcp','profile_url':base+'/api/v1/agent-subscription/profile',
+        'skill_url':base+'/agent-subscription/SKILL.md','skill_sha256':hashlib.sha256(skill).hexdigest(),
+        'bundle_url':base+'/agent-subscription/bundle.zip','bundle_sha256':hashlib.sha256(package).hexdigest(),
+        'bootstrap_url':base+'/agent-subscription/subscribe.py','bootstrap_sha256':hashlib.sha256(bootstrap).hexdigest(),
+        'setup_fields':['account_name','personal_agent_key','local_project_mapping'],
+        'schedule':{'status':'PAUSED','scan_interval_seconds':300,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'reconcile_local_completion':True},
+        'instructions':'读取skill_url；每人提供自己的账户名称和Key。校验身份并配置本机项目后创建个人定时任务，当前保持暂停；只有用户明确启用后执行。'}
+
+
+@router.get('/agent-subscription/SKILL.md')
+def skill_document():
+    return Response((SKILL/'SKILL.md').read_bytes(),media_type='text/markdown',headers={'Cache-Control':'no-cache'})
+
+
+@router.get('/agent-subscription/bundle.zip')
+def skill_bundle():
+    data = bundle_bytes()
+    return Response(data,media_type='application/zip',headers={'ETag':'"'+hashlib.sha256(data).hexdigest()+'"','Cache-Control':'no-cache','Content-Disposition':'attachment; filename="devflow-subscription.zip"'})
+
+
+@router.get('/agent-subscription/subscribe.py')
+def subscription_bootstrap():
+    return Response((SKILL/'scripts/subscribe.py').read_bytes(),media_type='text/plain',headers={'Cache-Control':'no-cache'})
+
+
+@router.get('/api/v1/agent-subscription/profile')
+def subscription_profile(request:Request, db=Depends(get_db)):
+    credential,actor = authenticate(db,bearer(request.headers))
+    ensure_scope(credential,'tasks:read')
+    supplied = unquote(request.headers.get('x-agent-account','')).strip()
+    if not supplied:
+        raise AppError('ACCOUNT_NAME_REQUIRED','请提供本人账户名称（X-Agent-Account，UTF-8百分号编码）')
+    if supplied != actor.name:
+        raise AppError('ACCOUNT_KEY_MISMATCH','账户名称与Agent Key代表成员不一致',403)
+    user = db.get(User,actor.id)
+    allowed = sorted(_credential_projects(db,credential,user))
+    projects = [{'id':p.id,'name':p.name,'git_url':p.git_url or ''} for p in db.scalars(select(Project).where(Project.id.in_(allowed)))]
+    workspaces = [{'project_id':w.project_id,'customer_id':w.customer_id,'local_directory':w.local_directory} for w in db.scalars(select(UserWorkspace).where(UserWorkspace.user_id==actor.id,UserWorkspace.project_id.in_(allowed)))]
+    return {'account_name':actor.name,'user_id':actor.id,'credential_id':credential.id,'credential_name':credential.name,
+        'project_ids':allowed,'projects':projects,'workspaces':workspaces}

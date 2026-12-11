@@ -20,7 +20,7 @@ from task_center.core.security import get_principal, principal_for_user, require
 from task_center.models import User, Team, TeamMember, Project, ProjectTeam, ProjectMember, Task, File, AuditEvent
 from task_center.services import TaskService, serialize
 from task_center.integrations.records import (Setting, MailAccount, Notification, NotificationAttempt, ReportSnapshot, ReportSubscription, Conversation, Message, GenerationRun, GenerationEvent, DraftMeta, DraftRevision, ExportJob, BackupManifest, now, uid)
-from task_center.integrations.reporting import summary, build_excel, build_word, SHANGHAI, export_authorization, check_export_authorization, check_weekly_authorization, in_period
+from task_center.integrations.reporting import summary, build_excel, build_word, SHANGHAI, export_authorization, check_export_authorization, check_weekly_authorization, in_period, effective_completion_time, display_time, enrich_weekly_report
 from task_center.integrations.mail import enqueue_notification, account_view, encrypt_secret, allowed_mail_hosts, send_message, process_outbox, route_account
 from task_center.integrations.providers import model_config, public_config, config_defaults, resolve_provider, stream_provider
 from task_center.integrations.assistant import conversation_for, run_for, start_run, recover_generation_runs, cancel_generation
@@ -76,8 +76,8 @@ def initialize_from_environment():
 
 
 @router.get('/reports/summary')
-def reports_summary(start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal),customer_id:str|None=None):
-    return summary(db,actor,locals_filters(start=start,end=end,team_id=team_id,project_id=project_id,customer_id=customer_id))
+def reports_summary(start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal),customer_id:str|None=None,mine:bool=False,status:str|None=None):
+    return summary(db,actor,locals_filters(start=start,end=end,team_id=team_id,project_id=project_id,customer_id=customer_id,mine=mine,status=status))
 
 
 def locals_filters(**kwargs): return {k:v for k,v in kwargs.items() if v is not None and v!=''}
@@ -100,7 +100,7 @@ def weekly_members(data,start,next_start):
     end=(date.fromisoformat(next_start)+timedelta(days=7)).isoformat()
     data['next_week']=[t for t in active if t.get('start_date') and next_start<=t['start_date']<end]
     data['blocked_tasks']=[t for t in active if t.get('blocked_reason')]
-    accepted=[t for t in tasks if t['status']=='accepted' and in_period(t.get('accepted_at'),start,next_start)]
+    accepted=[t for t in tasks if t['status']=='accepted' and in_period(effective_completion_time(t),start,next_start)]
     rows=[]
     for item in data.get('by_member',[]):
         ident=item.get('user_id')
@@ -109,26 +109,54 @@ def weekly_members(data,start,next_start):
     return data
 
 
-def weekly_snapshot(db,actor,team_id,week_start=None,recipients=None,generate=False):
+_DEFAULT_WEEKLY_RECIPIENTS=object()
+
+
+def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_RECIPIENTS,generate=False,recalculate=False,snapshot_id=None):
     team=_manager_team(db,actor,team_id)
+    delivery_warning=''
+    manager=db.get(User,team.manager_id)
+    if generate:
+        if recipients is _DEFAULT_WEEKLY_RECIPIENTS:
+            default_address=manager.email if manager else None
+            if not default_address or not default_address.strip():
+                recipients=[]
+                delivery_warning='团队负责人尚未配置收件邮箱，已生成周报快照，未创建邮件投递。'
+            else:recipients=[default_address]
+        if not isinstance(recipients,list) or any(not isinstance(address,str) or not re.fullmatch(r'[^@\s]+@[^@\s]+',address) for address in recipients):
+            raise AppError('VALIDATION_ERROR','周报收件人须为有效邮箱地址数组，不可包含空值')
     try:
         start=date.fromisoformat(week_start) if week_start else datetime.now(SHANGHAI).date()
         start=start-timedelta(days=start.weekday())
     except (ValueError,TypeError): raise AppError('VALIDATION_ERROR','周起始日期不正确')
     end=start+timedelta(days=7); next_start=end.isoformat()
     key=f'{team_id}:{start.isoformat()}'
-    snapshot=db.scalar(select(ReportSnapshot).where(ReportSnapshot.snapshot_key==key))
+    from task_center.effort import latest_snapshot
+    previous=latest_snapshot(db,key)
+    snapshot=db.get(ReportSnapshot,snapshot_id) if snapshot_id else (None if recalculate else previous)
+    if snapshot_id and (not snapshot or snapshot.snapshot_key.split(":revision:")[0]!=key):raise AppError("NOT_FOUND","报告版本不存在",404)
+    revision=(previous.revision+1) if recalculate and previous else 1
+    if recalculate and previous:key=f"{key}:revision:{revision}"
     if generate: complete_projects=require_complete_team_scope(db,actor,team_id)
     if snapshot:
         # Snapshot contents retain the original data scope; cached data never grants access.
         service=TaskService(db,actor)
-        for task in snapshot.data.get('tasks',[]): service.get_task(task['id'])
+        # 与 get_task 共用 _load 的现时可见权限；读取快照不构建动态详情或重算全局工时。
+        for task in snapshot.data.get('tasks',[]): service._load(task['id'])
         allowed_projects={p['id'] for p in service.get_visible_projects()}
         for work in snapshot.data.get('worklogs',[]):
             task=db.get(Task,work.get('task_id'))
             if not task or task.project_id not in allowed_projects: raise AppError('FORBIDDEN','周报授权范围已变化，请联系主管重新核对',403)
-        try: check_weekly_authorization(db,actor,snapshot.data)
-        except AppError as exc: raise AppError('SNAPSHOT_SCOPE_CHANGED','周报附件或字段授权已变化，请联系主管核对',403) from exc
+        try:
+            captured_projects=snapshot.data.get('_team_project_ids')
+            if captured_projects is None:
+                captured_projects=sorted({t.get('project_id') for t in snapshot.data.get('tasks',[]) if t.get('project_id')} | {p.get('project_id') for p in snapshot.data.get('by_project',[]) if p.get('project_id')})
+            if actor.role!='admin' and any(not service.project_access(pid) or not service.manages(Task(project_id=pid,owner_team_id=team_id)) for pid in captured_projects):
+                raise AppError('SNAPSHOT_SCOPE_INCOMPLETE','读取历史全队周报需要其捕获项目的管理权限',403,{'scope_kind':'team_projects'})
+            check_weekly_authorization(db,actor,snapshot.data)
+        except AppError as exc:
+            details={'reason_code':exc.code,'scope_kind':(exc.details or {}).get('scope_kind','team_projects'),'captured_task_count':len(snapshot.data.get('tasks',[])),'snapshot_revision':snapshot.revision}
+            raise AppError('SNAPSHOT_SCOPE_CHANGED','周报附件或字段授权已变化，请联系主管核对',403,details) from exc
         data=dict(snapshot.data); data['snapshot_id']=snapshot.id; data['snapshot']=True; data['cutoff']=snapshot.cutoff
     else:
         data=summary(db,actor,{'team_id':team_id,'start':start.isoformat(),'end':next_start})
@@ -141,34 +169,47 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=None,generate=Fa
         if generate:
             data['_authorization']=export_authorization(db,actor,data)
             data['_team_project_ids']=complete_projects
-            snapshot=ReportSnapshot(snapshot_key=key,team_id=team_id,week_start=start.isoformat(),cutoff=data['cutoff'],data=data,created_by=actor.id)
+            snapshot=ReportSnapshot(revision=revision,supersedes_id=previous.id if recalculate and previous else None,snapshot_key=key,team_id=team_id,week_start=start.isoformat(),cutoff=data['cutoff'],data=data,created_by=actor.id)
             db.add(snapshot); db.flush(); data=dict(data,snapshot_id=snapshot.id,snapshot=True)
     if generate:
-        recipients=recipients or [db.get(User,team.manager_id).email]
         account=route_account(db,team_id=team_id)
         for address in list(dict.fromkeys(recipients)):
             user=db.scalar(select(User).where(User.email==address,User.active==True))
             if not user: raise AppError('RECIPIENT_UNVERIFIED','周报收件人必须是已登记且已授权的成员')
-            if address!=db.get(User,team.manager_id).email:
+            if not manager or address!=manager.email:
                 if not db.scalar(select(TeamMember).where(TeamMember.team_id==team_id,TeamMember.user_id==user.id,TeamMember.role.in_(['manager','supervisor']))): raise AppError('FORBIDDEN','周报仅可发送给获准的对应主管',403)
             dedupe=f'weekly:{key}:{address.lower()}'
             if not db.scalar(select(Notification).where(Notification.dedupe_key==dedupe)):
                 ready=bool(account and account.status=='active' and account.verified_at and user.email_verified)
-                counts=data['totals']; body=f"团队：{team.name}\n周起始：{start.isoformat()}\n快照截止：{data['cutoff']}\n本周验收：{counts['accepted_in_period']}\n实际工时：{counts['actual_minutes']} 分钟\n受阻：{counts['blocked']}\n结转：{len(data.get('carryover',[]))}\n下周计划：{len(data.get('next_week',[]))}\n请登录任务中心查看逐人成果及明细。"
+                counts=data['totals']; body=f"团队：{team.name}\n周起始：{start.isoformat()}\n快照截止：{display_time(data['cutoff'])}\n本周验收：{counts['accepted_in_period']}\n实际工时：{counts['actual_minutes']} 分钟\n受阻：{counts['blocked']}\n结转：{len(data.get('carryover',[]))}\n下周计划：{len(data.get('next_week',[]))}\n请登录任务中心查看逐人成果及明细。"
                 db.add(Notification(dedupe_key=dedupe,team_id=team_id,account_id=account.id if account else None,recipient=address,recipient_user_id=user.id,subject=f'{team.name} 周报 {start.isoformat()}',body=body,status='pending' if ready else 'preview',error='' if ready else '发件人或收件人未验证，仅预览'))
         db.commit()
+    if snapshot:data.update(revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,recalculation_reason="日期推算投入显式重算" if snapshot.supersedes_id else "")
     weekly_members(data,start.isoformat(),next_start)
+    data=enrich_weekly_report(data)
+    if delivery_warning:data['delivery_warning']=delivery_warning
     return {k:v for k,v in data.items() if not k.startswith('_')}
 
 
 @router.get('/reports/weekly')
-def get_weekly(team_id:str,week_start:str|None=None,db=Depends(get_db),actor=Depends(get_principal)):
-    return weekly_snapshot(db,actor,team_id,week_start)
+def get_weekly(team_id:str,week_start:str|None=None,snapshot_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal)):
+    return weekly_snapshot(db,actor,team_id,week_start,snapshot_id=snapshot_id)
+
+
+@router.get('/reports/weekly/history')
+def weekly_history(team_id:str,db=Depends(get_db),actor=Depends(get_principal)):
+    _manager_team(db,actor,team_id)
+    rows=[]
+    for snapshot in db.execute(select(ReportSnapshot.id,ReportSnapshot.week_start,ReportSnapshot.cutoff,ReportSnapshot.revision,ReportSnapshot.supersedes_id).where(ReportSnapshot.team_id==team_id,ReportSnapshot.subject_user_id.is_(None)).order_by(ReportSnapshot.week_start.desc(),ReportSnapshot.revision.desc())):
+        try:weekly_snapshot(db,actor,team_id,snapshot.week_start,snapshot_id=snapshot.id)
+        except AppError:continue
+        rows.append(dict(snapshot_id=snapshot.id,week_start=snapshot.week_start,cutoff=snapshot.cutoff,revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,report_type='team'))
+    return rows
 
 
 @router.post('/reports/weekly/generate')
 def generate_weekly(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
-    return weekly_snapshot(db,actor,body.get('team_id'),body.get('week_start'),body.get('recipients'),True)
+    return weekly_snapshot(db,actor,body.get('team_id'),body.get('week_start'),body.get('recipients',_DEFAULT_WEEKLY_RECIPIENTS),True)
 
 
 @router.get('/reports/weekly/export')
@@ -187,9 +228,9 @@ def _export_report(db,actor,filters):
 
 
 @router.get('/exports')
-def export_now(format:str='xlsx',task_id:str|None=None,task_ids:str|None=None,start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal),customer_id:str|None=None):
+def export_now(format:str='xlsx',task_id:str|None=None,task_ids:str|None=None,start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal),customer_id:str|None=None,mine:bool=False,status:str|None=None):
     if format not in ('xlsx','docx'): raise AppError('VALIDATION_ERROR','只支持 Word 或 Excel 导出')
-    filters=locals_filters(task_id=task_id,task_ids=task_ids,start=start,end=end,team_id=team_id,project_id=project_id,customer_id=customer_id)
+    filters=locals_filters(task_id=task_id,task_ids=task_ids,start=start,end=end,team_id=team_id,project_id=project_id,customer_id=customer_id,mine=mine,status=status)
     report=_export_report(db,actor,dict(filters)); _audit(db,actor,'export',{'format':format,'filters':filters,'task_ids':[t['id'] for t in report['tasks']]}); db.commit()
     content=build_excel(report) if format=='xlsx' else build_word(report)
     mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' if format=='xlsx' else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -219,31 +260,15 @@ def download_export_job(job_id:str,db=Depends(get_db),actor=Depends(get_principa
     return FileResponse(DATA_DIR/'snapshots'/job.storage_key,filename=f'task-report.{job.format}',headers={'X-Content-Type-Options':'nosniff'})
 
 
-@router.get('/report-subscriptions')
-def list_subscriptions(db=Depends(get_db),actor=Depends(get_principal)):
-    require_manager(actor)
-    return [serialize(s) for s in db.scalars(select(ReportSubscription).where(ReportSubscription.owner_id==actor.id))]
-
-
-@router.post('/report-subscriptions')
-def add_subscription(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
-    _manager_team(db,actor,body.get('team_id')); _validate_subscription(body)
-    row=ReportSubscription(owner_id=actor.id,team_id=body['team_id'],recipients=body.get('recipients',[]),weekday=body.get('weekday',4),time=body.get('time','17:30'),enabled=body.get('enabled',True)); db.add(row); db.commit(); return serialize(row)
-
-
 def _validate_subscription(body):
-    if not isinstance(body.get('weekday',4),int) or not 0<=body.get('weekday',4)<=6 or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',body.get('time','17:30')): raise AppError('VALIDATION_ERROR','周报周期或时间不正确')
-    if not isinstance(body.get('recipients',[]),list) or any(not isinstance(x,str) or '@' not in x for x in body.get('recipients',[])): raise AppError('VALIDATION_ERROR','收件人须为邮箱地址数组')
+    weekday=body.get('weekday',4); stamp=body.get('time','17:30'); recipients=body.get('recipients',[])
+    if type(weekday) is not int or not 0<=weekday<=6 or not isinstance(stamp,str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',stamp):
+        raise AppError('VALIDATION_ERROR','周报周期或时间不正确')
+    if not isinstance(recipients,list) or any(not isinstance(x,str) or '@' not in x for x in recipients):raise AppError('VALIDATION_ERROR','收件人须为邮箱地址数组')
 
 
-@router.patch('/report-subscriptions/{subscription_id}')
-def change_subscription(subscription_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
-    row=db.get(ReportSubscription,subscription_id)
-    if not row or row.owner_id!=actor.id: raise AppError('NOT_FOUND','未找到订阅',404)
-    _manager_team(db,actor,row.team_id); data=dict(serialize(row),**body); _validate_subscription(data)
-    for key in ('recipients','weekday','time','enabled'):
-        if key in body: setattr(row,key,body[key])
-    db.commit(); return serialize(row)
+from task_center.report_subscriptions import router as personal_reports_router
+router.include_router(personal_reports_router)
 
 
 @router.get('/mail-accounts')
@@ -405,9 +430,67 @@ def create_conversation(body:dict,db=Depends(get_db),actor=Depends(get_principal
     if project_id:
         projects=TaskService(db,actor).get_visible_projects()
         if project_id not in [(p.get('id') if isinstance(p,dict) else p.id) for p in projects]: raise AppError('FORBIDDEN','无权访问会话项目',403)
+    from task_center.models import Customer
+    customer_id=body.get('customer_id')
+    if customer_id=='':customer_id=None
+    if customer_id is not None and (not isinstance(customer_id,str) or not db.get(Customer,customer_id)):
+        raise AppError('VALIDATION_ERROR','请选择有效客户')
     team_id=body.get('owner_team_id')
     if team_id and not db.scalar(select(ProjectTeam).where(ProjectTeam.project_id==project_id,ProjectTeam.team_id==team_id)): raise AppError('VALIDATION_ERROR','团队未获项目授权')
-    row=Conversation(owner_id=actor.id,title=str(body.get('title','新会话'))[:200],project_id=project_id,owner_team_id=team_id,provider=body.get('provider'),model=body.get('model')); db.add(row); db.commit(); return serialize(row)
+    row=Conversation(owner_id=actor.id,title=str(body.get('title','新会话'))[:200],project_id=project_id,customer_id=customer_id,owner_team_id=team_id,provider=body.get('provider'),model=body.get('model')); db.add(row); db.commit(); return serialize(row)
+
+
+@router.patch('/conversations/{conversation_id}/context')
+def update_conversation_context(conversation_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    """本人显式更改客户；未锁定草稿通过服务层版本更新，整批原子提交。"""
+    from task_center.integrations.assistant import write_lock
+    from task_center.models import Customer
+    write_lock(db)
+    conversation=conversation_for(db,actor,conversation_id)
+    if actor.agent_id:raise AppError('FORBIDDEN','会话客户上下文仅可由本人修改',403)
+    service=TaskService(db,actor)
+    if conversation.project_id and not service.project_access(conversation.project_id):raise AppError('FORBIDDEN','当前会话项目授权已失效',403)
+    if set(body)!={'customer_id'}:raise AppError('VALIDATION_ERROR','会话上下文仅支持明确设置客户',400)
+    customer_id=body['customer_id']
+    if customer_id=='':customer_id=None
+    if customer_id is not None and (not isinstance(customer_id,str) or not db.get(Customer,customer_id)):raise AppError('VALIDATION_ERROR','请选择有效客户',400)
+    if db.scalar(select(GenerationRun.id).where(GenerationRun.conversation_id==conversation.id,GenerationRun.status.in_(['pending','running']))):raise AppError('CONVERSATION_BUSY','会话正在生成，请停止并等待结束后再更改客户',409)
+    previous={key:(key in db.info,db.info.get(key)) for key in ('defer_commit','draft_write_source')}
+    db.info['defer_commit']=True;db.info['draft_write_source']='conversation_context'
+    counts={'updated_drafts':0,'skipped_drafts':0,'skipped_locked':0,'skipped_non_draft':0,'skipped_missing':0,'unchanged_drafts':0}
+    try:
+        changed=conversation.customer_id!=customer_id
+        conversation.customer_id=customer_id
+        from task_center.integrations.records import AssistantDraft
+        from task_center.integrations.staging import validate_payload
+        for staged in db.scalars(select(AssistantDraft).where(AssistantDraft.conversation_id==conversation.id)):
+            if staged.materialized_task_id:counts['skipped_non_draft']+=1;continue
+            if 'customer_id' in (staged.locked_fields or []):counts['skipped_locked']+=1;continue
+            if staged.payload.get('customer_id')==customer_id:counts['unchanged_drafts']+=1;continue
+            staged.payload=validate_payload(db,actor,conversation,{**staged.payload,'customer_id':customer_id})
+            staged.version+=1;staged.updated_at=now();counts['updated_drafts']+=1
+        for meta in db.scalars(select(DraftMeta).where(DraftMeta.conversation_id==conversation.id).order_by(DraftMeta.task_id)):
+            task=db.get(Task,meta.task_id)
+            if not task:counts['skipped_missing']+=1;continue
+            if task.status!='draft':counts['skipped_non_draft']+=1;continue
+            if 'customer_id' in (meta.locked_fields or []):counts['skipped_locked']+=1;continue
+            if conversation.project_id and task.project_id!=conversation.project_id:raise AppError('FORBIDDEN','草稿项目与当前会话不一致，未进行同步',403)
+            if task.customer_id==customer_id:counts['unchanged_drafts']+=1;continue
+            service.update_task(task.id,{'customer_id':customer_id,'expected_version':task.version})
+            counts['updated_drafts']+=1
+        counts['skipped_drafts']=counts['skipped_locked']+counts['skipped_non_draft']+counts['skipped_missing']
+        if changed or counts['updated_drafts']:
+            conversation.updated_at=now()
+            _audit(db,actor,'conversation.context.customer',{'conversation_id':conversation.id,'customer_id':customer_id,**counts})
+        db.commit()
+        return {**serialize(conversation),**counts}
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        for key,(existed,value) in previous.items():
+            if existed:db.info[key]=value
+            else:db.info.pop(key,None)
 
 
 @router.get('/conversations/{conversation_id}')
@@ -419,7 +502,8 @@ def get_conversation(conversation_id:str,db=Depends(get_db),actor=Depends(get_pr
     for d in db.scalars(select(DraftMeta).where(DraftMeta.conversation_id==c.id)):
         try: drafts.append(dict(svc.get_task(d.task_id),draft_id=d.id,locked_fields=d.locked_fields))
         except AppError: continue
-    data['drafts']=drafts; return data
+    from task_center.integrations.staging import list_staged
+    data['drafts']=list_staged(db,actor,c)+drafts; return data
 
 
 @router.post('/conversations/{conversation_id}/messages')
@@ -494,6 +578,14 @@ def retry_generation(conversation_id:str,run_id:str,db=Depends(get_db),actor=Dep
 
 @router.patch('/drafts/{draft_id}')
 def edit_draft(draft_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    from task_center.integrations.records import AssistantDraft
+    from task_center.integrations.staging import edit_staged
+    from task_center.integrations.assistant import write_lock
+    write_lock(db)
+    staged=db.get(AssistantDraft,draft_id)
+    if staged:
+        patch=body.get('patch') or {k:v for k,v in body.items() if k!='expected_version'}
+        result=edit_staged(db,actor,staged,patch,body.get('expected_version'));db.commit();return result
     meta=db.get(DraftMeta,draft_id) or db.scalar(select(DraftMeta).where(DraftMeta.task_id==draft_id))
     if not meta: raise AppError('NOT_FOUND','未找到草稿',404)
     if meta.conversation_id: conversation_for(db,actor,meta.conversation_id)
@@ -506,9 +598,33 @@ def edit_draft(draft_id:str,body:dict,db=Depends(get_db),actor=Depends(get_princ
     db.commit(); db.refresh(meta); return dict(result,locked_fields=meta.locked_fields)
 
 
+@router.post('/drafts/confirm')
+def confirm_drafts(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    from task_center.integrations.records import AssistantDraft
+    from task_center.integrations.staging import confirm_staged
+    from task_center.integrations.assistant import write_lock
+    write_lock(db)
+    ids=body.get('draft_ids');versions=body.get('versions',{})
+    if not isinstance(ids,list) or not ids or len(ids)>100 or any(not isinstance(i,str) for i in ids) or not isinstance(versions,dict):raise AppError('VALIDATION_ERROR','请选择最多100条建议')
+    prior=db.info.get('defer_commit');db.info['defer_commit']=True
+    try:
+        results=[]
+        for ident in dict.fromkeys(ids):
+            row=db.get(AssistantDraft,ident)
+            if not row:raise AppError('NOT_FOUND','未找到暂存建议',404)
+            results.append(confirm_staged(db,actor,row,versions.get(ident)))
+        db.commit();return results
+    except Exception:
+        db.rollback();raise
+    finally:
+        if prior is None:db.info.pop('defer_commit',None)
+        else:db.info['defer_commit']=prior
+
+
 @router.post('/drafts/publish')
 def publish_drafts(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
-    require_manager(actor); ids=body.get('task_ids',[]); versions=body.get('versions',{})
+    if actor.agent_id:raise AppError('FORBIDDEN','仅成员本人可确认发布任务',403)
+    ids=body.get('task_ids',[]); versions=body.get('versions',{})
     if not isinstance(ids,list) or len(ids)>100: raise AppError('VALIDATION_ERROR','请选择最多100条草稿')
     results=[]
     for tid in ids:
@@ -575,12 +691,13 @@ def _process_subscriptions():
     for sid in ids:
         with SessionLocal() as db:
             sub=db.get(ReportSubscription,sid); user=db.get(User,sub.owner_id)
-            if not user or not user.active: continue
+            if not user or not user.active:
+                sub.last_error='订阅人已停用或不存在'; sub.status='blocked'; db.commit(); continue
             monday=current.date()-timedelta(days=current.weekday())
             scheduled=datetime.combine(monday+timedelta(days=sub.weekday),datetime.strptime(sub.time,'%H:%M').time(),tzinfo=SHANGHAI)
             # After downtime generate each missing scheduled week since the subscription existed.
             earliest=datetime.fromisoformat(sub.created_at).astimezone(SHANGHAI).date()
-            first=monday if not sub.last_week else date.fromisoformat(sub.last_week)+timedelta(days=7)
+            first=monday if not sub.last_week else date.fromisoformat(sub.last_week)+timedelta(days=0 if sub.status=='blocked' else 7)
             if not sub.last_week:
                 created_monday=earliest-timedelta(days=earliest.weekday()); first=min(first,created_monday)
             for offset in range(0,53):
@@ -589,10 +706,16 @@ def _process_subscriptions():
                 cutoff=datetime.combine(week+timedelta(days=sub.weekday),datetime.strptime(sub.time,'%H:%M').time(),tzinfo=SHANGHAI)
                 if cutoff>current: break
                 try:
-                    weekly_snapshot(db,principal_for_user(user),sub.team_id,week.isoformat(),sub.recipients,True)
+                    if sub.report_type=='personal':
+                        from task_center.integrations.personal_reporting import deliver_subscription
+                        deliver_subscription(db,sub,week.isoformat())
+                    else:
+                        weekly_snapshot(db,principal_for_user(user),sub.team_id,week.isoformat(),sub.recipients,True)
+                        sub.last_error=''; sub.status='active'
                     sub=db.get(ReportSubscription,sid); sub.last_week=week.isoformat(); db.commit()
-                except AppError:
-                    db.rollback(); logger.warning('Weekly subscription failed subscription_id=%s',sid); break
+                except AppError as exc:
+                    db.rollback(); sub=db.get(ReportSubscription,sid); sub.last_error=exc.message; sub.status='blocked'; db.commit()
+                    logger.warning('Weekly subscription failed subscription_id=%s code=%s',sid,exc.code); break
 
 
 def scheduler_tick():

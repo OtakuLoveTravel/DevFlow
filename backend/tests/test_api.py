@@ -76,12 +76,12 @@ def test_api_rejects_bad_upload_and_crossteam_export(api_ctx):
     assert result.status_code==404 and result.json()['code']=='NOT_FOUND'
     bootstrap=c.get('/api/v1/bootstrap').json();assert 'secret' not in [p['id'] for p in bootstrap['projects']]
 
-def test_api_member_cannot_escalate_or_create(api_ctx):
+def test_api_member_can_create_tasks_but_cannot_escalate_role_or_create_teams(api_ctx):
     c,login,_,_=api_ctx;login('alice')
     result=c.patch('/api/v1/users/alice',json={'role':'admin','email_verified':True});assert result.status_code==403
     assert c.post('/api/v1/teams',json={'name':'hacked'}).status_code==403
     result=c.post('/api/v1/tasks',json={'title':'bad','project_id':'project','owner_team_id':'team'})
-    assert result.status_code==403
+    assert result.status_code==200 and result.json()['status']=='draft'
 
 def test_api_workflow_and_detail_history(api_ctx):
     c,login,_,_=api_ctx;login('admin');t=make_task(c)
@@ -127,3 +127,15 @@ def test_email_verification_cannot_borrow_revoked_deployment_account(api_ctx,mon
     result=c.post('/api/v1/auth/email-verification/request')
     assert result.status_code==400,result.text
     assert result.json()['code']=='MAIL_ACCOUNT_UNAVAILABLE' and sent==[]
+
+
+def test_new_draft_shared_source_attachment_download_follows_task_access(api_ctx):
+    c,login,_,_=api_ctx;login('admin');task=make_task(c)
+    uploaded=c.post('/api/v1/files',files={'file':('需求说明.txt','需求附件'.encode(),'text/plain')},data={'task_id':task['id'],'kind':'source','shared':'true','sensitive':'false'})
+    assert uploaded.status_code==200,uploaded.text
+    file_id=uploaded.json()['id']
+    assert c.get(f'/api/v1/files/{file_id}/download').content=='需求附件'.encode()
+    assert any(row['id']==file_id for row in c.get("/api/v1/files",params={"task_id":task["id"]}).json())
+    assert c.post(f"/api/v1/tasks/{task['id']}/publish",json={'expected_version':1}).status_code==200
+    login('alice');assert c.get(f'/api/v1/files/{file_id}/download').content=='需求附件'.encode()
+    login('bob');assert c.get(f'/api/v1/files/{file_id}/download').status_code==404

@@ -23,3 +23,18 @@ describe('导入账号和客户工作区',()=>{
   expect(editableTaskPatch({customer_id:'c1',source_status:'原状态'},{customer_id:'c2',source_status:'伪造'})).toEqual({customer_id:'c2'})
  })
 })
+
+describe('导入草稿应用模板',()=>{
+ it('数组模板保留来源、暂停状态和历史人员，不覆盖已填写的业务字段',async()=>{
+  const {applyTaskTemplate}=await import('../src/domain')
+  const source={batch_id:'batch',raw:{values:{需求:'原始说明'}}},original={source,_paused_from:'todo',testers:['tester'],signers:['signer'],scope:'人工填写',obsolete:'旧模板字段'}
+  const result=applyTaskTemplate(original,[{key:'scope',default:'默认范围'},{key:'output',default:'新增默认值'}])
+  expect(result).toEqual({source,_paused_from:'todo',testers:['tester'],signers:['signer'],scope:'人工填写',output:'新增默认值'})
+  expect(original).toHaveProperty('obsolete','旧模板字段')
+ })
+ it('对象模板保留空的系统字段，不能从模板注入或覆盖系统内容',async()=>{
+  const {applyTaskTemplate}=await import('../src/domain')
+  expect(applyTaskTemplate({source:null,testers:[],signers:[],_paused_from:'in_progress'},{source:'伪造',testers:['other'],scope:'模板范围'})).toEqual({source:null,testers:[],signers:[],_paused_from:'in_progress',scope:'模板范围'})
+  expect(applyTaskTemplate({},[{key:'source',default:{raw:'伪造'}},{key:'scope',default:'默认'}])).toEqual({scope:'默认'})
+ })
+})

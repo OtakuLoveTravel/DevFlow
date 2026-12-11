@@ -74,3 +74,11 @@ def test_pause_resume_permissions_versions_and_source_immutability(customer_ctx)
     db.rollback()
     t=s.action(t['id'],'resume',{'expected_version':t['version']})
     assert t['status']=='todo' and t['fields']['source']['raw']['values']['原文']=='保留'
+
+def test_imported_pending_review_without_delivery_can_return_for_real_submission(customer_ctx):
+    from task_center.services import TaskService
+    db,admin,a,b=customer_ctx;s=TaskService(db,principal_for_user(admin))
+    t=s.create_task({'title':'历史待测试','project_id':'project','owner_team_id':'team','assignee_id':'alice','acceptor_id':'admin'})
+    obj=db.get(Task,t['id']);obj.status='pending_review';obj.source_status='开发完成（等待测试）';db.commit()
+    returned=s.action(t['id'],'reject',{'expected_version':t['version'],'reason':'需补交可核查成果'})
+    assert returned['status']=='in_progress'

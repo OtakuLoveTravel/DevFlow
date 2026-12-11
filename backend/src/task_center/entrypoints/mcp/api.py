@@ -13,22 +13,22 @@ from starlette.responses import FileResponse
 from task_center.core import database
 from task_center.core.database import get_db
 from task_center.core.errors import AppError
-from task_center.core.security import get_principal, require_manager
+from task_center.core.security import get_principal
 from task_center.models import AuditEvent, File
 from task_center.services import TaskService
 from .models import AgentCredential, AgentUpload, TaskLease
 from .server import bearer
-from .service import authorized_file, authenticate, credential_public, ensure_scope, issue_credential, scoped_task, utc, valid_lease
+from .service import authorized_file, authenticate, credential_public, ensure_scope, human_credential_actor, issue_credential, scoped_task, utc, valid_lease
 
 router = APIRouter(prefix='/api/v1', tags=['Agent MCP'])
 
 
 @router.get('/agent-credentials')
 def list_credentials(db=Depends(get_db), actor=Depends(get_principal)):
-    require_manager(actor)
+    actor=human_credential_actor(db,actor)
     query = select(AgentCredential)
     if actor.role != 'admin':
-        query = query.where(AgentCredential.created_by == actor.id)
+        query = query.where(AgentCredential.user_id == actor.id)
     return [credential_public(row) for row in db.scalars(query).all()]
 
 
@@ -39,9 +39,9 @@ def create_credential(data: dict, db=Depends(get_db), actor=Depends(get_principa
 
 @router.delete('/agent-credentials/{credential_id}')
 def revoke_credential(credential_id: str, db=Depends(get_db), actor=Depends(get_principal)):
-    require_manager(actor)
+    actor=human_credential_actor(db,actor)
     credential = db.get(AgentCredential, credential_id)
-    if not credential or (actor.role != 'admin' and credential.created_by != actor.id):
+    if not credential or (actor.role != 'admin' and credential.user_id != actor.id):
         raise AppError('NOT_FOUND', '凭证不存在', 404)
     credential.active = False
     db.add(AuditEvent(actor_id=actor.id, action='agent.credential.revoke', details={'credential_id': credential.id}))
@@ -115,20 +115,17 @@ def download_artifact(file_id: str, request: Request):
 def rotate_credential(credential_id: str, data: dict | None = None, db=Depends(get_db), actor=Depends(get_principal)):
     """Replace the secret without changing identity, leases or replay history."""
     import secrets
-    from datetime import timedelta
-    from .service import token_digest
-    require_manager(actor)
+    from .service import token_digest, credential_expiry
+    actor=human_credential_actor(db,actor)
     credential = db.get(AgentCredential, credential_id)
-    if not credential or (actor.role != 'admin' and credential.created_by != actor.id):
+    if not credential or (actor.role != 'admin' and credential.user_id != actor.id):
         raise AppError('NOT_FOUND', '凭证不存在', 404)
-    days = (data or {}).get('expires_in_days', 7)
-    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 90:
-        raise AppError('VALIDATION_ERROR', '有效期必须为 1–90 天')
+    expires_at=credential_expiry(data or {},previous=credential)
     if not credential.active:
         raise AppError('INVALID_TRANSITION', '已吊销凭证不能轮换，请重新创建独立身份')
     token = 'tc_agent_' + secrets.token_urlsafe(36)
     credential.token_hash = token_digest(token)
-    credential.expires_at = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+    credential.expires_at = expires_at
     db.add(AuditEvent(actor_id=actor.id, action='agent.credential.rotate', details={'credential_id': credential.id}))
     db.commit()
     return {**credential_public(credential), 'token': token}

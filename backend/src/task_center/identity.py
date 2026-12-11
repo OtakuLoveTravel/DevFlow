@@ -141,3 +141,61 @@ def confirm_binding(db, actor, token, *, legacy=False):
     db.add(AuditEvent(actor_id=actor.id, action='user.email.bind', details={'user_id': actor.id}))
     commit_identity(db)
     return {'verified': True}
+
+
+def assign_initial_email(db, actor, user_id: str, email: str) -> User:
+    """管理员仅为尚无邮箱的用户录入待本人验证的初始地址，不发送邮件。"""
+    if actor.role != 'admin' or actor.agent_id:
+        raise AppError('FORBIDDEN', '仅组织管理员可录入初始邮箱', 403)
+    email = normalize_email(email)
+    user = db.get(User, user_id)
+    if not user:
+        raise AppError('NOT_FOUND', '用户不存在', 404)
+    if user.email is not None or user.email_verified:
+        raise AppError('IDENTITY_CONFLICT', '目标已有邮箱或验证状态，请由本人通过验证码换绑', 409)
+    identity_available(db, email=email, exclude=user_id)
+    # Conditional write prevents two concurrent administrators from overwriting
+    # each other's assignment or a binding completed after the initial read.
+    try:
+        result = db.execute(update(User).where(User.id == user_id, User.email.is_(None), User.email_verified == False).values(email=email, email_verified=False))
+    except IntegrityError:
+        db.rollback()
+        raise AppError('IDENTITY_CONFLICT', '账号或邮箱已存在', 409)
+    if result.rowcount != 1:
+        db.rollback()
+        raise AppError('IDENTITY_CONFLICT', '目标邮箱已变更，请刷新后重试', 409)
+    db.add(AuditEvent(actor_id=actor.id, action='user.email.initial', details={'user_id': user_id}))
+    commit_identity(db)
+    db.refresh(user)
+    return user
+
+
+def initial_password():
+    """用户约定的初始密码，仅创建/显式重置使用，不用于自改密码规则。"""
+    return '123456'
+
+
+def reset_initial_logins(db, actor, user_ids, marker):
+    """管理员显式一次性初始化；标记防止重复运行覆盖本人自改密码。"""
+    from task_center.integrations.records import Setting
+    if actor.agent_id or actor.role != 'admin':
+        raise AppError('FORBIDDEN','仅组织管理员可初始化成员账号',403)
+    if not isinstance(marker,str) or not marker or len(marker)>100:
+        raise AppError('VALIDATION_ERROR','初始化标记无效')
+    key='initial-logins:'+marker
+    db.commit()
+    if db.bind.dialect.name=='sqlite':db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+    if db.get(Setting,key):return {'reset':0,'already_applied':True}
+    ids=list(dict.fromkeys(user_ids));users=[db.get(User,ident) for ident in ids]
+    if not ids or any(u is None or not u.active for u in users):raise AppError('VALIDATION_ERROR','成员清单无效')
+    names=[normalize_username(u.name) for u in users]
+    if any(not n for n in names) or len(set(names))!=len(names):raise AppError('IDENTITY_CONFLICT','成员姓名重复或为空，不能作为登录名',409)
+    conflicts=db.scalar(select(User.id).where(User.username.in_(names),User.id.not_in(ids)))
+    if conflicts:raise AppError('IDENTITY_CONFLICT','姓名登录名已被占用',409)
+    for u,name in zip(users,names):
+        u.username=name;u.password_hash=hash_password(initial_password());u.must_change_password=True
+        revoke_credentials(db,u.id)
+    db.add(Setting(key=key,value={'user_ids':ids,'initialized_at':datetime.now(timezone.utc).isoformat()}))
+    db.add(AuditEvent(actor_id=actor.id,action='user.initial-logins',details={'user_ids':ids,'marker':marker}))
+    commit_identity(db)
+    return {'reset':len(users),'already_applied':False}

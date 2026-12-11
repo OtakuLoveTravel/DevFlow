@@ -1,7 +1,7 @@
 """Persistent records owned by assistant, delivery notifications and reporting."""
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import Boolean, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Integer, JSON, String, Text, UniqueConstraint, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column
 from task_center.core.database import Base
 
@@ -50,6 +50,8 @@ class Notification(Base):
     task_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     team_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     account_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    subscription_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    snapshot_id: Mapped[str | None] = mapped_column(String, nullable=True)
     recipient: Mapped[str] = mapped_column(String)
     recipient_user_id: Mapped[str | None] = mapped_column(String, nullable=True)
     subject: Mapped[str] = mapped_column(String)
@@ -75,7 +77,10 @@ class NotificationAttempt(Base):
 class ReportSnapshot(Base):
     __tablename__ = 'report_snapshots'
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    subject_user_id: Mapped[str | None] = mapped_column(String, nullable=True)
     snapshot_key: Mapped[str] = mapped_column(String, unique=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    supersedes_id: Mapped[str | None] = mapped_column(String, nullable=True)
     team_id: Mapped[str] = mapped_column(String, index=True)
     week_start: Mapped[str] = mapped_column(String)
     cutoff: Mapped[str] = mapped_column(String)
@@ -89,6 +94,10 @@ class ReportSubscription(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
     owner_id: Mapped[str] = mapped_column(String)
     team_id: Mapped[str] = mapped_column(String, index=True)
+    report_type: Mapped[str] = mapped_column(String, default='team')
+    subject_user_ids: Mapped[list] = mapped_column(JSON, default=list)
+    last_error: Mapped[str] = mapped_column(Text, default='')
+    status: Mapped[str] = mapped_column(String, default='active')
     recipients: Mapped[list] = mapped_column(JSON, default=list)
     weekday: Mapped[int] = mapped_column(Integer, default=4)
     time: Mapped[str] = mapped_column(String, default='17:30')
@@ -103,6 +112,7 @@ class Conversation(Base):
     owner_id: Mapped[str] = mapped_column(String, index=True)
     title: Mapped[str] = mapped_column(String, default='新会话')
     project_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    customer_id: Mapped[str | None] = mapped_column(String, ForeignKey('customers.id'), nullable=True)
     owner_team_id: Mapped[str | None] = mapped_column(String, nullable=True)
     provider: Mapped[str | None] = mapped_column(String, nullable=True)
     model: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -201,4 +211,26 @@ class AssistantToolOperation(Base):
     tool: Mapped[str] = mapped_column(String)
     args_hash: Mapped[str] = mapped_column(String)
     result: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class AssistantDraft(Base):
+    """模型建议独立暂存；人工确认之前不进入 tasks。"""
+    __tablename__ = 'assistant_drafts'
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
+    conversation_id: Mapped[str] = mapped_column(String, ForeignKey('conversations.id'), index=True)
+    source_key: Mapped[str] = mapped_column(String, unique=True)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    legacy_archive: Mapped[dict] = mapped_column(JSON, default=dict)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    locked_fields: Mapped[list] = mapped_column(JSON, default=list)
+    materialized_task_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[str] = mapped_column(String, default=now)
+    updated_at: Mapped[str] = mapped_column(String, default=now)
+
+
+class AssistantDraftOperation(Base):
+    __tablename__ = 'assistant_draft_operations'
+    source_key: Mapped[str] = mapped_column(String, primary_key=True)
+    draft_id: Mapped[str] = mapped_column(String, ForeignKey('assistant_drafts.id'), index=True)
     created_at: Mapped[str] = mapped_column(String, default=now)

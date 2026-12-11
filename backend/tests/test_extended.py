@@ -128,15 +128,22 @@ def test_assistant_draft_retry_and_manual_field_protection(ext_ctx):
     run=SimpleNamespace(logical_id='input-one'); db.info['defer_commit']=True
     first=persist_drafts(db,actor,conv,run,[{'title':'根据材料生成'}]); db.commit()
     replay=persist_drafts(db,actor,conv,run,[{'title':'根据材料生成'}]); db.commit()
-    assert first[0]['id']==replay[0]['id']; assert len(list(db.scalars(select(Task))))==1
+    assert first[0]['id']==replay[0]['id']; assert list(db.scalars(select(Task)))==[]
+    assert first[0]['staged'] is True
     edited=edit_draft(first[0]['id'],{'expected_version':first[0]['version'],'patch':{'title':'人工确认标题'}},db,actor)
     newrun=SimpleNamespace(logical_id='input-two')
     result=persist_drafts(db,actor,conv,newrun,[{'task_id':first[0]['id'],'title':'模型改错标题','description':'可更新内容'}]); db.commit()
     assert result[0]['title']=='人工确认标题'
     assert result[0]['description']=='可更新内容'
-    assert result[0]['status']=='draft'
+    assert result[0]['status']=='staged'
+    assert list(db.scalars(select(Task)))==[]
     again=persist_drafts(db,actor,conv,newrun,[{'task_id':first[0]['id'],'title':'模型改错标题','description':'可更新内容'}]); db.commit()
     assert again[0]['version']==result[0]['version']
+    from task_center.integrations.staging import confirm_staged
+    from task_center.integrations.records import AssistantDraft
+    confirmed=confirm_staged(db,actor,db.get(AssistantDraft,result[0]['id']),result[0]['version'])['task'];db.commit()
+    assert confirmed['title']=='人工确认标题' and confirmed['description']=='可更新内容' and confirmed['status']=='draft'
+    assert len(list(db.scalars(select(Task))))==1
 
 
 def test_model_not_configured_keeps_message_and_error_event(ext_ctx,monkeypatch):
@@ -415,8 +422,14 @@ def test_model_generated_tasks_keep_authorized_source_references(ext_ctx):
     file=File(id='conversation-source',kind='source',filename='requirements.docx',storage_key='conversation-source',sha256='x',size=1,shared=False,created_by=admin.id,ready=True); db.add(file)
     conv=Conversation(owner_id=admin.id,project_id='project',owner_team_id='team'); db.add(conv); db.flush(); msg=Message(conversation_id=conv.id,role='user',content='生成两单',file_ids=[file.id]); db.add(msg); db.flush(); db.info['defer_commit']=True
     tasks=persist_drafts(db,actor,conv,SimpleNamespace(logical_id='sources',message_id=msg.id),[{'title':'任务一'},{'title':'任务二'}]); db.commit()
+    assert list(db.scalars(select(Task)))==[]
+    assert all(t['staged'] and t['source_file_ids']==[file.id] for t in tasks)
+    from task_center.integrations.staging import confirm_staged
+    from task_center.integrations.records import AssistantDraft
+    materialized=[confirm_staged(db,actor,db.get(AssistantDraft,t['id']),t['version'])['task'] for t in tasks];db.commit()
     service=TaskService(db,actor)
-    assert all([f.id for f in service.task_files(t['id'])]==[file.id] for t in tasks)
+    assert all([f.id for f in service.task_files(t['id'])]==[file.id] for t in materialized)
+    assert all(t['status']=='draft' for t in materialized)
 
 
 @pytest.mark.parametrize('provider,mode,event',[

@@ -1,9 +1,10 @@
 export type Row = Record<string, any>
-export const statuses: Record<string,string> = {paused:'已暂停',draft:'草稿',todo:'待开始',in_progress:'进行中',pending_review:'待验收',accepted:'已验收',cancelled:'已取消'}
+export const statuses: Record<string,string> = {paused:'已暂停',draft:'草稿',todo:'待开始',in_progress:'进行中',pending_review:'待验收',accepted:'已完成',cancelled:'已取消'}
 export const types: Record<string,string> = {requirement:'需求',bug:'缺陷',development:'开发任务',document:'文件任务'}
 export const priorities:Record<string,string> = {urgent:'紧急',high:'高',normal:'中',low:'低'}
 export const statusLabel=(status:string)=>statuses[status]||status||'—'
-export const isManager=(user:Row)=>['admin','manager','project_manager','team_manager','supervisor'].includes(user?.role)
+export const isManager=(user:Row)=>['admin','manager','project_manager','team_manager','supervisor'].includes(user?.role)||!!user?.managed_project_ids?.length||!!user?.managed_team_ids?.length
+export const canCreateTasks=(user:Row|null,projects:Row[])=>!!user&&user.active!==false&&!user.agent_id&&projects.length>0
 export function allowedActions(task:Row,user:Row):string[]{
  if(Array.isArray(task.allowed_actions))return task.allowed_actions
  const result:string[]=[],manager=isManager(user), mine=task.assignee_id===user.id
@@ -19,7 +20,13 @@ export function allowedActions(task:Row,user:Row):string[]{
 }
 export function isOverdue(task:Row,today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})){return !!task.due_date&&!['accepted','cancelled','draft'].includes(task.status)&&task.due_date<today}
 export const parseSkills=(value:string)=>[...new Set(value.split(/[,，\n]/).map(t=>t.trim()).filter(Boolean))]
-export const fmtDate=(value?:string)=>value?new Date(value.length===10?`${value}T00:00:00+08:00`:value).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',...(value.length>10?{hour:'2-digit',minute:'2-digit'}:{})}):'—'
+export function fmtDate(value?:string){
+ if(!value)return '—'
+ if(/^\d{4}-\d{2}-\d{2}$/.test(value))return value
+ const date=new Date(value);if(Number.isNaN(date.getTime()))return '—'
+ const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(date).map(p=>[p.type,p.value]))
+ return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`
+}
 export const hours=(minutes:number=0)=>`${(minutes/60).toFixed(minutes%60?1:0)} h`
 export const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})
 export function nameOf(rows:Row[],id?:string){return rows.find(r=>r.id===id)?.name||'未分配'}
@@ -45,7 +52,7 @@ export function taskFieldDefinitions(type:string,fields:Row={}):{key:string;labe
  return result
 }
 export function editableTaskPatch(original:Row,edited:Row):Row{
- const allowed=['customer_id','title','type','priority','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','estimated_minutes','start_date','due_date','test_date','review_date','release_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','template_file_ids','milestone_id','recommendation_id']
+ const allowed=['execution_mode','owner_ids','customer_id','title','type','priority','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','estimated_minutes','start_date','due_date','test_date','review_date','release_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','template_file_ids','milestone_id','recommendation_id']
  return Object.fromEntries(allowed.filter(key=>Object.hasOwn(edited,key)&&JSON.stringify(original[key]??null)!==JSON.stringify(edited[key]??null)).map(key=>[key,edited[key]]))
 }
 export function applyRecommendationBatch(form:Row,response:Row[]|Row):Row[]{
@@ -54,4 +61,86 @@ export function applyRecommendationBatch(form:Row,response:Row[]|Row):Row[]{
  if(recommendationId)form.recommendation_id=recommendationId
  else delete form.recommendation_id
  return candidates
+}
+
+export const systemTaskFieldKeys=['_discarded_draft','source','_paused_from','testers','signers']
+export function applyTaskTemplate(current:Row,template:Row[]|Row):Row{
+ const fields:Row={}
+ const apply=(key:string,value:unknown)=>{if(key&&!systemTaskFieldKeys.includes(key))fields[key]=current[key]??value??''}
+ if(Array.isArray(template))template.forEach(field=>apply(field.key||field.name||field.label,field.default))
+ else Object.entries(template).forEach(([key,value])=>apply(key,value))
+ for(const key of systemTaskFieldKeys)if(Object.hasOwn(current,key))fields[key]=current[key]
+ return fields
+}
+
+export const clampPage=(page:number,total:number,size:number)=>Math.max(1,Math.min(page,Math.max(1,Math.ceil(total/size))))
+export function workspaceChecklist(projects:Row[],workspaces:Row[]):Row[]{return projects.map(project=>{const row=workspaces.find(w=>w.project_id===project.id&&!w.customer_id);return {...project,project_id:project.id,workspace_id:row?.id,local_directory:row?.local_directory||'',configured:!!row?.local_directory}})}
+
+export function taskStatusSummary(tasks:Row[]):Record<string,number>{
+ const result:Record<string,number>={total:tasks.length,effective:0,unassigned:0}
+ for(const status of Object.keys(statuses))result[status]=0
+ for(const task of tasks){result[task.status]=(result[task.status]||0)+1;if(!['draft','cancelled'].includes(task.status))result.effective++;if(task.status==='todo'&&!task.assignee_id)result.unassigned++}
+ return result
+}
+export function businessDate(value?:string){if(!value)return '';const formatted=fmtDate(value);return formatted==='—'?'':formatted.slice(0,10)}
+export function completionDate(task:Row){return businessDate(task.accepted_at||task.completed_at)}
+export interface TrendWeek {week_start:string;created:number;completed:number}
+export function weekStartDate(value:string){const d=new Date(value+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));return d.toISOString().slice(0,10)}
+export function weeklyTaskTrend(tasks:Row[],asOf=new Date()):TrendWeek[]{
+ const current=weekStartDate(businessDate(asOf.toISOString())),lastDay=businessDate(asOf.toISOString())
+ const weeks=Array.from({length:8},(_,i)=>{const d=new Date(current+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-(7-i)*7);return {week_start:d.toISOString().slice(0,10),created:0,completed:0}})
+ function add(value:string|undefined,key:'created'|'completed'){const day=businessDate(value);if(!day||day>lastDay||((value?.length||0)>10&&new Date(value!).getTime()>asOf.getTime()))return;const week=weeks.find(w=>w.week_start===weekStartDate(day));if(week)week[key]++}
+ for(const task of tasks){add(task.created_at,'created');add(task.accepted_at||task.completed_at,'completed')}
+ return weeks
+}
+export function periodComparison(current:number,previous:number){if(current===previous)return '持平';if(!previous)return `新增 ${current} 项`;const diff=current-previous;return `${diff>0?'+':''}${diff} 项（${diff>0?'+':''}${(diff/previous*100).toFixed(1)}%）`}
+export function readableDeploymentSource(source:string){
+ try{return JSON.stringify(JSON.parse(source),function(key,value){if(/base64|^original_file$|^binary$/i.test(key))return '[附件内容已省略]';return value},2)}catch{return source.replace(/data:[^;\s]+;base64,[A-Za-z0-9+/=]+/g,'[附件内容已省略]')}
+}
+export function selectMetricTasks(tasks:Row[],metric:string,options:Row={}):Row[]{
+ const scoped=tasks.filter(task=>(!options.project_id||task.project_id===options.project_id)&&(!options.customer_id||task.customer_id===options.customer_id)&&(!options.user_id||task.assignee_id===options.user_id||task.owner_ids?.includes(options.user_id)))
+ const inRange=(day:string)=>!!day&&(!options.start||day>=options.start)&&(!options.end||day<options.end)&&(!options.as_of||day<=options.as_of)
+ return scoped.filter(task=>{
+  if(metric==='total')return true
+  if(metric==='effective'||metric==='planned')return !['draft','cancelled'].includes(task.status)
+  if(metric==='unassigned')return task.status==='todo'&&!task.assignee_id
+  if(metric==='overdue')return isOverdue(task,options.as_of)
+  if(metric==='blocked')return !['draft','cancelled'].includes(task.status)&&!!task.blocked_reason
+  if(metric==='created')return inRange(businessDate(task.created_at))
+  if(metric==='completed')return inRange(completionDate(task))
+  if(metric==='accepted_period')return task.status==='accepted'&&inRange(completionDate(task))
+  if(metric==='on_time_denominator'||metric==='on_time')return task.status==='accepted'&&!!task.due_date&&inRange(completionDate(task))&&(metric==='on_time_denominator'||completionDate(task)<=task.due_date)
+  return task.status===metric
+ })
+}
+
+export function weekRangeLabel(value:string){const start=weekStartDate(value);const d=new Date(start+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+6);return `${start}～${d.toISOString().slice(0,10)}（周一至周日）`}
+
+export const effortRule='同一成员的真实时间区间先合并，重叠只计一次，再分摊到并行任务；不同成员分别累计。只有日期的任务按每天8小时预算去重分摊，仍标记为日期推算。手工登记优先，跨周按发生日期计入；旧日志只有分钟而没有起止时间，无法按区间去重，保留原值待核对。推算不是考勤，异常日期不补造。'
+export function effortSourceLabel(source?:string){return source==='plan_derived'?'计划日期推算':source==='date_derived'?'日期推算':source==='manual'?'手工登记':'来源待核对'}
+export function effortEntries(value:Row):Row[]{return Array.isArray(value.effort_entries)?value.effort_entries:(value.worklogs||[]).map((row:Row)=>({...row,source:row.source||'manual'}))}
+export function effortBreakdown(value:Row){const entries=effortEntries(value),sum=(source:string)=>entries.filter(row=>row.source===source).reduce((total,row)=>total+Number(row.minutes||0),0),manual=Number(value.manual_minutes??sum('manual')),derived=Number(value.date_derived_minutes??sum('date_derived'));return {manual,derived,total:Number(value.actual_minutes??manual+derived)}}
+export function effortIssueLabel(issue:Row|string){const reason=typeof issue==='string'?issue:issue.reason||issue.status||issue.code;const labels:Record<string,string>={missing_start:'缺少开始日期',missing_end:'缺少完成日期',missing_completion:'缺少完成日期',missing_finish:'缺少完成日期',finish_before_start:'完成日期早于开始日期',unassigned:'没有可归属的执行人',not_accepted:'任务尚未完成，暂不推算',end_before_start:'完成日期早于开始日期',invalid_date:'日期格式无效',no_executors:'没有可归属的执行人'};return `待核对：${typeof issue==='object'&&(issue.message||issue.description)||labels[reason]||reason||'日期依据不完整'}`}
+
+export function customerDeploymentProjects(projects:Row[],links:Row[],userId?:string,customerId?:string){return projects.filter(project=>(project.manager_ids||[]).includes(userId)&&(!customerId||links.some(link=>link.project_id===project.id&&link.customer_id===customerId)))}
+
+export function statisticalTasks(tasks:Row[],projects:Row[]=[]){const paused=new Set(projects.filter(project=>project.status==='paused').map(project=>project.id));return tasks.filter(task=>task.status!=='paused'&&task.project_status!=='paused'&&!paused.has(task.project_id))}
+
+export function sortTasks(rows:Row[],field='start_date',direction='asc'):Row[]{
+ const stamp=(row:Row,key:string)=>{const value=row[key];if(!value)return null;const n=Date.parse(String(value));return Number.isFinite(n)?n:null}
+ return [...rows].sort((a,b)=>{const x=stamp(a,field),y=stamp(b,field);if(x===null&&y!==null)return 1;if(y===null&&x!==null)return -1;if(x!==null&&y!==null&&x!==y)return (x-y)*(direction==='desc'?-1:1);const ac=stamp(a,'created_at')??0,bc=stamp(b,'created_at')??0;return bc-ac||String(a.id||'').localeCompare(String(b.id||''))})
+}
+export function worklogPayload(work:Row,mode:string):Row{
+ if(mode!=='interval')return {work_date:work.work_date,minutes:work.minutes,note:work.note||''}
+ const normalized=(value:any)=>{const text=String(value||'').trim().replace(' ','T');return /(?:Z|[+-]\d\d:\d\d)$/.test(text)?text:text+'+08:00'}
+ if(!work.started_at||!work.ended_at)throw new Error('请完整填写开始和结束时间')
+ const started=normalized(work.started_at),ended=normalized(work.ended_at),duration=(Date.parse(ended)-Date.parse(started))/60000
+ if(!Number.isFinite(duration)||duration<1||duration>1440)throw new Error('结束时间须晚于开始时间，单条工时为1分钟至24小时')
+ return {work_date:businessDate(started),minutes:Math.round(duration),note:work.note||'',started_at:started,ended_at:ended}
+}
+export function effortEntryDescription(row:Row):string{
+ if(row.source==='plan_derived')return `${row.start_date||row.work_date||'—'} 至 ${row.end_date||row.work_date||'—'}；预计投入按计划日期每天8小时，同成员重叠去重后分摊到任务；不是实际考勤`
+ if(row.interval_precision==='exact'||(row.started_at&&row.ended_at))return `${fmtDate(row.started_at)} 至 ${fmtDate(row.ended_at)}；原区间 ${hours(row.raw_minutes??row.minutes)}，重叠去重后分摊 ${hours(row.minutes)}`
+ if(row.source==='date_derived')return `${row.start_date||row.work_date||'—'} 至 ${row.end_date||row.work_date||'—'}；日期推算，同成员重叠日期共享每天8小时预算，再分摊到任务`
+ return `${row.note||'本人手工登记'}；仅记录分钟，缺少起止时间，无法按区间去重`
 }

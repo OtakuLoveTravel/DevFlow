@@ -1,0 +1,196 @@
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+
+def module():
+    p=Path(__file__).resolve().parents[2]/'skills/devflow-subscription/scripts/subscribe.py'
+    spec=importlib.util.spec_from_file_location('subscribe_client',p)
+    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+
+
+def resources(tmp_path):
+    key=tmp_path/'personal-key';key.write_text('private-test-value');key.chmod(0o600)
+    manifest={'schema_version':1,'base_url':'http://192.168.1.105:8000','mcp_url':'http://192.168.1.105:8000/mcp',
+              'profile_url':'http://192.168.1.105:8000/api/v1/agent-subscription/profile',
+              'skill_url':'http://192.168.1.105:8000/agent-subscription/SKILL.md','bundle_url':'http://192.168.1.105:8000/agent-subscription/bundle.zip',
+              'bundle_sha256':'a'*64,'skill_sha256':'b'*64,'schedule':{'status':'PAUSED','scan_interval_seconds':300,'progress_interval_seconds':1800}}
+    profile={'account_name':'成员甲','user_id':'alice','credential_id':'key1','project_ids':['p1']}
+    return key,manifest,profile
+
+
+def test_personal_config_uses_verified_owner_and_stays_paused(tmp_path):
+    m=module();key,manifest,profile=resources(tmp_path)
+    config=m.personal_config(manifest,profile,'成员甲',key,tmp_path/'installed',{'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}})
+    assert config['user_id']=='alice' and config['credential_id']=='key1'
+    assert config['account_name']=='成员甲' and config['paused'] is True
+    assert config['mcp_url']=='http://192.168.1.105:8000/mcp'
+    assert config['insecure_http_hosts']==['192.168.1.105']
+    assert 'private-test-value' not in json.dumps(config)
+
+
+@pytest.mark.parametrize('change',['account','foreign_project','relative_directory'])
+def test_setup_rejects_identity_and_mapping_conflicts(tmp_path,change):
+    m=module();key,manifest,profile=resources(tmp_path)
+    name='成员乙' if change=='account' else '成员甲'
+    project='p2' if change=='foreign_project' else 'p1'
+    directory='relative' if change=='relative_directory' else str(tmp_path)
+    with pytest.raises(m.SetupError):m.personal_config(manifest,profile,name,key,tmp_path/'installed',{project:{'directory':directory,'codex_project_id':'desktop1'}})
+
+
+@pytest.mark.parametrize('field',['mcp_url','profile_url','skill_url','bundle_url'])
+def test_manifest_rejects_cross_origin_credentials_or_downloads(tmp_path,field):
+    m=module();_,manifest,_=resources(tmp_path);manifest[field]='https://evil.example/steal'
+    with pytest.raises(m.SetupError,match='ORIGIN_MISMATCH'):m.validate_manifest('http://192.168.1.105:8000/agent-subscription',manifest)
+
+
+def test_safe_extract_rejects_zip_traversal(tmp_path):
+    import io,zipfile
+    m=module();stream=io.BytesIO()
+    with zipfile.ZipFile(stream,'w') as z:z.writestr('../escape','bad')
+    with pytest.raises(m.SetupError,match='UNSAFE_ARCHIVE'):m.extract_bundle(stream.getvalue(),tmp_path/'install')
+    assert not (tmp_path/'escape').exists()
+
+
+def test_different_users_have_separate_state_roots(tmp_path):
+    m=module();key,manifest,p=resources(tmp_path);mapping={'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}}
+    first=m.personal_config(manifest,p,'成员甲',key,tmp_path/'installed',mapping)
+    second=m.personal_config(manifest,{**p,'account_name':'成员乙','user_id':'bob','credential_id':'key2'},'成员乙',key,tmp_path/'installed',mapping)
+    assert first['state_dir']!=second['state_dir']
+
+
+def test_schedule_descriptor_is_paused_and_project_bound(tmp_path):
+    m=module();key,manifest,p=resources(tmp_path)
+    c=m.personal_config(manifest,p,'成员甲',key,tmp_path/'installed',{'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}})
+    result=m.schedule_descriptor(c,tmp_path/'config.json',tmp_path/'installed')
+    assert result['status']=='PAUSED' and result['projectId']=='desktop1'
+    assert result['rrule']=='FREQ=MINUTELY;INTERVAL=5'
+    assert str(tmp_path/'config.json') in result['prompt']
+    assert 'private-test-value' not in result['prompt']
+
+
+def test_install_is_personal_idempotent_and_preserves_pause_choice(tmp_path,mcp_db,monkeypatch):
+    from fastapi.testclient import TestClient
+    from task_center.main import app
+    from urllib.parse import urlsplit
+    m=module();c=TestClient(app);monkeypatch.setenv('TASK_CENTER_PUBLIC_URL','http://192.168.1.105:8000')
+    key=tmp_path/'key';key.write_text(mcp_db['token']);key.chmod(0o600)
+    def fetch(url,headers=None,limit=4194304):
+        response=c.get(urlsplit(url).path,headers=headers or {})
+        if response.status_code!=200:raise m.SetupError('HTTP_'+str(response.status_code))
+        return response.content
+    monkeypatch.setattr(m,'fetch',fetch)
+    mapping={'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}}
+    first=m.install('http://192.168.1.105:8000/agent-subscription','成员甲',key,tmp_path/'skills',mapping)
+    config=Path(first['config']);data=json.loads(config.read_text());assert data['paused'] is True
+    data['paused']=False;config.write_text(json.dumps(data))
+    again=m.install('http://192.168.1.105:8000/agent-subscription','成员甲',key,tmp_path/'skills',mapping)
+    assert again['unchanged'] and json.loads(config.read_text())['paused'] is False
+    assert key.read_text()==mcp_db['token']
+    assert Path(first['installed'],'runtime/scripts/codex_runner.py').is_file()
+    assert config.stat().st_mode & 0o077==0
+    assert mcp_db['token'] not in Path(first['schedule']).read_text()
+
+
+def test_personal_supervisor_labels_are_distinct(tmp_path):
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('personal_supervisor',Path(__file__).resolve().parents[2]/'scripts/codex_supervisor.py')
+    s=importlib.util.module_from_spec(spec);spec.loader.exec_module(s)
+    one=s.service_plist('/python','/script',tmp_path/'one/config.json',{'controller_directory':str(tmp_path),'credential_id':'one'})
+    two=s.service_plist('/python','/script',tmp_path/'two/config.json',{'controller_directory':str(tmp_path),'credential_id':'two'})
+    assert one['Label']!=two['Label']
+
+
+from test_mcp import mcp_db
+
+
+def test_new_personal_config_defaults_to_six_slots(tmp_path):
+    m=module();key,manifest,profile=resources(tmp_path)
+    result=m.personal_config(manifest,profile,'成员甲',key,tmp_path/'installed',{'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}})
+    assert result['max_parallel_tasks']==6
+    assert result['paused'] is True
+
+
+@pytest.fixture
+def update_subscription(tmp_path,monkeypatch):
+    import io,zipfile,hashlib
+    m=module();key,manifest,profile=resources(tmp_path);version=['one']
+    def package():
+        stream=io.BytesIO()
+        with zipfile.ZipFile(stream,'w') as z:
+            z.writestr('devflow-subscription/SKILL.md',version[0])
+            z.writestr('devflow-subscription/runtime/scripts/codex_runner.py','# runtime '+version[0])
+        return stream.getvalue()
+    def fetch(url,headers=None,limit=4194304):
+        if url.endswith('/profile'):return json.dumps(profile).encode()
+        if url.endswith('/bundle.zip'):return package()
+        actual={**manifest,'bundle_sha256':hashlib.sha256(package()).hexdigest(),'skill_sha256':hashlib.sha256(version[0].encode()).hexdigest()}
+        return json.dumps(actual).encode()
+    monkeypatch.setattr(m,'fetch',fetch)
+    mapping={'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}}
+    result=m.install(manifest['base_url']+'/agent-subscription','成员甲',key,tmp_path/'skills',mapping)
+    version[0]='two'
+    return m,key,manifest,profile,mapping,result
+
+
+@pytest.mark.parametrize('paused',[True,False])
+def test_resubscribe_updates_skill_schedule_and_preserves_personal_state(update_subscription,paused):
+    m,key,manifest,profile,mapping,first=update_subscription
+    config=Path(first['config']);old=json.loads(config.read_text());old.update(paused=paused,max_parallel_tasks=3)
+    config.write_text(json.dumps(old))
+    state=Path(old['state_dir']);state.mkdir(parents=True)
+    (state/'state.json').write_text(json.dumps({'schema':1,'jobs':{},'history':[{'run_id':'old'}]}))
+    schedule=Path(first['schedule']);s=json.loads(schedule.read_text());s['automation_id']='existing-cron';schedule.write_text(json.dumps(s))
+    again=m.install(manifest['base_url']+'/agent-subscription','成员甲',key,Path(first['installed']).parent,mapping,update=True,max_parallel_tasks=6)
+    assert again['updated']
+    assert Path(first['installed'],'SKILL.md').read_text()=='two'
+    c=json.loads(config.read_text());assert c['paused']==paused and c['max_parallel_tasks']==6
+    assert c['token_file']==str(key) and c['projects']==old['projects']
+    assert json.loads((state/'state.json').read_text())['history']==[{'run_id':'old'}]
+    s=json.loads(schedule.read_text());assert s['automation_id']=='existing-cron'
+    assert s['status']==('PAUSED' if paused else 'ACTIVE')
+    assert key.read_text()=='private-test-value'
+
+
+@pytest.mark.parametrize('state,quarantine',[('running',True),('ready_to_submit',True),('lost',True)])
+def test_resubscribe_refuses_occupied_runtime(update_subscription,state,quarantine):
+    m,key,manifest,_,mapping,first=update_subscription
+    c=json.loads(Path(first['config']).read_text());p=Path(c['state_dir']);p.mkdir(parents=True)
+    (p/'state.json').write_text(json.dumps({'schema':1,'jobs':{'task':{'state':state,'quarantined':quarantine}}}))
+    with pytest.raises(m.SetupError,match='UPDATE_TASKS_ACTIVE'):
+        m.install(manifest['base_url']+'/agent-subscription','成员甲',key,Path(first['installed']).parent,mapping,update=True)
+    assert Path(first['installed'],'SKILL.md').read_text()=='one'
+
+
+def test_resubscribe_identity_conflict_does_not_replace_files(update_subscription):
+    m,key,manifest,profile,mapping,first=update_subscription;profile['credential_id']='other-key'
+    with pytest.raises(m.SetupError,match='INSTALL_IDENTITY_CONFLICT'):
+        m.install(manifest['base_url']+'/agent-subscription','成员甲',key,Path(first['installed']).parent,mapping,update=True)
+    assert Path(first['installed'],'SKILL.md').read_text()=='one'
+
+
+def test_resubscribe_obeys_runner_lock(update_subscription):
+    from task_center.agent_runner.runner import state_lock
+    m,key,manifest,_,mapping,first=update_subscription
+    c=json.loads(Path(first['config']).read_text())
+    with state_lock(c['state_dir']):
+        with pytest.raises(m.SetupError,match='RUNNER_BUSY'):
+            m.install(manifest['base_url']+'/agent-subscription','成员甲',key,Path(first['installed']).parent,mapping,update=True)
+    assert Path(first['installed'],'SKILL.md').read_text()=='one'
+
+
+def test_resubscribe_never_exposes_missing_install_or_new_lock(update_subscription,monkeypatch):
+    from task_center.agent_runner.runner import state_lock,RunnerError
+    m,key,manifest,_,mapping,first=update_subscription
+    target=Path(first['installed']);c=json.loads(Path(first['config']).read_text())
+    original=m.atomic_exchange
+    def verify_exchange(left,right):
+        assert target.is_dir() and (target/'SKILL.md').is_file()
+        original(left,right)
+        assert target.is_dir() and (target/'SKILL.md').is_file()
+        with pytest.raises(RunnerError,match='RUNNER_BUSY'):
+            with state_lock(c['state_dir']):pass
+    monkeypatch.setattr(m,'atomic_exchange',verify_exchange)
+    assert m.install(manifest['base_url']+'/agent-subscription','成员甲',key,target.parent,mapping,update=True)['updated']

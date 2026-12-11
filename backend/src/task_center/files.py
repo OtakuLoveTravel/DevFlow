@@ -85,7 +85,7 @@ async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',sha
         if kind!='output' and not service.manages(task):raise AppError('FORBIDDEN','来源与模板仅主管可上传',403)
         if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
         if kind=='output' and task.status not in ('todo','in_progress') and not service.manages(task):raise AppError('INVALID_TRANSITION','当前状态不能上传产出')
-    elif actor.role not in ('admin','manager') or actor.agent_id:raise AppError('FORBIDDEN','只有主管可上传未关联材料',403)
+    elif actor.agent_id or (actor.role not in ('admin','manager') and not any(service.can_create_tasks(p['id']) for p in service.get_visible_projects())):raise AppError('FORBIDDEN','需要已授权项目才能上传任务材料',403)
     raw=await upload.read(MAX_FILE+1)
     if not raw:raise AppError('FILE_REJECTED','不能上传空文件')
     if len(raw)>MAX_FILE:raise AppError('QUOTA_EXCEEDED',f'单文件上限 {MAX_FILE//1024//1024} MiB')

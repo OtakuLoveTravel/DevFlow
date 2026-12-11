@@ -9,15 +9,19 @@ from task_center.integrations.records import Setting
 
 DEFAULT_HOSTS=['api.openai.com','api.anthropic.com']
 TOOLS=[
- {'name':'draft_tasks','description':'将有证据支持的任务保存为未发布草稿，缺失信息保持空白。','parameters':{'type':'object','properties':{'drafts':{'type':'array','items':{'type':'object','properties':{'title':{'type':'string'},'description':{'type':'string'},'acceptance_criteria':{'type':'string'},'deliverable':{'type':'string'},'type':{'type':'string'},'evidence':{'type':'array','items':{'type':'string'}}},'required':['title']}}},'required':['drafts']}},
- {'name':'recommend_assignees','description':'按项目权限、技能、容量与可用性推荐负责人，不派发。','parameters':{'type':'object','properties':{'skills':{'type':'array','items':{'type':'string'}},'estimated_minutes':{'type':'integer'}}}},
+ {'name':'draft_tasks','description':'仅创建或更新当前会话待确认暂存内容，不会写入真实任务表。人工确认后才创建真实任务草稿，模型不得代确认或发布。可设置任务负责人owner_ids、执行人assignee_id、协作者collaborator_ids及截止日期due_date；这些草稿字段操作不等于发布、改派已发布任务或验收。修改尚未确认的暂存草稿传draft_id（task_id仅兼容暂存编号，真实Task编号禁止），不覆盖人工锁。清空执行人/验收人/日期用null，清空协作者用[]；任务负责人必须保留至少一人。交付要求、验收标准均可选；不要求预计开始或手填工时。','parameters':{'type':'object','additionalProperties':False,'properties':{'drafts':{'type':'array','minItems':1,'maxItems':30,'items':{'type':'object','additionalProperties':False,'properties':{
+  'draft_id':{'type':'string','minLength':1},'task_id':{'type':'string','minLength':1},'title':{'type':'string','minLength':1,'maxLength':300},'description':{'type':'string'},'acceptance_criteria':{'type':'string'},'deliverable':{'type':'string'},'type':{'type':'string','enum':['requirement','bug','development','document','file']},'evidence':{'type':'array','items':{'type':'string'}},
+  'owner_ids':{'type':'array','minItems':1,'maxItems':100,'uniqueItems':True,'items':{'type':'string','minLength':1}},'assignee_id':{'type':['string','null']},'collaborator_ids':{'type':'array','maxItems':100,'uniqueItems':True,'items':{'type':'string','minLength':1}},'acceptor_id':{'type':['string','null']},
+  'due_date':{'type':['string','null'],'pattern':'^\\d{4}-\\d{2}-\\d{2}$'},'priority':{'type':'string','enum':['low','normal','high','urgent']},'execution_mode':{'type':'string','enum':['standard','remote']},'require_file':{'type':'boolean'},'fields':{'type':'object'}
+ },'anyOf':[{'required':['title']},{'required':['draft_id']},{'required':['task_id']}]}}},'required':['drafts']}},
+ {'name':'recommend_assignees','description':'按项目权限、技能、容量与可用性推荐负责人，不派发。','parameters':{'type':'object','properties':{'skills':{'type':'array','items':{'type':'string'}}}}},
  {'name':'list_my_tasks','description':'查询本人可见任务。','parameters':{'type':'object','properties':{'status':{'type':'string'}}}},
  {'name':'get_task','description':'读取授权工单详情。','parameters':{'type':'object','properties':{'task_id':{'type':'string'}},'required':['task_id']}}
 ]
 
 TOOLS.extend([
  {'name':'update_progress','description':'更新当前用户获准任务的进展或阻塞，不改变验收状态。每条用户消息对同一任务只执行一次。','parameters':{'type':'object','properties':{'task_id':{'type':'string'},'expected_version':{'type':'integer'},'progress':{'type':'integer','minimum':0,'maximum':100},'note':{'type':'string'},'blocked_reason':{'type':'string'},'blocked_until':{'type':'string'}},'required':['task_id','expected_version','progress']}},
- {'name':'log_work','description':'登记当前用户本人实际工时，按任务与发生日期幂等；每条用户消息同日同任务只记一次。','parameters':{'type':'object','properties':{'task_id':{'type':'string'},'work_date':{'type':'string'},'minutes':{'type':'integer','minimum':1,'maximum':1440},'note':{'type':'string'}},'required':['task_id','work_date','minutes']}},
+ {'name':'log_work','description':'登记当前用户本人实际工时；有started_at和ended_at带时区真实起止时服务端计算分钟并合并重叠区间，无区间须提供minutes。' ,'parameters':{'type':'object','properties':{'task_id':{'type':'string'},'work_date':{'type':'string'},'minutes':{'type':'integer','minimum':1,'maximum':1440},'started_at':{'type':'string'},'ended_at':{'type':'string'},'note':{'type':'string'}},'required':['task_id','work_date']}},
  {'name':'submit_result','description':'创建交付版本并送人工验收，必须提供说明与获准产出文件/证据；不会自行验收。','parameters':{'type':'object','properties':{'task_id':{'type':'string'},'expected_version':{'type':'integer'},'summary':{'type':'string'},'file_ids':{'type':'array','items':{'type':'string'}},'links':{'type':'array','items':{'type':'object','properties':{'kind':{'type':'string'},'url':{'type':'string'}}}},'test_evidence':{'type':'string'},'worklog_ids':{'type':'array','items':{'type':'string'}}},'required':['task_id','expected_version','summary']}}
 ])
 

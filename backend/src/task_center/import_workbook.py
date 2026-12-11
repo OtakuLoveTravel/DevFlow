@@ -131,7 +131,7 @@ def parse_workbook(path: Path) -> dict:
                 for i in (5,12,14,15,17,18):
                     if values[i] not in (None,'') and not day(values[i]):
                         row_warnings.append('日期无法识别，保留原文：'+headers[i])
-                n = {'project':str(values[0]).strip(), 'customer':str(values[1] or '').strip(), 'title':str(values[2]).strip(), 'source_status':source_status, 'status':status, 'developers':developers, 'creators':creators, 'testers':testers, 'signers':signers, 'estimated_minutes':estimate, 'priority':'urgent' if str(values[6] or '').startswith('P0') else 'high' if str(values[6] or '').startswith('P1') else 'normal', 'start_date':day(values[12]), 'due_date':day(values[5]), 'test_date':day(values[14]), 'release_date':day(values[18]), 'actual_test_at':timestamp(values[14]), 'actual_release_at':timestamp(values[15]), 'source_created_at':timestamp(values[17])}
+                n = {'project':str(values[0]).strip(), 'customer':str(values[1] or '').strip(), 'title':str(values[2]).strip(), 'source_status':source_status, 'status':status, 'developers':developers, 'creators':creators, 'testers':testers, 'signers':signers, 'estimated_minutes':estimate, 'priority':'urgent' if str(values[6] or '').startswith('P0') else 'low' if str(values[6] or '').startswith('P2') else 'normal', 'start_date':day(values[12]), 'due_date':day(values[5]), 'test_date':None, 'release_date':day(values[18]), 'actual_test_at':timestamp(values[14]), 'actual_release_at':None, 'actual_delivery_at':timestamp(values[15]), 'source_created_at':timestamp(values[17])}
                 projects.add(n['project'])
                 if n['customer']: customers.add(n['customer'])
                 persons.update(creators+developers+testers+signers)
@@ -165,7 +165,7 @@ def store_source(path: Path, data_dir: Path, digest: str) -> str:
 
 def apply_workbook(db, actor: Principal, parsed: dict, data_dir: Path, *, batch_id: str | None = None) -> dict:
     """幂等导入完整源档案；不清库、不派发通知，不补造工时或验收结论。"""
-    from task_center.models import (User,Team,TeamMember,Project,ProjectMember,ProjectTeam,Customer,ProjectCustomer,ImportBatch,ImportRow,Task,TaskCollaborator,PlanVersion,Delivery,TaskEvent,File,TaskFile,uid)
+    from task_center.models import (User,Team,TeamMember,Project,ProjectMember,ProjectTeam,Customer,ProjectCustomer,ImportBatch,ImportRow,Task,TaskOwner,TaskCollaborator,PlanVersion,Delivery,TaskEvent,File,TaskFile,uid)
     require_admin(actor)
     existing = db.scalar(select(ImportBatch).where(ImportBatch.source_sha256==parsed['source_sha256']))
     if existing and existing.status=='applied':
@@ -193,11 +193,12 @@ def apply_workbook(db, actor: Principal, parsed: dict, data_dir: Path, *, batch_
             user=db.scalar(select(User).where(User.username==name))
             if user is None:
                 # Existing installations may contain a real account already identified by the same name.
-                matches=list(db.scalars(select(User).where(User.name==name)))
+                matches=list(db.scalars(select(User).where(User.name==name,User.role!='admin')))
                 if len(matches)>1: raise AppError('IMPORT_IDENTITY_CONFLICT','同名已有账户不唯一，需管理员核对',409)
                 user=matches[0] if matches else None
             if user is None:
-                password=secrets.token_urlsafe(18)
+                from task_center.identity import initial_password
+                password=initial_password()
                 user=User(id=uid(),username=name,name=name,email=None,password_hash=hash_password(password),must_change_password=True,role='member',active=True)
                 db.add(user);credentials.append({'username':name,'name':name,'temp_password':password})
             users[name]=user
@@ -247,7 +248,9 @@ def apply_workbook(db, actor: Principal, parsed: dict, data_dir: Path, *, batch_
             fields={'source':{'batch_id':batch.id,'sheet_name':parsed['sheet_name'],'row_number':record['row_number'],'raw':record['raw'],'images':record['images'],'warnings':record['warnings']},'testers':[users[x].id for x in n['testers']],'signers':[users[x].id for x in n['signers']]}
             task=Task(id=uid(),number=f'IMP-{batch.id[:12]}-{record["row_number"]}',title=n['title'],type='requirement',priority=n['priority'],project_id=project.id,owner_team_id=team.id,customer_id=customer.id if customer else None,assignee_id=users[n['developers'][0]].id if n['developers'] else None,acceptor_id=users[n['signers'][0]].id if n['signers'] else None,status=n['status'],source_status=n['source_status'],source_batch_id=batch.id,source_row=record['row_number'],estimated_minutes=estimate,start_date=n['start_date'],due_date=n['due_date'],test_date=n['test_date'],release_date=n['release_date'],actual_test_at=n['actual_test_at'],actual_release_at=n['actual_release_at'],created_by=users[n['creators'][0]].id if n['creators'] else actor.id,description=n['title'],fields=fields,progress=100 if n['status']=='accepted' else 0)
             if n['source_created_at']:task.created_at=n['source_created_at']
+            if n['status']=='accepted':task.completed_at=n['actual_delivery_at']
             db.add(task);db.flush();row.task_id=task.id;task_ids.append(task.id)
+            for owner_id in dict.fromkeys([users[name].id for name in n['creators']] or [actor.id]):db.add(TaskOwner(task_id=task.id,user_id=owner_id))
             for name in n['developers'][1:]: db.add(TaskCollaborator(task_id=task.id,user_id=users[name].id))
             db.add(PlanVersion(task_id=task.id,version=1,start_date=task.start_date,due_date=task.due_date,test_date=task.test_date,release_date=task.release_date,reason='原台账导入计划，未补造缺失日期'))
             linked_files=[]
@@ -256,9 +259,13 @@ def apply_workbook(db, actor: Principal, parsed: dict, data_dir: Path, *, batch_
                 if f and f.id not in linked_files:
                     db.add(TaskFile(task_id=task.id,file_id=f.id,shared=True));linked_files.append(f.id)
             links=list(dict.fromkeys(link['target'] for link in record['raw']['hyperlinks'] if link.get('target')))
-            if links or linked_files:
+            if links or linked_files or n['actual_delivery_at']:
                 delivery=Delivery(task_id=task.id,version=1,summary='原台账材料归档（不代表新流程交付或验收）',file_ids=[],links=links,created_by=actor.id)
-                if n['actual_release_at']:delivery.created_at=n['actual_release_at']
+                if n['actual_delivery_at']:
+                    delivery.created_at=n['actual_delivery_at']
+                else:
+                    from sqlalchemy import null
+                    delivery.created_at=null()
                 db.add(delivery)
             db.add(TaskEvent(task_id=task.id,actor_id=actor.id,action='import.workbook',details={'batch_id':batch.id,'row_number':record['row_number'],'source_status':n['source_status'],'historical':True,'notifications_sent':False}))
         batch.status='applied';batch.summary=parsed['summary'];db.flush()

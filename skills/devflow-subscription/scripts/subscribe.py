@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Install a user-authorized, same-origin DevFlow subscription. Stdlib only."""
+import argparse
+import ctypes
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shlex
+import shutil
+import stat
+import sys
+import tempfile
+import uuid
+import urllib.error
+import urllib.request
+from urllib.parse import quote, urlsplit
+import zipfile
+
+
+class SetupError(Exception):
+    pass
+
+
+def origin(url):
+    p=urlsplit(url)
+    if p.scheme not in {'http','https'} or not p.hostname or p.username or p.password or p.fragment or p.query:
+        raise SetupError('INVALID_URL')
+    return p.scheme,p.hostname.lower(),p.port or (443 if p.scheme=='https' else 80)
+
+
+def validate_manifest(subscription,manifest):
+    if manifest.get('schema_version')!=1:raise SetupError('SCHEMA_UNSUPPORTED')
+    expected=origin(subscription)
+    if expected[0]=='http' and expected[1] not in {'192.168.1.105','localhost','127.0.0.1','::1'}:
+        raise SetupError('HTTPS_REQUIRED')
+    for key in ('base_url','mcp_url','profile_url','skill_url','bundle_url'):
+        if origin(manifest[key])!=expected:raise SetupError('ORIGIN_MISMATCH')
+    for key in ('bundle_sha256','skill_sha256'):
+        if len(manifest.get(key,''))!=64 or any(c not in '0123456789abcdef' for c in manifest[key]):
+            raise SetupError('HASH_REQUIRED')
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        raise SetupError('REDIRECT_REJECTED')
+
+
+def fetch(url,headers=None,limit=4194304):
+    request=urllib.request.Request(url,headers=headers or {})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request,timeout=20) as result:
+            data=result.read(limit+1)
+            if len(data)>limit:raise SetupError('RESPONSE_TOO_LARGE')
+            return data
+    except urllib.error.HTTPError as error:
+        raise SetupError('HTTP_'+str(error.code)) from None
+
+
+def private_json(path,value):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    with os.fdopen(fd,'w') as f:json.dump(value,f,ensure_ascii=False,indent=2);f.write('\n')
+
+
+def personal_config(manifest,profile,account,key_file,installed,mappings):
+    if account.strip()!=profile['account_name']:raise SetupError('ACCOUNT_KEY_MISMATCH')
+    if not mappings:raise SetupError('PROJECT_MAPPING_REQUIRED')
+    for project,mapping in mappings.items():
+        if project not in profile['project_ids']:raise SetupError('PROJECT_FORBIDDEN')
+        if not Path(mapping['directory']).is_absolute() or not mapping.get('codex_project_id'):
+            raise SetupError('PROJECT_MAPPING_REQUIRED')
+    installed=Path(installed).resolve()
+    identity=hashlib.sha256((manifest['base_url']+'\0'+profile['credential_id']).encode()).hexdigest()[:24]
+    personal=installed/'personal'/identity
+    first=next(iter(mappings.values()))
+    host=urlsplit(manifest['mcp_url'])
+    return {'account_name':profile['account_name'],'user_id':profile['user_id'],'credential_id':profile['credential_id'],
+        'mcp_url':manifest['mcp_url'],'subscription_url':manifest['base_url']+'/agent-subscription',
+        'token_file':str(Path(key_file).expanduser().resolve()),'state_dir':str(personal/'state'),
+        'controller_directory':str(Path(first['directory']).resolve()),'controller_project_id':first['codex_project_id'],
+        'projects':mappings,'paused':True,'max_parallel_tasks':6,'max_runtime_seconds':14400,
+        'insecure_http_hosts':[host.hostname] if host.scheme=='http' else []}
+
+
+def extract_bundle(data,destination):
+    destination=Path(destination)
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        entries=z.infolist()
+        if len(entries)>50 or sum(e.file_size for e in entries)>4194304:raise SetupError('UNSAFE_ARCHIVE')
+        for item in entries:
+            name=PurePosixPath(item.filename)
+            if (not name.parts or name.parts[0]!='devflow-subscription' or name.is_absolute() or '..' in name.parts
+                    or '\\' in item.filename or stat.S_ISLNK(item.external_attr>>16)):
+                raise SetupError('UNSAFE_ARCHIVE')
+        for item in entries:
+            target=destination.joinpath(*PurePosixPath(item.filename).parts)
+            if item.is_dir():target.mkdir(parents=True,exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_bytes(z.read(item))
+
+
+def schedule_descriptor(config,config_path,installed):
+    root=Path(installed).resolve()
+    command=shlex.join([str(root/'runtime/.venv/bin/python'),str(root/'runtime/scripts/codex_runner.py'),'--config',str(Path(config_path).resolve())])
+    prompt=f'''执行本人 DevFlow 订阅扫描，账户名称 {config['account_name']}；不要读取或输出Key。
+先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账本地finish完成记录并自动送验，再补充本次派发。当前目录必须为 {config['controller_directory']}。本地最多6个任务槽位，同一仓库目录串行；已隔离任务仍占槽。
+只有本次响应dispatches非空时，核对客户端list_projects的ID与目录，按dispatch.target、title、prompt创建独立会话。
+Codex使用create_thread，必须明确projectId和local环境；不可projectless、worktree或最近项目。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
+不重复派发或删除状态；创建结果不确定时停止并报告。暂停时不得领取、执行或自行恢复。草稿不自动发布，协作可见不等于可执行。
+平台变更仅Runner/MCP；不能改用浏览器、人类会话、普通REST或SQL绕过接口。不得自行验收、推送或部署。
+开始后每半小时回报由一分钟监督服务处理，关键事件由任务会话progress。无变化简短记录；持续到用户停用订阅。'''
+    return {'name':'DevFlow 个人任务订阅：'+config['account_name'],'kind':'cron','executionEnvironment':'local',
+        'projectId':config['controller_project_id'],'status':'PAUSED' if config.get('paused',True) or (Path(config['state_dir'])/'PAUSED').exists() else 'ACTIVE',
+        'rrule':'FREQ=MINUTELY;INTERVAL=5','prompt':prompt}
+
+
+def atomic_exchange(left,right):
+    # Keep the installation continuously present, including for older Runners
+    # that know only the state lock. There is deliberately no two-rename fallback.
+    libc=ctypes.CDLL(None,use_errno=True)
+    if sys.platform=='darwin':
+        function=getattr(libc,'renameatx_np',None);at=-2
+    elif sys.platform.startswith('linux'):
+        function=getattr(libc,'renameat2',None);at=-100
+    else:function=None;at=0
+    if function is None:raise SetupError('ATOMIC_UPDATE_UNAVAILABLE')
+    function.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
+    function.restype=ctypes.c_int
+    if function(at,os.fsencode(left),at,os.fsencode(right),2)!=0:
+        raise SetupError('ATOMIC_UPDATE_UNAVAILABLE')
+
+
+def update_install(target,content,record,manifest,profile,key_file,mappings,capacity):
+    config_path=Path(record['config']);old=json.loads(config_path.read_text())
+    if old['user_id']!=profile['user_id'] or not config_path.resolve().is_relative_to(target.resolve()):
+        raise SetupError('INSTALL_IDENTITY_CONFLICT')
+    state=Path(old['state_dir']);state.mkdir(parents=True,exist_ok=True,mode=0o700)
+    with (state/'runner.lock').open('a') as lock:
+        os.chmod(lock.name,0o600)
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:raise SetupError('RUNNER_BUSY') from None
+        data=json.loads((state/'state.json').read_text()) if (state/'state.json').exists() else {'jobs':{}}
+        if any(j.get('quarantined') or j.get('intent') or j['state'] in {'claiming','dispatching','dispatch_uncertain','running','ready_to_submit'} for j in data['jobs'].values()):
+            raise SetupError('UPDATE_TASKS_ACTIVE')
+        template=personal_config(manifest,profile,profile['account_name'],key_file,target,mappings)
+        merged={**old,**template,'state_dir':old['state_dir'],'paused':old.get('paused',True),
+                'max_parallel_tasks':capacity if capacity is not None else old.get('max_parallel_tasks',6)}
+        if mappings==old['projects']:
+            merged.update(controller_directory=old['controller_directory'],controller_project_id=old['controller_project_id'])
+        if type(merged['max_parallel_tasks']) is not int or not 1<=merged['max_parallel_tasks']<=6:
+            raise SetupError('PARALLEL_LIMIT_INVALID')
+        # Hardlinks retain the runner.lock inode across the directory swap.
+        # Config JSON is replaced below, never edited through its old hardlink.
+        if (target/'personal').exists():
+            shutil.copytree(target/'personal',content/'personal',symlinks=True,copy_function=os.link)
+        if (target/'runtime/.venv').exists():
+            shutil.copytree(target/'runtime/.venv',content/'runtime/.venv',symlinks=True,copy_function=os.link)
+        schedule_path=Path(record['schedule']);schedule=schedule_descriptor(merged,config_path,target)
+        old_schedule=json.loads(schedule_path.read_text())
+        if old_schedule.get('automation_id'):schedule['automation_id']=old_schedule['automation_id']
+        for path,value in [(config_path,merged),(schedule_path,schedule)]:
+            staged=content/path.relative_to(target)
+            staged.unlink(missing_ok=True);private_json(staged,value)
+        private_json(content/'.subscription.json',{**record,'bundle_sha256':manifest['bundle_sha256']})
+        backup=target.parent/('.devflow-subscription-backup-'+uuid.uuid4().hex)
+        content.rename(backup)
+        try:atomic_exchange(backup,target)
+        except BaseException:
+            backup.rename(content)
+            raise
+        backup.chmod(0o700)
+        return {'installed':str(target),'updated':True,'config':str(config_path),'schedule':str(schedule_path),
+            'schedule_action':'update' if schedule.get('automation_id') else 'find_existing_or_create',
+            'status':schedule['status'],'previous_install':str(backup)}
+
+
+def install(subscription,account,key_file,home,mappings,*,update=False,max_parallel_tasks=None):
+    if max_parallel_tasks is not None and (type(max_parallel_tasks) is not int or not 1<=max_parallel_tasks<=6):
+        raise SetupError('PARALLEL_LIMIT_INVALID')
+    key_file=Path(key_file).expanduser().resolve(strict=True)
+    if key_file.stat().st_mode & 0o077:raise SetupError('KEY_PERMISSIONS')
+    manifest=json.loads(fetch(subscription));validate_manifest(subscription,manifest)
+    token=key_file.read_text().strip()
+    if not token:raise SetupError('KEY_EMPTY')
+    profile=json.loads(fetch(manifest['profile_url'],{'Authorization':'Bearer '+token,'X-Agent-Account':quote(account.strip(),safe='')}))
+    if profile['account_name']!=account.strip():raise SetupError('ACCOUNT_KEY_MISMATCH')
+    home=Path(home).expanduser().resolve();target=home/'devflow-subscription'
+    identity=profile['credential_id']
+    old=None
+    if target.exists():
+        if target.is_symlink():raise SetupError('UNSAFE_INSTALL')
+        record=target/'.subscription.json'
+        if not record.is_file():raise SetupError('INSTALL_EXISTS')
+        old=json.loads(record.read_text())
+        if old['credential_id']!=identity or old['base_url']!=manifest['base_url']:raise SetupError('INSTALL_IDENTITY_CONFLICT')
+        if not update:
+            if old['bundle_sha256']!=manifest['bundle_sha256']:raise SetupError('UPDATE_REQUIRES_EXPLICIT_INSTALL')
+            return {'installed':str(target),'unchanged':True,'config':old['config'],'schedule':old['schedule']}
+    package=fetch(manifest['bundle_url'])
+    if hashlib.sha256(package).hexdigest()!=manifest['bundle_sha256']:raise SetupError('BUNDLE_HASH_MISMATCH')
+    home.mkdir(parents=True,exist_ok=True)
+    staging=Path(tempfile.mkdtemp(prefix='.devflow-install-',dir=home))
+    try:
+        extract_bundle(package,staging)
+        content=staging/'devflow-subscription'
+        if hashlib.sha256((content/'SKILL.md').read_bytes()).hexdigest()!=manifest['skill_sha256']:raise SetupError('SKILL_HASH_MISMATCH')
+        if old:
+            return update_install(target,content,old,manifest,profile,key_file,mappings,max_parallel_tasks)
+        config=personal_config(manifest,profile,account,key_file,target,mappings)
+        if max_parallel_tasks is not None:config['max_parallel_tasks']=max_parallel_tasks
+        relative=Path(config['state_dir']).parent.relative_to(target)
+        config_path=target/relative/'config.json';schedule_path=target/relative/'schedule.json'
+        private_json(content/relative/'config.json',config)
+        private_json(content/relative/'schedule.json',schedule_descriptor(config,config_path,target))
+        private_json(content/'.subscription.json',{'base_url':manifest['base_url'],'credential_id':identity,'bundle_sha256':manifest['bundle_sha256'],
+            'config':str(config_path),'schedule':str(schedule_path)})
+        content.rename(target)
+    finally:shutil.rmtree(staging,ignore_errors=True)
+    return {'installed':str(target),'paused':True,'config':str(config_path),'schedule':str(schedule_path)}
+
+
+def main():
+    parser=argparse.ArgumentParser(description='订阅DevFlow并初始化本人暂停配置；不自动启用任务')
+    parser.add_argument('--subscription',required=True);parser.add_argument('--account')
+    parser.add_argument('--key-file');parser.add_argument('--projects',help='平台项目ID到本机目录/Codex项目ID的JSON文件')
+    parser.add_argument('--home',default=str(Path.home()/'.agents/skills'))
+    parser.add_argument('--update',action='store_true',help='重新订阅，更新Skill、执行器及原定时任务参数')
+    parser.add_argument('--max-parallel-tasks',type=int)
+    args=parser.parse_args()
+    try:
+        previous={}
+        marker=Path(args.home).expanduser()/'devflow-subscription/.subscription.json'
+        if args.update and marker.exists():
+            previous=json.loads(Path(json.loads(marker.read_text())['config']).read_text())
+        account=args.account or previous.get('account_name');key_file=args.key_file or previous.get('token_file')
+        mappings=json.loads(Path(args.projects).read_text()) if args.projects else previous.get('projects')
+        if not account or not key_file or not mappings:raise SetupError('PERSONAL_SETUP_REQUIRED')
+        result=install(args.subscription,account,key_file,args.home,mappings,update=args.update,max_parallel_tasks=args.max_parallel_tasks)
+        print(json.dumps(result,ensure_ascii=False));return 0
+    except Exception as error:
+        print(json.dumps({'ok':False,'code':str(error) if isinstance(error,SetupError) else type(error).__name__}));return 1
+
+
+if __name__=='__main__':raise SystemExit(main())

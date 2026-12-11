@@ -1,0 +1,15 @@
+import {beforeEach,afterEach,it,expect,vi} from 'vitest'
+import {createRenderer,h,ssrContextKey,nextTick} from 'vue'
+import {createPinia} from 'pinia'
+import {useWorkspace} from '../src/stores/workspace'
+import SettingsPanel from '../src/components/SettingsPanel.vue'
+vi.mock('element-plus',()=>({ElMessage:{success:vi.fn(),error:vi.fn(),info:vi.fn()},ElMessageBox:{confirm:vi.fn()}}))
+type Node={children:Node[];parent?:Node}
+const renderer=createRenderer<Node,Node>({createElement:()=>({children:[]}),createText:()=>({children:[]}),createComment:()=>({children:[]}),setText:()=>{},setElementText:()=>{},parentNode:n=>n.parent||null,nextSibling:()=>null,insert:(n,p)=>{n.parent=p;p.children.push(n)},remove:()=>{},patchProp:()=>{}})
+const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await nextTick()}
+function mount(role='member'){const pinia=createPinia(),store=useWorkspace(pinia);store.user={id:'u',role};store.users=[{id:'u',name:'本人'},{id:'v',name:'其他人'}];store.projects=[{id:'p',name:'授权项目'}];const app=renderer.createApp({...SettingsPanel,render:()=>h('div')});app.use(pinia);app.provide(ssrContextKey,{modules:new Set()});app.directive('loading',{});app.mount({children:[]});return {app,state:(app as any)._instance.setupState}}
+beforeEach(()=>vi.stubGlobal('fetch',vi.fn(async()=>new Response('[]'))))
+afterEach(()=>vi.unstubAllGlobals())
+it('普通成员仅显示代表自己的凭证，包括管理员代建凭证',async()=>{const {app,state}=mount();await flush();state.credentials=[{id:'own',user_id:'u',created_by:'u'},{id:'delegated',user_id:'u',created_by:'admin'},{id:'other',user_id:'v',created_by:'u'}];expect(state.filteredCredentials.map((r:any)=>r.id)).toEqual(['own','delegated']);expect(state.credentialMembers.map((r:any)=>r.id)).toEqual(['u']);app.unmount()})
+it('管理员显示全部凭证及代表成员选项',async()=>{const {app,state}=mount('admin');await flush();state.credentials=[{id:'own',user_id:'u'},{id:'other',user_id:'v'}];expect(state.filteredCredentials).toHaveLength(2);expect(state.credentialMembers).toHaveLength(2);app.unmount()})
+it('普通成员创建时固定为本人，永久令牌保持原规则',async()=>{const {app,state}=mount();await flush();state.openCredential();Object.assign(state.credential,{name:'本人的Agent',user_id:'v',project_ids:['p'],permanent:true});vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({token:'synthetic-token'})));await state.saveCredential();const request=vi.mocked(fetch).mock.calls.find(([,o])=>o?.method==='POST')!;const body=JSON.parse(String(request[1]!.body));expect(body.user_id).toBe('u');expect(body.permanent).toBe(true);expect(body).not.toHaveProperty('expires_in_days');app.unmount()})

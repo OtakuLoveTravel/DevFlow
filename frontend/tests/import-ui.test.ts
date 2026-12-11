@@ -5,8 +5,13 @@ import {createPinia} from 'pinia'
 import {createMemoryHistory,createRouter} from 'vue-router'
 import ElementPlus,{ID_INJECTION_KEY,ZINDEX_INJECTION_KEY} from 'element-plus'
 import App from '../src/App.vue'
+import TaskForm from '../src/components/TaskForm.vue'
+import AssistantPanel from '../src/components/AssistantPanel.vue'
+import ReportsPanel from '../src/components/ReportsPanel.vue'
 import AccountPanel from '../src/components/AccountPanel.vue'
 import ImportsPanel from '../src/components/ImportsPanel.vue'
+import CustomersPanel from '../src/components/CustomersPanel.vue'
+import WorkspaceSettings from '../src/components/WorkspaceSettings.vue'
 import {useWorkspace} from '../src/stores/workspace'
 async function render(component:any,user:Record<string,any>){
  const pinia=createPinia(),store=useWorkspace(pinia);store.user=user;store.ready=true
@@ -15,9 +20,12 @@ async function render(component:any,user:Record<string,any>){
  return renderToString(app)
 }
 describe('导入用户界面',()=>{
+ it('新建任务精简常用字段全部展开，无标签页或更多设置',async()=>{const html=await render(TaskForm,{id:'u',name:'成员',role:'manager'});for(const label of ['任务标题','所属项目','所属客户','执行人','任务负责人','截止时间','工作说明','完成要求'])expect(html).toContain(label);for(const unused of ['role="tablist"','更多设置','预计开始','预计完成','预计工时','里程碑','应用字段模板','推荐执行人','依赖任务'])expect(html).not.toContain(unused);expect(html).toContain('任务附件');expect(html).toContain('选择附件');expect(html).toContain('粘贴截图或文件');expect(html).toContain('multiple');expect(html).toContain('simple-task-form');expect(html).toContain('compact-form-footer')})
+ it('已登录仅提供右下智能助手入口，不再显示侧栏Agent菜单',async()=>{const html=await render(App,{id:'u',name:'测试成员',role:'member'});expect(html).toContain('打开智能助手');expect(html).toContain('assistant-launcher');expect(html).toMatch(/aria-label="智能助手"[^>]*style="display:flex;/);expect(html).not.toContain('el-drawer');expect(html).not.toContain('to="/assistant"');expect(html).not.toContain('Agent 助手</span>')})
+ it('周期分析首屏加载显示骨架，不将初始空对象当成0统计',async()=>{const html=await render(ReportsPanel,{id:'u',name:'测试成员',role:'member'});expect(html).toContain('el-skeleton');expect(html).not.toContain('任务总计（含草稿取消）');expect(html).not.toContain('0 h')})
  it('首次改密阻挡导航和任务组件，仅提供密码修改和退出',async()=>{
   const html=await render(App,{id:'u',name:'测试成员',username:'测试成员',email:null,must_change_password:true})
-  expect(html).toContain('首次登录，请修改临时密码');expect(html).toContain('当前临时密码');expect(html).not.toContain('app-shell');expect(html).not.toContain('任务中心</span>')
+  expect(html).toContain('首次登录，请修改临时密码');expect(html).toContain('当前临时密码');expect(html).not.toContain('app-shell');expect(html).not.toContain('assistant-launcher');expect(html).not.toContain('任务中心</span>')
  })
  it('无邮箱账号展示未绑定和本人绑定操作，不造邮箱',async()=>{
   const html=await render(AccountPanel,{id:'u',name:'测试成员',username:'测试成员',email:null})
@@ -27,4 +35,15 @@ describe('导入用户界面',()=>{
   const html=await render(ImportsPanel,{id:'admin',role:'admin'})
   expect(html).toContain('上传 Excel 并预览');expect(html).toContain('尚无导入批次');expect(html).not.toContain('清空')
  })
+ it('客户和分支默认仅显示列表与新增按钮，关闭状态不展示行内编辑框',async()=>{
+  const html=await render(CustomersPanel,{id:'admin',role:'admin'})
+  expect(html).toContain('新增客户');expect(html).toContain('新增项目客户分支');expect(html).not.toContain('<form');expect(html).not.toContain('placeholder="例如 customer/main"')
+ })
+ it('本人目录默认仅显示列表与新增按钮，关闭状态不展示行内编辑框',async()=>{
+  const html=await render(WorkspaceSettings,{id:'admin',role:'admin'})
+  expect(html).toContain('新增本人目录');expect(html).not.toContain('placeholder="例如 /Users/you/work/project"');expect(html).not.toContain('<form')
+ })
+
 })
+
+it('智能助手同时展示可搜索的项目、客户和主责团队选择',async()=>{const html=await render(AssistantPanel,{id:'u',name:'测试成员',role:'member'});for(const label of ['会话所属项目','会话所属客户','会话主责团队'])expect(html).toContain(label);expect(html).toContain('未指定客户')})

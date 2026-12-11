@@ -1,0 +1,30 @@
+services:
+  task-center:
+    image: ${DEVFLOW_IMAGE:?请设置本次构建镜像标签}
+    container_name: devflow-task-center
+    env_file: ./config.env
+    environment:
+      TASK_CENTER_DATA_DIR: /data
+      TASK_CENTER_SEED_DEMO: "0"
+      TASK_CENTER_PUBLIC_URL: http://192.168.1.105:8000
+    ports:
+      - "192.168.1.105:8000:8000"
+    volumes:
+      - ./data:/data
+    mem_limit: 500m
+    memswap_limit: 500m
+    mem_reservation: 128m
+    shm_size: 16m
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
