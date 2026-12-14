@@ -9,7 +9,7 @@
 | 内网入口 | `http://192.168.1.105:8000` |
 | 部署目录 | `/opt/devflow` |
 | Compose | `/opt/devflow/compose.yaml`，来源[配置模板](../deploy/compose.105.yaml) |
-| 镜像标签 | `devflow-task-center:20261214-handoff-efcbea3` |
+| 镜像标签 | `devflow-task-center:20261214-slim-869b5c7` |
 | 业务数据 | `/opt/devflow/data`，容器内`/data` |
 | 独立运行配置 | `/opt/devflow/config.env`，权限0600 |
 | 发布镜像选择 | `/opt/devflow/.env`，只保存`DEVFLOW_IMAGE` |
@@ -144,3 +144,15 @@ ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCo
 两次切换均生成完整备份，最终恢复点为 `/opt/devflow/backups/20261214-handoff-efcbea3`，对应部署结果位于 `/opt/devflow/releases/20261214-handoff-efcbea3/deployment-verification.json`。最终切换45.5秒，schema仍0018，19用户、859任务、1凭证、23文件及关键表内容哈希保持不变；容器healthy、OOM=false，内存和swap限制仍各524288000字节。
 
 本人本机已安全重新订阅，保留账户、Key引用、项目映射和四条历史，原定时任务ID不变。实际调度回读为ACTIVE、每30分钟、projectless，容量6；一分钟监督健康。安装文件逐项与线上包一致，稳定SHA、健康检查及官方MCP只读验证通过，可见一项已确认的本人共同执行任务。旧误阻塞会话已核实idle且命令退出，仅保留历史并解除本地隔离，等待后续扫描重新领取；本轮未冒报该业务任务已开发、送验或完成。新协议完整开发闭环已用合成仓库回归验证，真实开发会话与长期半小时调度仍由后续运行验收。
+
+## 精简开场与唯一调度会话上线（2026-12-14）
+
+应用提交 `869b5c7` 已推送，当前镜像为 `devflow-task-center:20261214-slim-869b5c7`。开发任务开场只渲染业务字段；本地授权检查、验证证据及结果格式统一放在伴随技能 `devflow-task-worker`。新增安装器备份并保留原本机AGENTS规则，只注册DevFlow来源的有条件入口，不改业务项目文件或在途Runner。伴随技能升级必须持锁核实订阅空闲。
+
+订阅调度改为半小时heartbeat，固定绑定本人原projectless订阅会话 `01a26449-6b5e-7092-aaee-7ec51db404b8`，不再逐轮创建扫描会话。旧cron在客户端不可访问后，新注册并回读的唯一启用调度为 `25ad769d-d50b-416e-880f-4488f995c10c`；配置与schedule均保存实际ID。实测指定已有会话须使用destination:local并回读target_thread_id，避免绑定到当前维护会话。后续重新订阅保留固定会话与调度ID。
+
+上线前后端670项通过，订阅/伴随技能专项54项通过，官方Skill结构校验通过。新镜像在无网络、只读及500MB限制的临时容器中通过稳定包哈希、纯业务开场、无MCP依赖的本地绑定检查及伴随Skill注册验证；未重复运行前端测试。
+
+完整在线备份位于 `/opt/devflow/backups/20261214-slim-869b5c7`：SQLite在线backup生成一致性快照，附件等目录完整复制，23个ready文件的大小与SHA-256均核对。第一次切换误用未绑定的回环地址探针，已自动回滚；修正为105内网地址后切换耗时5.11秒，schema0018及关键表内容哈希保持不变，容器healthy、重启0、OOM=false，内存/swap限制各524288000字节。
+
+本机伴随Skill与线上包逐项一致；当前在途Runner仍保留原版本，通过固定调度会话的独立渲染器即可发送精简任务消息，无需覆盖运行中的执行器。发布后后台监督已成功运行，原开发任务仍in_progress、租约owned_by_me、blocked_reason为空，没有重建开发会话。已发送的旧长开场消息不改写；新任务格式及固定调度的后续长期运行继续按实际结果验收。

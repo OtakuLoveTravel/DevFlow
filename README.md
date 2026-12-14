@@ -66,11 +66,11 @@ LLM支持OpenAI Responses、Anthropic Messages；经明确配置也支持兼容�
 
 ## 第三方 Agent 在线 MCP
 
-Codex、Claude Code、CodeBuddy 等客户端的每 5 分钟扫描、任务会话、每半小时进度回报、多轮验证及代码提交方案见 [第三方智能体自动执行任务对接指南](docs/external-agent-integration.md)。该指南区分已有接口与待实施的本地调度能力。
+Codex、Claude Code、CodeBuddy 等客户端的任务扫描、开发会话、进度回报、多轮验证及代码提交方案见 [第三方智能体自动执行任务对接指南](docs/external-agent-integration.md)。该指南区分已有接口与待实施的本地调度能力；当前Codex订阅使用唯一固定会话每30分钟扫描，开发会话只展示任务信息，执行约定集中在伴随Skill，详见 [个人订阅说明](docs/agent-subscription.md)。
 
 Codex 本机扫描与指定项目会话已开始接入，配置、命令、定时任务和远程平台迁移边界见 [Codex 执行器操作说明](docs/codex-runner-operations.md)。
 
-105远程部署提供 [个人智能体订阅与Skill](docs/agent-subscription.md)，每人使用自己的账户名称和Agent Key。订阅入口为 `http://192.168.1.105:8000/agent-subscription`；当前保持暂停，部署后需本人明确启用。
+105远程部署提供 [个人智能体订阅与Skill](docs/agent-subscription.md)，每人使用自己的账户名称和Agent Key。订阅入口为 `http://192.168.1.105:8000/agent-subscription`；首次安装默认暂停，需本人明确启用，更新已有订阅保留本人启停选择。
 
 入口：[http://127.0.0.1:8000/mcp](http://127.0.0.1:8000/mcp)。在「系统设置→在线 MCP」创建绑定成员、项目、scope和到期时间的独立凭证。密钥仅创建/轮换时显示，客户端使用 `Authorization: Bearer …`。
 
