@@ -132,3 +132,32 @@ describe('暂停、重新排期与终止任务',()=>{
    app.unmount()
  })
 })
+
+it('行内 AI 确认按权限打开最新说明，取消不写入，提交携带详情版本',async()=>{
+ const row={...review,project_id:'p',allowed_actions:['set_ai_execution']}
+ const panel=mount(TasksPanel,{createKey:0})
+ await flush()
+ const {state}=panel
+ for(const restricted of [{project_status:'paused'},{allowed_actions:[]},{execution_mode:'remote'},{agent_execution_reason:'execution_disabled'}]){
+  state.openTaskAction({...row,...restricted},'set_ai_execution')
+  expect(state.selected).toBe('')
+ }
+ state.openTaskAction(row,'set_ai_execution')
+ expect(state.selected).toBe(row.id)
+ expect(state.selectedAction).toBe('set_ai_execution')
+ vi.mocked(fetch).mockImplementation(async path=>new Response(JSON.stringify(String(path)==='/api/v1/tasks/review'?{...row,version:5,ai_instructions:'最新说明'}:[])))
+ const detail=mount(TaskDetail,{id:state.selected,initialAction:state.selectedAction})
+ await flush()
+ expect(detail.state.aiDialog).toBe(true)
+ expect(detail.state.aiInstructions).toBe('最新说明')
+ detail.state.aiDialog=false
+ expect(writes()).toHaveLength(0)
+ detail.state.openAiConfirmation()
+ detail.state.aiInstructions=' 核对报表 '
+ await detail.state.saveAiConfirmation()
+ expect(writes()).toHaveLength(1)
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({expected_version:5,ai_execution_confirmed:true,ai_instructions:'核对报表'})
+ expect(detail.state.aiDialog).toBe(false)
+ detail.app.unmount()
+ panel.app.unmount()
+})

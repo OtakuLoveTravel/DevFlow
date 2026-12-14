@@ -4,7 +4,7 @@ export const types: Record<string,string> = {requirement:'需求',ticket:'工单
 export const priorities:Record<string,string> = {urgent:'紧急',high:'高',normal:'中',low:'低'}
 export const statusLabel=(status:string)=>statuses[status]||status||'—'
 export const isManager=(user:Row)=>['admin','manager','project_manager','team_manager','supervisor'].includes(user?.role)||!!user?.managed_project_ids?.length||!!user?.managed_team_ids?.length
-export const canCreateTasks=(user:Row|null,projects:Row[])=>!!user&&user.active!==false&&!user.agent_id&&projects.length>0
+export const canCreateTasks=(user:Row|null,_projects:Row[])=>!!user&&user.active!==false&&!user.agent_id
 export function allowedActions(task:Row,user:Row):string[]{
  if(Array.isArray(task.allowed_actions))return task.allowed_actions
  const result:string[]=[],manager=isManager(user), mine=task.assignee_id===user.id
