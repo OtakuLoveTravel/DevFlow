@@ -9,7 +9,7 @@
 | 内网入口 | `http://192.168.1.105:8000` |
 | 部署目录 | `/opt/devflow` |
 | Compose | `/opt/devflow/compose.yaml`，来源[配置模板](../deploy/compose.105.yaml) |
-| 镜像标签 | `devflow-task-center:20261214-slim-869b5c7` |
+| 镜像标签 | `devflow-task-center:20261214-task-closure-eed6d00` |
 | 业务数据 | `/opt/devflow/data`，容器内`/data` |
 | 独立运行配置 | `/opt/devflow/config.env`，权限0600 |
 | 发布镜像选择 | `/opt/devflow/.env`，只保存`DEVFLOW_IMAGE` |
@@ -156,3 +156,15 @@ ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCo
 完整在线备份位于 `/opt/devflow/backups/20261214-slim-869b5c7`：SQLite在线backup生成一致性快照，附件等目录完整复制，23个ready文件的大小与SHA-256均核对。第一次切换误用未绑定的回环地址探针，已自动回滚；修正为105内网地址后切换耗时5.11秒，schema0018及关键表内容哈希保持不变，容器healthy、重启0、OOM=false，内存/swap限制各524288000字节。
 
 本机伴随Skill与线上包逐项一致；当前在途Runner仍保留原版本，通过固定调度会话的独立渲染器即可发送精简任务消息，无需覆盖运行中的执行器。发布后后台监督已成功运行，原开发任务仍in_progress、租约owned_by_me、blocked_reason为空，没有重建开发会话。已发送的旧长开场消息不改写；新任务格式及固定调度的后续长期运行继续按实际结果验收。
+
+## 全局表单、个人待办与闭环统计更新（2026-12-14）
+
+当前镜像`devflow-task-center:20261214-task-closure-eed6d00`继承`devflow-task-center:20261214-slim-869b5c7`，只替换任务服务、闭环计算、报表模块和本次提交快照构建的前端；保留已有订阅与执行器功能。说明见[个人任务范围、快捷筛选与闭环统计](task-closure-quick-actions.md)。
+
+上线前后端680项、前端228项通过，生产构建通过；独立演示库浏览器核验紧凑表单与本人验收待办，候选镜像在无网络、只读文件系统和500MB限制下验证任务查询、验收待办及闭环计算。
+
+完整恢复点为`/opt/devflow/backups/20261214-task-closure-eed6d00/`，含数据库、附件、导入原件、快照、临时文件和原部署配置，约956MB。停服备份、切换与校验合计46.2秒；schema仍0018，859项任务和11张核心业务表逐行哈希、数量一致。保留原有1项AI执行确认，未自动确认其他任务。
+
+真实数据只读核验：罗章成保持管理员；默认本人待处理4项，其中待本人验收3项；本人历史820项。当前有效任务832项、已完成810项、闭环率97.4%。这些是核验时点数据，会随业务操作变化。容器healthy、OOM=false、重启0次，内存与swap总上限均524288000字节，核验后约104MiB。没有发布、验收真实任务或手动发送邮件。
+
+部署验收记录：`/opt/devflow/releases/20261214-task-closure-eed6d00/deployment-verification.json`。HTTP健康入口返回UP，首页静态资源版本与本次构建一致。
