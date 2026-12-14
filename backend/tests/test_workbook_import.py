@@ -217,3 +217,70 @@ def test_import_defaults_chinese_initial_login_and_source_creator_ownership(tmp_
     assert list(db.scalars(select(TaskOwner.user_id).where(TaskOwner.task_id==task.id)))==[creator.id]
     assert task.completed_at.startswith('2026-01-04') and task.accepted_at is None
     assert all(row['temp_password']=='123456' for row in result['credentials'])
+
+
+def test_imported_review_without_delivery_preserves_audit_and_version_checks(tmp_path):
+    from openpyxl import load_workbook
+    from sqlalchemy import select
+    from task_center.core.errors import AppError
+    from task_center.core.security import principal_for_user
+    from task_center.models import AuditEvent, Delivery, Task, TaskEvent, TaskReview, User
+    from task_center.services import TaskService
+
+    path = workbook(tmp_path)
+    sheet = load_workbook(path)
+    sheet.active['D3'] = '开发完成（等待测试）'
+    sheet.active['J3'] = '开发甲'
+    sheet.active['Q3'] = '签字甲'
+    sheet.save(path)
+    db, admin = database(tmp_path)
+    result = importer().apply_workbook(db, admin, importer().parse_workbook(path), tmp_path/'volume')
+    task_id = result['created_task_ids'][1]
+    task = db.get(Task, task_id)
+    assert task.progress == 100
+    task.progress = 0  # 已导入的旧记录
+    db.commit()
+    reviewer = TaskService(db, principal_for_user(db.get(User, task.acceptor_id)))
+    developer = TaskService(db, principal_for_user(db.get(User, task.assignee_id)))
+    version = task.version
+    assert reviewer.get_task(task_id)['progress'] == 100
+    assert task.progress == 0
+    for actor, extra, code in [
+        (developer, {}, 'FORBIDDEN'),
+        (reviewer, {'expected_version': version + 1}, 'VERSION_CONFLICT'),
+        (reviewer, {'delivery_version': 1}, 'VERSION_CONFLICT'),
+        (reviewer, {'delivery_id': 'missing'}, 'VERSION_CONFLICT'),
+    ]:
+        with pytest.raises(AppError) as error:
+            actor.action(task_id, 'accept', {'expected_version': version, **extra})
+        assert error.value.code == code
+        db.rollback()
+    accepted = reviewer.action(task_id, 'accept', {'expected_version': version, 'reason': '核对旧台账及实际成果'})
+    assert accepted['status'] == 'accepted' and accepted['version'] == version + 1
+    assert accepted['completed_at'] == accepted['accepted_at'] and accepted['accepted_at']
+    assert db.get(Task, task_id).progress == 100
+    assert db.scalar(select(Delivery).where(Delivery.task_id == task_id)) is None
+    assert db.scalar(select(TaskReview).where(TaskReview.task_id == task_id)) is None
+    event = db.scalar(select(TaskEvent).where(TaskEvent.task_id == task_id, TaskEvent.action == 'accept'))
+    assert event.actor_id == task.acceptor_id
+    assert event.details == {'delivery_id': None, 'reason': '核对旧台账及实际成果', 'historical_without_delivery': True}
+    assert db.scalar(select(AuditEvent).where(AuditEvent.action == 'task.accept')).details == {'task_id': task_id, **event.details}
+
+
+@pytest.mark.parametrize('source_status,keep_batch', [('', False), ('开发完成', False), ('暂不开发', True)])
+def test_missing_delivery_requires_imported_pending_review(tmp_path, source_status, keep_batch):
+    from task_center.core.errors import AppError
+    from task_center.models import Task
+    from task_center.services import TaskService
+
+    db, admin = database(tmp_path)
+    result = importer().apply_workbook(db, admin, importer().parse_workbook(workbook(tmp_path)), tmp_path/'volume')
+    task = db.get(Task, result['created_task_ids'][1])
+    task.status = 'pending_review'
+    task.source_status = source_status
+    if not keep_batch:
+        task.source_batch_id = None
+    db.commit()
+    with pytest.raises(AppError) as error:
+        TaskService(db, admin).action(task.id, 'accept', {'expected_version': task.version})
+    assert error.value.code == 'INVALID_TRANSITION'

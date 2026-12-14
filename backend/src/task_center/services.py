@@ -76,6 +76,14 @@ def invalidate_task_leases(db, task_ids):
         TaskLease.active.is_(True), TaskLease.task_id.in_(task_ids)
     ).values(active=False).execution_options(synchronize_session='fetch'))
 
+def _imported_pending_review(task: Task) -> bool:
+    return (
+        task.status == 'pending_review'
+        and bool(task.source_batch_id)
+        and (task.source_status or '').startswith('开发完成')
+    )
+
+
 class TaskService:
     def __init__(self, db, actor, file_authorizer=None, member_operations=False):
         self.db, self.actor = db, actor
@@ -198,6 +206,8 @@ class TaskService:
 
     def task_dict(self, task):
         data=serialize(task)
+        if _imported_pending_review(task):
+            data['progress'] = 100
         deliveries = self._view_cache["delivery_summary"] if self._view_cache is not None else self._delivery_summary([task.id])
         count, submitted, rejected = deliveries.get(task.id, (0, None, False))
         data.update(delivery_count=count, latest_delivery_at=submitted,
@@ -729,13 +739,16 @@ class TaskService:
         elif action in ('accept','reject'):
             if current!='pending_review':raise AppError('INVALID_TRANSITION','只有待验收任务可以评审')
             delivery=self.db.scalar(select(Delivery).where(Delivery.task_id==task.id).order_by(Delivery.version.desc()))
-            if not delivery and (action!='reject' or not task.source_status):raise AppError('INVALID_TRANSITION','请先补交可核查的交付版本')
+            if not delivery:
+                historical = _imported_pending_review(task) if action == 'accept' else bool(task.source_status)
+                if not historical:
+                    raise AppError('INVALID_TRANSITION','请先补交可核查的交付版本')
             if data.get('delivery_id') and (not delivery or data['delivery_id']!=delivery.id):raise AppError('VERSION_CONFLICT','验收必须针对最新交付版本',409)
             if 'delivery_version' in data and (not delivery or type(data['delivery_version']) is not int or data['delivery_version'] != delivery.version):
                 raise AppError('VERSION_CONFLICT', '验收必须针对最新交付版本', 409)
             if action=='reject' and (not isinstance(data.get('reason'), str) or not data['reason'].strip()):raise AppError('VALIDATION_ERROR','退回须说明原因')
             completed=now()
-            values={'status':'accepted','accepted_at':completed,'completed_at':completed} if action=='accept' else {'status':'in_progress','progress':90}
+            values={'status':'accepted','progress':100,'accepted_at':completed,'completed_at':completed} if action=='accept' else {'status':'in_progress','progress':90}
             details={'delivery_id':delivery.id if delivery else None,'reason':data.get('reason',''),'historical_without_delivery':not bool(delivery)}
         elif action=='record_test':
             if current not in ('in_progress','pending_review','accepted'):raise AppError('INVALID_TRANSITION','当前状态不能登记实际测试')
