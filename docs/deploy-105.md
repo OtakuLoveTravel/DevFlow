@@ -9,7 +9,7 @@
 | 内网入口 | `http://192.168.1.105:8000` |
 | 部署目录 | `/opt/devflow` |
 | Compose | `/opt/devflow/compose.yaml`，来源[配置模板](../deploy/compose.105.yaml) |
-| 镜像标签 | `devflow-task-center:20261211-master-9deced3-180400` |
+| 镜像标签 | `devflow-task-center:20261214-ai-confirmation-0018` |
 | 业务数据 | `/opt/devflow/data`，容器内`/data` |
 | 独立运行配置 | `/opt/devflow/config.env`，权限0600 |
 | 发布镜像选择 | `/opt/devflow/.env`，只保存`DEVFLOW_IMAGE` |
@@ -124,3 +124,13 @@ ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCo
 真实HTTP与官方SDK只读验证：前端index、Skill及77份代码/前端资源与发布清单一致；返回1张本人为共同执行人而非主执行人的任务，详情与可用操作正确，没有对真实任务执行领取或送验。部署记录位于 `/opt/devflow/releases/20261211-master-9deced3-180400/deployment-verification.json`。
 
 本人客户端已安全重新订阅更新执行器和Skill，保留Key、工作区、历史及原cron ID，容量为6。平台已验收且会话停止的旧执行记录仅做本地归档，没有重复送验；更新时原定时任务实际为PAUSED，已保留该状态并同步本地暂停标记，未擅自启用。
+
+## 任务编辑与AI人工确认上线（2026-12-14）
+
+功能提交为86931c0，运行镜像为devflow-task-center:20261214-ai-confirmation-0018。任务中心新增行内编辑、正式任务内容弹窗和独立AI确认说明；第三方订阅按本人执行关系及人工确认过滤，详见[任务AI确认](task-ai-confirmation.md)。
+
+完整更新前备份位于 /opt/devflow/backups/20261214-ai-confirmation-0018，包含运行配置、数据库、附件、导入原件、快照和临时缓存；旧历史备份未覆盖。启动迁移到0018，859项历史任务均为未确认，没有代替用户授权任何真实任务。用户、任务原字段、项目、成员、负责人、共同执行人、凭证、租约、附件、工时和交付的数量及SHA-256与升级前一致。
+
+本轮后端639项、前端190项通过，类型检查和生产构建通过；隔离本地HTTP及页面流程、旧库升级/降级、独立审查问题回归均已完成。镜像无网络、只读及500MB环境下迁移预检通过。更新备份、切换和校验约116.5秒，服务healthy、OOM=false、重启0次，memory/swap上限仍为524288000字节。
+
+线上只读核验既有1份有效凭证的未确认任务列表为空；公开订阅task_policy已声明人工确认、ai_instructions和未确认任务排除。完整结果在 /opt/devflow/releases/20261214-ai-confirmation-0018/deployment-verification.json。未执行真实任务确认、Agent开发或邮件测试，也未推送代码。
