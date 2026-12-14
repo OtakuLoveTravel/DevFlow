@@ -4,6 +4,7 @@ import {hours,nameOf,statusLabel,fmtDate,selectMetricTasks,effortEntries,effortR
 import {useWorkspace} from '../stores/workspace'
 import MetricParagraph from './MetricParagraph.vue'
 import MetricDetails from './MetricDetails.vue'
+import TaskClosureStats from './TaskClosureStats.vue'
 import {useKeywordPagination} from '../composables/useKeywordFilter'
 const props=defineProps<{report:Row;personal?:boolean}>(),store=useWorkspace(),details=ref<InstanceType<typeof MetricDetails>>()
 const tasks=computed<Row[]>(()=>props.report.task_details||[]),totals=computed<Row>(()=>props.report.weekly_totals||{}),members=computed<Row[]>(()=>props.report.member_analysis||[])
@@ -49,6 +50,7 @@ function observationDrill(item:Row){const ids=new Set(item.task_ids||[]);details
 function explanation(value:any){if(typeof value==='string')return value.replace(/。{2,}/g,'。');return [value.title,value.description,value.action,value.reason].filter(Boolean).map(text=>String(text).trim().replace(/[。；;]+$/,'')).join('。')+'。'}
 </script>
 <template><article class="weekly-complete" :class="{'personal-weekly':personal}">
+ <TaskClosureStats v-if="!personal" :tasks="report.tasks||tasks" :user-id="store.user?.id" :as-of="report.cutoff" scope-label="快照任务闭环"/>
  <div class="report-section-label">本周概览 <span>点数字可以核对明细</span></div>
  <div class="report-stats"><div v-for="metric in displayMetrics" :key="metric.key"><span>{{metric.label}}</span><button class="metric-number compact" @click="drill(metric.key)">{{value(metric.key)}}</button></div></div>
  <p v-if="personal" class="muted small">任务包含你负责、执行或协作的事项；投入仅统计本人。本周完成项不代表全部由本人独立执行。</p>

@@ -10,6 +10,7 @@ from task_center.integrations.records import ReportSnapshot, Notification, uid, 
 
 SHANGHAI = ZoneInfo('Asia/Shanghai')
 STATUS_NAMES = {'draft':'草稿','todo':'待开始','in_progress':'进行中','pending_review':'待验收','accepted':'已完成','cancelled':'已取消','paused':'暂不开发'}
+CLOSURE_METRICS=[('closure_rate','任务闭环率（%）'),('open_count','未闭环任务'),('pending_acceptance_count','待验收（报告身份）'),('overdue_open_count','逾期未闭环'),('week_closed_count','本周闭环'),('on_time_closure_rate','按期闭环率（%）')]
 TYPE_NAMES = {'requirement':'需求','bug':'缺陷','development':'开发任务','document':'文件任务','file':'文件任务','task':'开发任务'}
 
 
@@ -63,6 +64,7 @@ def summary(db, actor, filters=None):
     checked_period(start,end)
     svc = TaskService(db, actor)
     task_filters = {'team_id':filters.get('team_id'),'project_id':filters.get('project_id'),'customer_id':filters.get('customer_id')}
+    listing_filters={**task_filters,'mine':filters.get('mine'),'status':filters.get('status'),'mine_history':filters.get('mine_history'),'task_scope':filters.get('task_scope')}
     selected=filters.get('task_ids')
     if selected and filters.get('task_id'): raise AppError('VALIDATION_ERROR','单条与批量任务筛选不能同时使用')
     if isinstance(selected,str): selected=[tid.strip() for tid in selected.split(',') if tid.strip()]
@@ -74,9 +76,9 @@ def summary(db, actor, filters=None):
         if any(task_filters.get(k) and t.get('owner_team_id' if k=='team_id' else k) != task_filters[k] for t in tasks for k in task_filters):
             raise AppError('NOT_FOUND','筛选范围内未找到工单',404)
     else:
-        tasks = svc.list_tasks({k:v for k,v in {**task_filters,'mine':filters.get('mine'),'status':filters.get('status')}.items() if v})
-    if selected and filters.get('mine'):
-        execution_ids={t['id'] for t in svc.list_tasks({'mine':True,'status':filters.get('status')})}
+        tasks = svc.list_tasks({k:v for k,v in listing_filters.items() if v})
+    if selected and (filters.get('mine') or filters.get('task_scope')=='related'):
+        execution_ids={t['id'] for t in svc.list_tasks({k:v for k,v in listing_filters.items() if v})}
         tasks=[t for t in tasks if t['id'] in execution_ids]
     personal_id = filters.get('personal_user_id')
     if personal_id and personal_id!=actor.id:
@@ -130,6 +132,11 @@ def summary(db, actor, filters=None):
     due_accepted = [t for t in accepted_period if t.get('due_date')]
     ontime = [t for t in due_accepted if in_period(effective_completion_time(t),None,(date.fromisoformat(t['due_date'])+timedelta(days=1)).isoformat())]
     totals = {'total':len(tasks),'effective':len(active),'accepted':len(accepted),'accepted_in_period':len(accepted_period),'progress':round(len(accepted)/len(active)*100,1) if active else 0,'blocked':sum(bool(t.get('blocked_reason')) for t in active),'overdue':sum(bool(t.get('due_date') and t['due_date'] < today and t['status']!='accepted') for t in active),'pending_review':sum(t['status']=='pending_review' for t in active),'planned_minutes':sum(work.minutes for work in period_plans),'actual_minutes':sum(w.minutes for w in period_logs),'on_time_rate':round(len(ontime)/len(due_accepted)*100,1) if due_accepted else None,'on_time_denominator':len(due_accepted),'status_counts':dict(Counter(t['status'] for t in tasks)),'type_counts':dict(Counter(t['type'] for t in tasks))}
+    from task_center.task_closure import closure_statistics,closure_percentage
+    closure=closure_statistics(tasks,actor.id)
+    totals.update({key:value for key,value in closure.items() if key not in ('task_ids','definition','as_of','week_start')})
+    totals['progress']=closure['closure_rate']
+    totals['on_time_rate']=closure_percentage(len(ontime),len(due_accepted)) if due_accepted else None
     totals.update(manual_minutes=sum(w.minutes for w in period_logs if w.source=='manual'),date_derived_minutes=sum(w.minutes for w in period_logs if w.source=='date_derived'),effort_basis=DESCRIPTION,allocation_basis=BASIS,raw_minutes=sum(getattr(w,'raw_minutes',w.minutes) for w in period_logs),deduplicated_minutes=sum(getattr(w,'deduplicated_minutes',0) for w in period_logs))
     totals.update(planning_basis=PLANNING_BASIS,planning_description=PLANNING_DESCRIPTION,planned_raw_minutes=sum(work.raw_minutes for work in period_plans),planned_deduplicated_minutes=sum(work.deduplicated_minutes for work in period_plans),planning_unavailable=sum(bool(planning_issue(task)) for task in active))
     members = {}
@@ -155,7 +162,7 @@ def summary(db, actor, filters=None):
     for pid in dict.fromkeys([t['project_id'] for t in tasks]+list(project_minutes)):
         own=[t for t in active if t['project_id']==pid]
         done=sum(t['status']=='accepted' for t in own)
-        project_rows.append({'project_id':pid,'name':projects.get(pid,''),'tasks':len(own),'accepted':done,'progress':round(done/len(own)*100,1) if own else 0,'planned_minutes':sum(work.minutes for work in period_plans if plan_models[work.task_id].project_id==pid),'actual_minutes':project_minutes.get(pid,0)})
+        project_rows.append({'project_id':pid,'name':projects.get(pid,''),'tasks':len(own),'accepted':done,'progress':closure_percentage(done,len(own)),'planned_minutes':sum(work.minutes for work in period_plans if plan_models[work.task_id].project_id==pid),'actual_minutes':project_minutes.get(pid,0)})
     customer_rows=[]
     customer_minutes={}
     for work in period_logs:
@@ -164,7 +171,7 @@ def summary(db, actor, filters=None):
     for cid in dict.fromkeys([t.get('customer_id') for t in tasks]+list(customer_minutes)):
         own=[t for t in active if t.get('customer_id')==cid]
         done=sum(t['status']=='accepted' for t in own)
-        customer_rows.append({'customer_id':cid,'name':customers.get(cid,'未关联客户'),'tasks':len(own),'accepted':done,'progress':round(done/len(own)*100,1) if own else 0,'planned_minutes':sum(work.minutes for work in period_plans if plan_models[work.task_id].customer_id==cid),'actual_minutes':customer_minutes.get(cid,0)})
+        customer_rows.append({'customer_id':cid,'name':customers.get(cid,'未关联客户'),'tasks':len(own),'accepted':done,'progress':closure_percentage(done,len(own)),'planned_minutes':sum(work.minutes for work in period_plans if plan_models[work.task_id].customer_id==cid),'actual_minutes':customer_minutes.get(cid,0)})
     detailed=[]
     for t in tasks:
         row=dict(t); row.pop('execution_context',None); row['assignee_name']=users.get(t.get('assignee_id'),'未分配'); row['project_name']=projects.get(t['project_id'],''); row['customer_name']=customers.get(t.get('customer_id'),'')
@@ -193,7 +200,7 @@ def summary(db, actor, filters=None):
             if team:ids.add(team.manager_id)
         roster=[{'user_id':user.id,'name':user.name} for user in db.scalars(select(User).where(User.id.in_(ids),User.active.is_(True)).order_by(User.name,User.id))]
     for person in roster:members.setdefault(person['user_id'],{'user_id':person['user_id'],'name':person['name'],'tasks':0,'accepted':0,'actual_minutes':0,'planned_minutes':0,'blocked':0})
-    return {'totals':totals,'by_member':list(members.values()),'member_roster':roster,'by_project':project_rows,'by_customer':customer_rows,'tasks':detailed,'planned_entries':[dict(serialize(work),user_name=users.get(work.user_id,'')) for work in period_plans],'worklogs':[dict(serialize(w),user_name=users.get(w.user_id,'')) for w in period_logs],'filters':filters,'generated_at':now(),'timezone':'Asia/Shanghai','interval':'[start, end)'}
+    return {'closure':closure,'totals':totals,'by_member':list(members.values()),'member_roster':roster,'by_project':project_rows,'by_customer':customer_rows,'tasks':detailed,'planned_entries':[dict(serialize(work),user_name=users.get(work.user_id,'')) for work in period_plans],'worklogs':[dict(serialize(w),user_name=users.get(w.user_id,'')) for w in period_logs],'filters':filters,'generated_at':now(),'timezone':'Asia/Shanghai','interval':'[start, end)'}
 
 
 WEEKLY_METRICS = [('total','总计任务'),('completed','本周已完成任务'),('completion_rate','完成率（%）'),('planned_minutes','预计工时（分钟）'),('actual_minutes','本周实际工时（分钟）'),('manual_minutes','本周手工填报（分钟）'),('date_derived_minutes','本周日期推算（分钟）'),('completion_efficiency','完成效率（%）'),('efficiency_numerator_minutes','效率同批任务累计计划分钟'),('efficiency_denominator_minutes','效率同批任务累计实际分钟'),('efficiency_covered_tasks','效率纳入完成任务数'),('efficiency_excluded_tasks','效率资料不全排除数'),('completed_planned_minutes','已完成任务预计工时（分钟）'),('completed_actual_minutes','本周完成任务累计有效投入（分钟）'),('completed_period_actual_minutes','本周完成任务周内有效投入（分钟）'),('blocked','受阻任务'),('overdue','逾期任务'),('unassigned','未分配任务'),('missing_plan','缺计划任务'),('missing_worklogs','本周无工时记录任务')]
@@ -371,6 +378,7 @@ def build_excel(report):
     if report.get('totals',{}).get('effort_basis'):overview.append(['实际工时口径',report['totals']['effort_basis']])
     if report.get('totals',{}).get('planning_description'):overview.append(['预计工时口径',report['totals']['planning_description']])
     labels={'total':'工单总数','effective':'有效工单','accepted':'当前已完成','accepted_in_period':'区间完成数','manual_minutes':'手工填报（分钟）','date_derived_minutes':'日期推算（分钟）','planned_minutes':'计划工时（分钟）','actual_minutes':'区间实际工时（分钟）','progress':'项目进度（%）','blocked':'受阻数','overdue':'逾期数','pending_review':'待验收数','on_time_rate':'按期率（%）','on_time_denominator':'按期率分母'}
+    if 'closure_rate' in report.get('totals',{}):labels.update(CLOSURE_METRICS)
     for key,label in labels.items(): overview.append([label,report.get('totals',{}).get(key)])
     task_sheet=wb.create_sheet('任务明细'); task_sheet.append(['编号','标题','类型','状态','项目','负责人','计划开始','承诺完成','计划工时（分钟）','进度（%）','完成确认时间','阻塞原因','验收标准','任务说明','交付要求','预计测试','预计验收','预计上线','客户','来源完成时间'])
     for t in report.get('task_details',report.get('tasks',[])): task_sheet.append([t.get('number'),t.get('title'),TYPE_NAMES.get(t.get('type'),t.get('type')),STATUS_NAMES.get(t.get('status'),t.get('status')),t.get('project_name'),t.get('assignee_name'),t.get('start_date'),t.get('due_date'),report_task_planned_minutes(t,report),t.get('progress'),display_time(t.get('accepted_at')),t.get('blocked_reason'),t.get('acceptance_criteria'),t.get('description'),t.get('deliverable'),t.get('test_date'),t.get('review_date'),t.get('release_date'),t.get('customer_name'),display_time(t.get('completed_at'))])
@@ -471,6 +479,9 @@ def build_word(report):
     table=doc.add_table(rows=1,cols=2); table.style='Light Shading Accent 1'; table.rows[0].cells[0].text='指标'; table.rows[0].cells[1].text='结果'
     for key,label in [('effective','有效工单'),('accepted_in_period','区间完成数'),('actual_minutes','实际工时（分钟）'),('manual_minutes','手工填报（分钟）'),('date_derived_minutes','日期推算（分钟）'),('planned_minutes','计划工时（分钟）'),('blocked','受阻'),('overdue','逾期'),('on_time_rate','按期率（%）')]:
         c=table.add_row().cells; c[0].text=label; c[1].text=str(report.get('totals',{}).get(key,'—'))
+    for key,label in CLOSURE_METRICS:
+        if key not in report.get('totals',{}):continue
+        cells=table.add_row().cells;cells[0].text=label;value=report['totals'][key];cells[1].text='暂无' if value is None else str(value)
     doc.add_heading('成员当前台账工作量' if 'weekly_totals' in report else '成员工作量',1)
     from task_center.effort import DESCRIPTION
     doc.add_paragraph(report.get('totals',{}).get('effort_basis',DESCRIPTION))

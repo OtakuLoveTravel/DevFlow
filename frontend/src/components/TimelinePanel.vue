@@ -6,13 +6,22 @@ import {useWorkspace} from '../stores/workspace'
 import {type Row,nameOf,today,statusLabel,isManager,businessDate,statisticalTasks} from '../domain'
 import {matchesKeyword} from '../composables/useKeywordFilter'
 import TaskDetail from './TaskDetail.vue'
+import QuickFilters from './QuickFilters.vue'
+import {useQuickFilter} from '../composables/useQuickFilters'
 const store=useWorkspace(),rows=ref<Row[]>([]),loading=ref(false),selected=ref(''),scale=ref(36),team=ref(''),keyword=ref(''),dimension=ref('projects'),expanded=ref(new Set<string>()),collaborationMode=ref(!isManager(store.user!))
 const range=ref<[string,string]>([new Date(Date.now()-7*86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'}),new Date(Date.now()+35*86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})])
 const DAY=86400000
 function validDay(value?:string){const day=businessDate(value);if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return '';const stamp=new Date(day+'T00:00:00+08:00');return Number.isFinite(stamp.getTime())&&stamp.toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})===day?day:''}
 function dayStamp(value:string){return new Date(value+'T00:00:00+08:00').getTime()}
 function projectName(task:Row){return task.project_name||nameOf(store.projects,task.project_id)}
-const filteredRows=computed<Row[]>(()=>statisticalTasks(rows.value,store.projects).filter(task=>!['draft','cancelled'].includes(task.status)&&(!store.projectId||task.project_id===store.projectId)&&(!store.customerId||task.customer_id===store.customerId)&&(!team.value||task.owner_team_id===team.value)&&matchesKeyword(keyword.value,projectName(task),task.number,task.title,task.assignee_name||nameOf(store.users,task.assignee_id))))
+const keywordRows=computed<Row[]>(()=>statisticalTasks(rows.value,store.projects).filter(task=>!['draft','cancelled'].includes(task.status)&&(!store.projectId||task.project_id===store.projectId)&&(!store.customerId||task.customer_id===store.customerId)&&(!team.value||task.owner_team_id===team.value)&&matchesKeyword(keyword.value,projectName(task),task.number,task.title,task.assignee_name||nameOf(store.users,task.assignee_id))))
+const {quick,quickOptions,filteredRows}=useQuickFilter(keywordRows,()=>[
+ {value:'pending',label:'未闭环',matches:(row:Row)=>['todo','in_progress','pending_review'].includes(row.status)},
+ {value:'review',label:'待验收',matches:(row:Row)=>row.status==='pending_review'},
+ {value:'overdue',label:'逾期未完成',matches:(row:Row)=>row.status!=='accepted'&&!!row.due_date&&row.due_date<today()},
+ {value:'mine',label:'本人执行',matches:(row:Row)=>row.assignee_id===store.user?.id||(row.collaborator_ids||[]).includes(store.user?.id)},
+ {value:'unplanned',label:'缺少截止时间',matches:(row:Row)=>!row.due_date}
+])
 function schedule(task:Row){
  const due=validDay(task.due_date),explicitStart=validDay(task.start_date)
  if(!due)return {display_start_date:explicitStart,display_due_date:'',date_issue:'未排期：尚未设置截止时间',scheduled:false}
@@ -59,7 +68,7 @@ watch(()=>[store.projectId,store.customerId,team.value,collaborationMode.value],
 </script>
 <template><div class="panel list-workspace timeline-workspace" v-loading="loading">
  <div class="toolbar"><div class="inline-controls"><el-radio-group v-model="dimension" size="small" aria-label="甘特维度"><el-radio-button value="projects">项目维度</el-radio-button><el-radio-button value="tasks">任务维度</el-radio-button></el-radio-group><el-input v-model="keyword" clearable placeholder="搜索项目、任务编号、标题或执行人" aria-label="搜索项目或任务" class="list-keyword-input" style="width:260px"/><el-date-picker v-model="range" type="daterange" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" :clearable="false"/><el-select filterable v-model="team" clearable placeholder="全部团队" style="width:150px"><el-option v-for="item in store.teams" :key="item.id" :label="item.name" :value="item.id"/></el-select></div><div class="inline-controls"><el-switch v-model="collaborationMode" active-text="项目协作进度"/><span class="muted small">缩放</span><el-radio-group v-model="scale" size="small"><el-radio-button :value="24">紧凑</el-radio-button><el-radio-button :value="36">标准</el-radio-button><el-radio-button :value="60">详细</el-radio-button></el-radio-group></div></div>
- <div class="gantt-legend"><span><i class="dot blue"></i>待开始</span><span><i class="dot green"></i>进行中</span><span><i class="dot amber"></i>待验收</span><span><i class="dot gray"></i>已完成</span><span class="muted">{{projectRows.length}} 个项目 · {{planned.length}} 项已排期 · {{unplanned}} 项未排期或日期待核对</span></div>
+ <QuickFilters v-model="quick" :options="quickOptions" label="甘特快捷筛选"/><div class="gantt-legend"><span><i class="dot blue"></i>待开始</span><span><i class="dot green"></i>进行中</span><span><i class="dot amber"></i>待验收</span><span><i class="dot gray"></i>已完成</span><span class="muted">{{projectRows.length}} 个项目 · {{planned.length}} 项已排期 · {{unplanned}} 项未排期或日期待核对</span></div>
  <div v-if="displayRows.length" class="gantt-chart" aria-label="项目任务甘特图"><div class="gantt-matrix" :style="{gridTemplateColumns:`var(--gantt-label-width) ${days*scale}px`,width:`calc(var(--gantt-label-width) + ${days*scale}px)`}">
  <div class="gantt-label-head">{{dimension==='projects'?'项目 / 任务':'任务 / 执行人'}}</div><div class="gantt-date-head"><div v-for="date in dates" :key="date.key" :class="{weekend:date.weekend,current:date.key===today()}" :style="{width:scale+'px'}"><span>{{scale>=60?date.label:date.day}}</span></div></div>
  <template v-for="entry in displayRows" :key="entry.key">

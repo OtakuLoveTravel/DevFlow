@@ -5,6 +5,8 @@ import {api,query} from '../api/client'
 import {useWorkspace} from '../stores/workspace'
 import {nameOf,fmtDate,readableDeploymentSource,customerDeploymentProjects,type Row} from '../domain'
 import {usePagination} from '../composables/usePagination'
+import QuickFilters from './QuickFilters.vue'
+import {useQuickFilter} from '../composables/useQuickFilters'
 import {matchesKeyword} from '../composables/useKeywordFilter'
 const props=defineProps<{customerId?:string;projectId?:string;projectCustomerId?:string}>()
 const store=useWorkspace(),rows=ref<Row[]>([]),loading=ref(false),saving=ref(false),dialog=ref(false),editing=ref(''),form=reactive<Row>({}),revealed=ref<Row>({}),revealing=ref(''),clearServer=ref(false),clearDatabase=ref(false),sourceOpen=ref(false),sourceText=ref(''),sourceLoading=ref(false)
@@ -24,13 +26,19 @@ const groupedRows=computed<Row[]>(()=>{
  return Array.from(groups.values()).map(group=>{const components:Row[]=group.components,statuses=unique(components.map(r=>states[r.status]||r.status||'未填写')),env=unique(components.map(r=>environments[r.environment]||r.environment||'未填写'))
  return {...group,status_label:statuses.length===1?statuses[0]:'混合（'+statuses.join('、')+'）',environment_label:env.join('、'),server_count:unique(components.map(r=>r.server_ip?.trim())).length,implementation_owner_names:unique(components.flatMap(r=>r.implementation_owner_names||r.implementation_owner_ids?.map((id:string)=>nameOf(store.users,id))||[])),deployer_names:unique(components.flatMap(r=>r.deployer_names||r.deployer_ids?.map((id:string)=>nameOf(store.users,id))||[])),updated_at:components.map(r=>r.updated_at).filter(Boolean).sort().at(-1)}})
 })
-const filteredGroups=computed(()=>{const matches=new Set(filteredRows.value.map(r=>r.id));return groupedRows.value.filter(group=>matchesKeyword(keyword.value,nameOf(store.projects,group.project_id),nameOf(store.customers,group.customer_id),group.status_label,group.environment_label,group.implementation_owner_names,group.deployer_names)||group.components.some((r:Row)=>matches.has(r.id)))})
+const keywordGroups=computed(()=>{const matches=new Set(filteredRows.value.map(r=>r.id));return groupedRows.value.filter(group=>matchesKeyword(keyword.value,nameOf(store.projects,group.project_id),nameOf(store.customers,group.customer_id),group.status_label,group.environment_label,group.implementation_owner_names,group.deployer_names)||group.components.some((r:Row)=>matches.has(r.id)))})
+const {quick,quickOptions,filteredRows:filteredGroups}=useQuickFilter(keywordGroups,()=>[
+ {value:'deployed',label:'全部已部署',matches:(group:Row)=>group.components.length>0&&group.components.every((row:Row)=>row.status==='deployed')},
+ {value:'pending',label:'待维护',matches:(group:Row)=>group.components.some((row:Row)=>['not_deployed','deploying','update_pending','failed'].includes(row.status))},
+ {value:'mine',label:'本人负责',matches:(group:Row)=>group.components.some((row:Row)=>[...(row.implementation_owner_ids||[]),...(row.deployer_ids||[])].includes(store.user?.id))},
+ {value:'production',label:'生产环境',matches:(group:Row)=>group.components.some((row:Row)=>row.environment==='production')}
+])
 const {page,pageSize,pagedRows}=usePagination(filteredGroups)
 const groupOpen=ref(false),selectedGroupId=ref(''),fixedPair=ref<Row|null>(null)
 const activeGroup=computed(()=>groupedRows.value.find(group=>group.id===selectedGroupId.value))
 function openGroup(group:Row){selectedGroupId.value=group.id;groupOpen.value=true}
 function componentName(row:Row){const name=String(row.name||'未命名组件');if(/ · .* · .*:\d+ · [a-f0-9]{8}$/i.test(name))return name.split(' · ')[0]||'部署组件';return name.replace(/(?:[-_\s]+)?[a-f0-9]{8,64}(?:[-_\s]+.*)?$/i,'').replace(/(?:[-_\s]+)?(?:Sheet\d*|工作表).*?(?:行|row|R)\s*\d+.*$/i,'').trim()||'部署组件'}
-watch(keyword,()=>page.value=1)
+watch([keyword,quick],()=>page.value=1)
 const detailTab=ref('connection'),detailLoading=ref(false)
 let detailRequest=0,loadRequest=0
 const states:Record<string,string>={not_deployed:'未部署',deploying:'部署中',deployed:'已部署',update_pending:'待更新',failed:'部署失败',disabled:'已停用'}
@@ -52,7 +60,7 @@ watch(()=>form.project_id,()=>{if(editing.value)return;if(!props.projectCustomer
 onMounted(load)
 </script>
 <template><div class="panel list-workspace deployments-workspace"><div class="section-toolbar"><span class="muted">按客户和项目维护实施档案，服务器与组件配置在档案内查看。</span><div class="inline-controls"><el-input class="list-keyword-input" v-model="keyword" placeholder="搜索项目、客户、服务器或目录" aria-label="搜索实施信息" clearable/><el-button v-if="managedProjects.length" type="primary" @click="open()">新增实施配置</el-button></div></div>
- <el-table :data="pagedRows" v-loading="loading" height="100%">
+ <QuickFilters v-model="quick" :options="quickOptions" label="实施快捷筛选"/><el-table :data="pagedRows" v-loading="loading" height="100%">
  <el-table-column label="项目 / 客户" min-width="190"><template #default="{row}"><strong>{{nameOf(store.projects,row.project_id)}}</strong><div class="muted small">{{row.customer_id?nameOf(store.customers,row.customer_id):'未关联客户'}}</div></template></el-table-column>
  <el-table-column prop="environment_label" label="环境" min-width="100" show-overflow-tooltip/>
  <el-table-column prop="status_label" label="整体部署状态" min-width="160" show-overflow-tooltip/>
@@ -67,7 +75,7 @@ onMounted(load)
  <template v-if="activeGroup"><div class="section-toolbar"><span class="muted">{{activeGroup.components.length}} 个配置组件 · {{activeGroup.server_count}} 台服务器 · {{activeGroup.status_label}}</span><el-button v-if="managedProjects.some(p=>p.id===activeGroup?.project_id)" type="primary" @click="open(undefined,activeGroup)">新增服务器 / 组件</el-button></div>
  <el-table :data="activeGroup.components" max-height="min(58vh,560px)"><el-table-column label="组件" min-width="160"><template #default="{row}">{{componentName(row)}}</template></el-table-column><el-table-column label="环境 / 状态" min-width="130"><template #default="{row}">{{environments[row.environment]||row.environment}} / {{states[row.status]||row.status}}</template></el-table-column><el-table-column label="服务器 / 账号" min-width="155"><template #default="{row}"><div>{{row.server_ip||'—'}}</div><span class="muted">{{row.server_username||'未填账号'}}</span></template></el-table-column><el-table-column label="数据库 / 账号" min-width="155"><template #default="{row}"><div>{{row.database_address||'—'}}</div><span class="muted">{{row.database_username||'未填账号'}}</span></template></el-table-column><el-table-column prop="deploy_directory" label="部署路径" min-width="170" show-overflow-tooltip/><el-table-column label="操作" width="110"><template #default="{row}"><el-button text @click="open(row)">查看 / 编辑</el-button></template></el-table-column></el-table></template>
  </el-dialog>
- <el-dialog v-model="dialog" :title="editing?'实施信息与维护':'新增实施信息'" width="min(1120px,96vw)" top="5vh" class="implementation-editor" :close-on-click-modal="false" append-to-body destroy-on-close>
+ <el-dialog v-model="dialog" :title="editing?'实施信息与维护':'新增实施信息'" width="min(1120px,96vw)" align-center class="implementation-editor compact-editor-dialog" :close-on-press-escape="!saving" :show-close="!saving" :close-on-click-modal="false" append-to-body destroy-on-close>
  <div v-if="editing&&form.has_source_document" class="implementation-source"><span class="muted">{{form.source_reference?.file_name||form.source_reference?.file||'已归档原始部署说明'}}</span><el-button text :loading="sourceLoading" @click="viewSource">查看原始部署说明</el-button></div>
  <el-form label-position="top" :disabled="saving||form.can_edit===false" @submit.prevent="save" v-loading="detailLoading"><el-tabs v-model="detailTab">
  <el-tab-pane label="项目与人员" name="basic"><div class="implementation-grid">

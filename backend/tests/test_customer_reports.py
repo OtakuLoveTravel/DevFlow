@@ -34,10 +34,10 @@ def test_report_customer_filter_covers_personal_history_and_summary(ext_ctx):
     for ident in ids:db.get(Task,ident).assignee_id='bob'
     db.commit()
     own=summary(db,principal_for_user(alice),{'customer_id':'c1'})
-    assert own['tasks']==[]
+    assert [task['id'] for task in own['tasks']]==[ids[0]]
     assert own['totals']['actual_minutes']==15
     assert own['by_customer'][0]['actual_minutes']==15
-    assert own['by_customer'][0]['tasks']==0
+    assert own['by_customer'][0]['tasks']==1
 
 
 def test_selected_export_cannot_ignore_customer_filter(ext_ctx):

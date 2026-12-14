@@ -274,7 +274,7 @@ def test_async_export_is_snapshot_and_download_checks_current_permission(ext_ctx
     assert err.value.code=='NOT_FOUND'
 
 
-def test_member_summary_keeps_own_work_after_reassignment_without_task_details(ext_ctx):
+def test_member_summary_keeps_readonly_own_work_and_history_after_reassignment(ext_ctx):
     from task_center.services import TaskService
     from task_center.integrations.reporting import summary
     db,admin,alice,bob,_,_=ext_ctx; manager=TaskService(db,principal_for_user(admin))
@@ -283,8 +283,9 @@ def test_member_summary_keeps_own_work_after_reassignment_without_task_details(e
     manager.action(t['id'],'reassign',{'expected_version':t['version'],'assignee_id':'bob','reason':'接力'})
     report=summary(db,principal_for_user(alice),{'start':'2026-12-01','end':'2027-01-01'})
     assert report['totals']['actual_minutes']==75
-    assert report['tasks']==[]
-    assert '改派后不可见的任务标题' not in str(report)
+    assert [row['id'] for row in report['tasks']]==[t['id']]
+    assert report['tasks'][0]['has_my_execution_history'] is True
+    assert not TaskService(db,principal_for_user(alice)).can_access(db.get(Task,t['id']),write=True)
     assert all(w['user_id']=='alice' for w in report['worklogs'])
     db.query(ProjectMember).filter_by(project_id='project',user_id='alice').delete(); db.commit()
     assert summary(db,principal_for_user(alice),{})['totals']['actual_minutes']==0
@@ -473,7 +474,7 @@ def test_project_actual_minutes_use_original_worklog_project(ext_ctx):
     assert report['by_project'][0]['actual_minutes']==95
     own=summary(db,principal_for_user(alice),{})
     assert own['by_project'][0]['actual_minutes']==95
-    assert own['by_project'][0]['tasks']==0
+    assert own['by_project'][0]['tasks']==1
 
 
 def test_weekly_export_uses_fixed_snapshot_and_requires_existing_snapshot(ext_ctx):

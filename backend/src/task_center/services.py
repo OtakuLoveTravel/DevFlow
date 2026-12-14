@@ -106,6 +106,14 @@ class TaskService:
         if self.actor.role=='admin':return True
         return bool(self.db.scalar(select(ProjectMember.id).where(ProjectMember.project_id==task.project_id,ProjectMember.user_id==self.actor.id,ProjectMember.role=='manager')))
 
+    def execution_history_query(self):
+        return select(WorkLog.task_id).where(WorkLog.user_id==self.actor.id).union(select(Delivery.task_id).where(Delivery.created_by==self.actor.id),select(TaskEvent.task_id).where(TaskEvent.actor_id==self.actor.id,TaskEvent.action.in_(('start','progress','submit'))))
+
+    def has_execution_history(self, task):
+        if self.actor.agent_id:return False
+        if self._view_cache is not None:return task.id in self._view_cache.get('execution_history',set())
+        return bool(self.db.scalar(select(Task.id).where(Task.id==task.id,Task.id.in_(self.execution_history_query())).limit(1)))
+
     def can_access(self, task, write=False):
         if not task or not self.project_access(task.project_id): return False
         if (task.fields or {}).get('_discarded_draft'):return self.manages_drafts(task)
@@ -115,6 +123,8 @@ class TaskService:
         if task.status=="draft":
             return task.created_by==self.actor.id and (not self.actor.agent_id or "tasks:create" in self.actor.scopes)
         if write: return task.assignee_id==self.actor.id or collaborator
+        if not self.actor.agent_id and task.created_by==self.actor.id:return True
+        if self.has_execution_history(task):return True
         return task.assignee_id is None or task.assignee_id==self.actor.id or task.acceptor_id==self.actor.id or collaborator
 
     def _load(self, task_id, write=False):
@@ -134,6 +144,7 @@ class TaskService:
         data['owner_ids']=self.owner_ids(task)
         names=self._view_cache['users'] if self._view_cache is not None else dict(self.db.execute(select(User.id,User.name).where(User.id.in_(data['owner_ids']))).all())
         data['owner_names']=[names.get(i,'') for i in data['owner_ids']]
+        data['has_my_execution_history']=self.has_execution_history(task)
         data['collaborator_ids']=self._view_cache['collaborators'].get(task.id,[]) if self._view_cache is not None else list(self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id==task.id)))
         data['dependency_ids']=self._view_cache['dependencies'].get(task.id,[]) if self._view_cache is not None else list(self.db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id==task.id)))
         attached=self.task_files(task.id)
@@ -196,9 +207,16 @@ class TaskService:
         if filters.get('assignee_id'):
             executors=filters['assignee_id'] if isinstance(filters['assignee_id'],list) else [filters['assignee_id']]
             q=q.where(or_(Task.assignee_id.in_(executors),Task.id.in_(select(TaskCollaborator.task_id).where(TaskCollaborator.user_id.in_(executors)))))
+        execution=or_(Task.assignee_id==self.actor.id,Task.id.in_(select(TaskCollaborator.task_id).where(TaskCollaborator.user_id==self.actor.id)))
+        owner=Task.id.in_(select(TaskOwner.task_id).where(TaskOwner.user_id==self.actor.id))
+        acceptance=(Task.status=='pending_review') & or_(Task.acceptor_id==self.actor.id,owner) if not self.actor.agent_id else False
+        scope=filters.get('task_scope','all')
+        if scope not in ('all','related'):raise AppError('VALIDATION_ERROR','任务范围须为all或related')
+        if scope=='related':q=q.where(or_(execution,owner,Task.acceptor_id==self.actor.id,Task.created_by==self.actor.id,Task.id.in_(self.execution_history_query()) if not self.actor.agent_id else False))
         if filters.get('mine'):
-            q=q.where(or_((Task.assignee_id.is_(None) & (Task.status=='todo')) if filters.get('include_unassigned') is True else False,Task.assignee_id==self.actor.id,Task.id.in_(select(TaskCollaborator.task_id).where(TaskCollaborator.user_id==self.actor.id))))
-            if not filters.get('status'):q=q.where(Task.status.in_(('todo','in_progress','pending_review')))
+            history=filters.get('mine_history') in (True,'true','1','yes') or bool(filters.get('status'))
+            q=q.where(or_((Task.assignee_id.is_(None) & (Task.status=='todo')) if filters.get('include_unassigned') is True else False,execution,acceptance,Task.id.in_(self.execution_history_query()) if history and not self.actor.agent_id else False))
+            if not history:q=q.where(Task.status.in_(('todo','in_progress','pending_review')))
         if filters.get('q'):
             needle=str(filters['q'])[:200];q=q.where(or_(Task.title.contains(needle,autoescape=True),Task.number.contains(needle,autoescape=True)))
         if filters.get('updated_since'):q=q.where(Task.updated_at>=filters['updated_since'])
@@ -220,7 +238,7 @@ class TaskService:
         effort_logs=defaultdict(list)
         for w in effective_worklogs(self.db,task_ids):effort_logs[w.task_id].append(w)
         efforts={e.task_id:e for e in self.db.scalars(select(DateEffort).where(DateEffort.task_id.in_(task_ids)))}
-        self._view_cache={"project_statuses":dict(self.db.execute(select(Project.id,Project.status)).all()),"effort_logs":effort_logs,"efforts":efforts,'projects':{p['id']:p['name'] for p in self.get_visible_projects()},'customers':dict(self.db.execute(select(Customer.id,Customer.name)).all()),'users':dict(self.db.execute(select(User.id,User.name)).all()),'teams':dict(self.db.execute(select(Team.id,Team.name)).all()),'project_roles':dict(self.db.execute(select(ProjectMember.project_id,ProjectMember.role).where(ProjectMember.user_id==self.actor.id)).all()),'team_roles':dict(self.db.execute(select(TeamMember.team_id,TeamMember.role).where(TeamMember.user_id==self.actor.id)).all()),'owners':owners,'collaborators':collab,'dependencies':deps,'plans':plans,'files':files}
+        self._view_cache={"project_statuses":dict(self.db.execute(select(Project.id,Project.status)).all()),"effort_logs":effort_logs,"efforts":efforts,'projects':{p['id']:p['name'] for p in self.get_visible_projects()},'customers':dict(self.db.execute(select(Customer.id,Customer.name)).all()),'users':dict(self.db.execute(select(User.id,User.name)).all()),'teams':dict(self.db.execute(select(Team.id,Team.name)).all()),'project_roles':dict(self.db.execute(select(ProjectMember.project_id,ProjectMember.role).where(ProjectMember.user_id==self.actor.id)).all()),'team_roles':dict(self.db.execute(select(TeamMember.team_id,TeamMember.role).where(TeamMember.user_id==self.actor.id)).all()),'execution_history':set(self.db.scalars(self.execution_history_query())) if not self.actor.agent_id else set(),'owners':owners,'collaborators':collab,'dependencies':deps,'plans':plans,'files':files}
         try:return [self.task_dict(t) for t in rows if self.can_access(t)]
         finally:self._view_cache=None
 

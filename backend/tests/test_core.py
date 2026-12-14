@@ -72,7 +72,8 @@ def test_reassign_keeps_original_work_and_draft_missing(ctx):
     s=TaskService(db,principal_for_user(a));w=s.log_work(t['id'],{'work_date':'2026-12-10','minutes':90})
     t=m.action(t['id'],'reassign',{'expected_version':t['version'],'assignee_id':'bob','reason':'调整'})
     assert db.get(WorkLog,w['id']).user_id=='alice'
-    assert t['id'] not in {row['id'] for row in s.list_tasks()}
+    assert t['id'] in {row['id'] for row in s.list_tasks()}
+    assert t['id'] not in {row['id'] for row in s.list_tasks({'mine':True})}
 
 def test_invalid_state_and_scope(ctx):
     from task_center.services import TaskService
