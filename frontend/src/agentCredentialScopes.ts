@@ -1,0 +1,2 @@
+export const agentScopes=['tasks:read','tasks:create','tasks:claim','tasks:write','tasks:manage','worklogs:write','files:read','files:write','results:submit','recommendations:read']
+export const agentScopeNames:Record<string,string>={'tasks:read':'读取任务','tasks:create':'新增草稿','tasks:claim':'领取执行','tasks:write':'更新进度','tasks:manage':'任务管理（发布、开始、编辑、验收）','worklogs:write':'登记工时','files:read':'读取文件','files:write':'上传产出','results:submit':'提交验收','recommendations:read':'负责人推荐'}

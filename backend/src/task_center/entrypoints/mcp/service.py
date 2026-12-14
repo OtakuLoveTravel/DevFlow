@@ -22,7 +22,8 @@ from task_center.services import TaskService, serialize, agent_executable, ai_ex
 from .models import AgentCredential, AgentUpload, IdempotencyRecord, TaskLease, new_id, now
 from .tools import TOOL_SCHEMAS
 
-SCOPES = {'tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'worklogs:write', 'files:read', 'files:write', 'results:submit', 'recommendations:read'}
+SCOPES = {'tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'tasks:manage', 'worklogs:write', 'files:read', 'files:write', 'results:submit', 'recommendations:read'}
+MEMBER_TOOLS = {'publish_task':'publish','edit_task':'edit','start_task':'start','complete_task':'accept'}
 TOOL_SCOPE = {
     'list_projects': 'tasks:read', 'list_my_tasks': 'tasks:read', 'get_task': 'tasks:read',
     'list_task_events': 'tasks:read', 'create_task': 'tasks:create', 'draft_tasks': 'tasks:create',
@@ -31,8 +32,10 @@ TOOL_SCOPE = {
     'update_progress': 'tasks:write', 'change_task_status': 'tasks:write', 'log_work': 'worklogs:write',
     'get_file_text': 'files:read', 'prepare_upload': 'files:write', 'complete_upload': 'files:write',
     'submit_result': 'results:submit',
+    'list_tasks':'tasks:manage', 'publish_task':'tasks:manage', 'edit_task':'tasks:manage', 'start_task':'tasks:manage', 'complete_task':'tasks:manage',
 }
 WRITE_TOOLS = {'create_task', 'draft_tasks', 'update_task', 'claim_task', 'renew_claim', 'release_claim', 'update_progress', 'change_task_status', 'log_work', 'prepare_upload', 'complete_upload', 'submit_result'}
+WRITE_TOOLS.update(MEMBER_TOOLS)
 
 
 def utc(value: str) -> datetime:
@@ -124,12 +127,13 @@ def personally_assigned_task(db, actor, task):
 
 
 def _visible_file_contexts(db, file, actor, projects, credential=None, require_readable=False, draft_creation=False):
-    service = TaskService(db, actor)
+    delegated='tasks:manage' in actor.scopes
+    service = TaskService(db, actor, member_operations=delegated)
     visible = []
     for task in file_contexts(db, file):
         if task.project_id not in projects or not service.can_access(task):
             continue
-        if actor.agent_id and (not personally_assigned_task(db, actor, task) or (not ai_execution_ready(task) and not (draft_creation and task.status=='draft' and task.created_by==actor.id))):
+        if actor.agent_id and not delegated and (not personally_assigned_task(db, actor, task) or (not ai_execution_ready(task) and not (draft_creation and task.status=='draft' and task.created_by==actor.id))):
             continue
         if credential and credential.task_types and task.type not in credential.task_types:
             continue
@@ -149,7 +153,7 @@ def _visible_file_contexts(db, file, actor, projects, credential=None, require_r
 def human_credential_actor(db, actor: Principal) -> Principal:
     if actor.agent_id:
         raise AppError('FORBIDDEN', 'Agent 不能管理凭证', 403)
-    current=db.get(User,actor.id)
+    current=db.get(User,actor.id,populate_existing=True)
     if not current or not current.active:raise AppError('FORBIDDEN','当前成员不存在或已禁用',403)
     if current.must_change_password:raise AppError('PASSWORD_CHANGE_REQUIRED','请先修改初始密码',428)
     return Principal(id=current.id,role=current.role,name=current.name)
@@ -206,6 +210,53 @@ def issue_credential(db, actor: Principal, data: dict) -> dict:
 
 def credential_public(credential) -> dict:
     return {**{key: getattr(credential, key) for key in ['id', 'name', 'user_id', 'project_ids', 'scopes', 'task_types', 'source_file_ids', 'active', 'expires_at', 'created_at']},'permanent':credential.expires_at is None}
+
+
+def update_credential_scopes(db, actor, credential_id, data):
+    TaskService(db,actor).write_lock()
+    actor=human_credential_actor(db,actor)
+    key=db.get(AgentCredential,credential_id,populate_existing=True)
+    if not key or actor.role!='admin' and key.user_id!=actor.id:
+        raise AppError('NOT_FOUND','凭证不存在或无管理权限',404)
+    if not key.active or credential_expired(key):raise AppError('CREDENTIAL_EXPIRED','已失效凭证不能调整权限',409)
+    if set(data)!={'scopes','expected_scopes'}:raise AppError('VALIDATION_ERROR','仅允许调整scope并提供原scope')
+    for name in ['scopes','expected_scopes']:
+        if not isinstance(data[name],list) or any(not isinstance(s,str) for s in data[name]):raise AppError('VALIDATION_ERROR','scope须为字符串列表')
+    if not data['scopes'] or not set(data['scopes'])<=SCOPES:raise AppError('VALIDATION_ERROR','包含无效scope')
+    if set(data['expected_scopes'])!=set(key.scopes):raise AppError('VERSION_CONFLICT','权限已改变，请刷新后重试',409)
+    previous=list(key.scopes);key.scopes=list(dict.fromkeys(data['scopes']))
+    if set(previous)-set(key.scopes):
+        for lease in db.scalars(select(TaskLease).where(TaskLease.credential_id==key.id,TaskLease.active==True)):lease.active=False
+    db.add(AuditEvent(actor_id=actor.id,action='agent.credential.scopes',details={'credential_id':key.id,'previous_scopes':previous,'scopes':key.scopes}))
+    db.commit();return credential_public(key)
+
+
+def scoped_member_task(db, credential, actor, task_id, operation=None):
+    ensure_scope(credential,'tasks:manage')
+    ensure_scope(credential,'tasks:read')
+    service=TaskService(db,actor,member_operations=True)
+    task=db.get(Task,task_id)
+    if not task or task.project_id not in actor.project_ids or task.project_id not in credential.project_ids or credential.task_types and task.type not in credential.task_types or not service.can_access(task):
+        raise AppError('NOT_FOUND','任务不存在或未授权',404)
+    if operation in ('publish','edit'):
+        allowed=service.manages(task)
+    elif operation=='accept':
+        allowed=service.manages(task) or task.acceptor_id==actor.id
+    elif operation=='start':
+        allowed=service.can_access(task,True)
+    else:
+        allowed=True
+    if not allowed:raise AppError('FORBIDDEN','本人当前没有该任务操作权限',403)
+    return task
+
+
+def member_task_actions(service, task):
+    actions=[]
+    if service.manages(task) and task.status=='draft':actions.append('publish_task')
+    if service.manages(task) and task.status not in ('accepted','cancelled'):actions.append('edit_task')
+    if service.can_access(task,True) and task.assignee_id and task.status=='todo':actions.append('start_task')
+    if (service.manages(task) or task.acceptor_id==service.actor.id) and task.status=='pending_review':actions.append('complete_task')
+    return actions
 
 
 def ensure_scope(credential, scope):
@@ -305,9 +356,10 @@ def _result_task(data):
     return {**data, 'task_id': data['id'], 'task_number': data.get('number')}
 
 
-def _check_replay_access(db, credential, actor, args, draft_creation=False):
+def _check_replay_access(db, credential, actor, args, draft_creation=False, member_operation=None, member_read=False):
     if args.get('task_id'):
-        scoped_task(db, credential, actor, args['task_id'])
+        if member_operation or member_read:scoped_member_task(db,credential,actor,args['task_id'],member_operation)
+        else:scoped_task(db, credential, actor, args['task_id'])
     project = args.get('project_id') or args.get('task', {}).get('project_id')
     if project and project not in actor.project_ids:
         raise AppError('FORBIDDEN', '项目未授权', 403)
@@ -345,8 +397,8 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                 db.info['defer_commit'] = True
             credential, actor = authenticate(db, token)
             ensure_scope(credential, TOOL_SCOPE[name])
-            _check_replay_access(db, credential, actor, args, draft_creation=name in ('create_task','draft_tasks'))
-            if write and args.get("task_id"):
+            _check_replay_access(db, credential, actor, args, draft_creation=name in ('create_task','draft_tasks'),member_operation=MEMBER_TOOLS.get(name),member_read=name in ('get_task','list_task_events') and 'tasks:manage' in credential.scopes)
+            if write and name not in MEMBER_TOOLS and args.get("task_id"):
                 task=db.get(Task,args["task_id"])
                 if task and (not agent_executable(task) or db.get(Project,task.project_id).status=="paused"):raise AppError("AGENT_EXECUTION_FORBIDDEN","远程处理任务须由人员操作",403)
             if write and args.get("upload_id"):
@@ -383,7 +435,25 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
 
 
 def _execute(db, credential, actor, name, a):
-    service = TaskService(db, actor, file_authorizer=lambda file: bool(authorized_file(db, credential, actor, file.id, draft_creation=name in ('create_task','draft_tasks'))))
+    delegated=name in MEMBER_TOOLS or name=='list_tasks' or name in ('get_task','list_task_events') and 'tasks:manage' in credential.scopes
+    service = TaskService(db, actor, file_authorizer=lambda file: bool(authorized_file(db, credential, actor, file.id, draft_creation=name in ('create_task','draft_tasks'))),member_operations=delegated)
+    if name=='list_tasks':
+        ensure_scope(credential,'tasks:read')
+        rows=service.list_tasks({'mine':False,'project_id':a.get('project_id'),'customer_id':a.get('customer_id'),'status':a.get('status')})
+        rows=[row for row in rows if row['project_id'] in actor.project_ids and (not credential.task_types or row['type'] in credential.task_types)]
+        for row in rows:
+            row['allowed_actions']=member_task_actions(service,db.get(Task,row['id']))
+            row['available_actions']=row['allowed_actions']
+        return _page(sorted(rows,key=lambda row:(row.get('updated_at',''),row['id'])),a)
+    if name in MEMBER_TOOLS:
+        task=scoped_member_task(db,credential,actor,a['task_id'],MEMBER_TOOLS[name])
+        if name=='edit_task':
+            patch=dict(a['patch'])
+            if credential.task_types and patch.get('type',task.type) not in credential.task_types:raise AppError('FORBIDDEN','目标任务类型未授权',403)
+            service.update_task(task.id,{**patch,'expected_version':a['expected_version']})
+        else:
+            service.action(task.id,MEMBER_TOOLS[name],{k:v for k,v in a.items() if k not in ('task_id','request_id')})
+        return _result_task(_execute(db,credential,actor,'get_task',{'task_id':task.id}))
     if name == 'list_projects':
         projects = [p for p in service.get_visible_projects() if p['id'] in credential.project_ids]
         for project in projects:
@@ -408,7 +478,7 @@ def _execute(db, credential, actor, name, a):
                 row['execution_lease'] = {'expires_at': lease.expires_at, 'owned_by_me': lease.credential_id == credential.id, **({'lease_id': lease.id, 'lease_version': lease.version} if lease.credential_id == credential.id else {})}
         return _page(sorted(rows, key=lambda row: (row.get('updated_at', ''), row['id'])), a)
     if name == 'get_task':
-        task = scoped_task(db, credential, actor, a['task_id'])
+        task = scoped_member_task(db,credential,actor,a['task_id']) if delegated else scoped_task(db, credential, actor, a['task_id'])
         result = service.get_task(task.id)
         files = service.task_files(task.id)
         visible = []
@@ -427,9 +497,11 @@ def _execute(db, credential, actor, name, a):
         result['latest_delivery'] = deliveries[0] if deliveries else None
         result['plan_versions'] = [serialize(plan) for plan in db.scalars(select(PlanVersion).where(PlanVersion.task_id == task.id).order_by(PlanVersion.version))]
         actions = []
-        if task.status == 'draft' and task.created_by == actor.id and agent_executable(task) and db.get(Project,task.project_id).status!='paused' and 'tasks:write' in credential.scopes:
+        if delegated:
+            actions.extend(member_task_actions(service,task))
+        if task.status == 'draft' and task.created_by == actor.id and ai_execution_ready(task) and db.get(Project,task.project_id).status!='paused' and 'tasks:write' in credential.scopes:
             actions.append('update_task')
-        if task_executor(db, task, actor.id) and task.status in ('todo', 'in_progress') and agent_executable(task) and db.get(Project,task.project_id).status!='paused':
+        if task_executor(db, task, actor.id) and task.status in ('todo', 'in_progress') and ai_execution_ready(task) and db.get(Project,task.project_id).status!='paused':
             held = result['execution_lease']
             if not held and 'tasks:claim' in credential.scopes:
                 actions.append('claim_task')
@@ -445,6 +517,7 @@ def _execute(db, credential, actor, name, a):
                 if 'results:submit' in credential.scopes and task.status == 'in_progress':
                     actions.append('submit_result')
         result['allowed_actions'] = actions
+        result['available_actions'] = actions
         return result
     if name == 'list_task_events':
         rows = service.list_events(a['task_id'])

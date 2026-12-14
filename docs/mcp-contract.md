@@ -22,6 +22,7 @@
 | --- | --- |
 | tasks:read | 读取授权任务及必要上下文 |
 | tasks:create | 新增任务草稿及批量草稿 |
+| tasks:manage | 按代表成员当前权限发布、开始、修改、验收完成；须同时有tasks:read |
 | tasks:claim | 领取、续租和释放自己的可执行任务 |
 | tasks:write | 更新执行字段、进度和阻塞，开始执行 |
 | worklogs:write | 记录代表成员的实际工时，保留 Agent 操作者 |
@@ -29,13 +30,18 @@
 | results:submit | 创建交付版本并送验 |
 | recommendations:read | 对授权项目推荐责任人 |
 
-scope 与对象授权同时成立才允许操作。任务 ID、文件 ID、lease_id 都不是授权凭证。scope 不授予发布、验收、改派或跨项目访问。
+scope 与对象授权同时成立才允许操作。任务 ID、文件 ID、lease_id 都不是授权凭证。普通执行scope不授予发布或验收权；独立tasks:manage仅委托成员已有的操作权，不增加成员角色或跨项目权限。
 
 ## 3. 工具清单
 
 | 工具 | 主要输入 | 结果/规则 |
 | --- | --- | --- |
 | list_projects | cursor、limit | 仅返回 Agent 获准项目，不暴露组织全体名单 |
+| list_tasks | project_id、customer_id、status[]、cursor、limit | 需tasks:manage和tasks:read；成员真实可见任务与Key项目/类型授权的交集，包含未确认草稿 |
+| publish_task | request_id、task_id、expected_version | 需tasks:manage及本人发布权限，不确认AI执行 |
+| edit_task | request_id、task_id、expected_version、patch | 需tasks:manage及本人编辑权限；执行范围变化撤销AI确认及旧租约 |
+| start_task | request_id、task_id、expected_version | 需tasks:manage及本人开始权限；不授予编码授权或执行租约 |
+| complete_task | request_id、task_id、expected_version、delivery_id、reason（可选） | 需tasks:manage及本人验收权限；只验收最新交付，不允许普通执行者自验收 |
 | list_my_tasks | project_id、status[]、updated_since、cursor、limit | 默认自己的任务，可返回未到期租约、当前版本、下一页游标 |
 | get_task | task_id | 字段、标准、计划、协作者、可读附件索引、最新交付、allowed_actions |
 | list_task_events | task_id、after_event_id、limit | 事件增量，用于轮询同步；无权时不泄漏事件存在性 |
@@ -47,7 +53,7 @@ scope 与对象授权同时成立才允许操作。任务 ID、文件 ID、lease
 | renew_claim | request_id、task_id、lease_id、lease_version、lease_seconds | 仅当前持有人续租，返回新 lease_version 与到期时间 |
 | release_claim | request_id、task_id、lease_id、lease_version | 释放租约，任务不因此变成未开始 |
 | update_progress | request_id、task_id、expected_version、lease_id、progress、note、blocked_reason、blocked_until | 原子更新；进度范围 0–100，阻塞不改变主状态 |
-| change_task_status | request_id、task_id、expected_version、lease_id、target_status | 只准 todo→in_progress；pending_review 必须用 submit_result，accepted 必须人工验收 |
+| change_task_status | request_id、task_id、expected_version、lease_id、target_status | 只准 todo→in_progress；pending_review 必须用 submit_result，accepted 必须由有验收权的成员或其显式委托的complete_task完成 |
 | log_work | request_id、task_id、lease_id、work_date、minutes、note | 独立工时记录，代表成员为填报人，重复请求不重复计时 |
 | get_file_text | file_id、cursor、limit | 按权限返回有界文本、证据定位和解析状态；敏感策略仍生效 |
 | prepare_upload | request_id、task_id、lease_id、filename、size、sha256、content_type | 创建短期 upload_id 与同源受控上传路径，不返回服务器磁盘路径 |
@@ -190,3 +196,9 @@ prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upl
 MCP任务权限在本人执行/共同执行关系之上再取人工AI确认交集；无论管理员或普通成员，`list_my_tasks`、`get_task`、事件、附件和执行写入只提供`ai_execution_confirmed=true`且`ai_instructions`非空的任务。未确认或远程任务返回未授权，不再作为可自动处理的待办下发。旧任务不自动确认。
 
 创建草稿不授予AI执行权限，也不进入订阅；创建时可以关联已授权材料并取得新增回执，后续任务材料读取仍需对应任务确认。Agent和模型无权调用确认动作或直接写AI字段，不能修改已经人工确认的目标/执行范围。人员在网页编辑范围后原确认撤销；撤销、远程切换、说明修订使旧租约失效。Runner需求摘要包含确认和详细说明，按新说明重新验证后才允许送验。人类确认入口及字段见[AI确认说明](task-ai-confirmation.md)。
+
+## 成员任务管理与自动开发的边界（2026-12-14）
+
+任务管理必须由用户明确委托；自动订阅仍使用list_my_tasks，只扫描本人执行或共同执行且人工确认AI执行的任务，不自动发布草稿或调用complete_task。提交成果仍使用submit_result，要求有效租约及结果授权，止于pending_review。管理读取不等于执行授权；不能通过tasks:manage自行确认AI执行。
+
+本人可在系统设置→在线MCP→权限，为原Key增加tasks:manage，密钥不变。该操作使用人类登录和CSRF保护的PATCH /api/v1/agent-credentials/{id}/scopes，提交scopes和expected_scopes；仅本人或组织管理员可修改，Agent Bearer不可调用。旧Key不自动增加权限；移除scope使该Key现有租约失效，增加scope不撤销原租约。所有任务操作继续记录代表成员及Agent凭证审计。

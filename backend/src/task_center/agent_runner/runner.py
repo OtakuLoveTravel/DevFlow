@@ -5,12 +5,14 @@ Callers must hold state_lock for the entire command. No platform database import
 from __future__ import annotations
 
 import fcntl
+import errno
 import hashlib
 import json
 import mimetypes
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -22,6 +24,8 @@ from urllib.parse import urlsplit
 
 from .client import PlatformError, normalize_exception
 from .worker import project_path, read_json, business_prompt
+
+RESUME_SNAPSHOT_MAX_BYTES = 256 * 1024 * 1024
 
 ACTIVE = {'claiming', 'dispatching', 'dispatch_uncertain', 'running', 'ready_to_submit'}
 STOP_CODES = {'FORBIDDEN', 'NOT_FOUND', 'LEASE_EXPIRED', 'LEASE_CONFLICT', 'AGENT_EXECUTION_FORBIDDEN', 'UNAUTHENTICATED', 'CREDENTIAL_EXPIRED','PASSWORD_CHANGE_REQUIRED','ACCOUNT_KEY_MISMATCH'}
@@ -97,7 +101,7 @@ def validate_config(config):
 
 
 def git(directory, *arguments, optional=False):
-    result = subprocess.run(['git', '-C', str(directory), *arguments], capture_output=True, text=True, timeout=20)
+    result = subprocess.run(['git', '--no-optional-locks', '-C', str(directory), *arguments], capture_output=True, text=True, timeout=20)
     if result.returncode and not optional:
         raise RunnerError('GIT_CHECK_FAILED')
     return result.stdout.strip() if result.returncode == 0 else ''
@@ -164,6 +168,21 @@ class Runner:
     async def assignment_materials(self, task):
         return [await self.file_text(item['id']) for item in task.get('files', []) if item.get('kind') != 'output']
 
+    def assignment_payload(self, job, materials):
+        references = []
+        for material in materials:
+            content = material['text'].encode()
+            name = 'material-'+hashlib.sha256(material['file_id'].encode()).hexdigest()+'.txt'
+            references.append({'file_id':material['file_id'], 'path':str(self.handoff_root(job)/name),
+                'sha256':hashlib.sha256(content).hexdigest(), 'size':len(content)})
+        payload = {'run_id':job['run_id'], 'directory':job['directory'],
+            'requirements_sha256':self.requirement_digest(job['snapshot']),
+            'task':job['snapshot'], 'materials':references,
+            **({'resume_context':job['resume_context']} if job.get('resume_context') else {})}
+        if len(json.dumps(payload, ensure_ascii=False, indent=2).encode()) > 2097152:
+            raise RunnerError('LOCAL_FILE_TOO_LARGE')
+        return payload
+
     async def publish_assignment(self, job, materials=None):
         if job.get('worker_protocol') != 'local-files-v1':
             return
@@ -171,15 +190,10 @@ class Runner:
         if job.get('assignment_digest') != digest:
             if materials is None:
                 materials = await self.assignment_materials(job['snapshot'])
-            references = []
-            for material in materials:
-                content = material['text'].encode()
-                name = 'material-'+hashlib.sha256(material['file_id'].encode()).hexdigest()+'.txt'
-                self.handoff_write(job, name, content)
-                references.append({'file_id':material['file_id'], 'path':str(self.handoff_root(job)/name),
-                    'sha256':hashlib.sha256(content).hexdigest(), 'size':len(content)})
-            self.handoff_json(job, 'assignment.json', {'run_id':job['run_id'], 'directory':job['directory'],
-                'requirements_sha256':digest, 'task':job['snapshot'], 'materials':references})
+            payload = self.assignment_payload(job, materials)
+            for material, reference in zip(materials, payload['materials']):
+                self.handoff_write(job, Path(reference['path']).name, material['text'].encode())
+            self.handoff_json(job, 'assignment.json', payload)
             job['assignment_digest'] = digest
             self.save()
         self.worker_control(job, allowed=True, reason='当前授权有效；每分钟复核，最多120秒失效')
@@ -319,7 +333,7 @@ class Runner:
                 raise RunnerError('PAGINATION_LOOP')
             seen.add(cursor)
 
-    def workspace(self, task):
+    def workspace(self, task, *, allow_dirty=False):
         mapping = self.config['projects'].get(task['project_id'])
         context = task.get('execution_context') or {}
         if not mapping or not context.get('local_directory'):
@@ -336,9 +350,87 @@ class Runner:
             raise RunnerError('GIT_REMOTE_MISMATCH')
         if context.get('git_branch') and git(directory, 'branch', '--show-current') != context['git_branch']:
             raise RunnerError('GIT_BRANCH_MISMATCH')
-        if git(directory, 'status', '--porcelain'):
+        if not allow_dirty and git(directory, 'status', '--porcelain'):
             raise RunnerError('WORKSPACE_DIRTY')
         return directory, mapping
+
+    def worktree_fingerprint(self, directory):
+        """Read-only bounded snapshot; persist hashes, never business source text."""
+        directory = Path(directory).resolve(strict=True)
+        def raw(*args):
+            result = subprocess.run(['git', '--no-optional-locks', '-C', str(directory), *args],
+                capture_output=True, timeout=20)
+            if result.returncode:
+                raise RunnerError('GIT_CHECK_FAILED')
+            return result.stdout
+        status_before = raw('status', '--porcelain=v1', '-z', '--untracked-files=all')
+        index_before = raw('ls-files', '--stage', '-z')
+        paths = sorted(set(raw('ls-files', '--cached', '--others', '--exclude-standard', '-z').split(b'\0')) - {b''})
+        if len(paths) > 10000:
+            raise RunnerError('RESUME_SNAPSHOT_TOO_LARGE')
+        files, total = [], 0
+        for encoded in paths:
+            relative = os.fsdecode(encoded)
+            path = directory / relative
+            if not path.is_relative_to(directory) or '..' in Path(relative).parts or Path(relative).is_absolute():
+                raise RunnerError('RESUME_PATH_REJECTED')
+            for component in [path, *path.parents]:
+                if component == directory:
+                    break
+                if component.is_symlink():
+                    raise RunnerError('RESUME_PATH_REJECTED')
+            try:
+                parent_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    parts = Path(relative).parts
+                    for part in parts[:-1]:
+                        child_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                        os.close(parent_fd)
+                        parent_fd = child_fd
+                    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+                finally:
+                    os.close(parent_fd)
+            except FileNotFoundError:
+                files.append({'path':relative, 'deleted':True})
+                continue
+            except OSError as error:
+                if error.errno in {errno.ELOOP, errno.ENOTDIR}:
+                    raise RunnerError('RESUME_PATH_REJECTED') from None
+                raise
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise RunnerError('RESUME_PATH_REJECTED')
+                total += info.st_size
+                if total > RESUME_SNAPSHOT_MAX_BYTES:
+                    raise RunnerError('RESUME_SNAPSHOT_TOO_LARGE')
+                digest, size = hashlib.sha256(), 0
+                with os.fdopen(fd, 'rb', closefd=False) as stream:
+                    while block := stream.read(65536):
+                        size += len(block)
+                        if size > info.st_size:
+                            raise RunnerError('RESUME_SNAPSHOT_CHANGED')
+                        digest.update(block)
+                after = os.fstat(fd)
+                if any(getattr(after, key) != getattr(info, key) for key in ('st_size', 'st_mtime_ns', 'st_ctime_ns', 'st_ino', 'st_dev', 'st_mode')) or size != info.st_size:
+                    raise RunnerError('RESUME_SNAPSHOT_CHANGED')
+                files.append({'path':relative, 'size':size, 'mode':stat.S_IMODE(info.st_mode), 'sha256':digest.hexdigest()})
+            finally:
+                os.close(fd)
+        if status_before != raw('status', '--porcelain=v1', '-z', '--untracked-files=all') or index_before != raw('ls-files', '--stage', '-z'):
+            raise RunnerError('RESUME_SNAPSHOT_CHANGED')
+        return {'status_sha256':hashlib.sha256(status_before).hexdigest(),
+            'index_sha256':hashlib.sha256(index_before).hexdigest(), 'files':files}
+
+    def validate_resumption(self, task, record, directory):
+        if (record['task_id'] != task['id'] or record['directory'] != str(directory)
+                or record['requirements_sha256'] != self.requirement_digest(task)
+                or record['branch'] != git(directory, 'branch', '--show-current')
+                or record['remote'] != git(directory, 'remote', 'get-url', 'origin')
+                or record['base_head'] != git(directory, 'rev-parse', 'HEAD', optional=True)):
+            raise RunnerError('RESUME_CONTEXT_CHANGED')
+        if record['fingerprint'] != self.worktree_fingerprint(directory):
+            raise RunnerError('RESUME_WORKTREE_CHANGED')
 
     async def scan(self):
         if self.paused():
@@ -381,9 +473,18 @@ class Runner:
                 break
             try:
                 task = await self.platform.call('get_task', {'task_id': ident})
-                if 'claim_task' not in task.get('allowed_actions', []):
+                if (task.get('id') != ident or task.get('status') not in {'todo','in_progress'}
+                        or not includes_executor(task, self.config['user_id'])
+                        or task.get('ai_execution_confirmed') is not True
+                        or not str(task.get('ai_instructions') or '').strip()
+                        or task.get('execution_mode') == 'remote'
+                        or (task.get('fields') or {}).get('agent_execution_allowed') is False
+                        or 'claim_task' not in task.get('allowed_actions', [])):
                     continue
-                directory, mapping = self.workspace(task)
+                resumption = self.state.get('resumptions', {}).get(ident)
+                directory, mapping = self.workspace(task, allow_dirty=bool(resumption))
+                if resumption:
+                    self.validate_resumption(task, resumption, directory)
                 protocol = 'local-files-v1' if self.config.get('worker_handoff', False) else None
                 if protocol:
                     project_path(directory/'.agent-tmp/devflow', directory)
@@ -393,22 +494,41 @@ class Runner:
                 if any((j.get('quarantined') or j['state'] in ACTIVE) and j['directory'] == str(directory) for j in self.state['jobs'].values()):
                     continue
                 materials = await self.assignment_materials(task) if protocol else None
+                if resumption:
+                    self.validate_resumption(task, resumption, directory)
                 # A pending_review record can be dispatched again only after a real return.
                 job = {'task_id': ident, 'run_id': str(uuid.uuid4()), 'state': 'claiming', 'directory': str(directory),
                        'project_id': mapping['codex_project_id'], 'version': task['version'], 'snapshot': task,
                        'started_at': self.now(), 'last_activity_at': self.now(), 'last_report_at': self.now(),
                        'progress': task.get('progress', 0), 'note': '已领取，等待指定项目会话启动',
-                       'base_head': git(directory, 'rev-parse', 'HEAD', optional=True),
+                       'base_head': resumption['base_head'] if resumption else git(directory, 'rev-parse', 'HEAD', optional=True),
                        'branch': git(directory, 'branch', '--show-current'), 'intent': None}
                 if protocol:
                     job['worker_protocol'] = protocol
+                if resumption:
+                    # Keep the recovery record until publishing succeeds.
+                    job['resumed_from_run_id'] = resumption['run_id']
+                    job['resume_context'] = resumption
+                if protocol:
+                    self.assignment_payload(job, materials)  # Bound publicly written JSON before claiming.
+                job['quarantined'] = True
                 self.state['jobs'][ident] = job
                 self.save()
                 await self.write(job, 'claim_task', {'task_id': ident, 'expected_version': task['version'], 'lease_seconds': 900})
+                if resumption:
+                    try:
+                        self.validate_resumption(task, resumption, directory)
+                    except Exception:
+                        job['state'] = 'blocked'
+                        self.save()
+                        raise
                 job['state'] = 'dispatching'
                 job['quarantined'] = True
                 self.save()  # Persist BEFORE exposing the dispatch to the caller.
                 await self.publish_assignment(job, materials)
+                if resumption:
+                    del self.state['resumptions'][ident]
+                    self.save()
                 result['dispatches'].append({'task_id': ident, 'run_id': job['run_id'], 'title': task['title'],
                     'target': {'type': 'project', 'projectId': mapping['codex_project_id'], 'environment': {'type': 'local'}},
                     'prompt': self.prompt(job)})
@@ -551,7 +671,7 @@ class Runner:
         await self.stop_job(self.state['jobs'][task_id], reason)
         return {'blocked': True}
 
-    async def recover(self, task_id, run_id, confirmed_stopped):
+    async def recover(self, task_id, run_id, confirmed_stopped, *, preserve_worktree=False):
         if self.paused():
             raise RunnerError('RUNNER_PAUSED')
         if not confirmed_stopped:
@@ -561,7 +681,7 @@ class Runner:
             raise RunnerError('RUN_MISMATCH')
         if job.get('intent'):
             await self.replay(job)
-        if job['state'] not in {'blocked', 'lost', 'dispatch_uncertain', 'ready_to_submit'}:
+        if job['state'] not in {'blocked', 'lost', 'dispatch_uncertain', 'ready_to_submit', 'running'}:
             raise RunnerError('RECOVERY_STATE_INVALID')
         try:
             task = await self.platform.call('get_task', {'task_id': task_id})
@@ -571,9 +691,30 @@ class Runner:
             # Operator has confirmed the old worker stopped. No access is gained
             # by archiving its local record; the server lease cannot be reused.
             task = {}
+        resumption = None
+        if preserve_worktree:
+            if (task.get('id') != task_id or task.get('status') not in {'todo', 'in_progress'}
+                    or not includes_executor(task, self.config['user_id'])
+                    or task.get('ai_execution_confirmed') is not True
+                    or not str(task.get('ai_instructions') or '').strip()
+                    or task.get('execution_mode') == 'remote'
+                    or (task.get('fields') or {}).get('agent_execution_allowed') is False
+                    or self.requirement_digest(task) != self.requirement_digest(job['snapshot'])):
+                raise RunnerError('RESUME_AUTHORIZATION_CHANGED')
+            directory, _ = self.workspace(task, allow_dirty=True)
+            resumption = {'task_id':task_id, 'run_id':run_id, 'directory':job['directory'],
+                'base_head':job['base_head'], 'branch':job['branch'],
+                'remote':git(directory, 'remote', 'get-url', 'origin'),
+                'requirements_sha256':self.requirement_digest(job['snapshot']),
+                'fingerprint':self.worktree_fingerprint(directory), 'confirmed_at':self.now()}
+            self.validate_resumption(task, resumption, directory)
         lease = task.get('execution_lease') or {}
         if lease.get('owned_by_me') and lease.get('lease_id') == job.get('lease_id'):
             await self.write(job, 'release_claim', {'task_id':task_id, 'lease_id':lease['lease_id'], 'lease_version':lease['lease_version']})
+        if resumption:
+            job['recovery_context'] = resumption
+            self.state.setdefault('resumptions', {})[task_id] = resumption
+        self.worker_control(job, reason='人工确认旧会话已停止，已恢复调度')
         job.update(quarantined=False, resolved_at=self.now())
         self.state.setdefault('history', []).append(job)
         del self.state['jobs'][task_id]

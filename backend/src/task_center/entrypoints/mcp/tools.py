@@ -43,11 +43,16 @@ TASK_INPUT = schema(TASK_FIELDS, ['title', 'project_id', 'owner_team_id', 'type'
 TOOL_SCHEMAS = {
     'list_projects': schema(PAGE),
     'list_my_tasks': schema({**PAGE, 'project_id': TASK_ID, 'customer_id': TASK_ID, 'status': {'type': 'array', 'items': STRING}, 'updated_since': STRING}),
+    'list_tasks': schema({**PAGE, 'project_id': TASK_ID, 'customer_id': TASK_ID, 'status': {'type':'array','items':STRING}}),
     'get_task': schema(TASK, ['task_id']),
     'list_task_events': schema({**TASK, 'after_event_id': STRING, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100}}, ['task_id']),
     'create_task': write({'task': TASK_INPUT}, ['task']),
     'draft_tasks': write({'project_id': TASK_ID, 'drafts': {'type': 'array', 'minItems': 1, 'maxItems': 50, 'items': schema({'client_item_id': TASK_ID, **TASK_FIELDS}, ['client_item_id', 'title', 'owner_team_id', 'type'])}}, ['project_id', 'drafts']),
     'update_task': write({**CHANGE, 'patch': schema({key: value for key, value in TASK_FIELDS.items() if key not in ('project_id', 'owner_team_id', 'source_task_id','execution_mode')})}, ['task_id', 'expected_version', 'patch']),
+    'publish_task': write({**TASK,'expected_version':VERSION}, ['task_id','expected_version']),
+    'start_task': write({**TASK,'expected_version':VERSION}, ['task_id','expected_version']),
+    'complete_task': write({**TASK,'expected_version':VERSION,'delivery_id':TASK_ID,'reason':STRING}, ['task_id','expected_version','delivery_id']),
+    'edit_task': write({**TASK,'expected_version':VERSION,'patch':schema({key:value for key,value in TASK_FIELDS.items() if key not in ('project_id','owner_team_id','source_task_id','execution_mode','owner_ids')})}, ['task_id','expected_version','patch']),
     'recommend_assignees': schema({'project_id': TASK_ID, 'task_id': TASK_ID, 'skills': {'type': 'array', 'items': STRING}, 'due_date': STRING}, ['project_id']),
     'claim_task': write({**TASK, 'expected_version': VERSION, 'lease_seconds': LEASE_SECONDS}, ['task_id', 'expected_version']),
     'renew_claim': write({**LEASE, 'lease_version': VERSION, 'lease_seconds': LEASE_SECONDS}, ['task_id', 'lease_id', 'lease_version']),
@@ -62,6 +67,11 @@ TOOL_SCHEMAS = {
 }
 
 TOOL_DESCRIPTIONS = {
+    'list_tasks': '需要tasks:manage；按当前成员真实可见权限及Key项目/类型范围列任务，含未确认草稿。自动开发扫描仍用list_my_tasks。',
+    'publish_task': '需要tasks:manage且本人当前具有发布权限；发布草稿但不确认AI执行。',
+    'edit_task': '需要tasks:manage且本人当前具有编辑权限；复用平台字段、版本和状态规则。范围改变会撤销AI确认及旧租约。',
+    'start_task': '需要tasks:manage且本人当前具有开始权限；只标记任务开始，不授予AI编码授权或租约。',
+    'complete_task': '需要tasks:manage且本人当前具有验收权限；针对最新delivery_id确认完成，不允许执行成员绕过验收权限。自动订阅不调用此工具。',
     'list_projects': '列出当前 Agent 获授权的项目。',
     'list_my_tasks': '仅读取代表成员本人执行或共同执行、并经人员确认AI自主完成的任务；管理员同样限制。支持状态、项目、更新时间与游标分页。',
     'get_task': '读取任务标准、当前版本、计划、授权附件与可用操作。',

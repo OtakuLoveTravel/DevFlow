@@ -36,6 +36,7 @@ def parser():
             command.add_argument('--file', required=True)
         if name == 'recover':
             command.add_argument('--confirm-worker-stopped', action='store_true')
+            command.add_argument('--preserve-worktree', action='store_true')
     return p
 
 
@@ -70,7 +71,7 @@ async def execute(args, config):
         if args.command == 'recover':
             if Path.cwd().resolve() != Path(config['controller_directory']).resolve():
                 raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
-            return await runner.recover(args.task,args.run,args.confirm_worker_stopped)
+            return await runner.recover(args.task,args.run,args.confirm_worker_stopped,preserve_worktree=args.preserve_worktree)
         if args.command == 'attach':
             return await runner.attach(args.task, args.run, args.thread)
         common = (args.task, args.run, Path.cwd(), args.thread)

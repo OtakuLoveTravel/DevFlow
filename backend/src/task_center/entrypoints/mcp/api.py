@@ -18,7 +18,7 @@ from task_center.models import AuditEvent, File
 from task_center.services import TaskService
 from .models import AgentCredential, AgentUpload, TaskLease
 from .server import bearer
-from .service import authorized_file, authenticate, credential_public, ensure_scope, human_credential_actor, issue_credential, scoped_task, utc, valid_lease
+from .service import authorized_file, authenticate, credential_public, ensure_scope, human_credential_actor, issue_credential, scoped_task, utc, valid_lease, update_credential_scopes
 
 router = APIRouter(prefix='/api/v1', tags=['Agent MCP'])
 
@@ -49,6 +49,11 @@ def revoke_credential(credential_id: str, db=Depends(get_db), actor=Depends(get_
         lease.active = False
     db.commit()
     return {'id': credential.id, 'active': False}
+
+
+@router.patch('/agent-credentials/{credential_id}/scopes')
+def change_credential_scopes(credential_id:str,data:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    return update_credential_scopes(db,actor,credential_id,data)
 
 
 @router.put('/agent/uploads/{upload_id}')

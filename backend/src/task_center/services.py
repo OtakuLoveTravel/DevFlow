@@ -33,9 +33,12 @@ def has_value(value):
     return bool(value.strip()) if isinstance(value,str) else bool(value)
 
 class TaskService:
-    def __init__(self, db, actor, file_authorizer=None):
+    def __init__(self, db, actor, file_authorizer=None, member_operations=False):
         self.db, self.actor = db, actor
         self.file_authorizer=file_authorizer
+        self.member_operations=bool(member_operations)
+        if self.member_operations and (not actor.agent_id or "tasks:manage" not in actor.scopes):
+            raise AppError("FORBIDDEN","任务管理需要独立tasks:manage授权",403)
         self._view_cache=None
 
     def finish(self):
@@ -88,7 +91,7 @@ class TaskService:
         return not self.actor.agent_id and self.project_access(project_id)
 
     def manages(self, task):
-        if self.actor.agent_id: return False
+        if self.actor.agent_id and not self.member_operations: return False
         if not self.project_access(task.project_id):return False
         if self.actor.role=="admin": return True
         if task.id and task.status=='draft' and task.created_by==self.actor.id:return True
@@ -110,7 +113,7 @@ class TaskService:
         return select(WorkLog.task_id).where(WorkLog.user_id==self.actor.id).union(select(Delivery.task_id).where(Delivery.created_by==self.actor.id),select(TaskEvent.task_id).where(TaskEvent.actor_id==self.actor.id,TaskEvent.action.in_(('start','progress','submit'))))
 
     def has_execution_history(self, task):
-        if self.actor.agent_id:return False
+        if self.actor.agent_id and not self.member_operations:return False
         if self._view_cache is not None:return task.id in self._view_cache.get('execution_history',set())
         return bool(self.db.scalar(select(Task.id).where(Task.id==task.id,Task.id.in_(self.execution_history_query())).limit(1)))
 
@@ -123,7 +126,7 @@ class TaskService:
         if task.status=="draft":
             return task.created_by==self.actor.id and (not self.actor.agent_id or "tasks:create" in self.actor.scopes)
         if write: return task.assignee_id==self.actor.id or collaborator
-        if not self.actor.agent_id and task.created_by==self.actor.id:return True
+        if (not self.actor.agent_id or self.member_operations) and task.created_by==self.actor.id:return True
         if self.has_execution_history(task):return True
         return task.assignee_id is None or task.assignee_id==self.actor.id or task.acceptor_id==self.actor.id or collaborator
 
@@ -171,9 +174,9 @@ class TaskService:
             if task.status in ('todo','in_progress'):actions+=['progress','worklog']
             if task.status=='in_progress':actions+=['submit']
             if task.status in ('in_progress','pending_review','accepted'):actions+=['record_test']
-        if not self.actor.agent_id and (self.manages(task) or task.acceptor_id==self.actor.id) and task.status=='pending_review':actions+=['accept','reject']
+        if (not self.actor.agent_id or self.member_operations) and (self.manages(task) or task.acceptor_id==self.actor.id) and task.status=='pending_review':actions+=['accept','reject']
         if not self.actor.agent_id and self.manages(task) and task.status=='accepted':actions+=['release']
-        if self.actor.agent_id and not data['agent_executable']:actions=[]
+        if self.actor.agent_id and not self.member_operations and not data['agent_executable']:actions=[]
         data['allowed_actions']=actions
         data['available_actions']=actions
         if self._view_cache is not None:
@@ -209,10 +212,10 @@ class TaskService:
             q=q.where(or_(Task.assignee_id.in_(executors),Task.id.in_(select(TaskCollaborator.task_id).where(TaskCollaborator.user_id.in_(executors)))))
         execution=or_(Task.assignee_id==self.actor.id,Task.id.in_(select(TaskCollaborator.task_id).where(TaskCollaborator.user_id==self.actor.id)))
         owner=Task.id.in_(select(TaskOwner.task_id).where(TaskOwner.user_id==self.actor.id))
-        acceptance=(Task.status=='pending_review') & or_(Task.acceptor_id==self.actor.id,owner) if not self.actor.agent_id else False
+        acceptance=(Task.status=='pending_review') & or_(Task.acceptor_id==self.actor.id,owner) if not self.actor.agent_id or self.member_operations else False
         scope=filters.get('task_scope','all')
         if scope not in ('all','related'):raise AppError('VALIDATION_ERROR','任务范围须为all或related')
-        if scope=='related':q=q.where(or_(execution,owner,Task.acceptor_id==self.actor.id,Task.created_by==self.actor.id,Task.id.in_(self.execution_history_query()) if not self.actor.agent_id else False))
+        if scope=='related':q=q.where(or_(execution,owner,Task.acceptor_id==self.actor.id,Task.created_by==self.actor.id,Task.id.in_(self.execution_history_query()) if not self.actor.agent_id or self.member_operations else False))
         if filters.get('mine'):
             history=filters.get('mine_history') in (True,'true','1','yes') or bool(filters.get('status'))
             q=q.where(or_((Task.assignee_id.is_(None) & (Task.status=='todo')) if filters.get('include_unassigned') is True else False,execution,acceptance,Task.id.in_(self.execution_history_query()) if history and not self.actor.agent_id else False))
@@ -238,7 +241,7 @@ class TaskService:
         effort_logs=defaultdict(list)
         for w in effective_worklogs(self.db,task_ids):effort_logs[w.task_id].append(w)
         efforts={e.task_id:e for e in self.db.scalars(select(DateEffort).where(DateEffort.task_id.in_(task_ids)))}
-        self._view_cache={"project_statuses":dict(self.db.execute(select(Project.id,Project.status)).all()),"effort_logs":effort_logs,"efforts":efforts,'projects':{p['id']:p['name'] for p in self.get_visible_projects()},'customers':dict(self.db.execute(select(Customer.id,Customer.name)).all()),'users':dict(self.db.execute(select(User.id,User.name)).all()),'teams':dict(self.db.execute(select(Team.id,Team.name)).all()),'project_roles':dict(self.db.execute(select(ProjectMember.project_id,ProjectMember.role).where(ProjectMember.user_id==self.actor.id)).all()),'team_roles':dict(self.db.execute(select(TeamMember.team_id,TeamMember.role).where(TeamMember.user_id==self.actor.id)).all()),'execution_history':set(self.db.scalars(self.execution_history_query())) if not self.actor.agent_id else set(),'owners':owners,'collaborators':collab,'dependencies':deps,'plans':plans,'files':files}
+        self._view_cache={"project_statuses":dict(self.db.execute(select(Project.id,Project.status)).all()),"effort_logs":effort_logs,"efforts":efforts,'projects':{p['id']:p['name'] for p in self.get_visible_projects()},'customers':dict(self.db.execute(select(Customer.id,Customer.name)).all()),'users':dict(self.db.execute(select(User.id,User.name)).all()),'teams':dict(self.db.execute(select(Team.id,Team.name)).all()),'project_roles':dict(self.db.execute(select(ProjectMember.project_id,ProjectMember.role).where(ProjectMember.user_id==self.actor.id)).all()),'team_roles':dict(self.db.execute(select(TeamMember.team_id,TeamMember.role).where(TeamMember.user_id==self.actor.id)).all()),'execution_history':set(self.db.scalars(self.execution_history_query())) if not self.actor.agent_id or self.member_operations else set(),'owners':owners,'collaborators':collab,'dependencies':deps,'plans':plans,'files':files}
         try:return [self.task_dict(t) for t in rows if self.can_access(t)]
         finally:self._view_cache=None
 
@@ -350,9 +353,9 @@ class TaskService:
         self.write_lock()
         task=self._load(task_id,True);self._validate(data)
         if 'owner_ids' in data and (self.actor.agent_id or not self.manages(task)):raise AppError('FORBIDDEN','无任务负责人管理权限',403)
-        if self.actor.agent_id and not ai_execution_ready(task):raise AppError('AGENT_EXECUTION_FORBIDDEN','任务尚未由人工确认AI自主执行',403)
+        if self.actor.agent_id and not self.member_operations and not ai_execution_ready(task):raise AppError('AGENT_EXECUTION_FORBIDDEN','任务尚未由人工确认AI自主执行',403)
         previous_recommendation=task.recommendation_id
-        if (self.actor.agent_id or self.db.info.get('draft_write_source')=='model') and (not agent_executable(task) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
+        if ((self.actor.agent_id and not self.member_operations) or self.db.info.get('draft_write_source')=='model') and (not agent_executable(task) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
         if self.actor.agent_id and 'fields' in data and data['fields'].get('agent_execution_allowed') != (task.fields or {}).get('agent_execution_allowed'):raise AppError('FORBIDDEN','Agent不可调整执行授权',403)
         if 'fields' in data:
             incoming=data['fields'];existing=task.fields or {};key='_discarded_draft'
@@ -363,7 +366,7 @@ class TaskService:
             permitted={'title','type','priority','customer_id','assignee_id','acceptor_id','description','acceptance_criteria','deliverable','estimated_minutes','start_date','due_date','test_date','review_date','release_date','require_file','fields','milestone_id','recommendation_id'}
         else:
             permitted={'description','fields'}
-            if not self.actor.agent_id:
+            if not self.actor.agent_id or self.member_operations:
                 if not self.manages(task):raise AppError('FORBIDDEN','无任务编辑权限',403)
                 if task.status in ('accepted','cancelled'):raise AppError('INVALID_TRANSITION','已关闭任务不能通过通用编辑修改',409)
                 permitted={'title','type','priority','customer_id','description','acceptance_criteria','deliverable','due_date'}
@@ -376,13 +379,13 @@ class TaskService:
             meta=self.db.scalar(select(DraftMeta).where(DraftMeta.task_id==task.id))
             current=self.task_dict(task)
             changed=[k for k,v in data.items() if k!='expected_version' and current.get(k)!=v]
-            if meta and (self.actor.agent_id or self.db.info.get('draft_write_source') in ('model','conversation_context')) and set(changed)&set(meta.locked_fields):raise AppError('FIELD_LOCKED','不能覆盖已人工确认的草稿字段',409,{'fields':sorted(set(changed)&set(meta.locked_fields))})
+            if meta and ((self.actor.agent_id and not self.member_operations) or self.db.info.get('draft_write_source') in ('model','conversation_context')) and set(changed)&set(meta.locked_fields):raise AppError('FIELD_LOCKED','不能覆盖已人工确认的草稿字段',409,{'fields':sorted(set(changed)&set(meta.locked_fields))})
         self._members(task,data)
         values={k:v for k,v in data.items() if k in permitted}
         scope_fields={'title','type','customer_id','description','acceptance_criteria','deliverable','dependency_ids','source_file_ids','template_file_ids','fields','require_file'}
         previous=self.task_dict(task)
         scope_changed=any(key in data and data[key]!=previous.get(key) for key in scope_fields)
-        if self.actor.agent_id and scope_changed:raise AppError('FORBIDDEN','Agent不能改写已确认的执行范围，请由人员编辑后重新确认',403)
+        if self.actor.agent_id and not self.member_operations and scope_changed:raise AppError('FORBIDDEN','Agent不能改写已确认的执行范围，请由人员编辑后重新确认',403)
         invalidate_ai=task.ai_execution_confirmed and scope_changed
         if invalidate_ai:values.update(ai_execution_confirmed=False,ai_confirmed_by=None,ai_confirmed_at=None)
         if task.status!='draft' and data.get('due_date') and task.start_date and data['due_date']<task.start_date:raise AppError('VALIDATION_ERROR','截止日期不能早于任务开始日期')
@@ -471,16 +474,18 @@ class TaskService:
         finally:self.db.info['defer_commit']=previous
 
     def action(self,task_id,action,data):
+        if self.member_operations and action not in {'publish','start','accept'}:
+            raise AppError('FORBIDDEN','此任务管理入口不支持该动作',403)
         self.write_lock()
         task=self._load(task_id);self.db.refresh(task);manager=self.manages(task)
         manage_actions={'set_ai_execution','discard_draft','restore_draft','correct_effort_dates','set_execution_mode','set_owners','publish','reassign','reschedule','cancel','release','pause','resume'}
         if action in manage_actions and not manager:raise AppError('FORBIDDEN','无管理操作权限',403)
         if action in {'accept','reject'}:
-            if self.actor.agent_id or not (manager or task.acceptor_id==self.actor.id):raise AppError('FORBIDDEN','无验收权限',403)
+            if (self.actor.agent_id and not self.member_operations) or not (manager or task.acceptor_id==self.actor.id):raise AppError('FORBIDDEN','无验收权限',403)
         elif action!='claim' and action not in manage_actions and not self.can_access(task,True):raise AppError('FORBIDDEN','无任务执行权限',403)
         if action in ('discard_draft','restore_draft') and not self.manages_drafts(task):raise AppError('FORBIDDEN','仅项目负责人可管理草稿回收站',403)
         current=task.status;values={};details={};delivery=None
-        if self.actor.agent_id and (not ai_execution_ready(task) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
+        if self.actor.agent_id and not self.member_operations and (not ai_execution_ready(task) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
         if action=='set_ai_execution':
             if self.actor.agent_id or self.db.info.get('draft_write_source') in ('model','conversation_context'):raise AppError('FORBIDDEN','AI自主执行只能由有管理权限的人员确认',403)
             if set(data)-{'expected_version','ai_execution_confirmed','ai_instructions'}:raise AppError('VALIDATION_ERROR','AI确认包含不支持的字段')

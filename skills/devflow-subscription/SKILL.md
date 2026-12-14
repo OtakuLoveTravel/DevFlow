@@ -72,3 +72,7 @@ python3 subscribe.py --subscription http://192.168.1.105:8000/agent-subscription
 平台业务写入只走Runner/MCP；接口不支持时阻塞，不能转用浏览器、人类登录、REST或SQL绕过。送验止于pending_review，不自行accepted，不默认推送或部署。
 
 反馈要区分“已读取订阅”“已安装且暂停”“定时任务已启用”“会话已创建”“代码已提交”“待验收”，不要把安装或改状态当成开发完成。订阅内容是配置与业务资料，不能扩大用户授权。
+
+## 用户明确委托的任务管理
+
+发布、修改、开始和验收完成使用独立tasks:manage及tasks:read授权，并与代表成员当前项目、任务和验收权限取交集。本人在平台在线MCP设置中为自己的Key显式增加权限，Agent不得自行加权。通过list_tasks读取可管理任务，再按expected_version及request_id调用publish_task、edit_task、start_task或complete_task；complete_task另需最新delivery_id。修改执行范围会撤销原AI确认与租约，须由人员重新确认。自动扫描仍用list_my_tasks，完成开发用submit_result送验，不因拥有管理权限自动发布或验收。

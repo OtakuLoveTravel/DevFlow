@@ -27,11 +27,12 @@ def test_mcp_write_tools_require_explicit_unique_request():
     assert validate_request_id('a-client-unique-id') == 'a-client-unique-id'
 
 
-def test_mcp_tool_contract_has_no_supervisor_actions():
+def test_mcp_tool_contract_exposes_only_supported_lifecycle_actions():
     from task_center.entrypoints.mcp.tools import TOOL_SCHEMAS
     names = set(TOOL_SCHEMAS)
     assert {'list_my_tasks', 'create_task', 'claim_task', 'update_progress', 'submit_result'} <= names
-    assert not names.intersection({'publish_task', 'accept_task', 'reassign_task', 'cancel_task'})
+    assert {'list_tasks','publish_task','edit_task','start_task','complete_task'} <= names
+    assert not names.intersection({'accept_task', 'reassign_task', 'cancel_task','set_ai_execution'})
     assert TOOL_SCHEMAS['submit_result']['required'] == ['request_id', 'task_id', 'expected_version', 'lease_id', 'summary']
 
 
