@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from '../i18n'
 import {computed,onMounted,ref} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api,query,download} from '../api/client'
@@ -24,28 +25,28 @@ async function load(){
 async function exportDetails(format:string){
  if(exporting.value||!exportId.value)return
  exporting.value=true
- try{await download(path+'/export'+query({...params,snapshot_id:exportId.value,format}),'周报明细.'+format)}
+ try{await download(path+'/export'+query({...params,snapshot_id:exportId.value,format}),t('周报明细.')+format)}
  catch(e){ElMessage.error((e as Error).message)}
  finally{exporting.value=false}
 }
 onMounted(load)
 </script>
 <template>
- <el-dialog :model-value="true" title="周报明细" width="min(1100px,96vw)" align-center @close="emit('close')">
+ <el-dialog :model-value="true" :title="t('周报明细')" width="min(1100px,96vw)" align-center @close="emit('close')">
   <div class="week-links">
    <span>{{weekRangeLabel(week)}}</span>
    <el-dropdown v-if="exportId" @command="exportDetails">
-    <el-button :loading="exporting">导出完整周报明细</el-button>
+    <el-button :loading="exporting">{{t('导出完整周报明细')}}</el-button>
     <template #dropdown>
      <el-dropdown-menu>
-      <el-dropdown-item command="docx">Word 明细</el-dropdown-item>
-      <el-dropdown-item command="xlsx">Excel 明细</el-dropdown-item>
+      <el-dropdown-item command="docx">{{t('Word 明细')}}</el-dropdown-item>
+      <el-dropdown-item command="xlsx">{{t('Excel 明细')}}</el-dropdown-item>
      </el-dropdown-menu>
     </template>
    </el-dropdown>
   </div>
   <el-skeleton v-if="busy" :rows="8" animated/>
-  <p v-else-if="error" role="alert">{{error}} <el-button @click="load">重试</el-button></p>
+  <p v-else-if="error" role="alert">{{error}} <el-button @click="load">{{t('重试')}}</el-button></p>
   <WeeklyReportContent v-else-if="details" :report="details" :personal="!!userId"/>
  </el-dialog>
 </template>

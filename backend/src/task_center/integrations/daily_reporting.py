@@ -185,11 +185,22 @@ class DailyScope:
                     report_type='personal' if self.subject else 'team', sections=sections, tasks=rows, totals=totals)
 
 
-def render_daily_email(data: dict) -> str:
+def render_daily_email(data: dict, locale: str = 'zh-CN') -> str:
+    numbers = {t['id']:t['number'] for t in data['tasks']}
+    if locale == 'en-US':
+        label = 'Personal daily report' if data['report_type'] == 'personal' else 'Team daily report'
+        lines = [f"{data['subject_user_name'] or data['team_name']} · {label} {data['date']}",
+                 f"As of {display_time(data['cutoff'])} (Beijing time) · Actual effort: {data['totals']['actual_minutes']} min"]
+        for key, title in {'added': 'Added', 'completed': 'Completed', 'progressed': 'In progress',
+                           'blocked': 'Blocked', 'pending_review': 'In review', 'carryover': 'Carried over',
+                           'next_day': 'Next day’s plan'}.items():
+            ids = data['sections'][key]
+            lines.append(f"{title} ({len(ids)}) " + ', '.join(numbers[i] for i in ids))
+        lines.append('Open Reports for details. Blocked and pending review statuses reflect the snapshot cutoff.')
+        return '\n'.join(lines)
     label = '个人日报' if data['report_type'] == 'personal' else '团队日报'
     lines = [f"{data['subject_user_name'] or data['team_name']} · {label} {data['date']}",
              f"北京时间截止 {display_time(data['cutoff'])}，实际投入 {data['totals']['actual_minutes']} 分钟。"]
-    numbers = {t['id']:t['number'] for t in data['tasks']}
     for key, title in SECTIONS.items():
         ids = data['sections'][key]
         lines.append(f"{title} {len(ids)} 项 " + '、'.join(numbers[i] for i in ids))

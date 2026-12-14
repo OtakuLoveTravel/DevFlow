@@ -249,7 +249,8 @@ def test_0014_batch_upgrade_keeps_nonempty_foreign_key_dependents(tmp_path):
     @event.listens_for(engine,'connect')
     def checked_seed(connection,_):connection.execute('PRAGMA foreign_keys=ON')
     with sessionmaker(engine)() as db:
-        db.add(User(id='kept-user',email='kept@test',name='保留用户',password_hash='hash',role='member',active=True));db.flush()
+        # 0013 的 users 尚无 locale，按历史结构插入。
+        db.connection().exec_driver_sql("INSERT INTO users (id,email,name,password_hash,role,active) VALUES ('kept-user','kept@test','保留用户','hash','member',1)")
         db.add(Team(id='kept-team',name='保留团队',manager_id='kept-user'));db.flush()
         # 旧版项目和任务没有后续迁移新增的字段，按 0013 的列写入测试数据。
         db.connection().exec_driver_sql("INSERT INTO projects (id,name,status) VALUES ('kept-project','保留项目','active')")

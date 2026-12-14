@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {t} from '../i18n'
 import {computed,onBeforeUnmount,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api,ApiError} from '../api/client'
@@ -12,8 +13,8 @@ const emit=defineEmits<{refresh:[];pending:[busy:boolean]}>()
 const store=useWorkspace()
 const admin=computed(()=>store.user?.role==='admin')
 const fields=[
- {key:'audit_retention_days',label:'审计记录'},
- {key:'file_retention_days',label:'未关联附件'}
+ {key:'audit_retention_days',get label(){return t('审计记录')}},
+ {key:'file_retention_days',get label(){return t('未关联附件')}}
 ] as const
 type Key=typeof fields[number]['key']
 type Counts={audits:number;files:number;backups:number;bytes:number}
@@ -70,7 +71,7 @@ async function save(){
  try{
   await api('/operations/retention','PUT',body)
   if(token!==request)return
-  ElMessage.success('数据保留策略已保存')
+  ElMessage.success(t('数据保留策略已保存'))
   emit('refresh')
  }catch(e){if(token===request)error.value=(e as Error).message}
  finally{if(token===request)busy.value=''}
@@ -88,7 +89,7 @@ async function previewCleanup(){
  try{
   const data:Preview=await api('/operations/cleanup/preview','POST')
   if(token!==request)return
-  if(!validCounts(data)||!data.token||typeof data.token!=='string')throw new Error('未取得有效的清理范围，请重新预览。')
+  if(!validCounts(data)||!data.token||typeof data.token!=='string')throw new Error(t('未取得有效的清理范围，请重新预览。'))
   preview.value=data
  }catch(e){if(token===request)cleanupError.value=(e as Error).message}
  finally{if(token===request)busy.value=''}
@@ -101,8 +102,8 @@ async function confirmCleanup(){
   const result:Counts=await api('/operations/cleanup','POST',{token:preview.value.token})
   if(token!==request)return
   cleanupOpen.value=false
-  if(validCounts(result))ElMessage.success('已清理 '+result.audits+' 条审计记录、'+result.files+' 份附件、'+result.backups+' 份旧备份，释放文件空间 '+backupSize(result.bytes))
-  else ElMessage.warning('清理结果需核对，请查看清理历史。')
+  if(validCounts(result))ElMessage.success(t('已清理 ')+result.audits+t(' 条审计记录、')+result.files+t(' 份附件、')+result.backups+t(' 份旧备份，释放文件空间 ')+backupSize(result.bytes))
+  else ElMessage.warning(t('清理结果需核对，请查看清理历史。'))
   emit('refresh')
  }catch(e){
   if(token!==request)return
@@ -121,60 +122,60 @@ async function confirmCleanup(){
 <template>
  <section v-if="admin" class="retention">
   <header>
-   <h3>数据保留策略</h3>
+   <h3>{{ t('数据保留策略') }}</h3>
    <div>
-    <el-button :disabled="locked" @click="historyOpen=true">清理历史</el-button>
-    <el-button :disabled="locked||dirty" @click="previewCleanup">手动清理</el-button>
+    <el-button :disabled="locked" @click="historyOpen=true">{{ t('清理历史') }}</el-button>
+    <el-button :disabled="locked||dirty" @click="previewCleanup">{{ t('手动清理') }}</el-button>
    </div>
   </header>
-  <p>默认永久保留。设置天数并保存满 24 小时后首次自动清理，以后每天一次。只清理超过保留期的审计记录和未关联附件。</p>
+  <p>{{ t('默认永久保留。设置天数并保存满 24 小时后首次自动清理，以后每天一次。只清理超过保留期的审计记录和未关联附件。') }}</p>
   <form @submit.prevent="save">
    <div v-for="{key,label} in fields" :key="key" class="policy">
     <label :for="key">{{label}}</label>
     <select :id="key" :disabled="locked" :value="custom[key]?'custom':(form[key]??'permanent')"
      @change="setPeriod(key,($event.target as HTMLSelectElement).value)">
-     <option value="permanent">永久保留</option>
-     <option v-for="days in presets" :key="days" :value="days">{{days}} 天</option>
-     <option value="custom">自定义</option>
+     <option value="permanent">{{ t('永久保留') }}</option>
+     <option v-for="days in presets" :key="days" :value="days">{{days}} {{ t('天') }}</option>
+     <option value="custom">{{ t('自定义') }}</option>
     </select>
     <template v-if="custom[key]">
-     <input v-model="form[key]" inputmode="numeric" :aria-label="label+'保留天数'" :disabled="locked" placeholder="1–36500"/>天
+     <input v-model="form[key]" inputmode="numeric" :aria-label="label+t('保留天数')" :disabled="locked" placeholder="1–36500"/>{{ t('天') }}
     </template>
    </div>
    <div class="policy-actions">
-    <el-button v-if="dirty" :disabled="locked" @click="reset">取消修改</el-button>
-    <el-button type="primary" native-type="submit" :disabled="locked||!dirty||!valid" :loading="busy==='saving'">保存策略</el-button>
+    <el-button v-if="dirty" :disabled="locked" @click="reset">{{ t('取消修改') }}</el-button>
+    <el-button type="primary" native-type="submit" :disabled="locked||!dirty||!valid" :loading="busy==='saving'">{{ t('保存策略') }}</el-button>
    </div>
   </form>
-  <p v-if="!valid" class="warning">保留天数须为 1 到 36500 的整数。</p>
-  <p v-else-if="dirty">手动清理前，请先保存或取消修改。</p>
+  <p v-if="!valid" class="warning">{{ t('保留天数须为 1 到 36500 的整数。') }}</p>
+  <p v-else-if="dirty">{{ t('手动清理前，请先保存或取消修改。') }}</p>
   <p v-if="error" role="alert" class="warning">{{error}}</p>
  </section>
- <el-dialog v-if="admin" v-model="historyOpen" title="清理历史" class="retention-dialog compact-editor-dialog"
+ <el-dialog v-if="admin" v-model="historyOpen" :title="t('清理历史')" class="retention-dialog compact-editor-dialog"
   align-center width="min(900px,96vw)" destroy-on-close>
-  <p>最近 {{history.length}} 条记录，最多显示 100 条。空间统计不含审计记录。</p>
+  <p>{{ t('最近') }} {{history.length}} {{ t('条记录，最多显示 100 条。空间统计不含审计记录。') }}</p>
   <BackupRecords :rows="history" history/>
  </el-dialog>
- <el-dialog v-if="admin" :model-value="cleanupOpen" title="手动清理预览" width="min(570px,94vw)"
+ <el-dialog v-if="admin" :model-value="cleanupOpen" :title="t('手动清理预览')" width="min(570px,94vw)"
   class="retention-dialog compact-editor-dialog" align-center :close-on-click-modal="false"
   :show-close="!busy" :close-on-press-escape="!busy" @close="!busy&&closeCleanup()">
-  <p>按已保存的策略清理过期审计记录和未关联附件，同时清理受管的旧应用备份。始终保留最新一份应用备份。</p>
-  <p v-if="busy==='preview'" role="status">正在计算清理范围…</p>
+  <p>{{ t('按已保存的策略清理过期审计记录和未关联附件，同时清理受管的旧应用备份。始终保留最新一份应用备份。') }}</p>
+  <p v-if="busy==='preview'" role="status">{{ t('正在计算清理范围…') }}</p>
   <p v-else-if="cleanupError" class="warning" role="alert">{{cleanupError}}</p>
   <template v-else-if="preview">
    <dl>
-    <div><dt>审计记录</dt><dd>{{preview.audits}} 条</dd></div>
-    <div><dt>未关联附件</dt><dd>{{preview.files}} 份</dd></div>
-    <div><dt>旧应用备份</dt><dd>{{preview.backups}} 份</dd></div>
-    <div><dt>预计释放空间（不含审计）</dt><dd>{{backupSize(preview.bytes)}}</dd></div>
+    <div><dt>{{ t('审计记录') }}</dt><dd>{{preview.audits}} {{ t('条') }}</dd></div>
+    <div><dt>{{ t('未关联附件') }}</dt><dd>{{preview.files}} {{ t('份') }}</dd></div>
+    <div><dt>{{ t('旧应用备份') }}</dt><dd>{{preview.backups}} {{ t('份') }}</dd></div>
+    <div><dt>{{ t('预计释放空间（不含审计）') }}</dt><dd>{{backupSize(preview.bytes)}}</dd></div>
    </dl>
-   <p v-if="hasCandidates" class="warning">清理后无法撤销，请确认以上范围。</p>
-   <p v-else>当前没有可清理的数据。</p>
+   <p v-if="hasCandidates" class="warning">{{ t('清理后无法撤销，请确认以上范围。') }}</p>
+   <p v-else>{{ t('当前没有可清理的数据。') }}</p>
   </template>
   <template #footer>
-   <el-button :disabled="!!busy" @click="closeCleanup">{{hasCandidates?'取消':'关闭'}}</el-button>
-   <el-button v-if="cleanupError" type="primary" @click="previewCleanup">重新预览</el-button>
-   <el-button v-else-if="hasCandidates" type="danger" :loading="busy==='cleanup'" :disabled="locked" @click="confirmCleanup">确认清理</el-button>
+   <el-button :disabled="!!busy" @click="closeCleanup">{{hasCandidates?t('取消'):t('关闭')}}</el-button>
+   <el-button v-if="cleanupError" type="primary" @click="previewCleanup">{{ t('重新预览') }}</el-button>
+   <el-button v-else-if="hasCandidates" type="danger" :loading="busy==='cleanup'" :disabled="locked" @click="confirmCleanup">{{ t('确认清理') }}</el-button>
   </template>
  </el-dialog>
 </template>

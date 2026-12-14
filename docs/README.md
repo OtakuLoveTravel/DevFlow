@@ -2,6 +2,8 @@
 
 [项目首页](../README.md) · [界面截图](screenshots.md) · [安装与备份](getting-started.md) · [参与开发](../CONTRIBUTING.md)
 
+[语言设置、英文演示与升级](internationalization.md)
+
 ## 从日常工作开始
 
 | 想做的事 | 阅读入口 |

@@ -57,3 +57,25 @@ describe('报告阅读与范围',()=>{
   expect(text).toContain('完成率50%')
  })
 })
+
+it('switches report controls and dates without translating user content',async()=>{
+ const {locale}=await import('../src/i18n')
+ const {periodLabel,cadenceNames}=await import('../src/reportCenter')
+ const previous=locale.value
+ try{
+  locale.value='en-US'
+  const html=await render(ReportsPanel)
+  expect(html).toContain('Personal report')
+  expect(html).not.toContain('Team report')
+  expect(html).toContain('Export Word')
+  expect(cadenceNames.weekly).toBe('Weekly report')
+  expect(periodLabel('2024-02-01','2024-03-01')).toContain('Feb 29')
+  const {default:ReportPaper}=await import('../src/components/ReportPaper.vue')
+  const report={stage:{summary:'本周完成工作',sections:{},totals:{}},subject_user_name:'王宇',report_type:'personal',cadence:'monthly',start:'2024-02-01',end:'2024-03-01'}
+  const paper=await render(ReportPaper,'member',{report})
+  expect(paper).toContain('王宇')
+  expect(paper).toContain('本周完成工作')
+  locale.value='zh-CN'
+  expect(cadenceNames.weekly).toBe('周报')
+ }finally{locale.value=previous}
+})

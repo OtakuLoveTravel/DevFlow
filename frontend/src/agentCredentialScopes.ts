@@ -1,2 +1,3 @@
+import {t} from './i18n'
 export const agentScopes=['tasks:read','tasks:create','tasks:claim','tasks:write','tasks:manage','worklogs:write','files:read','files:write','results:submit','recommendations:read']
-export const agentScopeNames:Record<string,string>={'tasks:read':'读取任务','tasks:create':'新增草稿','tasks:claim':'领取执行','tasks:write':'更新进度','tasks:manage':'任务管理（发布、开始、编辑、验收）','worklogs:write':'登记工时','files:read':'读取文件','files:write':'上传产出','results:submit':'提交验收','recommendations:read':'负责人推荐'}
+export const agentScopeNames:Record<string,string>={get 'tasks:read'(){return t('读取任务')},get 'tasks:create'(){return t('新增草稿')},get 'tasks:claim'(){return t('领取执行')},get 'tasks:write'(){return t('更新进度')},get 'tasks:manage'(){return t('任务管理（发布、开始、编辑、验收）')},get 'worklogs:write'(){return t('登记工时')},get 'files:read'(){return t('读取文件')},get 'files:write'(){return t('上传产出')},get 'results:submit'(){return t('提交验收')},get 'recommendations:read'(){return t('负责人推荐')}}

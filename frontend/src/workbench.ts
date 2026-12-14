@@ -1,3 +1,4 @@
+import { t as tr, locale } from './i18n'
 import {isOverdue, statisticalTasks, type Row} from './domain'
 
 export type View = 'mine' | 'owned' | 'review' | 'project' | 'team' | 'organization'
@@ -10,11 +11,11 @@ export function scopeFor(user:Row, projects:Row[], teams:Row[]) {
   const groups=new Set(teams.filter(t=>organization || t.manager_id===user.id || user.managed_team_ids?.includes(t.id) ||
     t.members?.some((m:Row)=>m.user_id===user.id && m.role==='manager')).map(t=>t.id))
   const views:{id:View;label:string}[]=[
-    {id:'mine',label:'我的工作'}, {id:'owned',label:'我提出或负责'}, {id:'review',label:'我验收'}
+    {id:'mine',label:tr('我的工作')}, {id:'owned',label:tr('我提出或负责')}, {id:'review',label:tr('我验收')}
   ]
-  if(managed.size) views.push({id:'project',label:'项目进展'})
-  if(groups.size) views.push({id:'team',label:'团队负荷'})
-  if(organization) views.push({id:'organization',label:'组织概览'})
+  if(managed.size) views.push({id:'project',label:tr('项目进展')})
+  if(groups.size) views.push({id:'team',label:tr('团队负荷')})
+  if(organization) views.push({id:'organization',label:tr('组织概览')})
   return {id:user.id, visible, managed, groups, admin, organization, views}
 }
 export const isOpen=(t:Row)=>['todo','in_progress','pending_review'].includes(t.status)
@@ -66,27 +67,27 @@ export function riskOrder(tasks:Row[],day:string) {
 export function focusQueue(tasks:Row[],view:View,day:string) {
   const rows=riskOrder(tasks.filter(t=>isOpen(t)||t.status==='draft'),day)
   const metric=(label:string,tone:string,predicate:(t:Row)=>boolean)=>({label,tone,rows:rows.filter(predicate)})
-  const late=metric('已逾期','red',t=>overdue(t,day)), stuck=metric('受阻','amber',blocked)
-  const review=metric('待验收','blue',pending), vacant=metric('待认领','green',unassigned)
-  const draft=metric('待发布','green',t=>t.status==='draft')
-  const feedback=metric('待反馈工单','blue',t=>isOpen(t)&&t.type==='ticket')
-  const today=metric('今日到期','green',t=>isOpen(t)&&t.due_date===day)
+  const late=metric(tr('已逾期'),'red',t=>overdue(t,day)), stuck=metric(tr('受阻'),'amber',blocked)
+  const review=metric(tr('待验收'),'blue',pending), vacant=metric(tr('待认领'),'green',unassigned)
+  const draft=metric(tr('待发布'),'green',t=>t.status==='draft')
+  const feedback=metric(tr('待反馈工单'),'blue',t=>isOpen(t)&&t.type==='ticket')
+  const today=metric(tr('今日到期'),'green',t=>isOpen(t)&&t.due_date===day)
   const groups={
-    mine:[metric('退回待改','amber',t=>t.returned_for_changes),late,stuck,today],
+    mine:[metric(tr('退回待改'),'amber',t=>t.returned_for_changes),late,stuck,today],
     owned:[draft,vacant,late,feedback],
-    review:[review,metric('再次送验','green',t=>pending(t)&&t.delivery_count>1),late,metric('今日到期','amber',t=>t.due_date===day)],
-    project:[vacant,late,metric('未结缺陷','amber',t=>isOpen(t)&&t.type==='bug'),feedback],
-    team:[metric('进行中','green',t=>t.status==='in_progress'),stuck,late,review],
+    review:[review,metric(tr('再次送验'),'green',t=>pending(t)&&t.delivery_count>1),late,metric(tr('今日到期'),'amber',t=>t.due_date===day)],
+    project:[vacant,late,metric(tr('未结缺陷'),'amber',t=>isOpen(t)&&t.type==='bug'),feedback],
+    team:[metric(tr('进行中'),'green',t=>t.status==='in_progress'),stuck,late,review],
     organization:[today,late,stuck,review],
   }
   return {rows,groups:groups[view]}
 }
 
 export function waitLabel(t:Row,asOf:Date) {
-  const label=t.delivery_count>1?'再次送验':'待验收'
+  const label=t.delivery_count>1?tr('再次送验'):tr('待验收')
   const minutes=Math.floor((asOf.getTime()-Date.parse(t.latest_delivery_at))/60000)
   if(!Number.isFinite(minutes)||minutes<0)return label
-  return label+' · 已等 '+(minutes<60?minutes+' 分钟':minutes<1440?Math.floor(minutes/60)+' 小时':Math.floor(minutes/1440)+' 天')
+  return label+tr(' · 已等 ')+(minutes<60?minutes+tr(' 分钟'):minutes<1440?Math.floor(minutes/60)+tr(' 小时'):Math.floor(minutes/1440)+tr(' 天'))
 }
 export function nextStep(t:Row) {
   const candidates:Record<string,string[]>={
@@ -94,9 +95,9 @@ export function nextStep(t:Row) {
     in_progress:t.blocked_reason||t.returned_for_changes?['progress','submit']:['submit','progress'],
     pending_review:['accept']
   }
-  const labels:Record<string,string>={publish:'核对发布',claim:'认领',reassign:'派发',start:'开始执行',progress:'更新进展',submit:'提交验收',accept:'查看交付'}
+  const labels:Record<string,string>={publish:tr('核对发布'),claim:tr('认领'),reassign:tr('派发'),start:tr('开始执行'),progress:tr('更新进展'),submit:tr('提交验收'),accept:tr('查看交付')}
   const action=candidates[t.status]?.find(a=>t.allowed_actions?.includes(a))||''
-  return {action,label:labels[action]||'查看详情'}
+  return {action,label:labels[action]||tr('查看详情')}
 }
 
 export function teamLoad(tasks:Row[],report:Row[],users:Row[]) {
@@ -120,18 +121,18 @@ export function deadlineWeek(tasks:Row[],day:string) {
   }
   return Array.from({length:7},()=>{
     const date=cursor.toISOString().slice(0,10)
-    const weekday='日一二三四五六'[cursor.getUTCDay()]!
+    const weekday=locale.value==='en-US'?cursor.toLocaleDateString('en-US',{weekday:'short',timeZone:'UTC'}):'日一二三四五六'[cursor.getUTCDay()]!
     cursor.setUTCDate(cursor.getUTCDate()+1)
     return {date,weekday,rows:buckets.get(date)||[]}
   })
 }
 export function deadlineLabel(t:Row,day:string) {
-  if(!t.due_date)return '未设期限'
+  if(!t.due_date)return tr('未设期限')
   const due=t.due_date
   const offset=(Date.parse(due)-Date.parse(day))/86400000
-  if(isOverdue(t,day)&&Number.isInteger(offset))return '逾期 '+(-offset)+' 天'
-  if(isOpen(t)&&offset===0)return '今天到期'
-  if(isOpen(t)&&offset===1)return '明天到期'
+  if(isOverdue(t,day)&&Number.isInteger(offset))return tr('逾期 ')+(-offset)+tr(' 天')
+  if(isOpen(t)&&offset===0)return tr('今天到期')
+  if(isOpen(t)&&offset===1)return tr('明天到期')
   return due.slice(0,4)===day.slice(0,4)?due.slice(5):due
 }
 export type QueueOrder='priority'|'recent'|'due'

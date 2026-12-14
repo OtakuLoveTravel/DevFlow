@@ -351,3 +351,22 @@ it('只读成员可以跨团队选人并查看停用账号报告，预览不发�
  state.tab='subscriptions';expect(state.tab).toBe('daily')
  app.unmount()
 })
+
+it('切换语言只重读原快照，旧语言的延迟请求不能覆盖最新结果',async()=>{
+ const {locale}=await import('../src/i18n')
+ const {state,app}=mount(ReportsPanel)
+ try{
+  await flush()
+  let release!:(value:Response)=>void
+  vi.mocked(fetch).mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}))
+  locale.value='en-US';await flush()
+  expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).toContain('snapshot_id=auto')
+  locale.value='zh-CN';await flush()
+  vi.mocked(fetch).mockResolvedValueOnce(response({stage:{summary:'Current'}}))
+  locale.value='en-US';await flush()
+  release(response({stage:{summary:'Stale'}}));await flush()
+  expect(state.report.stage.summary).toBe('Current')
+  expect(posts()).toHaveLength(1)
+  expect(state.autoSaved).toBe(true)
+ }finally{app.unmount();locale.value='zh-CN'}
+})

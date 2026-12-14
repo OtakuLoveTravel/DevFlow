@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t as tr } from '../i18n'
+
 import {computed, ref, watch} from 'vue'
 import {useWorkspace} from '../stores/workspace'
 import {fmtDate, type Row} from '../domain'
@@ -20,15 +22,15 @@ watch(() => props.task.id, () => { expanded.value = false })
 <template>
   <section class="dispatch">
     <header>
-      <strong>任务邮件</strong>
-      <button v-if="task.status !== 'draft'" type="button" :disabled="loading" @click="refresh">刷新</button>
-      <RouterLink v-if="managed" to="/settings?tab=notifications" @click="$emit('navigate')">通知队列</RouterLink>
-      <RouterLink v-if="store.user?.role!=='viewer'" to="/automation" @click="$emit('navigate')">智能订阅 →</RouterLink>
+      <strong>{{ tr('任务邮件') }}</strong>
+      <button v-if="task.status !== 'draft'" type="button" :disabled="loading" @click="refresh">{{ tr('刷新') }}</button>
+      <RouterLink v-if="managed" to="/settings?tab=notifications" @click="$emit('navigate')">{{ tr('通知队列') }}</RouterLink>
+      <RouterLink v-if="store.user?.role!=='viewer'" to="/automation" @click="$emit('navigate')">{{ tr('智能订阅 →') }}</RouterLink>
     </header>
-    <div v-if="task.status === 'draft'">草稿不发信，发布后通知执行人。待认领任务不群发。</div>
-    <div v-else-if="loading" role="status">正在读取投递记录…</div>
-    <div v-else-if="error" role="alert">{{ error }} <button type="button" @click="refresh">重试</button></div>
-    <div v-else-if="!notes?.length">{{ !task.assignee_id ? '待认领，未发送派发邮件' : '暂无投递记录' }}</div>
+    <div v-if="task.status === 'draft'">{{ tr('草稿不发信，发布后通知执行人。待认领任务不群发。') }}</div>
+    <div v-else-if="loading" role="status">{{ tr('正在读取投递记录…') }}</div>
+    <div v-else-if="error" role="alert">{{ error }} <button type="button" @click="refresh">{{ tr('重试') }}</button></div>
+    <div v-else-if="!notes?.length">{{ !task.assignee_id ? tr('待认领，未发送派发邮件') : tr('暂无投递记录') }}</div>
     <template v-else>
       <article v-for="note in visible" :key="note.created_at + note.recipient">
         <div>
@@ -37,14 +39,14 @@ watch(() => props.task.id, () => { expanded.value = false })
           <time>{{ fmtDate(note.sent_at || note.created_at) }}</time>
         </div>
         <div v-if="note.error || note.attempts">
-          <span v-if="note.attempts">已尝试 {{ note.attempts }} 次</span>
+          <span v-if="note.attempts">{{ tr('已尝试') }} {{ note.attempts }} {{ tr('次') }}</span>
           <span v-if="note.error">{{ note.error }}</span>
-          <span v-if="note.next_attempt_at">下次重试 {{ fmtDate(note.next_attempt_at) }}</span>
-          <RouterLink v-if="note.mine && note.status !== 'sent' && note.error?.includes('收件')" to="/settings?tab=account" @click="$emit('navigate')">检查本人邮箱</RouterLink>
+          <span v-if="note.next_attempt_at">{{ tr('下次重试') }} {{ fmtDate(note.next_attempt_at) }}</span>
+          <RouterLink v-if="note.mine && note.status !== 'sent' && note.error?.includes('收件')" to="/settings?tab=account" @click="$emit('navigate')">{{ tr('检查本人邮箱') }}</RouterLink>
         </div>
       </article>
       <button v-if="notes.length > 2" type="button" :aria-expanded="expanded" @click="expanded = !expanded">
-        {{ expanded ? '收起记录' : '全部 ' + notes.length + ' 条记录' }}
+        {{ expanded ? tr('收起记录') : tr('全部 ') + notes.length + tr(' 条记录') }}
       </button>
     </template>
   </section>

@@ -139,3 +139,33 @@ def test_new_draft_shared_source_attachment_download_follows_task_access(api_ctx
     assert c.post(f"/api/v1/tasks/{task['id']}/publish",json={'expected_version':1}).status_code==200
     login('alice');assert c.get(f'/api/v1/files/{file_id}/download').content=='需求附件'.encode()
     login('bob');assert c.get(f'/api/v1/files/{file_id}/download').status_code==404
+
+
+def test_language_negotiation_keeps_error_contract(api_ctx):
+    client, *_ = api_ctx
+    for header, language, message in [
+        ('fr, en-GB;q=0.9, zh;q=0.1', 'en-US', 'Please sign in.'),
+        ('zh-TW, en;q=0.5', 'zh-CN', '请先登录'),
+        ('en;q=0', 'zh-CN', '请先登录'),
+        ('en;q=invalid', 'zh-CN', '请先登录'),
+    ]:
+        result = client.get('/api/v1/auth/me', headers={'Accept-Language': header})
+        assert result.status_code == 401 and result.json()['code'] == 'UNAUTHENTICATED'
+        assert result.json()['message'] == message
+        assert result.headers['content-language'] == language
+        assert result.json()['request_id'] == result.headers['x-request-id']
+
+
+def test_language_preference_only_updates_self(api_ctx):
+    client, login, factory, _ = api_ctx
+    login('alice')
+    path = '/api/v1/auth/locale'
+    assert client.post(path, json={'locale':'en-US'}, headers={'X-CSRF-Token':'wrong'}).status_code == 403
+    assert client.post(path, json={'locale':['en-US']}).status_code == 422
+    assert client.post(path, json={'locale':'en-US', 'user_id':'bob'}).status_code == 422
+    for _ in range(2):
+        assert client.post(path, json={'locale':'en-US'}).json() == {'locale':'en-US'}
+    assert client.get('/api/v1/auth/me').json()['locale'] == 'en-US'
+    with factory() as db:
+        assert db.get(User, 'bob').locale is None
+    assert all('locale' not in u for u in client.get('/api/v1/bootstrap').json()['users'])

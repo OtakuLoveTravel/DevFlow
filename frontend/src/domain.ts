@@ -1,7 +1,9 @@
+import {computed} from 'vue'
+import { t as tr } from './i18n'
 export type Row = Record<string, any>
-export const statuses: Record<string,string> = {paused:'已暂停',draft:'草稿',todo:'待开始',in_progress:'进行中',pending_review:'待验收',accepted:'已完成',cancelled:'已终止'}
-export const types: Record<string,string> = {requirement:'需求',ticket:'工单',bug:'缺陷',development:'开发任务',document:'文件任务'}
-export const priorities:Record<string,string> = {urgent:'紧急',high:'高',normal:'中',low:'低'}
+export const statuses: Record<string,string> = {get paused(){return tr('已暂停')},get draft(){return tr('草稿')},get todo(){return tr('待开始')},get in_progress(){return tr('进行中')},get pending_review(){return tr('待验收')},get accepted(){return tr('已完成')},get cancelled(){return tr('已终止')}}
+export const types: Record<string,string> = {get requirement(){return tr('需求')},get ticket(){return tr('工单')},get bug(){return tr('缺陷')},get development(){return tr('开发任务')},get document(){return tr('文件任务')}}
+export const priorities:Record<string,string> = {get urgent(){return tr('紧急')},get high(){return tr('高')},get normal(){return tr('中')},get low(){return tr('低')}}
 export const statusLabel=(status:string)=>statuses[status]||status||'—'
 export const isManager=(user:Row)=>['admin','manager','project_manager','team_manager','supervisor'].includes(user?.role)||!!user?.managed_project_ids?.length||!!user?.managed_team_ids?.length
 export const canCreateTasks=(user:Row|null,_projects:Row[])=>!!user&&user.active!==false&&!user.agent_id
@@ -29,7 +31,7 @@ export function fmtDate(value?:string){
 }
 export const hours=(minutes:number=0)=>`${(minutes/60).toFixed(minutes%60?1:0)} h`
 export const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})
-export function nameOf(rows:Row[],id?:string){return rows.find(r=>r.id===id)?.name||'未分配'}
+export function nameOf(rows:Row[],id?:string){return rows.find(r=>r.id===id)?.name||tr('未分配')}
 export const typeFields:Record<string,{key:string;label:string}[]>={
  requirement:[{key:'problem',label:'需要解决的问题'},{key:'affected_users',label:'受影响的人'},{key:'scope',label:'功能范围'},{key:'examples',label:'验收例子'}],
  ticket:[{key:'channel',label:'问题来源'},{key:'symptom',label:'问题现象'},{key:'impact',label:'影响范围'},{key:'expected_reply',label:'期望回复'}],
@@ -38,11 +40,11 @@ export const typeFields:Record<string,{key:string;label:string}[]>={
  document:[{key:'template_version',label:'模板版本'},{key:'format',label:'交付格式'},{key:'sample',label:'样例说明'}],
 }
 export const taskGuides:Record<string,{input:string;output:string}>={
- requirement:{input:'谁在什么场景遇到问题？可附原型或样例。',output:'用验收例子核对业务场景和结果'},
- ticket:{input:'客户或同事遇到了什么问题？可粘贴现场截图。',output:'记录处理结论、回复内容和反馈情况'},
- bug:{input:'如何复现这个问题？可附截图和脱敏日志。',output:'说明修复内容、复现前后结果和回归证据'},
- development:{input:'明确工作范围、前置条件，可附接口或设计资料。',output:'说明变更链接、验证结果和预期产出'},
- document:{input:'明确交付格式，可附模板和成品样例。',output:'核对模板版本、产出文件和检查结果'},
+ requirement:{get input(){return tr('谁在什么场景遇到问题？可附原型或样例。')},get output(){return tr('用验收例子核对业务场景和结果')}},
+ ticket:{get input(){return tr('客户或同事遇到了什么问题？可粘贴现场截图。')},get output(){return tr('记录处理结论、回复内容和反馈情况')}},
+ bug:{get input(){return tr('如何复现这个问题？可附截图和脱敏日志。')},get output(){return tr('说明修复内容、复现前后结果和回归证据')}},
+ development:{get input(){return tr('明确工作范围、前置条件，可附接口或设计资料。')},get output(){return tr('说明变更链接、验证结果和预期产出')}},
+ document:{get input(){return tr('明确交付格式，可附模板和成品样例。')},get output(){return tr('核对模板版本、产出文件和检查结果')}},
 }
 export function relatedDraft(task:Row):Row{
  return {related_task_id:task.id,project_id:task.project_id,customer_id:task.customer_id??null,owner_team_id:task.owner_team_id,type:task.type==='ticket'?'bug':'development'}
@@ -60,22 +62,22 @@ export function taskNextStep(task:Row,latest:Row|null){
   action:action==='deliveries'||allowed.includes(action)?action:'',responsible,label,reason
  })
  switch(task.status){
-  case 'draft':return step('publish',owner,'核对并发布')
-  case 'paused':return step('resume',owner,'等待恢复')
+  case 'draft':return step('publish',owner,tr('核对并发布'))
+  case 'paused':return step('resume',owner,tr('等待恢复'))
   case 'todo':
-   if(!task.assignee_id)return step('claim','','待项目成员认领')
-   if(task.blocked_reason)return step('progress',task.assignee_id,'协调解除阻塞',task.blocked_reason)
-   return step('start',task.assignee_id,'开始执行')
+   if(!task.assignee_id)return step('claim','',tr('待项目成员认领'))
+   if(task.blocked_reason)return step('progress',task.assignee_id,tr('协调解除阻塞'),task.blocked_reason)
+   return step('start',task.assignee_id,tr('开始执行'))
   case 'in_progress':{
-   if(task.blocked_reason)return step('progress',task.assignee_id,'协调解除阻塞',task.blocked_reason)
+   if(task.blocked_reason)return step('progress',task.assignee_id,tr('协调解除阻塞'),task.blocked_reason)
    const rejection=latest?.reviews?.find((review:Row)=>review.result==='reject')
-   if(rejection||task.returned_for_changes)return step('submit',task.assignee_id,'修改后重新送验',rejection?.reason||'')
-   return step('submit',task.assignee_id,'完成工作并送验')
+   if(rejection||task.returned_for_changes)return step('submit',task.assignee_id,tr('修改后重新送验'),rejection?.reason||'')
+   return step('submit',task.assignee_id,tr('完成工作并送验'))
   }
-  case 'pending_review':return step('deliveries',task.acceptor_id||owner,'核对交付并验收')
-  case 'accepted':return step(latest?'deliveries':'','','已完成')
-  case 'cancelled':return step('','','已终止')
-  default:return step('','','状态待确认')
+  case 'pending_review':return step('deliveries',task.acceptor_id||owner,tr('核对交付并验收'))
+  case 'accepted':return step(latest?'deliveries':'','',tr('已完成'))
+  case 'cancelled':return step('','',tr('已终止'))
+  default:return step('','',tr('状态待确认'))
  }
 }
 
@@ -93,7 +95,7 @@ export function taskFieldDefinitions(type:string,fields:Row={}):{key:string;labe
  const result=(typeFields[type]||[]).map(field=>{
   const candidates=[field.key,field.label,...(aliases[field.key]||[])]
   const key=candidates.find(key=>Object.hasOwn(fields,key))||field.key
-  return {key,label:field.label}
+  return {key,label:tr(field.label)}
  })
  for(const key of Object.keys(fields))if(!result.some(field=>field.key===key))result.push({key,label:key})
  return result
@@ -141,9 +143,9 @@ export function weeklyTaskTrend(tasks:Row[],asOf=new Date()):TrendWeek[]{
  for(const task of tasks){add(task.created_at,'created');add(task.accepted_at||task.completed_at,'completed')}
  return weeks
 }
-export function periodComparison(current:number,previous:number){if(current===previous)return '持平';if(!previous)return `新增 ${current} 项`;const diff=current-previous;return `${diff>0?'+':''}${diff} 项（${diff>0?'+':''}${(diff/previous*100).toFixed(1)}%）`}
+export function periodComparison(current:number,previous:number){if(current===previous)return tr('持平');if(!previous)return tr('新增 {v0} 项', {v0: current});const diff=current-previous;return tr('{v0}{v1} 项（{v2}{v3}%）', {v0: diff>0?'+':'', v1: diff, v2: diff>0?'+':'', v3: (diff/previous*100).toFixed(1)})}
 export function readableDeploymentSource(source:string){
- try{return JSON.stringify(JSON.parse(source),function(key,value){if(/base64|^original_file$|^binary$/i.test(key))return '[附件内容已省略]';return value},2)}catch{return source.replace(/data:[^;\s]+;base64,[A-Za-z0-9+/=]+/g,'[附件内容已省略]')}
+ try{return JSON.stringify(JSON.parse(source),function(key,value){if(/base64|^original_file$|^binary$/i.test(key))return tr('[附件内容已省略]');return value},2)}catch{return source.replace(/data:[^;\s]+;base64,[A-Za-z0-9+/=]+/g,tr('[附件内容已省略]'))}
 }
 export function selectMetricTasks(tasks:Row[],metric:string,options:Row={}):Row[]{
  const scoped=tasks.filter(task=>(!options.project_id||task.project_id===options.project_id)&&(!options.customer_id||task.customer_id===options.customer_id)&&(!options.user_id||task.assignee_id===options.user_id||task.owner_ids?.includes(options.user_id)))
@@ -162,13 +164,13 @@ export function selectMetricTasks(tasks:Row[],metric:string,options:Row={}):Row[
  })
 }
 
-export function weekRangeLabel(value:string){const start=weekStartDate(value);const d=new Date(start+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+6);return `${start}～${d.toISOString().slice(0,10)}（周一至周日）`}
+export function weekRangeLabel(value:string){const start=weekStartDate(value);const d=new Date(start+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+6);return tr('{v0}～{v1}（周一至周日）', {v0: start, v1: d.toISOString().slice(0,10)})}
 
-export const effortRule='同一成员的真实时间区间先合并，重叠只计一次，再分摊到并行任务；不同成员分别累计。只有日期的任务按每天8小时预算去重分摊，仍标记为日期推算。手工登记优先，跨周按发生日期计入；旧日志只有分钟而没有起止时间，无法按区间去重，保留原值待核对。推算不是考勤，异常日期不补造。'
-export function effortSourceLabel(source?:string){return source==='plan_derived'?'计划日期推算':source==='date_derived'?'日期推算':source==='manual'?'手工登记':'来源待核对'}
+export const effortRule=computed(()=>tr('同一成员的真实时间区间先合并，重叠只计一次，再分摊到并行任务；不同成员分别累计。只有日期的任务按每天8小时预算去重分摊，仍标记为日期推算。手工登记优先，跨周按发生日期计入；旧日志只有分钟而没有起止时间，无法按区间去重，保留原值待核对。推算不是考勤，异常日期不补造。'))
+export function effortSourceLabel(source?:string){return source==='plan_derived'?tr('计划日期推算'):source==='date_derived'?tr('日期推算'):source==='manual'?tr('手工登记'):tr('来源待核对')}
 export function effortEntries(value:Row):Row[]{return Array.isArray(value.effort_entries)?value.effort_entries:(value.worklogs||[]).map((row:Row)=>({...row,source:row.source||'manual'}))}
 export function effortBreakdown(value:Row){const entries=effortEntries(value),sum=(source:string)=>entries.filter(row=>row.source===source).reduce((total,row)=>total+Number(row.minutes||0),0),manual=Number(value.manual_minutes??sum('manual')),derived=Number(value.date_derived_minutes??sum('date_derived'));return {manual,derived,total:Number(value.actual_minutes??manual+derived)}}
-export function effortIssueLabel(issue:Row|string){const reason=typeof issue==='string'?issue:issue.reason||issue.status||issue.code;const labels:Record<string,string>={missing_start:'缺少开始日期',missing_end:'缺少完成日期',missing_completion:'缺少完成日期',missing_finish:'缺少完成日期',finish_before_start:'完成日期早于开始日期',unassigned:'没有可归属的执行人',not_accepted:'任务尚未完成，暂不推算',end_before_start:'完成日期早于开始日期',invalid_date:'日期格式无效',no_executors:'没有可归属的执行人'};return `待核对：${typeof issue==='object'&&(issue.message||issue.description)||labels[reason]||reason||'日期依据不完整'}`}
+export function effortIssueLabel(issue:Row|string){const reason=typeof issue==='string'?issue:issue.reason||issue.status||issue.code;const labels:Record<string,string>={missing_start:tr('缺少开始日期'),missing_end:tr('缺少完成日期'),missing_completion:tr('缺少完成日期'),missing_finish:tr('缺少完成日期'),finish_before_start:tr('完成日期早于开始日期'),unassigned:tr('没有可归属的执行人'),not_accepted:tr('任务尚未完成，暂不推算'),end_before_start:tr('完成日期早于开始日期'),invalid_date:tr('日期格式无效'),no_executors:tr('没有可归属的执行人')};return tr('待核对：{v0}', {v0: typeof issue==='object'&&(issue.message||issue.description)||labels[reason]||reason||tr('日期依据不完整')})}
 
 export function customerDeploymentProjects(projects:Row[],links:Row[],userId?:string,customerId?:string){return projects.filter(project=>(project.manager_ids||[]).includes(userId)&&(!customerId||links.some(link=>link.project_id===project.id&&link.customer_id===customerId)))}
 
@@ -181,14 +183,14 @@ export function sortTasks(rows:Row[],field='start_date',direction='asc'):Row[]{
 export function worklogPayload(work:Row,mode:string):Row{
  if(mode!=='interval')return {work_date:work.work_date,minutes:work.minutes,note:work.note||''}
  const normalized=(value:any)=>{const text=String(value||'').trim().replace(' ','T');return /(?:Z|[+-]\d\d:\d\d)$/.test(text)?text:text+'+08:00'}
- if(!work.started_at||!work.ended_at)throw new Error('请完整填写开始和结束时间')
+ if(!work.started_at||!work.ended_at)throw new Error(tr('请完整填写开始和结束时间'))
  const started=normalized(work.started_at),ended=normalized(work.ended_at),duration=(Date.parse(ended)-Date.parse(started))/60000
- if(!Number.isFinite(duration)||duration<1||duration>1440)throw new Error('结束时间须晚于开始时间，单条工时为1分钟至24小时')
+ if(!Number.isFinite(duration)||duration<1||duration>1440)throw new Error(tr('结束时间须晚于开始时间，单条工时为1分钟至24小时'))
  return {work_date:businessDate(started),minutes:Math.round(duration),note:work.note||'',started_at:started,ended_at:ended}
 }
 export function effortEntryDescription(row:Row):string{
- if(row.source==='plan_derived')return `${row.start_date||row.work_date||'—'} 至 ${row.end_date||row.work_date||'—'}；预计投入按计划日期每天8小时，同成员重叠去重后分摊到任务；不是实际考勤`
- if(row.interval_precision==='exact'||(row.started_at&&row.ended_at))return `${fmtDate(row.started_at)} 至 ${fmtDate(row.ended_at)}；原区间 ${hours(row.raw_minutes??row.minutes)}，重叠去重后分摊 ${hours(row.minutes)}`
- if(row.source==='date_derived')return `${row.start_date||row.work_date||'—'} 至 ${row.end_date||row.work_date||'—'}；日期推算，同成员重叠日期共享每天8小时预算，再分摊到任务`
- return `${row.note||'本人手工登记'}；仅记录分钟，缺少起止时间，无法按区间去重`
+ if(row.source==='plan_derived')return tr('{v0} 至 {v1}；预计投入按计划日期每天8小时，同成员重叠去重后分摊到任务；不是实际考勤', {v0: row.start_date||row.work_date||'—', v1: row.end_date||row.work_date||'—'})
+ if(row.interval_precision==='exact'||(row.started_at&&row.ended_at))return tr('{v0} 至 {v1}；原区间 {v2}，重叠去重后分摊 {v3}', {v0: fmtDate(row.started_at), v1: fmtDate(row.ended_at), v2: hours(row.raw_minutes??row.minutes), v3: hours(row.minutes)})
+ if(row.source==='date_derived')return tr('{v0} 至 {v1}；日期推算，同成员重叠日期共享每天8小时预算，再分摊到任务', {v0: row.start_date||row.work_date||'—', v1: row.end_date||row.work_date||'—'})
+ return tr('{v0}；仅记录分钟，缺少起止时间，无法按区间去重', {v0: row.note||tr('本人手工登记')})
 }

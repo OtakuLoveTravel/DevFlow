@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t as tr, locale } from '../i18n'
+
 import {computed,ref,watch} from 'vue'
 import {ArrowRight,Refresh,Search,Warning,Clock,Finished,Calendar,Flag,Close} from '@element-plus/icons-vue'
 import {ElMessage} from 'element-plus'
@@ -54,13 +56,13 @@ const missingOwners=computed(()=>queue.value.rows.filter(t=>isOpen(t)&&!t.owner_
 const unassigned=computed(()=>queue.value.rows.filter(t=>t.status==='todo'&&!t.assignee_id))
 const noDeadline=computed(()=>queue.value.rows.filter(t=>isOpen(t)&&!t.due_date))
 const coordination=computed(()=>[
-  {label:'待派发',rows:unassigned.value},
-  {label:'缺少负责人',rows:missingOwners.value},
-  {label:'未设期限',rows:noDeadline.value},
-].filter(g=>g.rows.length&&!queue.value.groups.some(f=>f.label===g.label||(f.label==='待认领'&&g.label==='待派发'))))
+  {label:tr('待派发'),rows:unassigned.value},
+  {label:tr('缺少负责人'),rows:missingOwners.value},
+  {label:tr('未设期限'),rows:noDeadline.value},
+].filter(g=>g.rows.length&&!queue.value.groups.some(f=>f.label===g.label||(f.label===tr('待认领')&&g.label===tr('待派发')))))
 const needsReview=computed(()=>viewTasks(props.tasks,'review',scope.value).filter(t=>t.status==='pending_review').length)
 const userNames=computed(()=>new Map(store.users.map(user=>[user.id,user.name])))
-function person(t:Row){return t.assignee_name||userNames.value.get(t.assignee_id)||'待认领'}
+function person(t:Row){return t.assignee_name||userNames.value.get(t.assignee_id)||tr('待认领')}
 function project(t:Row){return t.project_name||nameOf(store.projects,t.project_id)}
 function pickDeadline(date:string){
   filter.value=''
@@ -71,8 +73,9 @@ function pickGroup(label:string){
   filter.value=filter.value===label?'':label
 }
 function clearFilter(){filter.value='';due.value=''}
+watch(locale,()=>{filter.value=''})
 watch(day,()=>{due.value=''})
-const currentFilter=computed(()=>due.value?due.value.slice(5)+' 到期':filter.value)
+const currentFilter=computed(()=>due.value?due.value.slice(5)+tr(' 到期'):filter.value)
 const filtered=computed(()=>{
   const group=queue.value.groups.find(g=>g.label===filter.value)||coordination.value.find(g=>g.label===filter.value)
   const term=keyword.value.trim().toLocaleLowerCase()
@@ -132,16 +135,16 @@ const members=computed(()=>{
   return teamLoad(source.value,summary.value?.by_member||[],store.users.filter(u=>ids.has(u.id)))
 })
 const notices=computed(()=>view.value==='organization'?[
- {label:'邮件失败或待核对',count:summary.value?.mail_attention,to:'/settings?tab=notifications'},
- {label:'报告订阅受阻',count:summary.value?.blocked_subscriptions,to:'/reports?tab=subscriptions'}
+ {label:tr('邮件失败或待核对'),count:summary.value?.mail_attention,to:'/settings?tab=notifications'},
+ {label:tr('报告订阅受阻'),count:summary.value?.blocked_subscriptions,to:'/reports?tab=subscriptions'}
 ].filter(n=>n.count>0):[])
-const todayLabel=computed(()=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(props.asOf))
+const todayLabel=computed(()=>new Intl.DateTimeFormat(locale.value,{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(props.asOf))
 function reason(t:Row){
-  if(t.returned_for_changes)return '退回待改'
-  if(t.blocked_reason)return '受阻 · '+t.blocked_reason
-  if(t.status==='pending_review')return waitLabel(t,props.asOf).replace(/^待验收 · /,'')
-  if(t.status==='draft')return '待发布'
-  if(!t.assignee_id)return '待认领'
+  if(t.returned_for_changes)return tr('退回待改')
+  if(t.blocked_reason)return tr('受阻 · ')+t.blocked_reason
+  if(t.status==='pending_review')return waitLabel(t,props.asOf).replace(tr('待验收')+' · ','')
+  if(t.status==='draft')return tr('待发布')
+  if(!t.assignee_id)return tr('待认领')
   return ''
 }
 function open(t:Row,name=''){
@@ -154,10 +157,10 @@ function rowStep(t:Row){
   const manager=['team','project','organization','owned'].includes(view.value)
   const can=(action:string)=>t.allowed_actions?.includes(action)
   const executor=t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)
-  if(manager&&filter.value==='缺少负责人'&&can('set_owners'))return {label:'设负责人',action:'set_owners'}
-  if(manager&&t.status==='todo'&&!t.assignee_id&&can('reassign'))return {label:'派发',action:'reassign'}
-  if(manager&&!executor&&step.action!=='accept'&&(isOverdue(t,day.value)||!t.due_date)&&can('reschedule'))return {label:'调整计划',action:'reschedule'}
-  if(!executor&&['start','submit','progress'].includes(step.action))return {label:'查看详情',action:''}
+  if(manager&&filter.value===tr('缺少负责人')&&can('set_owners'))return {label:tr('设负责人'),action:'set_owners'}
+  if(manager&&t.status==='todo'&&!t.assignee_id&&can('reassign'))return {label:tr('派发'),action:'reassign'}
+  if(manager&&!executor&&step.action!=='accept'&&(isOverdue(t,day.value)||!t.due_date)&&can('reschedule'))return {label:tr('调整计划'),action:'reschedule'}
+  if(!executor&&['start','submit','progress'].includes(step.action))return {label:tr('查看详情'),action:''}
   return step
 }
 async function handle(t:Row){
@@ -167,55 +170,55 @@ async function handle(t:Row){
   busy.value=t.id
   try{
     await api('/tasks/'+t.id+'/'+name,'POST',{expected_version:t.version})
-    ElMessage.success(name==='start'?'已开始执行':'认领成功')
+    ElMessage.success(name==='start'?tr('已开始执行'):tr('认领成功'))
     emit('refresh')
   }catch(e){ElMessage.error((e as Error).message)}
   finally{busy.value=''}
 }
-function drill(title:string,rows:Row[],note='当前视角和所选范围内的任务'){
+function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内的任务')){
   details.value?.open(title,rows,note)
 }
 
 const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Finished}
 </script>
 <template>
- <el-empty v-if="!allowed" description="暂无可管理的项目或团队"/>
- <section v-else class="role-board" aria-label="角色工作台">
+ <el-empty v-if="!allowed" :description="tr('暂无可管理的项目或团队')"/>
+ <section v-else class="role-board" :aria-label="tr('角色工作台')">
   <header class="perspectives">
-   <div class="role-switch" role="group" aria-label="工作视角">
+   <div class="role-switch" role="group" :aria-label="tr('工作视角')">
     <button v-for="v in views" :key="v.id" :aria-pressed="view===v.id" @click="view=v.id">
-     {{v.label}}<span v-if="v.id==='review'&&needsReview" aria-label="待我验收">{{needsReview}}</span>
+     {{v.label}}<span v-if="v.id==='review'&&needsReview" :aria-label="tr('待我验收')">{{needsReview}}</span>
     </button>
    </div>
-   <select v-model="view" class="mobile-view" aria-label="切换工作视角">
+   <select v-model="view" class="mobile-view" :aria-label="tr('切换工作视角')">
     <option v-for="v in views" :key="v.id" :value="v.id">{{v.label}}{{v.id==='review'&&needsReview?' ('+needsReview+')':''}}</option>
    </select>
    <div class="board-tools">
-    <span class="refreshed">{{todayLabel}} 更新</span>
-    <el-button :loading="loading" :icon="Refresh" text circle aria-label="刷新总览" title="刷新总览" @click="emit('refresh')"/>
+    <span class="refreshed">{{todayLabel}} {{ tr('更新') }}</span>
+    <el-button :loading="loading" :icon="Refresh" text circle :aria-label="tr('刷新总览')" :title="tr('刷新总览')" @click="emit('refresh')"/>
     <slot name="tools"/>
    </div>
   </header>
   <div v-if="view==='team'||(organization&&view==='project')" class="context-control">
-   <label v-if="view==='team'">主责团队
-    <el-select v-model="chosenTeam" filterable aria-label="主责团队" style="width:175px">
+   <label v-if="view==='team'">{{ tr('主责团队') }}
+    <el-select v-model="chosenTeam" filterable :aria-label="tr('主责团队')" style="width:175px">
      <el-option v-for="t in validTeams" :key="t.id" :label="t.name" :value="t.id"/>
     </el-select>
    </label>
-   <label v-else>项目
-    <el-select v-model="chosenProject" filterable clearable aria-label="选择分析项目" placeholder="全部项目" style="width:200px">
+   <label v-else>{{ tr('项目') }}
+    <el-select v-model="chosenProject" filterable clearable :aria-label="tr('选择分析项目')" :placeholder="tr('全部项目')" style="width:200px">
      <el-option v-for="p in validProjects" :key="p.id" :label="p.name" :value="p.id"/>
     </el-select>
    </label>
   </div>
-  <div v-if="notices.length" class="notices" aria-label="组织异常">
-   <el-icon><Warning/></el-icon>全组织
+  <div v-if="notices.length" class="notices" :aria-label="tr('组织异常')">
+   <el-icon><Warning/></el-icon>{{ tr('全组织') }}
    <template v-for="notice in notices" :key="notice.label">
-    <RouterLink v-if="scope.admin" :to="notice.to">{{notice.label}} {{notice.count}} 项 <el-icon><ArrowRight/></el-icon></RouterLink>
-    <span v-else>{{notice.label}} {{notice.count}} 项</span>
+    <RouterLink v-if="scope.admin" :to="notice.to">{{notice.label}} {{notice.count}} {{ tr('项') }} <el-icon><ArrowRight/></el-icon></RouterLink>
+    <span v-else>{{notice.label}} {{notice.count}} {{ tr('项') }}</span>
    </template>
   </div>
-  <div class="focus-strip" role="group" aria-label="按重点筛选任务">
+  <div class="focus-strip" role="group" :aria-label="tr('按重点筛选任务')">
    <button v-for="g in queue.groups" :key="g.label" :class="g.tone" :aria-pressed="filter===g.label" @click="pickGroup(g.label)">
     <el-icon><component :is="symbols[g.tone]"/></el-icon>
     <span>{{g.label}}</span>
@@ -227,24 +230,24 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
   <div class="board-layout">
    <section class="board-card priority-card">
     <div class="card-title">
-     <h3>{{view==='review'?'待我验收':'优先处理'}} <span aria-live="polite">{{filtered.length}}</span></h3>
+     <h3>{{view==='review'?tr('待我验收'):tr('优先处理')}} <span aria-live="polite">{{filtered.length}}</span></h3>
      <div class="list-controls">
-      <el-input v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索任务、项目或成员" aria-label="搜索优先处理事项"/>
-      <select v-model="order" aria-label="任务排序">
-       <option value="priority">优先级与风险</option>
-       <option value="due">截止时间</option>
-       <option value="recent">最近更新</option>
+      <el-input v-model="keyword" clearable :prefix-icon="Search" :placeholder="tr('搜索任务、项目或成员')" :aria-label="tr('搜索优先处理事项')"/>
+      <select v-model="order" :aria-label="tr('任务排序')">
+       <option value="priority">{{ tr('优先级与风险') }}</option>
+       <option value="due">{{ tr('截止时间') }}</option>
+       <option value="recent">{{ tr('最近更新') }}</option>
       </select>
      </div>
     </div>
     <div v-if="currentFilter" class="current-filter">
-     <button @click="clearFilter" :aria-label="'取消筛选 '+currentFilter">{{currentFilter}} <el-icon><Close/></el-icon></button>
-     <button @click="clearFilter">查看全部</button>
+     <button @click="clearFilter" :aria-label="tr('取消筛选 ')+currentFilter">{{currentFilter}} <el-icon><Close/></el-icon></button>
+     <button @click="clearFilter">{{ tr('查看全部') }}</button>
     </div>
-    <div ref="taskList" class="task-list" role="region" tabindex="0" :aria-label="view==='review'?'待我验收任务列表':'优先处理任务列表'">
+    <div ref="taskList" class="task-list" role="region" tabindex="0" :aria-label="view==='review'?tr('待我验收任务列表'):tr('优先处理任务列表')">
     <article v-for="t in paged" :key="t.id" class="work-item">
      <button class="item-main" @click="open(t)" :title="[t.number,t.title].filter(Boolean).join(' ')">
-      <span class="type" :class="t.type">{{types[t.type]||'任务'}}</span>
+      <span class="type" :class="t.type">{{types[t.type]||tr('任务')}}</span>
       <span class="item-copy">
        <b>{{t.title}}</b>
        <small>
@@ -257,10 +260,10 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
      </button>
      <div class="task-state">
       <span v-if="t.status==='in_progress'" class="progress-label">
-       <progress aria-label="任务进度" :value="t.progress??0" max="100"/>{{t.progress??0}}%
+       <progress :aria-label="tr('任务进度')" :value="t.progress??0" max="100"/>{{t.progress??0}}%
       </span>
       <StatusBadge v-else :status="t.status"/>
-      <small :class="{late:isOverdue(t,day),today:t.due_date===day}" :title="t.due_date||'未设期限'">{{deadlineLabel(t,day)}}</small>
+      <small :class="{late:isOverdue(t,day),today:t.due_date===day}" :title="t.due_date||tr('未设期限')">{{deadlineLabel(t,day)}}</small>
      </div>
      <el-button :loading="busy===t.id" :disabled="!!busy||loading" text type="primary" class="next-step" @click="handle(t)">
       {{rowStep(t).label}}<el-icon><ArrowRight/></el-icon>
@@ -268,86 +271,86 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
     </article>
     <div v-if="!paged.length&&!loading" class="board-empty">
      <el-icon><Finished/></el-icon>
-     <b>{{keyword||currentFilter?'当前条件下没有任务':'当前没有待处理事项'}}</b>
-     <button v-if="keyword||currentFilter" class="text-link" @click="keyword='';clearFilter()">清除筛选</button>
-     <RouterLink v-else class="text-link" to="/tasks">前往任务中心</RouterLink>
+     <b>{{keyword||currentFilter?tr('当前条件下没有任务'):tr('当前没有待处理事项')}}</b>
+     <button v-if="keyword||currentFilter" class="text-link" @click="keyword='';clearFilter()">{{ tr('清除筛选') }}</button>
+     <RouterLink v-else class="text-link" to="/tasks">{{ tr('前往任务中心') }}</RouterLink>
     </div>
     </div>
     <footer v-if="filtered.length>size" class="queue-footer">
-     <span>共 {{filtered.length}} 项</span>
+     <span>{{ tr('共') }} {{filtered.length}} {{ tr('项') }}</span>
      <el-pagination v-model:current-page="page" :pager-count="5" :page-size="size" :total="filtered.length" size="small" layout="prev,pager,next"/>
     </footer>
    </section>
 
-   <aside ref="insights" class="insights" aria-label="到期与工作进展">
-    <div v-if="error" class="board-card error" role="alert">{{error}} <el-button text @click="analytics">重试</el-button></div>
+   <aside ref="insights" class="insights" :aria-label="tr('到期与工作进展')">
+    <div v-if="error" class="board-card error" role="alert">{{error}} <el-button text @click="analytics">{{ tr('重试') }}</el-button></div>
     <section class="board-card agenda">
      <div class="card-title">
-      <h3>未来 7 天</h3>
-      <button @click="drill('未来 7 天到期',approaching,'含今天，以北京时间的截止日期为准，只统计待开始、进行中和待验收任务。')">{{approaching.length}} 项到期 <el-icon><ArrowRight/></el-icon></button>
+      <h3>{{ tr('未来 7 天') }}</h3>
+      <button @click="drill(tr('未来 7 天到期'),approaching,tr('含今天，以北京时间的截止日期为准，只统计待开始、进行中和待验收任务。'))">{{approaching.length}} {{ tr('项到期') }} <el-icon><ArrowRight/></el-icon></button>
      </div>
-     <div class="week" role="group" aria-label="选择到期日">
+     <div class="week" role="group" :aria-label="tr('选择到期日')">
       <button v-for="(d,index) in deadlines" :key="d.date" :class="{first:index===0,hasItems:d.rows.length}"
-       :title="d.date" :aria-label="d.date+' 到期 '+d.rows.length+' 项'" :aria-pressed="due===d.date" @click="pickDeadline(d.date)">
-       <span>{{index===0?'今':'周'+d.weekday}}</span>
+       :title="d.date" :aria-label="d.date+tr(' 到期 ')+d.rows.length+tr(' 项')" :aria-pressed="due===d.date" @click="pickDeadline(d.date)">
+       <span>{{index===0?tr('今'):locale==='en-US'?d.weekday:'周'+d.weekday}}</span>
        <strong>{{Number(d.date.slice(-2))}}</strong>
        <em>{{d.rows.length||'–'}}</em>
       </button>
      </div>
      <div class="delivery">
-      <button @click="drill('本周完成',closure.rows.week_closed,'本周一至今有实际完成记录的已验收任务。')">
-       本周完成 <b>{{closure.totals.week_closed_count}}</b>
+      <button @click="drill(tr('本周完成'),closure.rows.week_closed,tr('本周一至今有实际完成记录的已验收任务。'))">
+       {{ tr('本周完成') }} <b>{{closure.totals.week_closed_count}}</b>
       </button>
-      <button @click="drill('按期完成率',closure.rows.on_time_eligible,'仅统计已完成且有实际完成日期和截止日的任务。')">
-       按期完成率 <b>{{closure.totals.on_time_closure_rate==null?'—':closure.totals.on_time_closure_rate+'%'}}</b>
+      <button @click="drill(tr('按期完成率'),closure.rows.on_time_eligible,tr('仅统计已完成且有实际完成日期和截止日的任务。'))">
+       {{ tr('按期完成率') }} <b>{{closure.totals.on_time_closure_rate==null?'—':closure.totals.on_time_closure_rate+'%'}}</b>
       </button>
      </div>
     </section>
     <section v-if="['organization','project','owned','team'].includes(view)&&coordination.length" class="board-card coordinate">
-     <div class="card-title"><h3>需要协调</h3></div>
+     <div class="card-title"><h3>{{ tr('需要协调') }}</h3></div>
      <div class="chips">
       <button v-for="g in coordination" :key="g.label" :aria-pressed="filter===g.label" @click="pickGroup(g.label)">{{g.label}} <b>{{g.rows.length}}</b></button>
      </div>
     </section>
     <section v-if="view==='team'" v-loading="fetching" class="board-card workload">
-     <div class="card-title"><h3>本周成员投入</h3><small>计划 / 实际</small></div>
-     <div ref="insightList" class="insight-list" role="region" tabindex="0" aria-label="成员投入列表">
-     <button v-for="u in members" :key="u.id" class="member" @click="drill(u.name+' · 当前待办',u.tasks)">
+     <div class="card-title"><h3>{{ tr('本周成员投入') }}</h3><small>{{ tr('计划 / 实际') }}</small></div>
+     <div ref="insightList" class="insight-list" role="region" tabindex="0" :aria-label="tr('成员投入列表')">
+     <button v-for="u in members" :key="u.id" class="member" @click="drill(u.name+tr(' · 当前待办'),u.tasks)">
       <b>{{u.name}}</b><span v-if="summary">{{hours(u.planned)}} / {{hours(u.actual)}}</span>
-      <small v-else>投入待获取</small>
-      <small>待办 {{u.tasks.length}}<span v-if="u.blocked" class="late"> · 受阻 {{u.blocked}}</span></small>
-      <small>周容量 {{u.capacity==null?'未设置':hours(u.capacity)}}</small>
+      <small v-else>{{ tr('投入待获取') }}</small>
+      <small>{{ tr('待办') }} {{u.tasks.length}}<span v-if="u.blocked" class="late"> {{ tr('· 受阻') }} {{u.blocked}}</span></small>
+      <small>{{ tr('周容量') }} {{u.capacity==null?tr('未设置'):hours(u.capacity)}}</small>
      </button>
-     <p class="note">{{members.length?'协作任务计入个人待办，投入含按日期推算的工时。':'当前团队无可见成员。'}}</p>
+     <p class="note">{{members.length?tr('协作任务计入个人待办，投入含按日期推算的工时。'):tr('当前团队无可见成员。')}}</p>
      </div>
     </section>
     <section v-else-if="['organization','project'].includes(view)&&projectRows.length" class="board-card portfolio">
-     <div class="card-title"><h3>项目进展</h3><small>已验收 / 有效任务</small></div>
-     <div ref="insightList" class="insight-list" role="region" tabindex="0" aria-label="项目进展列表">
+     <div class="card-title"><h3>{{ tr('项目进展') }}</h3><small>{{ tr('已验收 / 有效任务') }}</small></div>
+     <div ref="insightList" class="insight-list" role="region" tabindex="0" :aria-label="tr('项目进展列表')">
      <div v-for="p in projectRows" :key="p.id" class="portfolio-entry">
-      <button class="project-link" @click="drill(p.name,p.rows,'当前范围内的有效任务，不包含草稿、暂停和已终止任务。')">
+      <button class="project-link" @click="drill(p.name,p.rows,tr('当前范围内的有效任务，不包含草稿、暂停和已终止任务。'))">
        <span>{{p.name}}</span><small>{{p.complete}} / {{p.rows.length}}</small>
       </button>
       <div v-if="p.rows.length" class="project-status">
-       <progress :aria-label="p.name+'完成率'" :value="p.percent" max="100"/>
-       <button v-if="p.risk.length" class="late" @click="drill(p.name+' · 风险',p.risk,'已逾期或受阻的任务，按任务去重。')">{{p.risk.length}} 项风险</button>
+       <progress :aria-label="p.name+tr('完成率')" :value="p.percent" max="100"/>
+       <button v-if="p.risk.length" class="late" @click="drill(p.name+tr(' · 风险'),p.risk,tr('已逾期或受阻的任务，按任务去重。'))">{{p.risk.length}} {{ tr('项风险') }}</button>
        <small v-else>{{p.percent}}%</small>
       </div>
       <small v-if="p.milestone" class="milestone"><el-icon><Flag/></el-icon> {{p.milestone.due_date.slice(5)}} · {{p.milestone.name}}</small>
      </div>
      </div>
-     <button v-if="portfolio.length>4" class="more" :aria-expanded="allProjects" @click="allProjects=!allProjects">{{allProjects?'收起项目':'查看全部 '+portfolio.length+' 个项目'}}</button>
+     <button v-if="portfolio.length>4" class="more" :aria-expanded="allProjects" @click="allProjects=!allProjects">{{allProjects?tr('收起项目'):tr('查看全部 ')+portfolio.length+tr(' 个项目')}}</button>
     </section>
     <section v-else-if="closure.totals.effective_count" class="board-card delivery-log">
      <div class="card-title">
-      <h3>{{view==='review'?'已验收记录':'交付进展'}}</h3>
-      <button @click="drill('交付进展',closure.rows.effective,'已验收数除以有效任务数，排除草稿、终止和暂停。')">已验收 {{closure.totals.closed_count}} / {{closure.totals.effective_count}} <el-icon><ArrowRight/></el-icon></button>
+      <h3>{{view==='review'?tr('已验收记录'):tr('交付进展')}}</h3>
+      <button @click="drill(tr('交付进展'),closure.rows.effective,tr('已验收数除以有效任务数，排除草稿、终止和暂停。'))">{{ tr('已验收') }} {{closure.totals.closed_count}} / {{closure.totals.effective_count}} <el-icon><ArrowRight/></el-icon></button>
      </div>
-     <progress aria-label="已验收进度" max="100" :value="closure.totals.closure_rate"/>
+     <progress :aria-label="tr('已验收进度')" max="100" :value="closure.totals.closure_rate"/>
      <button v-for="t in recentClosed" :key="t.id" class="recent" @click="open(t)">
       <el-icon><Finished/></el-icon><span>{{t.title}}</span><small>{{businessDate(t.accepted_at||t.completed_at).slice(5)}}</small>
      </button>
-     <p v-if="!recentClosed.length" class="note">本周暂无验收记录</p>
+     <p v-if="!recentClosed.length" class="note">{{ tr('本周暂无验收记录') }}</p>
     </section>
    </aside>
   </div>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t as tr,locale } from '../i18n'
+
 import {sortedTableRows,type SortChange,type TableOrder} from '../composables/tableSort'
 import {changeTaskRecycle} from '../composables/taskRecycle'
 import {riskOrder} from '../workbench'
@@ -25,9 +27,9 @@ async function publishSelection(){
  if(batchBusy.value||!canPublishSelection.value)return
  const captured=selection.value.map(row=>({id:row.id,expected_version:row.version}));batchBusy.value=true
  try{
-  try{await ElMessageBox.confirm(`确认发布所选 ${captured.length} 条草稿？发布后将进入待开始并通知相关成员。`,'批量发布任务',{confirmButtonText:'确认发布',cancelButtonText:'取消',type:'warning'})}catch{return}
-  await api('/tasks/batch-publish','POST',{tasks:captured});selection.value=[];ElMessage.success(`已发布 ${captured.length} 条任务`);await load(false)
- }catch(error){const status=(error as {status?:number}).status;const rejected=typeof status==='number'&&[400,401,403,404,409,422].includes(status);ElMessage.error((rejected?'本次批量发布已取消，修改已回滚。请刷新后重试：':'发布结果尚未确认，请先刷新任务列表核对状态，再进行操作：')+(error as Error).message)}finally{batchBusy.value=false}
+  try{await ElMessageBox.confirm(tr('确认发布所选 {v0} 条草稿？发布后将进入待开始并通知相关成员。', {v0: captured.length}),tr('批量发布任务'),{confirmButtonText:tr('确认发布'),cancelButtonText:tr('取消'),type:'warning'})}catch{return}
+  await api('/tasks/batch-publish','POST',{tasks:captured});selection.value=[];ElMessage.success(tr('已发布 {v0} 条任务', {v0: captured.length}));await load(false)
+ }catch(error){const status=(error as {status?:number}).status;const rejected=typeof status==='number'&&[400,401,403,404,409,422].includes(status);ElMessage.error((rejected?tr('本次批量发布已取消，修改已回滚。请刷新后重试：'):tr('发布结果尚未确认，请先刷新任务列表核对状态，再进行操作：'))+(error as Error).message)}finally{batchBusy.value=false}
 }
 let recycleRequest=0
 async function loadRecycled(){const request=++recycleRequest;recycleLoading.value=true;recycled.value=[];recycleSelection.value=[];try{const result=await api('/tasks/recycled-drafts'+query({include_published:true,project_id:store.projectId,customer_id:store.customerId}));if(request===recycleRequest)recycled.value=result}catch(error){if(request===recycleRequest)ElMessage.error((error as Error).message)}finally{if(request===recycleRequest)recycleLoading.value=false}}
@@ -37,14 +39,14 @@ watch(filteredRecycled,current=>{const ids=new Set(current.map(row=>row.id));rec
 async function batchDrafts(action:'discard'|'restore',items:Row[]){
  if(batchBusy.value||!items.length||items.length>100||!items.every(row=>canRecycle(row,action)))return
  const captured=items.map(row=>({id:row.id,expected_version:row.version}));batchBusy.value=true
- if(action==='discard'){try{await ElMessageBox.confirm(`将所选 ${captured.length} 份未发布草稿移入任务回收站？附件保留，之后可以恢复。`,'删除所选草稿',{confirmButtonText:'移入回收站',cancelButtonText:'取消',type:'warning'})}catch{batchBusy.value=false;return}}
- try{await api('/tasks/batch-drafts','POST',{action,tasks:captured});selection.value=[];recycleSelection.value=[];ElMessage.success(action==='discard'?'草稿已移入回收站，可恢复':'草稿已恢复到任务列表');await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}catch(error){selection.value=[];recycleSelection.value=[];ElMessage.error((error as Error).message);await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}finally{batchBusy.value=false}
+ if(action==='discard'){try{await ElMessageBox.confirm(tr('将所选 {v0} 份未发布草稿移入任务回收站？附件保留，之后可以恢复。', {v0: captured.length}),tr('删除所选草稿'),{confirmButtonText:tr('移入回收站'),cancelButtonText:tr('取消'),type:'warning'})}catch{batchBusy.value=false;return}}
+ try{await api('/tasks/batch-drafts','POST',{action,tasks:captured});selection.value=[];recycleSelection.value=[];ElMessage.success(action==='discard'?tr('草稿已移入回收站，可恢复'):tr('草稿已恢复到任务列表'));await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}catch(error){selection.value=[];recycleSelection.value=[];ElMessage.error((error as Error).message);await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}finally{batchBusy.value=false}
 }
 const sortField=ref('risk'),sortDirection=ref('desc'),quickFilter=ref('all'),taskScope=ref('all'),mineView=ref('pending')
 function isExecuting(row:Row){return row.assignee_id===store.user?.id||row.collaborator_ids?.includes(store.user?.id)}
 function isCollaborating(row:Row){return row.assignee_id!==store.user?.id&&!!row.collaborator_ids?.includes(store.user?.id)}
 function isReviewTask(row:Row){return row.status==='pending_review'&&(row.acceptor_id===store.user?.id||row.owner_ids?.includes(store.user?.id))}
-function relationLabel(row:Row){if(isReviewTask(row))return '待我验收';if(isCollaborating(row))return '共同执行';if(row.assignee_id===store.user?.id)return '我执行';if(row.owner_ids?.includes(store.user?.id))return '我负责';if(row.acceptor_id===store.user?.id)return '我验收';if(row.created_by===store.user?.id)return '我提出';return props.mine&&mineView.value!=='pending'?'历史参与':''}
+function relationLabel(row:Row){if(isReviewTask(row))return tr('待我验收');if(isCollaborating(row))return tr('共同执行');if(row.assignee_id===store.user?.id)return tr('我执行');if(row.owner_ids?.includes(store.user?.id))return tr('我负责');if(row.acceptor_id===store.user?.id)return tr('我验收');if(row.created_by===store.user?.id)return tr('我提出');return props.mine&&mineView.value!=='pending'?tr('历史参与'):''}
 function setTaskScope(value:string){if(!['all','related'].includes(value))return;taskScope.value=value;page.value=1;quickFilter.value='all'}
 function setMineView(value:string){if(!['pending','all','completed'].includes(value))return;mineView.value=value;page.value=1;quickFilter.value='all';if(value==='completed')filters.value.status='accepted';else if(filters.value.status==='accepted'||(value==='pending'&&['paused','cancelled','draft'].includes(filters.value.status)))filters.value.status=''}
 function matchesQuick(row:Row,key:string){if(key==='execution')return isExecuting(row);if(key==='review')return isReviewTask(row);if(key==='overdue')return ['todo','in_progress','pending_review'].includes(row.status)&&isOverdue(row);if(key==='blocked')return ['todo','in_progress','pending_review'].includes(row.status)&&!!row.blocked_reason;if(key==='ai_unconfirmed')return row.ai_execution_confirmed!==true;return key==='all'||row.status===key}
@@ -52,7 +54,7 @@ const filterBaseRows=computed(()=>rows.value.filter(row=>{
  const f=filters.value,needle=f.q.trim().toLocaleLowerCase()
  return (!store.projectId||row.project_id===store.projectId)&&(!store.customerId||row.customer_id===store.customerId)&&(!f.status||row.status===f.status)&&(!f.type||row.type===f.type)&&(!f.team_id||row.owner_team_id===f.team_id)&&(!f.assignee_id||row.assignee_id===f.assignee_id||row.collaborator_ids?.includes(f.assignee_id))&&(!needle||[row.title,row.number].some(value=>String(value||'').toLocaleLowerCase().includes(needle)))
 }))
-const quickOptions=computed(()=>[{key:'all',label:props.mine?(mineView.value==='pending'?'全部待办':mineView.value==='completed'?'已完成记录':'全部记录'):'全部任务'},{key:'execution',label:'我执行'},{key:'review',label:'待我验收'},{key:'todo',label:'待开始'},{key:'in_progress',label:'进行中'},{key:'overdue',label:'逾期未完成'},{key:'blocked',label:'受阻'},{key:'ai_unconfirmed',label:'AI未确认'}].map(item=>({...item,count:filterBaseRows.value.filter(row=>matchesQuick(row,item.key)).length})))
+const quickOptions=computed(()=>[{key:'all',label:props.mine?(mineView.value==='pending'?tr('全部待办'):mineView.value==='completed'?tr('已完成记录'):tr('全部记录')):tr('全部任务')},{key:'execution',label:tr('我执行')},{key:'review',label:tr('待我验收')},{key:'todo',label:tr('待开始')},{key:'in_progress',label:tr('进行中')},{key:'overdue',label:tr('逾期未完成')},{key:'blocked',label:tr('受阻')},{key:'ai_unconfirmed',label:tr('AI未确认')}].map(item=>({...item,count:filterBaseRows.value.filter(row=>matchesQuick(row,item.key)).length})))
 const taskTable=ref<{sort:(field:string,order:TableOrder['order'])=>void;clearSort:()=>void}>()
 const taskOrder=computed<TableOrder|undefined>(()=>sortField.value==='risk'?undefined:{
  prop:sortField.value,order:sortDirection.value==='asc'?'ascending':'descending'
@@ -101,16 +103,16 @@ const progressTask=ref<Row|null>(null),progressForm=ref({progress:0,note:'',bloc
 let progressRequest=0
 function openProgress(row:Row){if(!row.allowed_actions?.includes('progress'))return;progressRequest++;progressBusy.value=false;progressTask.value={...row};progressForm.value={progress:row.progress||0,note:'',blocked_reason:row.blocked_reason||''}}
 function closeProgress(){progressRequest++;progressTask.value=null;progressBusy.value=false}
-async function saveProgress(){const task=progressTask.value;if(!task||progressBusy.value||!task.allowed_actions?.includes('progress'))return;const value=Number(progressForm.value.progress);if(!Number.isFinite(value)||value<0||value>100){ElMessage.warning('进度须为0到100');return}const request=++progressRequest,scope=[store.projectId,store.customerId,props.mine];progressBusy.value=true;try{await api('/tasks/'+task.id+'/progress','POST',{expected_version:task.version,progress:value,note:progressForm.value.note,blocked_reason:progressForm.value.blocked_reason});if(request!==progressRequest||progressTask.value?.id!==task.id)return;closeProgress();ElMessage.success('任务进度已更新');if(scope[0]===store.projectId&&scope[1]===store.customerId&&scope[2]===props.mine)await load(false)}catch(error){if(request===progressRequest)ElMessage.error((error as Error).message)}finally{if(request===progressRequest)progressBusy.value=false}}
-async function performRowAction(row:Row,name:string){if(rowBusy.value||!['claim','start'].includes(name)||!row.allowed_actions?.includes(name))return;rowBusy.value=row.id;const scope=[store.projectId,store.customerId,props.mine];try{await api('/tasks/'+row.id+'/'+name,'POST',{expected_version:row.version});if(scope[0]===store.projectId&&scope[1]===store.customerId&&scope[2]===props.mine){ElMessage.success(name==='claim'?'已认领任务':'已开始执行');await load(false)}}catch(error){ElMessage.error((error as Error).message)}finally{rowBusy.value=''}}
+async function saveProgress(){const task=progressTask.value;if(!task||progressBusy.value||!task.allowed_actions?.includes('progress'))return;const value=Number(progressForm.value.progress);if(!Number.isFinite(value)||value<0||value>100){ElMessage.warning(tr('进度须为0到100'));return}const request=++progressRequest,scope=[store.projectId,store.customerId,props.mine];progressBusy.value=true;try{await api('/tasks/'+task.id+'/progress','POST',{expected_version:task.version,progress:value,note:progressForm.value.note,blocked_reason:progressForm.value.blocked_reason});if(request!==progressRequest||progressTask.value?.id!==task.id)return;closeProgress();ElMessage.success(tr('任务进度已更新'));if(scope[0]===store.projectId&&scope[1]===store.customerId&&scope[2]===props.mine)await load(false)}catch(error){if(request===progressRequest)ElMessage.error((error as Error).message)}finally{if(request===progressRequest)progressBusy.value=false}}
+async function performRowAction(row:Row,name:string){if(rowBusy.value||!['claim','start'].includes(name)||!row.allowed_actions?.includes(name))return;rowBusy.value=row.id;const scope=[store.projectId,store.customerId,props.mine];try{await api('/tasks/'+row.id+'/'+name,'POST',{expected_version:row.version});if(scope[0]===store.projectId&&scope[1]===store.customerId&&scope[2]===props.mine){ElMessage.success(name==='claim'?tr('已认领任务'):tr('已开始执行'));await load(false)}}catch(error){ElMessage.error((error as Error).message)}finally{rowBusy.value=''}}
 function primaryRowAction(row:Row){if(row.blocked_reason&&row.status==='in_progress')return '';return ['resume','accept','claim','start','submit'].find(name=>row.allowed_actions?.includes(name))||''}
-const rowActionLabels:Record<string,string>={discard_draft:'删除草稿',discard_task:'删除任务',resume:'继续任务',pause:'暂停任务',cancel:'终止任务',accept:'验收',reject:'退回',claim:'认领',start:'开始',submit:'送验',publish:'发布',set_ai_execution:'AI 确认',reschedule:'调整截止',reassign:'改派',set_owners:'负责人'}
+const rowActionLabels:Record<string,string>={get discard_draft(){return tr('删除草稿')},get discard_task(){return tr('删除任务')},get resume(){return tr('继续任务')},get pause(){return tr('暂停任务')},get cancel(){return tr('终止任务')},get accept(){return tr('验收')},get reject(){return tr('退回')},get claim(){return tr('认领')},get start(){return tr('开始')},get submit(){return tr('送验')},get publish(){return tr('发布')},get set_ai_execution(){return tr('AI 确认')},get reschedule(){return tr('调整截止')},get reassign(){return tr('改派')},get set_owners(){return tr('负责人')}}
 function moreRowActions(row:Row){
  return [...(row.blocked_reason?['submit']:[]),'reject','publish','set_ai_execution','reschedule','reassign','set_owners','pause','cancel','discard_draft','discard_task']
   .filter(name=>name==='set_ai_execution'?canConfirmAi(row):row.allowed_actions?.includes(name))
 }
 function actionLabel(row:Row,name:string){
- return name==='set_ai_execution'&&row.ai_execution_confirmed?'修改 AI':rowActionLabels[name]
+ return name==='set_ai_execution'&&row.ai_execution_confirmed?tr('修改 AI'):rowActionLabels[name]
 }
 function actionType(name:string){
  if(['cancel','discard_draft','discard_task'].includes(name))return 'danger'
@@ -168,49 +170,49 @@ async function load(reset=true){
  }finally{if(request===loadRequest)loading.value=false}
 }
 const emptyState=computed(()=>{
- if(loadFailed.value)return {description:'任务加载失败',action:{label:'重新加载',icon:Refresh,run:()=>load()}}
+ if(loadFailed.value)return {description:tr('任务加载失败'),action:{label:tr('重新加载'),icon:Refresh,run:()=>load()}}
  const f=filters.value
  if(f.q.trim()||f.status||f.type||f.team_id||f.assignee_id||unassigned.value||
     quickFilter.value!=='all'||(!props.mine&&taskScope.value==='related')){
-  return {description:'没有符合筛选条件的任务',action:{label:'清空筛选',icon:Filter,run:resetTaskFilters}}
+  return {description:tr('没有符合筛选条件的任务'),action:{label:tr('清空筛选'),icon:Filter,run:resetTaskFilters}}
  }
  if(store.projectId||store.customerId){
-  const scope=store.projectId&&store.customerId?'项目和客户':store.projectId?'项目':'客户'
-  return {description:'当前'+scope+'范围内没有任务',action:{
-   label:'清空'+scope+'筛选',icon:Filter,run:()=>{store.projectId='';store.customerId=''}
+  const scope=store.projectId&&store.customerId?tr('项目和客户'):store.projectId?tr('项目'):tr('客户')
+  return {description:tr('当前{scope}范围内没有任务',{scope}),action:{
+   label:tr('清空{scope}筛选',{scope}),icon:Filter,run:()=>{store.projectId='';store.customerId=''}
   }}
  }
  if(props.mine)return mineView.value==='pending'
-  ?{description:'暂无待处理任务',action:{label:'查看全部记录',icon:Search,run:()=>setMineView('all')}}
-  :{description:'暂无参与记录',action:null}
- return {description:'暂无任务',action:canCreateTasks(store.user,store.projects)
-  ?{label:'创建第一项任务',icon:Plus,run:openNewDraft}:null}
+  ?{description:tr('暂无待处理任务'),action:{label:tr('查看全部记录'),icon:Search,run:()=>setMineView('all')}}
+  :{description:tr('暂无参与记录'),action:null}
+ return {description:tr('暂无任务'),action:canCreateTasks(store.user,store.projects)
+  ?{label:tr('创建第一项任务'),icon:Plus,run:openNewDraft}:null}
 })
 const savedDraft=ref<Row|null>(null),lastDraftPayload=ref<Row>({})
 function resetDraft(){savedDraft.value=null;lastDraftPayload.value={}}
 function openNewDraft(){if(saving.value)return;resetDraft();dialog.value=true}
-async function cancelDraft(){if(saving.value)return;const kept=savedDraft.value;dialog.value=false;resetDraft();if(kept){ElMessage.info('草稿和已上传附件已保留，可在任务列表或详情继续维护');await load(false)}}
+async function cancelDraft(){if(saving.value)return;const kept=savedDraft.value;dialog.value=false;resetDraft();if(kept){ElMessage.info(tr('草稿和已上传附件已保留，可在任务列表或详情继续维护'));await load(false)}}
 function beforeCloseDraft(done:()=>void){if(saving.value)return;void cancelDraft();done()}
 async function save(data:Row,attachments:PendingAttachment[]=[]){
  if(saving.value)return
- if(attachments.length>20||attachments.some(item=>item.file.size>20*1024*1024||!item.file.size)){ElMessage.warning('每个任务最多20个非空附件，单文件不能超过20 MiB');return}
+ if(attachments.length>20||attachments.some(item=>item.file.size>20*1024*1024||!item.file.size)){ElMessage.warning(tr('每个任务最多20个非空附件，单文件不能超过20 MiB'));return}
  saving.value=true
  try{
   if(!savedDraft.value){savedDraft.value=await api('/tasks','POST',data);lastDraftPayload.value=JSON.parse(JSON.stringify(data))}
   else{
    let current=await api('/tasks/'+savedDraft.value.id)
-   if(current.status!=='draft')throw new Error('该草稿已进入其他状态，请在任务详情继续维护')
+   if(current.status!=='draft')throw new Error(tr('该草稿已进入其他状态，请在任务详情继续维护'))
    const changes=editableTaskPatch(lastDraftPayload.value,data)
    if(Object.hasOwn(changes,'execution_mode')){current=await api('/tasks/'+current.id+'/set_execution_mode','POST',{execution_mode:changes.execution_mode,expected_version:current.version});delete changes.execution_mode}
    if(Object.keys(changes).length)current=await api('/tasks/'+current.id,'PATCH',{...changes,expected_version:current.version})
    savedDraft.value=current;lastDraftPayload.value=JSON.parse(JSON.stringify(data))
   }
   const result=await uploadDraftAttachments(savedDraft.value!.id,attachments)
-  if(result.failed){ElMessage.warning(`草稿已保存，${result.failed}个附件尚未上传成功；可重试失败项，成功附件不会重复上传`);await load(false);return}
-  const ident=savedDraft.value!.id;dialog.value=false;resetDraft();ElMessage.success('草稿和附件已保存，确认后即可发布');await load();selected.value=ident;await router.push('/tasks/'+ident)
+  if(result.failed){ElMessage.warning(tr('草稿已保存，{v0}个附件尚未上传成功；可重试失败项，成功附件不会重复上传', {v0: result.failed}));await load(false);return}
+  const ident=savedDraft.value!.id;dialog.value=false;resetDraft();ElMessage.success(tr('草稿和附件已保存，确认后即可发布'));await load();selected.value=ident;await router.push('/tasks/'+ident)
  }catch(error){ElMessage.error((error as Error).message);if(savedDraft.value)await load(false)}finally{saving.value=false}
 }
-async function exportRows(format:string){if(!filteredRows.value.length){ElMessage.info('当前列表没有可导出的任务');return}try{await download('/exports'+query({format,customer_id:store.customerId,project_id:store.projectId,team_id:filters.value.team_id,status:filters.value.status,type:filters.value.type,mine:props.mine||undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,task_scope:!props.mine&&taskScope.value==='related'?'related':undefined,q:filters.value.q,task_ids:(selection.value.length?selection.value:filteredRows.value).map(x=>x.id).join(',')}),`任务列表.${format}`)}catch(e){ElMessage.error((e as Error).message)}}
+async function exportRows(format:string){if(!filteredRows.value.length){ElMessage.info(tr('当前列表没有可导出的任务'));return}try{await download('/exports'+query({format,customer_id:store.customerId,project_id:store.projectId,team_id:filters.value.team_id,status:filters.value.status,type:filters.value.type,mine:props.mine||undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,task_scope:!props.mine&&taskScope.value==='related'?'related':undefined,q:filters.value.q,task_ids:(selection.value.length?selection.value:filteredRows.value).map(x=>x.id).join(',')}),tr('任务列表.{v0}', {v0: format}))}catch(e){ElMessage.error((e as Error).message)}}
 watch(()=>props.createKey,openNewDraft);watch(()=>[props.mine,store.projectId,store.customerId,filters.value.status,filters.value.type,filters.value.team_id,filters.value.assignee_id,taskScope.value,mineView.value],()=>load());watch(()=>route.params.id,id=>{
  const next=String(id||'')
  if(next!==selected.value){selectedAction.value='';selectedEdit.value=false}
@@ -230,29 +232,29 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 <div class="panel tasks-panel">
   <div class="task-tools">
    <div class="search-line">
-    <el-input v-model="filters.q" :prefix-icon="Search" placeholder="搜索标题或编号" clearable style="width:230px" aria-label="搜索标题或编号" @keyup.enter="load()" @clear="load()"/>
-    <el-select filterable aria-label="任务状态" v-model="filters.status" :placeholder="mine&&mineView==='pending'?'待处理任务':'全部状态'" clearable style="width:135px"><el-option v-for="(label,value) in statuses" :key="value" :label="label" :value="value"/></el-select>
-    <el-select filterable v-model="filters.type" placeholder="全部类型" clearable style="width:135px"><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select>
-    <el-button :icon="Filter" :type="showFilters?'primary':'default'" :aria-expanded="showFilters" @click="showFilters=!showFilters">筛选{{extraCount?' · '+extraCount:''}}</el-button>
+    <el-input v-model="filters.q" :prefix-icon="Search" :placeholder="tr('搜索标题或编号')" clearable style="width:230px" :aria-label="tr('搜索标题或编号')" @keyup.enter="load()" @clear="load()"/>
+    <el-select filterable :aria-label="tr('任务状态')" v-model="filters.status" :placeholder="mine&&mineView==='pending'?tr('待处理任务'):tr('全部状态')" clearable style="width:135px"><el-option v-for="(label,value) in statuses" :key="value" :label="label" :value="value"/></el-select>
+    <el-select filterable v-model="filters.type" :placeholder="tr('全部类型')" clearable style="width:135px"><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select>
+    <el-button :icon="Filter" :type="showFilters?'primary':'default'" :aria-expanded="showFilters" @click="showFilters=!showFilters">{{ tr('筛选') }}{{extraCount?' · '+extraCount:''}}</el-button>
     <div class="tool-spacer"></div>
-    <el-button :icon="Refresh" circle title="刷新任务" @click="load()"/><el-dropdown @command="exportRows"><el-button :icon="Download">{{selection.length?`导出 ${selection.length} 项`:'导出'}}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="xlsx">Excel 明细</el-dropdown-item><el-dropdown-item command="docx">Word 汇报</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+    <el-button :icon="Refresh" circle :title="tr('刷新任务')" @click="load()"/><el-dropdown @command="exportRows"><el-button :icon="Download">{{selection.length?tr('导出 {v0} 项', {v0: selection.length}):tr('导出')}}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="xlsx">{{ tr('Excel 明细') }}</el-dropdown-item><el-dropdown-item command="docx">{{ tr('Word 汇报') }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
    </div>
    <div v-show="showFilters" class="task-extra">
-    <el-select filterable v-model="filters.team_id" placeholder="全部团队" clearable style="width:155px"><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select><el-select v-model="filters.assignee_id" filterable clearable placeholder="全部执行人" aria-label="执行人筛选" style="width:155px"><el-option v-for="user in store.users" :key="user.id" :label="user.name" :value="user.id"/></el-select>
-    <el-select filterable v-model="sortField" aria-label="任务排序字段" style="width:145px"><el-option label="风险优先" value="risk"/><el-option label="按截止时间" value="due_date"/><el-option label="按创建时间" value="created_at"/><el-option label="按实际完成时间" value="completed_at"/></el-select><el-select v-if="sortField!=='risk'" filterable v-model="sortDirection" aria-label="任务排序方向" style="width:125px"><el-option :label="sortField==='created_at'?'旧任务在前':'较早在前'" value="asc"/><el-option :label="sortField==='created_at'?'新任务在前':'较晚在前'" value="desc"/></el-select><el-checkbox v-if="!mine" v-model="unassigned">待认领</el-checkbox>
+    <el-select filterable v-model="filters.team_id" :placeholder="tr('全部团队')" clearable style="width:155px"><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select><el-select v-model="filters.assignee_id" filterable clearable :placeholder="tr('全部执行人')" :aria-label="tr('执行人筛选')" style="width:155px"><el-option v-for="user in store.users" :key="user.id" :label="user.name" :value="user.id"/></el-select>
+    <el-select filterable v-model="sortField" :aria-label="tr('任务排序字段')" style="width:145px"><el-option :label="tr('风险优先')" value="risk"/><el-option :label="tr('按截止时间')" value="due_date"/><el-option :label="tr('按创建时间')" value="created_at"/><el-option :label="tr('按实际完成时间')" value="completed_at"/></el-select><el-select v-if="sortField!=='risk'" filterable v-model="sortDirection" :aria-label="tr('任务排序方向')" style="width:125px"><el-option :label="sortField==='created_at'?tr('旧任务在前'):tr('较早在前')" value="asc"/><el-option :label="sortField==='created_at'?tr('新任务在前'):tr('较晚在前')" value="desc"/></el-select><el-checkbox v-if="!mine" v-model="unassigned">{{ tr('待认领') }}</el-checkbox>
    </div>
    <div v-if="selection.length" class="task-batch">
-    <span>已选 {{selection.length}} 项</span>
-    <el-button v-if="selection.length" type="primary" :disabled="!canPublishSelection||batchBusy" :loading="batchBusy" title="仅可发布已选中且本人有发布权限的任务草稿，一次最多100条" @click="publishSelection">发布所选草稿</el-button><el-button v-if="selection.length" title="只支持本人有管理权限的未发布草稿，正式任务请使用终止操作" type="danger" plain :disabled="!canDiscard||batchBusy" :loading="batchBusy" @click="batchDrafts('discard',selection)">删除所选草稿</el-button>
+    <span>{{ tr('已选') }} {{selection.length}} {{ tr('项') }}</span>
+    <el-button v-if="selection.length" type="primary" :disabled="!canPublishSelection||batchBusy" :loading="batchBusy" :title="tr('仅可发布已选中且本人有发布权限的任务草稿，一次最多100条')" @click="publishSelection">{{ tr('发布所选草稿') }}</el-button><el-button v-if="selection.length" :title="tr('只支持本人有管理权限的未发布草稿，正式任务请使用终止操作')" type="danger" plain :disabled="!canDiscard||batchBusy" :loading="batchBusy" @click="batchDrafts('discard',selection)">{{ tr('删除所选草稿') }}</el-button>
    </div>
   </div>
-<div class="toolbar task-quick-filters task-scope-controls"><el-radio-group v-if="!mine" :model-value="taskScope" size="small" aria-label="任务归属范围" @change="(value:any)=>setTaskScope(String(value))"><el-radio-button value="all">全部任务</el-radio-button><el-radio-button value="related">我的相关任务</el-radio-button></el-radio-group><el-radio-group v-else :model-value="mineView" size="small" aria-label="我的任务记录范围" @change="(value:any)=>setMineView(String(value))"><el-radio-button value="pending">待处理</el-radio-button><el-radio-button value="all">全部记录</el-radio-button><el-radio-button value="completed">已完成</el-radio-button></el-radio-group><span class="muted small">{{mine?(mineView==='pending'?'执行待办与需要本人验收的交付':'包括本人历史参与的任务，操作仍按当前权限显示'):'与我相关包括本人提出、负责、执行及验收的任务'}}</span>
- <el-button v-if="canManageRecycle" class="recycle-entry" size="small" @click="openRecycled">任务回收站</el-button></div><div class="toolbar task-quick-filters chips" role="group" aria-label="任务快捷筛选"><el-button v-for="item in quickOptions" :key="item.key" size="small" :type="quickFilter===item.key?'primary':'default'" :plain="quickFilter!==item.key" @click="setQuickFilter(item.key)">{{item.label}} {{item.count}}</el-button><el-button v-if="filteredRows.length" size="small" text @click="resetTaskFilters">清除筛选</el-button></div>
+<div class="toolbar task-quick-filters task-scope-controls"><el-radio-group v-if="!mine" :model-value="taskScope" size="small" :aria-label="tr('任务归属范围')" @change="(value:any)=>setTaskScope(String(value))"><el-radio-button value="all">{{ tr('全部任务') }}</el-radio-button><el-radio-button value="related">{{ tr('我的相关任务') }}</el-radio-button></el-radio-group><el-radio-group v-else :model-value="mineView" size="small" :aria-label="tr('我的任务记录范围')" @change="(value:any)=>setMineView(String(value))"><el-radio-button value="pending">{{ tr('待处理') }}</el-radio-button><el-radio-button value="all">{{ tr('全部记录') }}</el-radio-button><el-radio-button value="completed">{{ tr('已完成') }}</el-radio-button></el-radio-group><span class="muted small">{{mine?(mineView==='pending'?tr('执行待办与需要本人验收的交付'):tr('包括本人历史参与的任务，操作仍按当前权限显示')):tr('与我相关包括本人提出、负责、执行及验收的任务')}}</span>
+ <el-button v-if="canManageRecycle" class="recycle-entry" size="small" @click="openRecycled">{{ tr('任务回收站') }}</el-button></div><div class="toolbar task-quick-filters chips" role="group" :aria-label="tr('任务快捷筛选')"><el-button v-for="item in quickOptions" :key="item.key" size="small" :type="quickFilter===item.key?'primary':'default'" :plain="quickFilter!==item.key" @click="setQuickFilter(item.key)">{{item.label}} {{item.count}}</el-button><el-button v-if="filteredRows.length" size="small" text @click="resetTaskFilters">{{ tr('清除筛选') }}</el-button></div>
 <template v-if="pagedRows.length">
 <div v-loading="loading" class="mobile-tasks">
  <article v-for="row in pagedRows" :key="row.id">
   <div class="mobile-heading">
-   <el-checkbox :aria-label="'选择'+row.title" :model-value="selection.some(item=>item.id===row.id)" @change="(value:unknown)=>mobileSelect(row,!!value)"/>
+   <el-checkbox :aria-label="tr('选择')+row.title" :model-value="selection.some(item=>item.id===row.id)" @change="(value:unknown)=>mobileSelect(row,!!value)"/>
    <button @click="open(row)">{{row.title}}</button>
    <StatusBadge :status="row.status"/>
   </div>
@@ -260,16 +262,16 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
    <PriorityBadge :priority="row.priority"/>
    <span>{{row.project_name||nameOf(store.projects,row.project_id)}} · {{types[row.type]}} · {{nameOf(store.users,row.assignee_id)}}</span>
   </p>
-  <p v-if="row.blocked_reason||row.returned_for_changes" class="overdue">{{row.returned_for_changes?'退回待改 ':''}}{{row.blocked_reason?'受阻 · '+row.blocked_reason:''}}</p>
+  <p v-if="row.blocked_reason||row.returned_for_changes" class="overdue">{{row.returned_for_changes?tr('退回待改 '):''}}{{row.blocked_reason?tr('受阻 · ')+row.blocked_reason:''}}</p>
   <div class="mobile-actions">
-   <span :class="{overdue:isOverdue(row)}">{{isOverdue(row)?'逾期 ':''}}{{row.due_date||'未设期限'}}</span>
-   <span v-if="row.ai_execution_confirmed">AI 已确认</span>
-   <el-button text @click="open(row)">详情</el-button>
+   <span :class="{overdue:isOverdue(row)}">{{isOverdue(row)?tr('逾期 '):''}}{{row.due_date||tr('未设期限')}}</span>
+   <span v-if="row.ai_execution_confirmed">{{ tr('AI 已确认') }}</span>
+   <el-button text @click="open(row)">{{ tr('详情') }}</el-button>
   </div>
-  <div class="task-row-actions" role="group" :aria-label="row.title+'的操作'" @click.stop>
+  <div class="task-row-actions" role="group" :aria-label="row.title+tr('的操作')" @click.stop>
    <el-button v-if="primaryRowAction(row)" text type="primary" :loading="rowBusy===row.id" :disabled="!!rowBusy" @click.stop="rowAction(row,primaryRowAction(row))">{{rowActionLabels[primaryRowAction(row)]}}</el-button>
-   <el-button v-if="row.allowed_actions?.includes('progress')" text type="primary" @click.stop="openTaskAction(row,'progress')">进度</el-button>
-   <el-button v-if="row.allowed_actions?.includes('edit')" text type="primary" @click.stop="openEdit(row)">编辑</el-button>
+   <el-button v-if="row.allowed_actions?.includes('progress')" text type="primary" @click.stop="openTaskAction(row,'progress')">{{ tr('进度') }}</el-button>
+   <el-button v-if="row.allowed_actions?.includes('edit')" text type="primary" @click.stop="openEdit(row)">{{ tr('编辑') }}</el-button>
    <el-button v-for="name in moreRowActions(row)" :key="name" text :type="actionType(name)"
     @click.stop="rowAction(row,name)">{{actionLabel(row,name)}}</el-button>
   </div>
@@ -277,86 +279,86 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 </div>
 <el-table ref="taskTable" :default-sort="taskOrder" @sort-change="sortTaskColumn" :data="pagedRows" height="100%" v-loading="loading" @selection-change="(value:Row[])=>selection=value.filter(row=>filteredRows.some(current=>current.id===row.id))" @row-click="open" class="clickable-table desktop-tasks" row-key="id">
 <el-table-column type="selection" width="45"/>
-<el-table-column label="任务 / 项目" min-width="238">
+<el-table-column :label="tr('任务 / 项目')" min-width="238">
  <template #default="{row}">
   <div class="task-identity">
    <b :title="row.title">{{row.title}}</b>
    <small>{{row.number}} · {{row.project_name||nameOf(store.projects,row.project_id)}} · {{types[row.type]}}
     <span v-if="(mine||taskScope==='related')&&relationLabel(row)"> · {{relationLabel(row)}}</span>
-    <strong v-if="row.returned_for_changes"> · 退回待改</strong>
-    <strong v-if="row.blocked_reason"> · 受阻</strong>
+    <strong v-if="row.returned_for_changes"> {{ tr('· 退回待改') }}</strong>
+    <strong v-if="row.blocked_reason"> {{ tr('· 受阻') }}</strong>
    </small>
   </div>
  </template>
 </el-table-column>
-<el-table-column label="状态" width="88">
+<el-table-column :label="tr('状态')" :width="locale==='en-US'?136:88">
 <template #default="{row}">
 <StatusBadge :status="row.status"/>
-<el-tag v-if="row.execution_mode==='remote'" type="warning" size="small" effect="plain">远程人工</el-tag>
+<el-tag v-if="row.execution_mode==='remote'" type="warning" size="small" effect="plain">{{ tr('远程人工') }}</el-tag>
 </template>
 </el-table-column>
-<el-table-column label="截止时间" prop="due_date" sortable="custom" width="130">
+<el-table-column :label="tr('截止时间')" prop="due_date" sortable="custom" width="130">
 <template #default="{row}">
-<span :class="{'overdue':isOverdue(row)}">{{row.due_date||'未设置'}}{{isOverdue(row)?' · 逾期':''}}</span>
+<span :class="{'overdue':isOverdue(row)}">{{row.due_date||tr('未设置')}}{{isOverdue(row)?tr(' · 逾期'):''}}</span>
 </template>
 </el-table-column>
-<el-table-column label="执行人" width="102">
+<el-table-column :label="tr('执行人')" :width="locale==='en-US'?140:102">
 <template #default="{row}">
 <span class="person-cell">
-<span class="person-dot">{{nameOf(store.users,row.assignee_id).slice(0,1)}}</span>{{[...new Set([row.assignee_id,...(row.collaborator_ids||[])].filter(Boolean))].map(id=>nameOf(store.users,id)).join('、')||'未分配'}}</span>
+<span class="person-dot">{{nameOf(store.users,row.assignee_id).slice(0,1)}}</span>{{[...new Set([row.assignee_id,...(row.collaborator_ids||[])].filter(Boolean))].map(id=>nameOf(store.users,id)).join('、')||tr('未分配')}}</span>
 </template>
 </el-table-column>
-<el-table-column label="优先级" width="84">
+<el-table-column :label="tr('优先级')" :width="locale==='en-US'?108:84">
 <template #default="{row}">
 <PriorityBadge :priority="row.priority"/>
 </template>
 </el-table-column>
-<el-table-column label="客户" min-width="84">
+<el-table-column :label="tr('客户')" min-width="84">
 <template #default="{row}">{{row.customer_name||'—'}}</template>
 </el-table-column>
-<el-table-column label="类型" width="74">
+<el-table-column :label="tr('类型')" :width="locale==='en-US'?120:74">
 <template #default="{row}">{{types[row.type]||row.type}}</template>
 </el-table-column>
-<el-table-column label="任务负责人" min-width="90">
-<template #default="{row}">{{(row.owner_names||row.owner_ids?.map((id:string)=>nameOf(store.users,id))||[]).join("、")||"未设置"}}</template>
+<el-table-column :label="tr('任务负责人')" min-width="90">
+<template #default="{row}">{{(row.owner_names||row.owner_ids?.map((id:string)=>nameOf(store.users,id))||[]).join("、")||tr('未设置')}}</template>
 </el-table-column>
-<el-table-column label="创建时间" prop="created_at" sortable="custom" width="160">
+<el-table-column :label="tr('创建时间')" prop="created_at" sortable="custom" width="160">
 <template #default="{row}">{{fmtDate(row.created_at)}}</template>
 </el-table-column>
-<el-table-column label="实际完成时间" prop="completed_at" sortable="custom" width="155">
-<template #default="{row}">{{fmtDate(row.completed_at||row.accepted_at)}}<span v-if="row.completed_at&&!row.accepted_at" class="muted small"> · 历史完成</span>
+<el-table-column :label="tr('实际完成时间')" prop="completed_at" sortable="custom" width="155">
+<template #default="{row}">{{fmtDate(row.completed_at||row.accepted_at)}}<span v-if="row.completed_at&&!row.accepted_at" class="muted small"> {{ tr('· 历史完成') }}</span>
 </template>
 </el-table-column>
-<el-table-column label="进度" width="108">
+<el-table-column :label="tr('进度')" width="108">
 <template #default="{row}">
 <el-progress :percentage="row.progress||0" :stroke-width="5" color="#2f7d68"/>
 </template>
 </el-table-column>
-<el-table-column label="AI自主执行" width="90">
+<el-table-column :label="tr('AI自主执行')" :width="locale==='en-US'?124:90">
 <template #default="{row}">
-<el-tag :type="row.ai_execution_confirmed?'success':'info'" size="small" effect="plain">{{row.ai_execution_confirmed?'已确认':'未确认'}}</el-tag>
+<el-tag :type="row.ai_execution_confirmed?'success':'info'" size="small" effect="plain">{{row.ai_execution_confirmed?tr('已确认'):tr('未确认')}}</el-tag>
 </template>
 </el-table-column>
-<el-table-column label="操作" width="218" fixed="right">
+<el-table-column :label="tr('操作')" :width="locale==='en-US'?292:218" fixed="right">
 <template #default="{row}">
-<div class="task-row-actions" role="group" :aria-label="row.title+'的操作'" @click.stop>
+<div class="task-row-actions" role="group" :aria-label="row.title+tr('的操作')" @click.stop>
 <el-button v-if="primaryRowAction(row)" text type="primary" :loading="rowBusy===row.id" :disabled="!!rowBusy" @click.stop="rowAction(row,primaryRowAction(row))">{{rowActionLabels[primaryRowAction(row)]}}</el-button>
 <el-popover v-if="row.allowed_actions?.includes('progress')" :visible="progressTask?.id===row.id" trigger="click" placement="left" :width="310">
 <template #reference>
-<el-button text type="primary" @click.stop="openProgress(row)">进度</el-button>
+<el-button text type="primary" @click.stop="openProgress(row)">{{ tr('进度') }}</el-button>
 </template>
 <div class="task-inline-progress" @click.stop>
-<b>{{row.number||'任务'}} · 更新进度</b>
-<el-input-number v-model="progressForm.progress" :disabled="progressBusy" :min="0" :max="100" :step="5" aria-label="行内任务进度"/>
-<el-input v-model="progressForm.note" :disabled="progressBusy" type="textarea" :rows="2" placeholder="补充本次做了什么、下一步安排" aria-label="行内进度说明"/>
-<el-input v-model="progressForm.blocked_reason" :disabled="progressBusy" placeholder="阻塞原因，清空表示解除" aria-label="行内阻塞原因"/>
+<b>{{row.number||tr('任务')}} {{ tr('· 更新进度') }}</b>
+<el-input-number v-model="progressForm.progress" :disabled="progressBusy" :min="0" :max="100" :step="5" :aria-label="tr('行内任务进度')"/>
+<el-input v-model="progressForm.note" :disabled="progressBusy" type="textarea" :rows="2" :placeholder="tr('补充本次做了什么、下一步安排')" :aria-label="tr('行内进度说明')"/>
+<el-input v-model="progressForm.blocked_reason" :disabled="progressBusy" :placeholder="tr('阻塞原因，清空表示解除')" :aria-label="tr('行内阻塞原因')"/>
 <div class="dialog-actions">
-<el-button size="small" :disabled="progressBusy" @click="closeProgress">取消</el-button>
-<el-button size="small" type="primary" :loading="progressBusy" @click="saveProgress">保存进度</el-button>
+<el-button size="small" :disabled="progressBusy" @click="closeProgress">{{ tr('取消') }}</el-button>
+<el-button size="small" type="primary" :loading="progressBusy" @click="saveProgress">{{ tr('保存进度') }}</el-button>
 </div>
 </div>
 </el-popover>
-<el-button v-if="row.allowed_actions?.includes('edit')" text type="primary" @click.stop="openEdit(row)">编辑</el-button>
+<el-button v-if="row.allowed_actions?.includes('edit')" text type="primary" @click.stop="openEdit(row)">{{ tr('编辑') }}</el-button>
 <el-button v-for="name in moreRowActions(row)" :key="name" text :type="actionType(name)"
  @click.stop="rowAction(row,name)">{{actionLabel(row,name)}}</el-button>
 <span v-if="!primaryRowAction(row)&&!row.allowed_actions?.includes('edit')&&!row.allowed_actions?.includes('progress')&&!moreRowActions(row).length" class="muted">—</span>
@@ -365,7 +367,7 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 </el-table-column>
 </el-table>
 <div class="table-footer">
-<span>草稿仅保存，发布后通知执行人</span>
+<span>{{ tr('草稿仅保存，发布后通知执行人') }}</span>
 <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="filteredRows.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper" size="small"/>
 </div>
 </template>
@@ -376,36 +378,36 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
  </el-empty>
 </div>
 </div>
-<el-dialog v-model="dialog" title="新建任务" width="min(1000px,96vw)" class="compact-editor-dialog" align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="beforeCloseDraft" destroy-on-close>
+<el-dialog v-model="dialog" :title="tr('新建任务')" width="min(1000px,96vw)" class="compact-editor-dialog" align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="beforeCloseDraft" destroy-on-close>
 <TaskForm :busy="saving" :saved-draft-id="savedDraft?.id" @save="save" @cancel="cancelDraft"/>
 </el-dialog>
-<el-dialog v-model="recycleOpen" title="任务回收站" width="min(980px,96vw)" align-center destroy-on-close>
-<el-alert :title="viewer?'这里只显示你创建并删除的任务。恢复后回到删除前的状态。':'可以恢复所管理项目的已删除任务和草稿。已终止任务仍保留在任务列表。'" type="info" :closable="false"/>
+<el-dialog v-model="recycleOpen" :title="tr('任务回收站')" width="min(980px,96vw)" align-center destroy-on-close>
+<el-alert :title="viewer?tr('这里只显示你创建并删除的任务。恢复后回到删除前的状态。'):tr('可以恢复所管理项目的已删除任务和草稿。已终止任务仍保留在任务列表。')" type="info" :closable="false"/>
 <div class="toolbar">
-<el-input v-model="recycleKeyword" clearable placeholder="搜索编号、标题、项目或执行人" aria-label="搜索已删除任务" style="width:300px"/>
-<el-button type="primary" :disabled="!canRestore||batchBusy||recycleLoading" :loading="batchBusy" @click="batchDrafts('restore',recycleSelection)">恢复所选草稿</el-button>
+<el-input v-model="recycleKeyword" clearable :placeholder="tr('搜索编号、标题、项目或执行人')" :aria-label="tr('搜索已删除任务')" style="width:300px"/>
+<el-button type="primary" :disabled="!canRestore||batchBusy||recycleLoading" :loading="batchBusy" @click="batchDrafts('restore',recycleSelection)">{{ tr('恢复所选草稿') }}</el-button>
 </div>
-<el-table :default-sort="recycleSort" @sort-change="sortRecycled" :data="recycleRows" v-loading="recycleLoading" max-height="420" row-key="id" @selection-change="(items:Row[])=>recycleSelection=items.filter(row=>filteredRecycled.some(item=>item.id===row.id))" empty-text="没有匹配的已删除草稿">
+<el-table :default-sort="recycleSort" @sort-change="sortRecycled" :data="recycleRows" v-loading="recycleLoading" max-height="420" row-key="id" @selection-change="(items:Row[])=>recycleSelection=items.filter(row=>filteredRecycled.some(item=>item.id===row.id))" :empty-text="tr('没有匹配的已删除草稿')">
 <el-table-column type="selection" width="45" :selectable="(row:Row)=>canRecycle(row,'restore')"/>
-<el-table-column label="任务" min-width="240">
+<el-table-column :label="tr('任务')" min-width="240">
 <template #default="{row}">
 <span class="task-number">{{row.number}}</span>{{row.title}}</template>
 </el-table-column>
-<el-table-column label="项目" min-width="120">
+<el-table-column :label="tr('项目')" min-width="120">
 <template #default="{row}">{{nameOf(store.projects,row.project_id)}}</template>
 </el-table-column>
-<el-table-column label="执行人" width="110">
+<el-table-column :label="tr('执行人')" width="110">
 <template #default="{row}">{{nameOf(store.users,row.assignee_id)}}</template>
 </el-table-column>
-<el-table-column label="删除前状态" width="115">
+<el-table-column :label="tr('删除前状态')" width="115">
 <template #default="{row}">{{statusLabel(row.fields?._discarded_task||'draft')}}</template>
 </el-table-column>
-<el-table-column label="删除时间" prop="updated_at" sortable="custom" width="170">
+<el-table-column :label="tr('删除时间')" prop="updated_at" sortable="custom" width="170">
 <template #default="{row}">{{fmtDate(row.updated_at)}}</template>
 </el-table-column>
-<el-table-column label="操作" width="80">
+<el-table-column :label="tr('操作')" width="80">
 <template #default="{row}">
-<el-button text :disabled="batchBusy" @click="row.allowed_actions?.includes('restore_task')?rowAction(row,'restore_task'):batchDrafts('restore',[row])">恢复</el-button>
+<el-button text :disabled="batchBusy" @click="row.allowed_actions?.includes('restore_task')?rowAction(row,'restore_task'):batchDrafts('restore',[row])">{{ tr('恢复') }}</el-button>
 </template>
 </el-table-column>
 </el-table>
@@ -444,6 +446,8 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 .tasks-panel .table-footer :deep(.el-pagination){padding:6px 0;max-width:100%;flex-wrap:wrap;row-gap:4px}
 .task-row-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px 4px;min-width:0;cursor:default}
 .task-row-actions .el-button.is-text{margin:0;padding:2px;width:100%;min-height:24px;height:24px;font-size:12px;box-shadow:none}
+:lang(en) .task-row-actions .el-button.is-text{height:auto;white-space:normal;line-height:1.25;overflow-wrap:anywhere}
+:lang(en) .task-row-actions .el-button.is-text :deep(span){white-space:normal}
 .task-row-actions .el-button--warning{color:#905710}
 .task-row-actions .el-button--danger{color:#b43731}
 .mobile-tasks{display:none}

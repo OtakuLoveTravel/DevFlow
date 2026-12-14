@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { t as tr, locale } from '../i18n'
+
 import {computed,onMounted,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api,query} from '../api/client'
@@ -17,18 +19,18 @@ function dayStamp(value:string){return new Date(value+'T00:00:00+08:00').getTime
 function projectName(task:Row){return task.project_name||nameOf(store.projects,task.project_id)}
 const keywordRows=computed<Row[]>(()=>statisticalTasks(rows.value,store.projects).filter(task=>!['draft','cancelled'].includes(task.status)&&(!store.projectId||task.project_id===store.projectId)&&(!store.customerId||task.customer_id===store.customerId)&&(!team.value||task.owner_team_id===team.value)&&matchesKeyword(keyword.value,projectName(task),task.number,task.title,task.assignee_name||nameOf(store.users,task.assignee_id))))
 const {quick,quickOptions,filteredRows}=useQuickFilter(keywordRows,()=>[
- {value:'pending',label:'未闭环',matches:(row:Row)=>['todo','in_progress','pending_review'].includes(row.status)},
- {value:'review',label:'待验收',matches:(row:Row)=>row.status==='pending_review'},
- {value:'overdue',label:'逾期未完成',matches:(row:Row)=>isOverdue(row,today())},
- {value:'mine',label:'本人执行',matches:(row:Row)=>row.assignee_id===store.user?.id||(row.collaborator_ids||[]).includes(store.user?.id)},
- {value:'unplanned',label:'缺少截止时间',matches:(row:Row)=>!row.due_date}
+ {value:'pending',label:tr('未闭环'),matches:(row:Row)=>['todo','in_progress','pending_review'].includes(row.status)},
+ {value:'review',label:tr('待验收'),matches:(row:Row)=>row.status==='pending_review'},
+ {value:'overdue',label:tr('逾期未完成'),matches:(row:Row)=>isOverdue(row,today())},
+ {value:'mine',label:tr('本人执行'),matches:(row:Row)=>row.assignee_id===store.user?.id||(row.collaborator_ids||[]).includes(store.user?.id)},
+ {value:'unplanned',label:tr('缺少截止时间'),matches:(row:Row)=>!row.due_date}
 ])
 function schedule(task:Row){
  const due=validDay(task.due_date),explicitStart=validDay(task.start_date)
- if(!due)return {display_start_date:explicitStart,display_due_date:'',date_issue:'未排期：尚未设置截止时间',scheduled:false}
+ if(!due)return {display_start_date:explicitStart,display_due_date:'',date_issue:tr('未排期：尚未设置截止时间'),scheduled:false}
  const created=validDay(task.created_at)
  const start=explicitStart||((created&&created<=due)?created:due)
- if(start>due)return {display_start_date:start,display_due_date:due,date_issue:'计划开始晚于截止时间，待核对',scheduled:false}
+ if(start>due)return {display_start_date:start,display_due_date:due,date_issue:tr('计划开始晚于截止时间，待核对'),scheduled:false}
  return {display_start_date:start,display_due_date:due,date_issue:'',scheduled:true,inferred_start:!explicitStart}
 }
 const taskRows=computed<Row[]>(()=>filteredRows.value.map(task=>({key:'task:'+task.id,kind:'task',project_id:task.project_id,task,title:task.title,progress:task.status==='accepted'?100:Math.max(0,Math.min(100,Number(task.progress)||0)),...schedule(task)})))
@@ -40,7 +42,7 @@ const projectRows=computed<Row[]>(()=>{
   if(!groups.has(id))groups.set(id,{key:'project:'+id,kind:'project',project_id:id,title:projectName(entry.task),tasks:[],total:0,completed:0,progress:0,unplanned:0})
   const group=groups.get(id)!;group.tasks.push(entry);group.total++;group.completed+=Number(entry.task.status==='accepted');group.progress+=entry.progress;group.unplanned+=Number(!entry.scheduled)
  }
- return [...groups.values()].map(group=>{const timed=group.tasks.filter((entry:Row)=>entry.scheduled),starts=timed.map((entry:Row)=>entry.display_start_date).sort(),ends=timed.map((entry:Row)=>entry.display_due_date).sort();return {...group,progress:Math.round(group.progress/group.total),completion_rate:Math.round(group.completed/group.total*100),display_start_date:starts[0]||'',display_due_date:ends.at(-1)||'',scheduled:timed.length>0,date_issue:timed.length?'':'未排期：项目内暂无有效截止计划'}})
+ return [...groups.values()].map(group=>{const timed=group.tasks.filter((entry:Row)=>entry.scheduled),starts=timed.map((entry:Row)=>entry.display_start_date).sort(),ends=timed.map((entry:Row)=>entry.display_due_date).sort();return {...group,progress:Math.round(group.progress/group.total),completion_rate:Math.round(group.completed/group.total*100),display_start_date:starts[0]||'',display_due_date:ends.at(-1)||'',scheduled:timed.length>0,date_issue:timed.length?'':tr('未排期：项目内暂无有效截止计划')}})
 })
 const displayRows=computed<Row[]>(()=>dimension.value==='tasks'?taskRows.value:projectRows.value.flatMap(project=>expanded.value.has(project.project_id)?[project,...project.tasks]:[project]))
 function toggleProject(id:string){if(!projectRows.value.some(project=>project.project_id===id))return;const next=new Set(expanded.value);next.has(id)?next.delete(id):next.add(id);expanded.value=next}
@@ -57,45 +59,45 @@ async function load(){
 }
 const start=computed(()=>dayStamp(validDay(range.value?.[0])||today()))
 const days=computed(()=>Math.min(366,Math.max(1,Math.round((dayStamp(validDay(range.value?.[1])||today())-start.value)/DAY)+1)))
-const dates=computed(()=>Array.from({length:days.value},(_,index)=>{const date=new Date(start.value+index*DAY);return {key:date.toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'}),day:Number(date.toLocaleDateString('en-US',{timeZone:'Asia/Shanghai',day:'numeric'})),label:date.toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',month:'short',day:'numeric'}),weekend:['Sat','Sun'].includes(date.toLocaleDateString('en-US',{timeZone:'Asia/Shanghai',weekday:'short'}))}}))
+const dates=computed(()=>Array.from({length:days.value},(_,index)=>{const date=new Date(start.value+index*DAY);return {key:date.toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'}),day:Number(date.toLocaleDateString('en-US',{timeZone:'Asia/Shanghai',day:'numeric'})),label:date.toLocaleDateString(locale.value,{timeZone:'Asia/Shanghai',month:'short',day:'numeric'}),weekend:['Sat','Sun'].includes(date.toLocaleDateString('en-US',{timeZone:'Asia/Shanghai',weekday:'short'}))}}))
 function bar(entry:Row){
  if(!entry.scheduled)return {left:'0px',width:'0px'}
  const first=(dayStamp(entry.display_start_date)-start.value)/DAY,last=(dayStamp(entry.display_due_date)-start.value)/DAY+1
  return {left:Math.max(0,Math.min(days.value,first))*scale.value+'px',width:Math.max(0,Math.min(days.value,last)-Math.max(0,first))*scale.value+'px'}
 }
 function hasBar(entry:Row){return parseFloat(bar(entry).width)>0}
-function tooltip(entry:Row){const dates=entry.scheduled?`${entry.display_start_date} 至 ${entry.display_due_date}`:entry.date_issue;return entry.kind==='project'?`${entry.title} · ${entry.completed}/${entry.total} 已完成 · ${entry.progress}% · ${dates}`:`${entry.title} · ${dates} · ${statusLabel(entry.task.status)} · ${entry.progress}%${entry.inferred_start?'（显示开始取创建日或截止日）':''}`}
+function tooltip(entry:Row){const dates=entry.scheduled?tr('{v0} 至 {v1}', {v0: entry.display_start_date, v1: entry.display_due_date}):entry.date_issue;return entry.kind==='project'?tr('{v0} · {v1}/{v2} 已完成 · {v3}% · {v4}', {v0: entry.title, v1: entry.completed, v2: entry.total, v3: entry.progress, v4: dates}):`${entry.title} · ${dates} · ${statusLabel(entry.task.status)} · ${entry.progress}%${entry.inferred_start?tr('（显示开始取创建日或截止日）'):''}`}
 watch(()=>[store.projectId,store.customerId,team.value,collaborationMode.value],()=>{selected.value='';load()});onMounted(load)
 </script>
 <template><div class="panel list-workspace timeline-workspace" v-loading="loading">
  <ListPageHeader>
   <template #intro>
    <div class="timeline-filters">
-    <el-radio-group v-model="dimension" size="small" aria-label="甘特维度"><el-radio-button value="projects">项目维度</el-radio-button><el-radio-button value="tasks">任务维度</el-radio-button></el-radio-group>
-    <el-input v-model="keyword" clearable placeholder="搜索项目、任务编号、标题或执行人" aria-label="搜索项目或任务" class="list-keyword-input"/>
-    <el-date-picker v-model="range" type="daterange" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" value-format="YYYY-MM-DD" :clearable="false"/>
-    <el-select filterable v-model="team" clearable placeholder="全部团队"><el-option v-for="item in store.teams" :key="item.id" :label="item.name" :value="item.id"/></el-select>
+    <el-radio-group v-model="dimension" size="small" :aria-label="tr('甘特维度')"><el-radio-button value="projects">{{ tr('项目维度') }}</el-radio-button><el-radio-button value="tasks">{{ tr('任务维度') }}</el-radio-button></el-radio-group>
+    <el-input v-model="keyword" clearable :placeholder="tr('搜索项目、任务编号、标题或执行人')" :aria-label="tr('搜索项目或任务')" class="list-keyword-input"/>
+    <el-date-picker v-model="range" type="daterange" :range-separator="tr('至')" :start-placeholder="tr('开始日期')" :end-placeholder="tr('结束日期')" value-format="YYYY-MM-DD" :clearable="false"/>
+    <el-select filterable v-model="team" clearable :placeholder="tr('全部团队')"><el-option v-for="item in store.teams" :key="item.id" :label="item.name" :value="item.id"/></el-select>
    </div>
   </template>
   <template #actions>
-   <el-switch v-model="collaborationMode" active-text="项目协作进度"/>
-   <div class="timeline-scale"><span class="muted small">缩放</span>
-   <el-radio-group v-model="scale" size="small" aria-label="甘特图缩放"><el-radio-button :value="24">紧凑</el-radio-button><el-radio-button :value="36">标准</el-radio-button><el-radio-button :value="60">详细</el-radio-button></el-radio-group></div>
+   <el-switch v-model="collaborationMode" :active-text="tr('项目协作进度')"/>
+   <div class="timeline-scale"><span class="muted small">{{ tr('缩放') }}</span>
+   <el-radio-group v-model="scale" size="small" :aria-label="tr('甘特图缩放')"><el-radio-button :value="24">{{ tr('紧凑') }}</el-radio-button><el-radio-button :value="36">{{ tr('标准') }}</el-radio-button><el-radio-button :value="60">{{ tr('详细') }}</el-radio-button></el-radio-group></div>
   </template>
-  <QuickFilters v-model="quick" :options="quickOptions" label="甘特快捷筛选"/>
+  <QuickFilters v-model="quick" :options="quickOptions" :label="tr('甘特快捷筛选')"/>
  </ListPageHeader>
- <div class="gantt-legend"><span><i class="dot blue"></i>待开始</span><span><i class="dot green"></i>进行中</span><span><i class="dot amber"></i>待验收</span><span><i class="dot gray"></i>已完成</span><span class="muted">{{projectRows.length}} 个项目 · {{planned.length}} 项已排期 · {{unplanned}} 项未排期或日期待核对</span></div>
- <div v-if="displayRows.length" class="gantt-chart" aria-label="项目任务甘特图"><div class="gantt-matrix" :style="{gridTemplateColumns:`var(--gantt-label-width) ${days*scale}px`,width:`calc(var(--gantt-label-width) + ${days*scale}px)`}">
- <div class="gantt-label-head">{{dimension==='projects'?'项目 / 任务':'任务 / 执行人'}}</div><div class="gantt-date-head"><div v-for="date in dates" :key="date.key" :class="{weekend:date.weekend,current:date.key===today()}" :style="{width:scale+'px'}"><span>{{scale>=60?date.label:date.day}}</span></div></div>
+ <div class="gantt-legend"><span><i class="dot blue"></i>{{ tr('待开始') }}</span><span><i class="dot green"></i>{{ tr('进行中') }}</span><span><i class="dot amber"></i>{{ tr('待验收') }}</span><span><i class="dot gray"></i>{{ tr('已完成') }}</span><span class="muted">{{projectRows.length}} {{ tr('个项目 ·') }} {{planned.length}} {{ tr('项已排期 ·') }} {{unplanned}} {{ tr('项未排期或日期待核对') }}</span></div>
+ <div v-if="displayRows.length" class="gantt-chart" :aria-label="tr('项目任务甘特图')"><div class="gantt-matrix" :style="{gridTemplateColumns:`var(--gantt-label-width) ${days*scale}px`,width:`calc(var(--gantt-label-width) + ${days*scale}px)`}">
+ <div class="gantt-label-head">{{dimension==='projects'?tr('项目 / 任务'):tr('任务 / 执行人')}}</div><div class="gantt-date-head"><div v-for="date in dates" :key="date.key" :class="{weekend:date.weekend,current:date.key===today()}" :style="{width:scale+'px'}"><span>{{scale>=60?date.label:date.day}}</span></div></div>
  <template v-for="entry in displayRows" :key="entry.key">
  <div class="gantt-entry-label" :class="{'project-entry':entry.kind==='project','nested-task':dimension==='projects'&&entry.kind==='task'}">
- <button v-if="entry.kind==='project'" class="project-toggle" :aria-expanded="expanded.has(entry.project_id)" :aria-label="(expanded.has(entry.project_id)?'收起':'展开')+entry.title" @click="toggleProject(entry.project_id)"><span class="expand-indicator">{{expanded.has(entry.project_id)?'▾':'▸'}}</span><span class="entry-copy"><b :title="entry.title">{{entry.title}}</b><small>{{entry.completed}} / {{entry.total}} 已完成 · {{entry.progress}}%<template v-if="entry.unplanned"> · {{entry.unplanned}} 项未排期</template></small></span></button>
- <button v-else class="task-label-button" :aria-disabled="entry.task.can_open===false" @click="openTask(entry.task)"><b :title="entry.title">{{entry.title}}</b><small>{{entry.task.number}} · {{entry.task.assignee_name||nameOf(store.users,entry.task.assignee_id)}}<template v-if="entry.task.can_open===false"> · 进度可见</template></small></button>
+ <button v-if="entry.kind==='project'" class="project-toggle" :aria-expanded="expanded.has(entry.project_id)" :aria-label="(expanded.has(entry.project_id)?tr('收起'):tr('展开'))+entry.title" @click="toggleProject(entry.project_id)"><span class="expand-indicator">{{expanded.has(entry.project_id)?'▾':'▸'}}</span><span class="entry-copy"><b :title="entry.title">{{entry.title}}</b><small>{{entry.completed}} / {{entry.total}} {{ tr('已完成 ·') }} {{entry.progress}}%<template v-if="entry.unplanned"> · {{entry.unplanned}} {{ tr('项未排期') }}</template></small></span></button>
+ <button v-else class="task-label-button" :aria-disabled="entry.task.can_open===false" @click="openTask(entry.task)"><b :title="entry.title">{{entry.title}}</b><small>{{entry.task.number}} · {{entry.task.assignee_name||nameOf(store.users,entry.task.assignee_id)}}<template v-if="entry.task.can_open===false"> {{ tr('· 进度可见') }}</template></small></button>
  </div>
- <div class="gantt-entry-track" :class="{'project-entry':entry.kind==='project'}" :style="{backgroundSize:scale+'px 100%'}"><el-tooltip :content="tooltip(entry)"><button v-if="hasBar(entry)" class="gantt-bar" :class="entry.kind==='project'?'project-bar':entry.task.status" :style="bar(entry)" :aria-label="tooltip(entry)" :aria-disabled="entry.kind==='task'&&entry.task.can_open===false" @click="entry.kind==='project'?toggleProject(entry.project_id):openTask(entry.task)"><span v-if="parseFloat(bar(entry).width)>=48">{{entry.progress}}%</span></button><span v-else class="gantt-date-note">{{entry.scheduled?'计划在当前时间窗外':entry.date_issue}}</span></el-tooltip></div>
+ <div class="gantt-entry-track" :class="{'project-entry':entry.kind==='project'}" :style="{backgroundSize:scale+'px 100%'}"><el-tooltip :content="tooltip(entry)"><button v-if="hasBar(entry)" class="gantt-bar" :class="entry.kind==='project'?'project-bar':entry.task.status" :style="bar(entry)" :aria-label="tooltip(entry)" :aria-disabled="entry.kind==='task'&&entry.task.can_open===false" @click="entry.kind==='project'?toggleProject(entry.project_id):openTask(entry.task)"><span v-if="parseFloat(bar(entry).width)>=48">{{entry.progress}}%</span></button><span v-else class="gantt-date-note">{{entry.scheduled?tr('计划在当前时间窗外'):entry.date_issue}}</span></el-tooltip></div>
  </template>
  </div></div>
- <el-empty v-else-if="!loading" :description="keyword?'没有匹配的项目或任务':'当前筛选下没有有效项目任务'" :image-size="70"/>
+ <el-empty v-else-if="!loading" :description="keyword?tr('没有匹配的项目或任务'):tr('当前筛选下没有有效项目任务')" :image-size="70"/>
  </div><TaskDetail v-if="selected" :id="selected" @close="selected=''" @changed="load"/></template>
 <style scoped>
 .timeline-workspace{--gantt-label-width:280px;display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden}

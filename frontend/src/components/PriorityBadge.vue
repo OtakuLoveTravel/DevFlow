@@ -1,16 +1,18 @@
 <script setup lang="ts">
+import { t as tr } from '../i18n'
+
 import {computed} from 'vue'
 import {priorities} from '../domain'
 
 const props=defineProps<{priority?:string|null}>()
 const bars:Record<string,number>={urgent:4,high:3,normal:2,low:1}
 const level=computed(()=>props.priority&&Object.hasOwn(bars,props.priority)?props.priority:'')
-const label=computed(()=>priorities[level.value]||'未设置')
+const label=computed(()=>priorities[level.value]||tr('未设置'))
 </script>
 
 <template>
  <span class="priority-badge" :data-priority="level||'unknown'" role="img"
-       :aria-label="'优先级 '+label" :title="'优先级 '+label">
+       :aria-label="tr('优先级 ')+label" :title="tr('优先级 ')+label">
   <svg v-if="level" width="15" height="12" viewBox="0 0 15 12" fill="currentColor" aria-hidden="true">
    <rect v-for="n in 4" :key="n" :x="(n-1)*4" :y="10-2*n" width="3" :height="2+n*2"
          rx=".8" :fill-opacity="n <= (bars[level] ?? 0) ? 1 : 0.2"/>

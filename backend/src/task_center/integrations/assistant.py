@@ -1,5 +1,7 @@
 """Durable private conversations, resumable model output and human-owned task drafts."""
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from task_center.i18n import current_locale
 from datetime import datetime, timezone
 import json
 import hashlib
@@ -244,6 +246,8 @@ def _context(db,actor,conversation,run):
         prompt+='\n当前会话待确认暂存草稿（id/draft_id均是暂存编号，不是真实任务编号）：'+json.dumps(pending,ensure_ascii=False)[:50000]
     if confirmed:prompt+='\n已人工确认的建议（只读，不得重新写入或通过draft_tasks修改真实Task）：'+json.dumps(confirmed,ensure_ascii=False)[:10000]
     if staged:prompt+='\n只能用draft_id更新尚未确认的暂存内容；已确认项及其真实Task只读，不得通过draft_tasks更新真实Task。'
+    if current_locale.get() == 'en-US':
+        prompt += '\nWrite replies and draft text in English. Preserve identifiers, names and tool schemas.'
     normalized=[{'role':'system','content':prompt}]
     normalized.extend({'role':m.role,'content':m.content or '（上次输出为空）'} for m in messages if m.role in ('user','assistant'))
     return normalized
@@ -332,7 +336,7 @@ def _fail_run(run_id,code,message):
 
 
 def start_run(run_id):
-    _pool.submit(execute_run,run_id)
+    _pool.submit(copy_context().run, execute_run, run_id)
 
 
 def recover_generation_runs():

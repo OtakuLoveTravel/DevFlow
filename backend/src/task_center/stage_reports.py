@@ -14,6 +14,8 @@ router = APIRouter(prefix='/reports/stage')
 
 
 def _public(report):
+    from task_center.integrations.stage_english import localized_report
+    report = localized_report(report)
     fields = ('cadence', 'report_type', 'team_id', 'team_name', 'subject_user_id', 'subject_user_name',
               'start', 'end', 'next_end', 'cutoff', 'snapshot', 'snapshot_id', 'revision', 'supersedes_id',
               'can_generate', 'can_export', 'stage', 'subscription')

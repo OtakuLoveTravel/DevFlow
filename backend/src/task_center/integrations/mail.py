@@ -89,6 +89,12 @@ TASK_MAIL_ACTIONS = {
     'submit': ('任务送验', '请核对最新交付和验证证据，决定通过或退回。'),
     'reassign': ('任务改派', '你是本次改派后的执行人，请查看任务并接手。'),
 }
+TASK_MAIL_EN = {
+    'publish': ('Task assigned', 'Review the requirements and plan your work.'),
+    'reject': ('Changes requested', 'Check the feedback and resubmit your work.'),
+    'submit': ('Ready for review', 'Review the latest delivery and verification evidence.'),
+    'reassign': ('Task reassigned', 'You are now responsible for this task.'),
+}
 _PAUSED_REVIEW = '任务已暂停，送验通知暂时失效，恢复待验收后重新核对'
 
 
@@ -117,8 +123,11 @@ def _task_link(task_id: str) -> str:
     return f'{base}/tasks/{task_id}'
 
 
-def _task_message(task, project, label: str, instruction: str, link: str) -> str:
+def _task_message(task, project, label: str, instruction: str, link: str, english: bool = False) -> str:
     title = ' '.join(task.title.splitlines())
+    if english:
+        return (f'{label} · {instruction}\nProject: {project.name}\nTask: {task.number} {title}\n'
+                f'Due date: {task.due_date or "Not set"}\nView task: {link}')
     return (f'{label} · {instruction}\n项目：{project.name}\n任务：{task.number} {title}\n'
             f'截止日期：{task.due_date or "未设置"}\n查看任务：{link}')
 
@@ -136,7 +145,6 @@ def enqueue_notification(db, task, action: str, recipients=None) -> None:
     account = route_account(db, task)
     project = db.get(Project, task.project_id)
     link = _task_link(task.id)
-    label, instruction = TASK_MAIL_ACTIONS[action]
     title = ' '.join(task.title.splitlines())
     for target in dict.fromkeys(targets):
         if not target:
@@ -152,11 +160,13 @@ def enqueue_notification(db, task, action: str, recipients=None) -> None:
                      Notification.recipient_user_id == user.id, Notification.dedupe_key.startswith(prefix))):
             continue
         issue = task_mail_issue(db, account, task.owner_team_id, user) if link else '平台公开地址配置无效'
-        message = instruction
+        english = user.locale == 'en-US'
+        label, message = (TASK_MAIL_EN if english else TASK_MAIL_ACTIONS)[action]
         if action == 'reassign' and user.id not in executors:
             key += ':former'
-            message = '任务已改派给其他成员，你无需继续执行。'
-        body = _task_message(task, project, label, message, link)
+            message = ('This task was reassigned. You no longer need to work on it.'
+                       if english else '任务已改派给其他成员，你无需继续执行。')
+        body = _task_message(task, project, label, message, link, english)
         db.add(Notification(
             dedupe_key=key, task_id=task.id, team_id=task.owner_team_id,
             account_id=account.id if account else None, recipient=email, recipient_user_id=user.id,
@@ -190,8 +200,9 @@ def resume_review_notification(db, task) -> None:
         check_recipient_scope(db, note, user)
     except AppError:
         return
-    label, instruction = TASK_MAIL_ACTIONS['submit']
-    note.body = _task_message(task, db.get(Project, task.project_id), label, instruction, link)
+    english = user.locale == 'en-US'
+    label, instruction = (TASK_MAIL_EN if english else TASK_MAIL_ACTIONS)['submit']
+    note.body = _task_message(task, db.get(Project, task.project_id), label, instruction, link, english)
     note.status, note.error, note.next_attempt_at = 'pending', '', None
 
 
@@ -208,7 +219,7 @@ def prepare_task_retry(db, note: Notification) -> None:
     if not link:
         raise AppError('MAIL_TASK_NOT_READY', '平台公开地址配置无效', 409)
     check_recipient_scope(db, note, user, check_route=False)
-    body, marker, _ = note.body.rpartition('\n查看任务：')
+    body, marker, _ = note.body.rpartition('\nView task: ' if '\nView task: ' in note.body else '\n查看任务：')
     if marker:
         note.body = body + marker + link
     note.account_id = account.id
@@ -417,7 +428,11 @@ def process_outbox():
                     # 最早的团队周报可能没有 snapshot_id，仅为这些旧记录按完整键定位。
                     snapshot = (weekly_mail_snapshot(db, note) if note.dedupe_key.startswith('weekly:')
                                 else db.get(ReportSnapshot, note.snapshot_id))
-                    note.body = report_email(snapshot)
+                    note.body = report_email(snapshot, user.locale)
+                    if user.locale == 'en-US':
+                        period = {'daily': 'Daily', 'weekly': 'Weekly', 'monthly': 'Monthly'}[snapshot.cadence]
+                        scope = 'personal' if snapshot.subject_user_id else 'team'
+                        note.subject = f'{period} {scope} report · {snapshot.week_start}'
                 # Per-account bounded rate: at most 30 emails in a rolling minute.
                 cutoff=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat()
                 recent=db.scalars(select(Notification.id).where(Notification.account_id==account.id,Notification.sent_at>=cutoff)).all()

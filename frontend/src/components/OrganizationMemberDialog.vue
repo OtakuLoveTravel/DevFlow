@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {t} from '../i18n'
 import {computed,nextTick,ref} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api} from '../api/client'
@@ -25,7 +26,7 @@ const initial=computed(()=>new Map(original.value.map(m=>[m.user_id,m.role])))
 const managers=computed(()=>selected.value.filter(m=>m.role==='manager'&&people.value.get(m.user_id)?.role!=='viewer'))
 const sides=computed<Side[]>(()=>canEdit.value?['available','selected']:['selected'])
 const options=computed(()=>{
- const current=selected.value.map(m=>people.value.get(m.user_id)??{id:m.user_id,name:'未公开姓名的成员'})
+ const current=selected.value.map(m=>people.value.get(m.user_id)??{id:m.user_id,name:t('未公开姓名的成员')})
  return {available:store.users.filter(u=>!members.value.has(u.id)),selected:current}
 })
 function rows(side:Side){
@@ -80,7 +81,7 @@ function move(from:Side,ids:string[]){
   for(const id of batch)selected.value.push({user_id:id,role:initial.value.get(id)||'member'})
  }else{
   if(props.project&&!managers.value.some(m=>!batch.has(m.user_id))){
-   error.value='请至少保留一位项目负责人，可先设置新的负责人。'
+   error.value=t('请至少保留一位项目负责人，可先设置新的负责人。')
    return
   }
   selected.value=selected.value.filter(m=>!batch.has(m.user_id))
@@ -102,7 +103,7 @@ function startDrag(event:DragEvent,from:Side,id:string){
  dragging.value={from,ids:group.includes(id)?group:[id]}
  if(event.dataTransfer){
   event.dataTransfer.effectAllowed='move'
-  event.dataTransfer.setData('text/plain','成员')
+  event.dataTransfer.setData('text/plain',t('成员'))
  }
 }
 function drop(side:Side){
@@ -114,97 +115,97 @@ async function reload(){
  if(busy.value||!canEdit.value)return
  busy.value=true
  try{await store.refresh();await nextTick();reset()}
- catch{error.value='加载最新名单失败，请重试。'}
+ catch{error.value=t('加载最新名单失败，请重试。')}
  finally{busy.value=false}
 }
 async function save(){
  if(busy.value||!canEdit.value||conflict.value||!changes.value.any)return
- if(props.project&&!managers.value.length){error.value='请至少保留一位项目负责人。';return}
- if(!props.project&&members.value.get(props.row.manager_id)?.role!=='manager'){error.value='请保留当前团队主管。';return}
+ if(props.project&&!managers.value.length){error.value=t('请至少保留一位项目负责人。');return}
+ if(!props.project&&members.value.get(props.row.manager_id)?.role!=='manager'){error.value=t('请保留当前团队主管。');return}
  busy.value=true
  error.value=''
  try{
   await api('/'+(props.project?'projects':'teams')+'/'+props.row.id+'/members','PUT',
    {members:selected.value,expected_members:original.value})
-  ElMessage.success('成员授权已保存')
-  try{await store.refresh()}catch{ElMessage.warning('授权已保存，名单刷新失败，请刷新页面。')}
+  ElMessage.success(t('成员授权已保存'))
+  try{await store.refresh()}catch{ElMessage.warning(t('授权已保存，名单刷新失败，请刷新页面。'))}
   emit('close')
  }catch(e){
   conflict.value=(e as {status?:number}).status===409
-  error.value=conflict.value?'其他人已更新名单。重新加载会放弃当前修改，请核对后再保存。':(e as Error).message
+  error.value=conflict.value?t('其他人已更新名单。重新加载会放弃当前修改，请核对后再保存。'):(e as Error).message
  }finally{busy.value=false}
 }
 </script>
 
 <template>
- <el-dialog :model-value="true" :title="row.name+' · '+(canEdit?'管理成员':'查看成员')"
+ <el-dialog :model-value="true" :title="row.name+' · '+(canEdit?t('管理成员'):t('查看成员'))"
   :width="canEdit?'min(940px,96vw)':'min(540px,96vw)'" class="compact-editor-dialog"
   align-center :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" @close="!busy&&emit('close')">
-  <p v-if="canEdit" class="instructions">拖动人员，或勾选后批量移动。{{project?'项目须保留至少一位负责人。':'团队主管不能移出或更改角色。'}}保存后生效。</p>
+  <p v-if="canEdit" class="instructions">{{ t('拖动人员，或勾选后批量移动。') }}{{project?t('项目须保留至少一位负责人。'):t('团队主管不能移出或更改角色。')}}{{ t('保存后生效。') }}</p>
   <div class="member-transfer" :class="{readonly:!canEdit}" :aria-busy="busy">
    <template v-for="side in sides" :key="side">
     <div v-if="side==='selected'&&canEdit" class="move-buttons">
      <el-button type="primary" :disabled="busy||!checkedIds('available').length" @click="move('available',checkedIds('available'))">
-      加入 {{checkedIds('available').length||''}}<span aria-hidden="true">→</span>
+      {{ t('加入') }} {{checkedIds('available').length||''}}<span aria-hidden="true">→</span>
      </el-button>
      <el-button :disabled="busy||!checkedIds('selected').length" @click="move('selected',checkedIds('selected'))">
-      <span aria-hidden="true">←</span> 移出 {{checkedIds('selected').length||''}}
+      <span aria-hidden="true">←</span> {{ t('移出') }} {{checkedIds('selected').length||''}}
      </el-button>
     </div>
     <section :class="['member-pane',side,{target:dragging&&dragging.from!==side}]"
      @dragover.prevent @drop.prevent="drop(side)">
      <header>
-      <b>{{side==='available'?'待选成员':canEdit?'已选成员':'成员名单'}} · {{options[side].length}}</b>
+      <b>{{side==='available'?t('待选成员'):canEdit?t('已选成员'):t('成员名单')}} · {{options[side].length}}</b>
       <label v-if="canEdit">
        <input type="checkbox" :disabled="busy||!checkable[side].length"
         :indeterminate="checkedIds(side).length>0&&checkedIds(side).length<checkable[side].length"
         :checked="!!checkable[side].length&&checkedIds(side).length===checkable[side].length"
-        @change="toggleAll(side,($event.target as HTMLInputElement).checked)"/>全选当前结果
+        @change="toggleAll(side,($event.target as HTMLInputElement).checked)"/>{{ t('全选当前结果') }}
       </label>
      </header>
-     <el-input v-model="search[side]" clearable placeholder="搜索姓名、账号或邮箱"
-      :aria-label="side==='available'?'搜索待选成员':'搜索已选成员'" @input="checked[side]=[]"/>
-     <ul :aria-label="side==='available'?'待选成员':'已选成员'">
+     <el-input v-model="search[side]" clearable :placeholder="t('搜索姓名、账号或邮箱')"
+      :aria-label="side==='available'?t('搜索待选成员'):t('搜索已选成员')" @input="checked[side]=[]"/>
+     <ul :aria-label="side==='available'?t('待选成员'):t('已选成员')">
       <li v-for="u in visible[side]" :key="u.id" :class="{checked:checkedSets[side].has(u.id)}"
        :draggable="canEdit&&!busy&&selectable(side,u.id)"
        @dragstart="startDrag($event,side,u.id)" @dragend="dragging=null">
        <label class="member-identity">
         <input v-if="canEdit" type="checkbox" :value="u.id" v-model="checked[side]"
-         :disabled="busy||!selectable(side,u.id)" :aria-label="'选择'+u.name"/>
-        <span><strong>{{u.name}}</strong><small v-if="u.active===false"> · 登录已停用</small>
+         :disabled="busy||!selectable(side,u.id)" :aria-label="t('选择{name}',{name:u.name})"/>
+        <span><strong>{{u.name}}</strong><small v-if="u.active===false"> {{ t('· 登录已停用') }}</small>
          <small class="account" :title="u.email||u.username">{{u.email||u.username}}</small>
         </span>
        </label>
        <template v-if="side==='selected'">
-        <select v-if="canEdit" :aria-label="u.name+'的角色'" :value="members.get(u.id)?.role"
+        <select v-if="canEdit" :aria-label="u.name+t('的角色')" :value="members.get(u.id)?.role"
          :disabled="busy||requiredManager(u.id)" @change="setRole(u.id,($event.target as HTMLSelectElement).value)">
-         <option value="member">成员</option>
-         <option v-if="u.role!=='viewer'||initial.get(u.id)==='manager'" value="manager">{{project?'负责人':'主管'}}</option>
+         <option value="member">{{ t('成员') }}</option>
+         <option v-if="u.role!=='viewer'||initial.get(u.id)==='manager'" value="manager">{{project?t('负责人'):t('主管')}}</option>
         </select>
-        <span v-else>{{members.get(u.id)?.role==='manager'?(project?'负责人':'主管'):'成员'}}</span>
+        <span v-else>{{members.get(u.id)?.role==='manager'?(project?t('负责人'):t('主管')):t('成员')}}</span>
        </template>
        <button v-if="canEdit" type="button" class="move-one" :disabled="busy||!selectable(side,u.id)"
-        :aria-label="(side==='available'?'加入':'移出')+u.name" @click="move(side,[u.id])">
-        {{side==='available'?'加入':'移出'}}
+        :aria-label="(side==='available'?t('加入'):t('移出'))+u.name" @click="move(side,[u.id])">
+        {{side==='available'?t('加入'):t('移出')}}
        </button>
       </li>
-      <li v-if="!visible[side].length" class="empty">{{search[side]?'暂无匹配成员':side==='available'?'暂无待选成员':'暂无成员'}}</li>
+      <li v-if="!visible[side].length" class="empty">{{search[side]?t('暂无匹配成员'):side==='available'?t('暂无待选成员'):t('暂无成员')}}</li>
      </ul>
     </section>
    </template>
   </div>
   <template #footer>
    <div v-if="error" role="alert" class="member-error">{{error}}
-    <el-button v-if="conflict" link type="primary" :disabled="busy" @click="reload">重新加载名单</el-button>
+    <el-button v-if="conflict" link type="primary" :disabled="busy" @click="reload">{{ t('重新加载名单') }}</el-button>
    </div>
    <div class="member-footer">
     <span v-if="canEdit" role="status">
-     <span v-if="changes.any">新增 {{changes.added}} 人 · 移出 {{changes.removed}} 人 · 调整角色 {{changes.changed}} 人</span>
-     <span v-else>尚未修改</span>
+     <span v-if="changes.any">{{ t('新增 {added} 人 · 移出 {removed} 人 · 调整角色 {changed} 人',changes) }}</span>
+     <span v-else>{{ t('尚未修改') }}</span>
     </span>
     <div>
-     <el-button :disabled="busy" @click="emit('close')">{{canEdit?'取消':'关闭'}}</el-button>
-     <el-button v-if="canEdit" type="primary" :loading="busy" :disabled="!changes.any||conflict" @click="save">保存授权</el-button>
+     <el-button :disabled="busy" @click="emit('close')">{{canEdit?t('取消'):t('关闭')}}</el-button>
+     <el-button v-if="canEdit" type="primary" :loading="busy" :disabled="!changes.any||conflict" @click="save">{{ t('保存授权') }}</el-button>
     </div>
    </div>
   </template>

@@ -1,3 +1,4 @@
+import {locale,t} from '../i18n'
 let csrfToken = ''
 export function setCsrfToken(value: string) { csrfToken = value || '' }
 export class ApiError extends Error {
@@ -5,15 +6,16 @@ export class ApiError extends Error {
 }
 export async function api(path: string, method = 'GET', body?: unknown, options: RequestInit = {}): Promise<any> {
  const headers = new Headers(options.headers)
+ headers.set('Accept-Language',locale.value)
  if (method !== 'GET' && csrfToken) headers.set('X-CSRF-Token',csrfToken)
  if (body !== undefined && !(body instanceof FormData)) headers.set('Content-Type','application/json')
  let response: Response
  try { response = await fetch(`/api/v1${path}`, {credentials:'include', ...options, method, headers, body:body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body)}) }
- catch(error) { if ((error as Error).name === 'AbortError') throw error; throw new ApiError('NETWORK_ERROR','无法连接服务，请检查网络后重试',0) }
+ catch(error) { if ((error as Error).name === 'AbortError') throw error; throw new ApiError('NETWORK_ERROR',t('无法连接服务，请检查网络后重试'),0) }
  const content = await response.text()
  let data: any
  try { data = content ? JSON.parse(content) : null } catch { data = null }
- if (!response.ok) throw new ApiError(data?.code || `HTTP_${response.status}`, data?.message || data?.detail || `请求失败（${response.status}），请稍后重试`, response.status, data?.details)
+ if (!response.ok) throw new ApiError(data?.code || `HTTP_${response.status}`, data?.message || data?.detail || t('请求失败（{status}），请稍后重试',{status:response.status}), response.status, data?.details)
  return data
 }
 export function query(values: Record<string, unknown>) {
@@ -21,9 +23,9 @@ export function query(values: Record<string, unknown>) {
  Object.entries(values).forEach(([key,value])=>{if(value!=='' && value!==undefined && value!==null && value!==false) params.set(key,String(value))})
  return params.toString() ? `?${params}` : ''
 }
-export async function download(path: string, fallback = '任务中心导出') {
- const response = await fetch(`/api/v1${path}`,{credentials:'include'})
- if (!response.ok) { let err: any = {}; try {err=await response.json()} catch {} throw new ApiError(err.code||'EXPORT_FAILED',err.message||'下载失败',response.status) }
+export async function download(path: string, fallback = t('任务中心导出')) {
+ const response = await fetch(`/api/v1${path}`,{credentials:'include',headers:{'Accept-Language':locale.value}})
+ if (!response.ok) { let err: any = {}; try {err=await response.json()} catch {} throw new ApiError(err.code||'EXPORT_FAILED',err.message||t('下载失败'),response.status) }
  const blob = await response.blob()
  const header = response.headers.get('Content-Disposition') || ''
  const filename = header.match(/filename\*=UTF-8''([^;]+)/i)?.[1] || header.match(/filename="?([^";]+)/i)?.[1]
@@ -32,7 +34,7 @@ export async function download(path: string, fallback = '任务中心导出') {
 }
 export interface StreamEvent {event: string;data: any;id?: string}
 export async function consumeSSE(response: Response, callback: (event: StreamEvent)=>void) {
- if (!response.ok || !response.body) throw new ApiError('STREAM_FAILED','无法读取生成结果',response.status)
+ if (!response.ok || !response.body) throw new ApiError('STREAM_FAILED',t('无法读取生成结果'),response.status)
  const reader=response.body.getReader(), decoder=new TextDecoder()
  let pending=''
  const dispatch=(block:string)=>{
@@ -46,5 +48,5 @@ export async function consumeSSE(response: Response, callback: (event: StreamEve
  if(pending.trim())dispatch(pending)
 }
 export async function stream(path: string, callback:(event:StreamEvent)=>void, signal?:AbortSignal) {
- return consumeSSE(await fetch(`/api/v1${path}`,{credentials:'include',signal,headers:{Accept:'text/event-stream'}}),callback)
+ return consumeSSE(await fetch(`/api/v1${path}`,{credentials:'include',signal,headers:{'Accept-Language':locale.value,Accept:'text/event-stream'}}),callback)
 }

@@ -1,3 +1,4 @@
+import {setLocale} from '../i18n'
 import { defineStore } from 'pinia'
 import { api, setCsrfToken } from '../api/client'
 import type { Row } from '../domain'
@@ -24,6 +25,7 @@ export const useWorkspace=defineStore('workspace',{
     const workspaces=await api('/workspaces').catch(()=>[])
     // 完整的账号及授权范围一次更新，退出前发起的请求不能恢复旧会话。
     if(request!==this.requestId)return
+    if(data.user?.locale==='en-US'||data.user?.locale==='zh-CN')setLocale(data.user.locale)
     this.$patch({
       user:data.user,teams,projects,workspaces,users:data.users||[],templates:data.templates||[],
       milestones:data.milestones||[],customers:data.customers||[],projectCustomers:data.project_customers||[],

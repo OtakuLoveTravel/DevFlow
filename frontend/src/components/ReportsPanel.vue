@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t,locale } from '../i18n'
 import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue'
 // Element Plus 的星期栏和整周选取使用 Day.js 的周起始日。
 import 'dayjs/locale/zh-cn'
@@ -33,7 +34,8 @@ const tab=computed({
   else{mode.value='report';cadence.value=value}
  }
 })
-const prefix:Record<Cadence,string>={daily:'日',weekly:'周',monthly:'月'}
+const shortNames={daily:'Daily',weekly:'Weekly',monthly:'Monthly'}
+const prefix=computed(()=>({daily:t('日'),weekly:locale.value==='en-US'?'week':'周',monthly:t('月')}))
 const dates=reactive({weekly:periodStart('weekly'),monthly:periodStart('monthly'),daily:today()})
 const date=computed({
  get:()=>dates[cadence.value],
@@ -43,7 +45,7 @@ const businessDate=ref(today())
 const current=computed(()=>periodStart(cadence.value,businessDate.value))
 function syncDay(){businessDate.value=today()}
 const dateFormat=computed(()=>{
- if(cadence.value==='monthly')return 'YYYY 年 M 月'
+ if(cadence.value==='monthly')return t('YYYY 年 M 月')
  if(cadence.value==='daily')return 'YYYY.MM.DD'
  const end=offsetPeriod('daily',date.value,6)
  const crossesYear=end.slice(0,4)!==date.value.slice(0,4)
@@ -96,9 +98,9 @@ const canSubscribeHere=computed(()=>isCurrentReport.value&&!!report.value&&
  (cadence.value==='daily'||report.value.can_generate===true))
 const subscriptionLabel=computed(()=>{
  const row=report.value?.subscription
- if(!row)return '订阅到邮箱'
- if(!row.enabled)return '订阅已暂停'
- return row.status==='blocked'?'投递受阻':'已订阅'
+ if(!row)return t('订阅到邮箱')
+ if(!row.enabled)return t('订阅已暂停')
+ return row.status==='blocked'?t('投递受阻'):t('已订阅')
 })
 function onSubscribed(row:Row){
  if(!canSubscribeHere.value||!report.value||!row?.self_service||row.owner_id!==user.value.id||
@@ -127,6 +129,22 @@ watch([mounted,requestKey,selectedSnapshot,linkError],()=>{
  if(eligible.value&&!linkError.value)loadReport()
 })
 watch(mode,()=>{if(content.value)content.value.scrollTop=0})
+// 切换语言只读取当前版本，不触发自动保存，也不改变订阅、导出或历史选择。
+let pendingTranslation=false,translationRequest=0
+watch([locale,running],async ([language,inFlight],[previous])=>{
+ if(language!==previous)pendingTranslation=true
+ if(!pendingTranslation||inFlight)return
+ pendingTranslation=false
+ const currentReport=report.value
+ if(!currentReport?.stage||mode.value!=='report'||cadence.value==='daily')return
+ const id=request,translationId=++translationRequest
+ try{
+  const data=await api(endpoint.value+query({...params(),snapshot_id:currentReport.snapshot_id||selectedSnapshot.value}))
+  if(translationId===translationRequest&&request===id&&locale.value===language&&report.value===currentReport&&data.stage)currentReport.stage=data.stage
+ }catch(e){
+  if(translationId===translationRequest&&request===id&&locale.value===language)ElMessage.error((e as Error).message)
+ }
+})
 async function loadReport(){
  if(!eligible.value||mode.value!=='report'||running.value||linkError.value)return
  syncDay()
@@ -155,7 +173,7 @@ async function loadReport(){
     if(id!==request)return
     report.value=data
     saveWarning.value=e.code==='REPORT_PERIOD_CHANGED'?e.message:
-     '自动保存未成功，当前显示'+(data.snapshot?'上次保存的版本。':'实时预览。')
+     t('自动保存未成功，当前显示')+(data.snapshot?t('上次保存的版本。'):t('实时预览。'))
    }catch(readError){if(id===request)error.value=(readError as Error).message}
   }else error.value=(e as Error).message
  }
@@ -167,7 +185,7 @@ async function generate(){
  generating.value=true
  try{
   const result=await api(endpoint.value+'/generate','POST',params())
-  if(id===request){report.value=result;ElMessage.success(cadenceNames[cadence.value]+'快照已保存')}
+  if(id===request){report.value=result;ElMessage.success(cadenceNames[cadence.value]+t('快照已保存'))}
  }catch(e){if(id===request)ElMessage.error((e as Error).message)}
  finally{if(id===request)generating.value=false}
 }
@@ -216,7 +234,7 @@ async function sendWeek(){
   const result=await api('/reports/weekly/generate','POST',{team_id:reportTeam.value,week_start:date.value,recipients:addresses})
   if(id!==request)return
   sendDialog.value=false;recipients.value=''
-  ElMessage.success(result.delivery_warning||'周报快照已保存，请在通知队列核对投递状态')
+  ElMessage.success(result.delivery_warning||t('周报快照已保存，请在通知队列核对投递状态'))
   sending.value=false
   await loadReport()
  }catch(e){if(id===request)ElMessage.error((e as Error).message)}
@@ -258,7 +276,7 @@ function applyQuery(){
  mode.value='report'
  if(!['personal','team'].includes(q.report_type)||!['weekly','monthly','daily'].includes(q.cadence)||
   !teams.some(t=>t.id===q.team_id)||!validSubject||!validDate(q.date)||(q.snapshot_id&&typeof q.snapshot_id!=='string')){
-  linkError.value='报告链接无效或当前账号无权查看，请核对登录账号和报告范围。'
+  linkError.value=t('报告链接无效或当前账号无权查看，请核对登录账号和报告范围。')
   return true
  }
  linkError.value=''
@@ -291,71 +309,71 @@ onBeforeUnmount(()=>{
 })
 </script>
 <template>
- <div class="report-workspace">
+ <div class="report-workspace" :lang="locale">
   <div class="report-controls screen-only" :class="{'is-compact':compact&&mode==='report'&&activeTeam&&!linkError}">
    <div class="scope-line">
-    <nav class="report-tabs" aria-label="报告范围">
-     <button type="button" :aria-pressed="mode==='report'&&scope==='personal'" @click="showReports('personal')"><el-icon><User/></el-icon>个人报告</button>
-     <button v-if="teamOptions.length" type="button" :aria-pressed="mode==='report'&&scope==='team'" @click="showReports('team')"><el-icon><OfficeBuilding/></el-icon>团队报告</button>
-     <button type="button" :aria-pressed="tab==='analysis'" @click="tab='analysis'"><el-icon><DataAnalysis/></el-icon>周期分析</button>
-     <button v-if="!viewer" type="button" :aria-pressed="tab==='subscriptions'" @click="tab='subscriptions'"><el-icon><Message/></el-icon>邮件订阅</button>
+    <nav class="report-tabs" :aria-label="t('报告范围')">
+     <button type="button" :aria-pressed="mode==='report'&&scope==='personal'" @click="showReports('personal')"><el-icon><User/></el-icon>{{t('个人报告')}}</button>
+     <button v-if="teamOptions.length" type="button" :aria-pressed="mode==='report'&&scope==='team'" @click="showReports('team')"><el-icon><OfficeBuilding/></el-icon>{{t('团队报告')}}</button>
+     <button type="button" :aria-pressed="tab==='analysis'" @click="tab='analysis'"><el-icon><DataAnalysis/></el-icon>{{t('周期分析')}}</button>
+     <button v-if="!viewer" type="button" :aria-pressed="tab==='subscriptions'" @click="tab='subscriptions'"><el-icon><Message/></el-icon>{{t('邮件订阅')}}</button>
     </nav>
     <div class="subjects" v-if="mode==='report'&&activeTeam&&!linkError">
-     <el-select v-if="availableTeams.length>1" v-model="reportTeam" filterable aria-label="选择团队" placeholder="选择团队">
+     <el-select v-if="availableTeams.length>1" v-model="reportTeam" filterable :aria-label="t('选择团队')" :placeholder="t('选择团队')">
       <el-option v-for="team in availableTeams" :key="team.id" :value="team.id" :label="team.name"/>
      </el-select>
      <span v-else class="team-name">{{activeTeam.name}}</span>
-     <el-select v-if="scope==='personal'&&reportMembers.length>1" v-model="subject" filterable aria-label="报告成员" placeholder="选择成员">
-      <el-option v-for="member in reportMembers" :key="member.id" :value="member.id" :label="member.name+(member.id===user.id?'（我）':'')"/>
+     <el-select v-if="scope==='personal'&&reportMembers.length>1" v-model="subject" filterable :aria-label="t('报告成员')" :placeholder="t('选择成员')">
+      <el-option v-for="member in reportMembers" :key="member.id" :value="member.id" :label="member.name+(member.id===user.id?t('（我）'):'')"/>
      </el-select>
     </div>
    </div>
    <div class="period-line" v-if="mode==='report'&&!linkError&&activeTeam">
-    <div class="period" role="group" aria-label="报告周期">
-     <button v-for="(name,key) in cadenceNames" :key="key" type="button" :aria-pressed="cadence===key" @click="tab=key">{{name}}</button>
+    <div class="period" role="group" :aria-label="t('报告周期')">
+     <button v-for="(name,key) in cadenceNames" :key="key" type="button" :aria-pressed="cadence===key" @click="tab=key">{{locale==='en-US'?shortNames[key]:name}}</button>
     </div>
     <div class="navigator">
-     <button type="button" :aria-label="'上一'+prefix[cadence]" @click="shiftPeriod(-1)"><el-icon><ArrowLeft/></el-icon></button>
+     <button type="button" :aria-label="t('上一')+prefix[cadence]" @click="shiftPeriod(-1)"><el-icon><ArrowLeft/></el-icon></button>
      <el-date-picker :key="cadence" v-model="date" :type="cadence==='monthly'?'month':cadence==='weekly'?'week':'date'"
       :clearable="false" :editable="false" :show-week-number="false" :format="dateFormat" value-format="YYYY-MM-DD"
-      :aria-label="cadence==='weekly'?'选择自然周（周一至周日）':cadenceNames[cadence]+'日期'"
+      :aria-label="cadence==='weekly'?t('选择自然周（周一至周日）'):cadenceNames[cadence]+t('日期')"
       :title="cadence==='weekly'?weekRangeLabel(date):undefined" :class="{weekly:cadence==='weekly'}"/>
-     <button type="button" :aria-label="'下一'+prefix[cadence]" @click="shiftPeriod(1)"><el-icon><ArrowRight/></el-icon></button>
+     <button type="button" :aria-label="t('下一')+prefix[cadence]" @click="shiftPeriod(1)"><el-icon><ArrowRight/></el-icon></button>
     </div>
     <div class="report-actions">
      <template v-if="!compact">
-      <button v-if="current!==date" type="button" class="period-reset" @click="date=current">{{cadence==='daily'?'今天':'本'+prefix[cadence]}}</button>
+      <button v-if="current!==date" type="button" class="period-reset" @click="date=current">{{cadence==='daily'?t('今天'):t('本')+prefix[cadence]}}</button>
       <button v-if="isCurrentReport&&autoSaved" type="button" class="autosaved" :disabled="running"
-       :title="'已自动保存 v'+report?.revision+' · '+fmtDate(report?.cutoff)+'，点击刷新'" aria-label="刷新并自动保存" @click="loadReport">
-       <el-icon><Refresh/></el-icon><span role="status">已自动保存</span>
+       :title="t('已自动保存 v')+report?.revision+' · '+fmtDate(report?.cutoff)+t('，点击刷新')" :aria-label="t('刷新并自动保存')" @click="loadReport">
+       <el-icon><Refresh/></el-icon><span role="status">{{t('已自动保存')}}</span>
       </button>
-      <el-button class="history" text :icon="Clock" :disabled="running" @click="openHistory">历史快照</el-button>
-      <el-button v-if="selectedSnapshot" text type="primary" :disabled="running" @click="selectedSnapshot=''">返回最新</el-button>
-      <el-button v-else-if="mayGenerate&&!isCurrentReport" :loading="generating" :disabled="running" @click="generate">保存快照</el-button>
+      <el-button class="history" text :icon="Clock" :disabled="running" @click="openHistory">{{t('历史快照')}}</el-button>
+      <el-button v-if="selectedSnapshot" text type="primary" :disabled="running" @click="selectedSnapshot=''">{{t('返回最新')}}</el-button>
+      <el-button v-else-if="mayGenerate&&!isCurrentReport" :loading="generating" :disabled="running" @click="generate">{{t('保存快照')}}</el-button>
      </template>
      <el-button v-if="canSubscribeHere" :icon="Message" class="subscribe-current" :disabled="running"
-      :type="subscriptionLabel==='投递受阻'?'warning':report?.subscription?.enabled?'primary':'default'" plain
+      :type="report?.subscription?.status==='blocked'?'warning':report?.subscription?.enabled?'primary':'default'" plain
       :aria-label="subscriptionLabel" @click="subscriptionDialog?.openCurrent()">
-      {{compact&&!report?.subscription?'订阅':subscriptionLabel}}
+      {{compact&&!report?.subscription?t('订阅'):subscriptionLabel}}
      </el-button>
      <template v-if="cadence!=='daily'">
       <el-button type="primary" :icon="Download" :loading="exporting" :disabled="running||(!mayGenerate&&!canExport)"
-       @click="exportReport('docx')">{{mayGenerate?(compact?'保存并导出':'保存并导出 Word'):compact?'导出':'导出 Word'}}</el-button>
+       @click="exportReport('docx')">{{mayGenerate?(compact?t('保存并导出'):t('保存并导出 Word')):compact?t('导出'):t('导出 Word')}}</el-button>
       <el-dropdown trigger="click" @command="more">
-       <el-button class="more" aria-label="更多报告操作" :disabled="running||!report" :icon="MoreFilled"/>
+       <el-button class="more" :aria-label="t('更多报告操作')" :disabled="running||!report" :icon="MoreFilled"/>
        <template #dropdown>
         <el-dropdown-menu>
          <template v-if="compact">
-          <el-dropdown-item v-if="isCurrentReport&&autoSaved" command="refresh">刷新并自动保存</el-dropdown-item>
-          <el-dropdown-item command="history">历史快照</el-dropdown-item>
-          <el-dropdown-item v-if="selectedSnapshot" command="latest">返回最新</el-dropdown-item>
-          <el-dropdown-item v-else-if="mayGenerate&&!isCurrentReport" command="save">保存快照</el-dropdown-item>
-          <el-dropdown-item v-if="current!==date" command="current">回到本{{prefix[cadence]}}</el-dropdown-item>
+          <el-dropdown-item v-if="isCurrentReport&&autoSaved" command="refresh">{{t('刷新并自动保存')}}</el-dropdown-item>
+          <el-dropdown-item command="history">{{t('历史快照')}}</el-dropdown-item>
+          <el-dropdown-item v-if="selectedSnapshot" command="latest">{{t('返回最新')}}</el-dropdown-item>
+          <el-dropdown-item v-else-if="mayGenerate&&!isCurrentReport" command="save">{{t('保存快照')}}</el-dropdown-item>
+          <el-dropdown-item v-if="current!==date" command="current">{{t('回到本')}}{{prefix[cadence]}}</el-dropdown-item>
          </template>
-         <el-dropdown-item v-if="cadence==='weekly'" command="details">查看周报明细</el-dropdown-item>
-         <el-dropdown-item command="xlsx" :disabled="!mayGenerate&&!canExport">{{mayGenerate?'保存并导出 Excel 明细':'导出 Excel 明细'}}</el-dropdown-item>
-         <el-dropdown-item command="print">打印报告</el-dropdown-item>
-         <el-dropdown-item v-if="maySend" divided command="send">发送团队周报</el-dropdown-item>
+         <el-dropdown-item v-if="cadence==='weekly'" command="details">{{t('查看周报明细')}}</el-dropdown-item>
+         <el-dropdown-item command="xlsx" :disabled="!mayGenerate&&!canExport">{{mayGenerate?t('保存并导出 Excel 明细'):t('导出 Excel 明细')}}</el-dropdown-item>
+         <el-dropdown-item command="print">{{t('打印报告')}}</el-dropdown-item>
+         <el-dropdown-item v-if="maySend" divided command="send">{{t('发送团队周报')}}</el-dropdown-item>
         </el-dropdown-menu>
        </template>
       </el-dropdown>
@@ -364,53 +382,53 @@ onBeforeUnmount(()=>{
    </div>
   </div>
   <div class="report-content" ref="content">
-   <div v-if="saveWarning" class="notice screen-only" role="alert">{{saveWarning}} <el-button :disabled="running" @click="loadReport">重新读取</el-button></div>
+   <div v-if="saveWarning" class="notice screen-only" role="alert">{{saveWarning}} <el-button :disabled="running" @click="loadReport">{{t('重新读取')}}</el-button></div>
    <ReportAnalysis v-if="tab==='analysis'" :key="user.id"/>
    <PersonalReports v-else-if="tab==='subscriptions'" :key="user.id" :team-id="reportTeam" :cadence="cadence" :scope="scope"/>
-   <div v-else-if="linkError" class="notice" role="alert">{{linkError}} <el-button @click="showReports('personal')">查看个人报告</el-button></div>
+   <div v-else-if="linkError" class="notice" role="alert">{{linkError}} <el-button @click="showReports('personal')">{{t('查看个人报告')}}</el-button></div>
    <el-skeleton v-else-if="!mounted||busy" class="preview-placeholder" :rows="9" animated/>
-   <el-empty v-else-if="!eligible" description="当前账号暂无可选的报告团队" :image-size="72">
-    <el-button @click="tab='analysis'">查看周期分析</el-button>
+   <el-empty v-else-if="!eligible" :description="t('当前账号暂无可选的报告团队')" :image-size="72">
+    <el-button @click="tab='analysis'">{{t('查看周期分析')}}</el-button>
    </el-empty>
-   <div v-else-if="error" class="notice" role="alert">{{error}} <el-button @click="loadReport">重试</el-button></div>
+   <div v-else-if="error" class="notice" role="alert">{{error}} <el-button @click="loadReport">{{t('重试')}}</el-button></div>
    <DailyReportContent v-else-if="cadence==='daily'&&report" :report="report"/>
    <template v-else-if="report?.stage">
-    <div v-if="!viewer&&!report.can_generate&&!report.snapshot" class="notice screen-only">当前仅可预览获授权的项目，保存和导出全队报告需要完整的团队项目权限。</div>
+    <div v-if="!viewer&&!report.can_generate&&!report.snapshot" class="notice screen-only">{{t('当前仅可预览获授权的项目，保存和导出全队报告需要完整的团队项目权限。')}}</div>
     <ReportPaper :key="requestKey+selectedSnapshot" :report="report" :auto-saved="autoSaved"/>
     <div class="paper-links screen-only">
-     <el-button v-if="cadence==='weekly'" text @click="detailsOpen=true">查看周报明细</el-button>
-     <el-button v-if="!report.snapshot" text @click="loadReport">刷新预览</el-button>
-     <el-button v-if="!viewer" text type="primary" :icon="Message" @click="tab='subscriptions'">管理邮件订阅</el-button>
+     <el-button v-if="cadence==='weekly'" text @click="detailsOpen=true">{{t('查看周报明细')}}</el-button>
+     <el-button v-if="!report.snapshot" text @click="loadReport">{{t('刷新预览')}}</el-button>
+     <el-button v-if="!viewer" text type="primary" :icon="Message" @click="tab='subscriptions'">{{t('管理邮件订阅')}}</el-button>
     </div>
    </template>
   </div>
   <PersonalReports v-if="canSubscribeHere" :key="requestKey" dialog-only ref="subscriptionDialog"
    :team-id="reportTeam" :scope="scope" :cadence="cadence" @saved="onSubscribed"/>
-  <el-dialog v-model="historyDialog" :title="cadenceNames[cadence]+'历史快照'" align-center destroy-on-close width="min(560px,94vw)">
+  <el-dialog v-model="historyDialog" :title="t('{period}历史快照',{period:cadenceNames[cadence]})" align-center destroy-on-close width="min(560px,94vw)">
    <el-skeleton v-if="historyBusy" :rows="4" animated/>
-   <p v-else-if="historyError" role="alert">{{historyError}} <el-button @click="openHistory">重试</el-button></p>
+   <p v-else-if="historyError" role="alert">{{historyError}} <el-button @click="openHistory">{{t('重试')}}</el-button></p>
    <template v-else-if="history.length">
-    <el-input v-model="historyKeyword" aria-label="搜索历史快照" placeholder="搜索周期、版本、成员或保存日期" clearable/>
+    <el-input v-model="historyKeyword" :aria-label="t('搜索历史快照')" :placeholder="t('搜索周期、版本、成员或保存日期')" clearable/>
     <button class="version" v-for="item in historyRows" :key="item.snapshot_id" type="button" @click="selectSnapshot(item)">
      <b>{{historyLabel(item)}} · v{{item.revision||1}}</b>
      <small>{{fmtDate(item.cutoff)}}</small>
     </button>
-    <el-empty v-if="!historyRows.length" description="暂无匹配版本" :image-size="56"/>
+    <el-empty v-if="!historyRows.length" :description="t('暂无匹配版本')" :image-size="56"/>
     <el-pagination v-if="filteredHistory.length>historySize" v-model:current-page="historyPage" :page-size="historySize" :total="filteredHistory.length" :pager-count="5" layout="total, prev, pager, next"/>
    </template>
-   <el-empty v-else description="该范围暂无历史快照" :image-size="56">
-    <el-button v-if="mayGenerate" type="primary" @click="historyDialog=false;generate()">保存当前快照</el-button>
+   <el-empty v-else :description="t('该范围暂无历史快照')" :image-size="56">
+    <el-button v-if="mayGenerate" type="primary" @click="historyDialog=false;generate()">{{t('保存当前快照')}}</el-button>
    </el-empty>
   </el-dialog>
   <ReportWeekDetails v-if="detailsOpen&&report" :team-id="reportTeam" :week="date" :user-id="scope==='personal'?subject:''"
    :snapshot-id="report.snapshot_id" @close="detailsOpen=false"/>
-  <el-dialog v-model="sendDialog" title="发送团队周报" width="min(490px,94vw)" :close-on-click-modal="false" align-center>
+  <el-dialog v-model="sendDialog" :title="t('发送团队周报')" width="min(490px,94vw)" :close-on-click-modal="false" align-center>
    <p>{{activeTeam?.name}} · {{weekRangeLabel(date)}}</p>
-   <p>保存本周快照并加入通知队列。仅可发送给本团队有权限的主管。</p>
-   <el-input v-model="recipients" aria-label="主管邮箱" placeholder="填写主管邮箱，多个用逗号分隔" :disabled="sending"/>
+   <p>{{t('保存本周快照并加入通知队列。仅可发送给本团队有权限的主管。')}}</p>
+   <el-input v-model="recipients" :aria-label="t('主管邮箱')" :placeholder="t('填写主管邮箱，多个用逗号分隔')" :disabled="sending"/>
    <template #footer>
-    <el-button :disabled="sending" @click="sendDialog=false">取消</el-button>
-    <el-button :loading="sending" :disabled="!recipients.trim()" type="primary" @click="sendWeek">确认加入通知队列</el-button>
+    <el-button :disabled="sending" @click="sendDialog=false">{{t('取消')}}</el-button>
+    <el-button :loading="sending" :disabled="!recipients.trim()" type="primary" @click="sendWeek">{{t('确认加入通知队列')}}</el-button>
    </template>
   </el-dialog>
  </div>
@@ -519,5 +537,13 @@ nav .el-icon{font-size:16px}
  .is-compact .navigator button{width:18px}
  .is-compact .navigator :deep(.el-input__inner){font-size:11px}
  .is-compact .report-actions .el-button{padding-inline:5px}
+}
+.report-workspace:lang(en) .period button{width:auto;padding-inline:9px}
+.report-workspace:lang(en) .report-tabs,.report-workspace:lang(en) .report-actions{flex-wrap:wrap}
+@media(max-width:640px){
+ .report-workspace:lang(en) .report-controls.is-compact{grid-template-columns:minmax(0,1fr)}
+ .report-workspace:lang(en) .is-compact .navigator,.report-workspace:lang(en) .is-compact .period{justify-self:center}
+ .report-workspace:lang(en) .report-tabs{gap:0 10px;justify-content:center}
+ .report-workspace:lang(en) .report-tabs button{height:32px}
 }
 </style>

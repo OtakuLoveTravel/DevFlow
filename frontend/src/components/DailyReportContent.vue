@@ -1,13 +1,14 @@
 <script setup lang="ts">
+import { t,locale } from '../i18n'
 import {computed,ref,watch} from 'vue'
 import {fmtDate,statusLabel,type Row} from '../domain'
 import {useKeywordPagination} from '../composables/useKeywordFilter'
 
 const props=defineProps<{report:Row}>()
-const categories:Record<string,string>={
- added:'当日新增',completed:'当日完成',progressed:'当日推进',blocked:'受阻',
- pending_review:'待验收',carryover:'昨日遗留',next_day:'次日计划'
-}
+const categories=computed<Record<string,string>>(()=>({
+ added:t('当日新增'),completed:t('当日完成'),progressed:t('当日推进'),blocked:t('受阻'),
+ pending_review:t('待验收'),carryover:t('昨日遗留'),next_day:t('次日计划')
+}))
 const active=ref('')
 const selected=computed<Row[]>(()=>{
  const ids=new Set(props.report.sections[active.value])
@@ -18,7 +19,7 @@ const {keyword,filteredRows,pagedRows,page,pageSize}=useKeywordPagination(select
 watch(()=>props.report,()=>{active.value='';keyword.value=''})
 const labels=computed(()=>{
  const byTask=new Map<string,string[]>()
- for(const [key,title] of Object.entries(categories)){
+ for(const [key,title] of Object.entries(categories.value)){
   for(const id of props.report.sections[key])byTask.set(id,[...byTask.get(id)||[],title])
  }
  return byTask
@@ -28,36 +29,36 @@ const labels=computed(()=>{
  <article class="daily-paper">
   <header>
    <div>
-    <h2>{{report.subject_user_name||report.team_name}} · {{report.report_type==='personal'?'个人':'团队'}}日报</h2>
-    <span>{{report.date}} · {{report.snapshot?'固定快照 v'+report.revision:'实时预览'}} · 截止 {{fmtDate(report.cutoff)}}（北京时间）</span>
+    <h2>{{report.subject_user_name||report.team_name}} · {{report.report_type==='personal'?t('个人'):t('团队')}}{{locale==='en-US'?' ':''}}{{t('日报')}}</h2>
+    <span>{{report.date}} · {{report.snapshot?t('固定快照 v')+report.revision:t('实时预览')}} {{t('· 截止')}} {{fmtDate(report.cutoff)}}{{t('（北京时间）')}}</span>
    </div>
    <div class="effort">
-    <strong>实际投入 {{report.totals.actual_minutes}} 分钟</strong>
-    <span>手工登记 {{report.totals.manual_minutes}} · 日期推算 {{report.totals.actual_minutes-report.totals.manual_minutes}} 分钟</span>
+    <strong>{{t('实际投入')}} {{report.totals.actual_minutes}} {{t('分钟')}}</strong>
+    <span>{{t('手工登记')}} {{report.totals.manual_minutes}} {{t('· 日期推算')}} {{report.totals.actual_minutes-report.totals.manual_minutes}} {{t('分钟')}}</span>
    </div>
   </header>
-  <nav aria-label="筛选日报明细">
-   <button type="button" :aria-pressed="!active" @click="active=''">全部任务 <b>{{report.totals.total}}</b></button>
+  <nav :aria-label="t('筛选日报明细')">
+   <button type="button" :aria-pressed="!active" @click="active=''">{{t('全部任务')}} <b>{{report.totals.total}}</b></button>
    <button v-for="(title,key) in categories" :key="key" type="button" :aria-pressed="active===key" @click="active=key">{{title}} <b>{{report.totals[key]}}</b></button>
   </nav>
   <div class="explain">
-   <span>完成按验收或来源完成日期统计。受阻、待验收和昨日遗留按快照截止时的状态列示。次日计划依据 {{report.next_date}} 的排期。</span>
-   <el-input v-model="keyword" placeholder="搜索编号、任务、项目或执行人" aria-label="搜索日报任务" clearable/>
+   <span>{{t('完成按验收或来源完成日期统计。受阻、待验收和昨日遗留按快照截止时的状态列示。次日计划依据')}} {{report.next_date}} {{t('的排期。')}}</span>
+   <el-input v-model="keyword" :placeholder="t('搜索编号、任务、项目或执行人')" :aria-label="t('搜索日报任务')" clearable/>
   </div>
-  <el-empty v-if="!pagedRows.length" :image-size="64" :description="keyword?'暂无匹配任务':'暂无'+(categories[active]||'当日工作')+'记录'"/>
+  <el-empty v-if="!pagedRows.length" :image-size="64" :description="keyword?t('暂无匹配任务'):t('暂无{category}记录',{category:categories[active]||t('当日工作')})"/>
   <section v-for="task in pagedRows" :key="task.id">
    <div>
     <RouterLink class="text-link" :to="'/tasks/'+task.id">{{task.number}} · {{task.title}}</RouterLink>
-    <span> {{task.project_name}} · {{task.assignee_name||'待认领'}} · {{statusLabel(task.status)}} · {{task.progress}}%</span>
+    <span> {{task.project_name}} · {{task.assignee_name||t('待认领')}} · {{statusLabel(task.status)}} · {{task.progress}}%</span>
    </div>
    <div class="facts"><span>{{labels.get(task.id)?.join(' · ')}}</span>
-    <span v-if="task.completed_at">完成 {{fmtDate(task.completed_at)}}</span>
-    <span v-if="task.start_date||task.due_date">计划 {{task.start_date||'未定'}} 至 {{task.due_date||'未定'}}</span>
-    <b v-if="task.actual_minutes">投入 {{task.actual_minutes}} 分钟</b>
+    <span v-if="task.completed_at">{{t('完成')}} {{fmtDate(task.completed_at)}}</span>
+    <span v-if="task.start_date||task.due_date">{{t('计划')}} {{task.start_date||t('未定')}} {{t('至')}} {{task.due_date||t('未定')}}</span>
+    <b v-if="task.actual_minutes">{{t('投入')}} {{task.actual_minutes}} {{t('分钟')}}</b>
    </div>
-   <p v-if="task.blocked_reason" class="overdue">受阻原因 {{task.blocked_reason}}</p>
+   <p v-if="task.blocked_reason" class="overdue">{{t('受阻原因')}} {{task.blocked_reason}}</p>
    <p v-for="(event,i) in task.events" :key="'event'+i">{{fmtDate(event.at).slice(11)}} · {{event.actor_name}} {{event.action}} <b v-if="event.delivery_version">v{{event.delivery_version}}</b> {{event.note}}</p>
-   <p v-for="(work,i) in task.effort" :key="'work'+i">{{work.user_name}} · {{work.source==='manual'?'手工登记':'日期推算'}} {{work.minutes}} 分钟 {{work.note}}</p>
+   <p v-for="(work,i) in task.effort" :key="'work'+i">{{work.user_name}} · {{work.source==='manual'?t('手工登记'):t('日期推算')}} {{work.minutes}} {{t('分钟')}} {{work.note}}</p>
   </section>
   <el-pagination v-if="filteredRows.length>pageSize" v-model:current-page="page" :page-size="pageSize" :total="filteredRows.length" :pager-count="5" layout="total, prev, pager, next"/>
  </article>

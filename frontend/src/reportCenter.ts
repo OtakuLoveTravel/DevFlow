@@ -1,6 +1,7 @@
+import { t,locale } from './i18n'
 import {today,weekStartDate,type Row} from './domain'
 
-export const cadenceNames={weekly:'周报',monthly:'月报',daily:'日报'}
+export const cadenceNames={get weekly(){return t('周报')},get monthly(){return t('月报')},get daily(){return t('日报')}}
 export type Cadence=keyof typeof cadenceNames
 export type ReportScope='personal'|'team'
 export type SectionKey='completed'|'unfinished'|'next_plan'
@@ -31,6 +32,10 @@ function chineseDate(value:string,year=true){
  return (year?value.slice(0,4)+'年':'')+Number(value.slice(5,7))+'月'+Number(value.slice(8,10))+'日'
 }
 export function periodLabel(start:string,endExclusive?:string){
+ if(locale.value==='en-US'){
+  const format=(value:string)=>new Intl.DateTimeFormat('en-US',{timeZone:'UTC',year:'numeric',month:'short',day:'numeric'}).format(new Date(value+'T12:00:00Z'))
+  return endExclusive?format(start)+' – '+format(offsetPeriod('daily',endExclusive,-1)):format(start)
+ }
  if(!endExclusive)return chineseDate(start)
  const end=offsetPeriod('daily',endExclusive,-1)
  return chineseDate(start)+'至'+chineseDate(end,start.slice(0,4)!==end.slice(0,4))

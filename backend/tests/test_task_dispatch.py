@@ -566,3 +566,18 @@ def test_submission_retries_only_for_attempts_started_after_latest_resume(routed
     else:
         assert note.status == ('uncertain' if case == 'unknown' else 'preview')
         assert recipients == [bob.email]
+
+
+def test_task_mail_follows_recipient_language(routed):
+    db, manager, admin, alice, bob = routed
+    db.get(User, alice.id).locale = 'en-US'
+    draft = manager.create_task(dict(title='统计导出', project_id='project', owner_team_id='team',
+                                     assignee_id='alice', acceptor_id='admin', due_date='2026-12-20',
+                                     description='导出', acceptance_criteria='对账', deliverable='表格'))
+    task = act(manager, draft, 'publish')
+    act(manager, task, 'reassign', assignee_id='bob', reason='交接')
+    notes = list(db.scalars(select(Notification).order_by(Notification.created_at)))
+    assert 'Task assigned' in notes[0].subject and '统计导出' in notes[0].subject
+    assert 'View task: https://test.example/' in notes[0].body
+    assert 'no longer' in notes[1].body
+    assert '查看任务：' in notes[2].body

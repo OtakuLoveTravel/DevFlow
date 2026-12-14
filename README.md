@@ -1,6 +1,38 @@
-# DevFlow 研发任务中心
+# DevFlow
 
-DevFlow 是一套可自行部署的中文团队协作工具。小团队可以在一个地方接收需求和工单、分派开发与缺陷、核对交付材料，再用同一批工作记录生成个人和团队报告。
+[English](#try-devflow) · [简体中文](#研发任务中心) · [MulanPSL-2.0](LICENSE)
+
+DevFlow is a self-hosted task tracker for small teams working with AI agents. Turn a support ticket into a linked bug, assign the fix, and review each delivery with its test evidence. The same records feed personal and team reports.
+
+![DevFlow overview with the next seven days, tasks and project progress](docs/assets/overview-en.png)
+
+## Try DevFlow
+
+On macOS or Linux, install Git, Python 3.12+, uv, Node.js 22.12+ and npm. Run these commands in a new directory.
+
+```bash
+git clone https://github.com/OtakuLoveTravel/DevFlow.git
+cd DevFlow
+PYTHON_DOTENV_DISABLED=1 TASK_CENTER_SEED_DEMO=1 TASK_CENTER_DEMO_LOCALE=en-US \
+  TASK_CENTER_DATA_DIR="$PWD/.agent-tmp/demo-en/data" ./scripts/dev.sh
+```
+
+Open [localhost](http://127.0.0.1:8000). Sign in as `admin@example.local` with `Admin123!` to inspect the organization, or as `alice@example.local` with `Member123!` to try the member workflow. Click **New task**, select a project and save a draft. Open **Reports** to see which tasks count toward your week.
+
+The demo only seeds an empty database. Use a separate data directory for production and disable demo seeding. Turning it off does not remove demo users. Stop the local server with Ctrl+C.
+
+## Working with DevFlow
+
+- **Plan and deliver.** Assign owners, collaborators and reviewers. Track deadlines, blockers and time. Return a delivery for changes without losing earlier versions.
+- **Review reports.** Generate daily, weekly and monthly reports. Export weekly and monthly reports to Word or Excel. Reporting days use Beijing time and weeks start on Monday.
+- **Connect agents.** Use the optional [MCP interface](docs/mcp-contract.md) or [subscription client](docs/agent-subscription.md). Autonomous execution requires explicit authorization. A person reviews the delivery. Manual workflows work without a model or SMTP account.
+- **Choose a language.** Switch between English and Simplified Chinese on the sign-in page or in the top bar. A saved account preference takes priority after sign-in. Original task text, historical evidence and custom fields stay in their original language. Some legacy exports and diagnostics still use Chinese.
+
+The FastAPI service runs in a single process with local SQLite storage and serves the Vue 3 application. Back up your data and configuration before upgrading. See the [installation guide](docs/getting-started.md), [contributor guide](CONTRIBUTING.md) and [language notes](docs/internationalization.md) in Chinese.
+
+## 研发任务中心
+
+DevFlow 是一套可自行部署、支持简体中文和英语的团队协作工具。小团队可以在一个地方接收需求和工单、分派开发与缺陷、核对交付材料，再用同一批工作记录生成个人和团队报告。
 
 **Python · FastAPI · Vue 3 · TypeScript · SQLite**　|　[本地体验](#本地体验) · [界面截图](docs/screenshots.md) · [部署与备份](docs/getting-started.md) · [使用文档](docs/README.md) · [木兰宽松许可证第 2 版](LICENSE)
 
@@ -25,6 +57,10 @@ DevFlow 是一套可自行部署的中文团队协作工具。小团队可以在
 在「团队与项目」左右拖动成员分配权限，按姓名和邮箱选发件人。项目卡片默认按创建时间倒序排列，支持一键暂停和恢复。只读成员可查看全组织业务数据，并维护本人创建的未关闭任务。
 
 **关闭「允许登录」只限制网页登录。** 现有会话失效，任务分配、统计、订阅和独立客户端凭据仍按各自规则运行。离职交接时请一并核对项目授权和外部客户端。[查看角色与操作说明](docs/organization-and-login.md)
+
+## 语言设置
+
+登录页和工作区顶部可直接切换语言。登录后切换会保存到本人账号，不改变任务原文、权限、业务日期或报告统计口径。独立英文演示库启动方式见[英文快速开始](#try-devflow)。升级前请阅读[语言偏好与兼容说明](docs/internationalization.md)。
 
 ## 本地体验
 

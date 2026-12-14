@@ -115,7 +115,7 @@ def due_periods(sub: ReportSubscription, current: datetime) -> Iterator[str]:
         period = _next_period(period, cadence)
 
 
-def report_email(snapshot: ReportSnapshot) -> str:
+def report_email(snapshot: ReportSnapshot, locale: str = 'zh-CN') -> str:
     """正文与登录后打开的报告均绑定到同一份获准快照。链接不包含登录凭证。"""
     from task_center.agent_subscription import public_base
     from task_center.integrations.stage_reporting import render_stage_email
@@ -126,17 +126,28 @@ def report_email(snapshot: ReportSnapshot) -> str:
         params['user_id'] = snapshot.subject_user_id
     data = dict(snapshot.data, **params, week_start=snapshot.week_start, cutoff=snapshot.cutoff,
                 subject_user_id=snapshot.subject_user_id, snapshot=True)
-    body = render_daily_email(data) if snapshot.cadence == 'daily' else render_stage_email(data)
+    english = locale == 'en-US'
+    if snapshot.cadence == 'daily':
+        body = render_daily_email(data, locale)
+    elif english:
+        from task_center.integrations.stage_english import english_stage_email
+        body = english_stage_email(data)
+    else:
+        body = render_stage_email(data)
     try:
         base = public_base() if os.getenv('TASK_CENTER_PUBLIC_URL') else None
     except (AppError, ValueError):
         base = None
     if not base:
+        if english:
+            return body + '\n\nSign in to DevFlow and open Reports to view this snapshot.'
         return body + '\n\n请登录任务中心，在报告中心查看本期快照。'
     query = urlencode(params)
-    body += f'\n\n登录后查看本期报告\n{base}/reports?{query}'
+    view = 'Sign in to view this report' if english else '登录后查看本期报告'
+    body += f'\n\n{view}\n{base}/reports?{query}'
     if snapshot.cadence != 'daily':
-        body += f'\n下载 Word 分析报告\n{base}/api/v1/reports/stage/export?{query}&format=docx'
+        download = 'Download Word report' if english else '下载 Word 分析报告'
+        body += f'\n{download}\n{base}/api/v1/reports/stage/export?{query}&format=docx'
     return body
 
 
@@ -233,11 +244,13 @@ def _queue(db: Session, sub: ReportSubscription, user: User, report: dict, perio
     if not note:
         name = user.name if personal else report['team_name']
         title = ('个人' if personal else '团队') + {'daily': '日报', 'weekly': '周报', 'monthly': '月报'}[sub.cadence]
+        if user.locale == 'en-US':
+            title = ('Personal' if personal else 'Team') + f' {sub.cadence} report'
         name = ' '.join(name.splitlines())
         note = Notification(dedupe_key=key, team_id=sub.team_id, subscription_id=sub.id,
                             snapshot_id=report['snapshot_id'], recipient_user_id=user.id,
                             subject=f'{name} {title} {period}',
-                            body=report_email(db.get(ReportSnapshot, report['snapshot_id'])))
+                            body=report_email(db.get(ReportSnapshot, report['snapshot_id']), user.locale))
         db.add(note)
     note.recipient = user.email or ''
     note.account_id = account.id if account else None

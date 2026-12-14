@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError,OperationalError
 from task_center.core.database import init_db,SessionLocal
 from task_center.core.errors import AppError
+from task_center.i18n import current_locale, message, negotiate
 from task_center.api import router
 from task_center.extended import router as extended_router,initialize_from_environment,recover_generation_runs,scheduler_tick
 from task_center.deployments import router as deployment_router
@@ -64,7 +65,14 @@ app=FastAPI(title='研发任务中心',version='0.1.0',lifespan=lifespan)
 @app.middleware('http')
 async def request_context(request:Request,call_next):
     request.state.request_id=uuid.uuid4().hex
-    response=await call_next(request)
+    language = negotiate(request.headers.get('accept-language', ''))
+    token = current_locale.set(language)
+    try:
+        response = await call_next(request)
+    finally:
+        current_locale.reset(token)
+    if request.url.path.startswith('/api/'):
+        response.headers['Content-Language'] = language
     response.headers['X-Request-ID']=request.state.request_id
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['Referrer-Policy']='same-origin'
@@ -75,21 +83,21 @@ async def request_context(request:Request,call_next):
 
 @app.exception_handler(AppError)
 async def app_error(request,exc):
-    return JSONResponse({'code':exc.code,'message':exc.message,'details':exc.details,'request_id':getattr(request.state,'request_id','')},status_code=exc.status)
+    return JSONResponse({'code':exc.code,'message':message(exc.message, exc.code),'details':exc.details,'request_id':getattr(request.state,'request_id','')},status_code=exc.status)
 
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request,exc):
-    return JSONResponse({'code':'VALIDATION_ERROR','message':'请求参数格式错误','details':[{'location':list(e['loc']),'message':e['msg']} for e in exc.errors()],'request_id':getattr(request.state,'request_id','')},status_code=422)
+    return JSONResponse({'code':'VALIDATION_ERROR','message':message('请求参数格式错误'),'details':[{'location':list(e['loc']),'message':e['msg']} for e in exc.errors()],'request_id':getattr(request.state,'request_id','')},status_code=422)
 
 @app.exception_handler(IntegrityError)
 async def integrity_error(request,exc):
-    return JSONResponse({'code':'CONFLICT','message':'记录已存在或关联约束冲突','request_id':getattr(request.state,'request_id','')},status_code=409)
+    return JSONResponse({'code':'CONFLICT','message':message('记录已存在或关联约束冲突'),'request_id':getattr(request.state,'request_id','')},status_code=409)
 
 @app.exception_handler(OperationalError)
 async def storage_error(request,exc):
     busy='locked' in str(exc).lower() or 'busy' in str(exc).lower()
     if not busy:logger.error('storage failure request=%s',getattr(request.state,'request_id',''))
-    return JSONResponse({'code':'STORAGE_BUSY' if busy else 'STORAGE_ERROR','message':'存储忙，请稍后重试' if busy else '存储暂不可用','request_id':getattr(request.state,'request_id','')},status_code=503)
+    return JSONResponse({'code':'STORAGE_BUSY' if busy else 'STORAGE_ERROR','message':message('存储忙，请稍后重试' if busy else '存储暂不可用'),'request_id':getattr(request.state,'request_id','')},status_code=503)
 
 app.include_router(router);app.include_router(extended_router);app.include_router(mcp_router)
 app.include_router(subscription_router)
@@ -112,7 +120,7 @@ if (web_dir/'assets').is_dir():app.mount('/assets',StaticFiles(directory=web_dir
 
 @app.get('/{path:path}',include_in_schema=False)
 def spa(path:str):
-    if path.startswith(('api/','mcp','health/')):return JSONResponse({'code':'NOT_FOUND','message':'接口不存在'},status_code=404)
+    if path.startswith(('api/','mcp','health/')):return JSONResponse({'code':'NOT_FOUND','message':message('接口不存在')},status_code=404)
     index=web_dir/'index.html'
     if not index.is_file():return JSONResponse({'message':'前端尚未构建，请执行 pnpm --dir frontend build'},status_code=503)
     return FileResponse(index,headers={'Cache-Control':'no-cache'})

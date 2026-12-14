@@ -43,3 +43,46 @@ def test_subscription_defaults_to_local_instance(monkeypatch):
     assert public_base() == "http://127.0.0.1:8000"
     monkeypatch.setenv("TASK_CENTER_PUBLIC_URL", "https://devflow.example.org/")
     assert public_base() == "https://devflow.example.org"
+
+
+def test_demo_locale_only_affects_new_synthetic_data(tmp_path, monkeypatch):
+    import re
+    from task_center.models import FieldTemplate, Milestone, Project, Team, WorkLog, PlanVersion, TaskReview
+
+    def create_demo(name):
+        engine = create_engine(f"sqlite:///{tmp_path}/{name}.db")
+        Base.metadata.create_all(engine)
+        factory = sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr(seed, "SessionLocal", factory)
+        seed.seed_demo()
+        return factory
+
+    monkeypatch.setenv("TASK_CENTER_DEMO_LOCALE", "en-US")
+    english = create_demo("english")
+    monkeypatch.delenv("TASK_CENTER_DEMO_LOCALE")
+    seed.seed_demo()
+    with english() as db:
+        assert db.get(User, "alice").locale == "en-US"
+        assert db.get(User, "alice").name == "Alice Chen"
+        assert db.get(Task, "demo-task-2").title == "Fix date filters in the task list"
+        assert db.get(Task, "demo-task-9").fields["channel"] == "Product feedback"
+        fields = {row.id: set(row.fields) for row in db.scalars(select(Task))}
+        for model, columns in [
+            (User, ["name", "responsibilities", "skills"]),
+            (Task, ["title", "description", "acceptance_criteria", "deliverable", "blocked_reason"]),
+            (Project, ["name", "description"]), (Team, ["name"]), (Milestone, ["name"]),
+            (FieldTemplate, ["name"]), (WorkLog, ["note"]), (Delivery, ["summary", "test_evidence"]),
+            (PlanVersion, ["reason"]), (TaskReview, ["reason"]),
+        ]:
+            for row in db.scalars(select(model)):
+                for column in columns:
+                    assert not re.search(r"[一-鿿]", str(getattr(row, column))), (model, column)
+
+    for name in ["default", "unsupported"]:
+        if name == "unsupported":
+            monkeypatch.setenv("TASK_CENTER_DEMO_LOCALE", "fr-FR")
+        with create_demo(name)() as db:
+            assert db.get(User, "alice").name == "陈晨"
+            assert db.get(User, "alice").locale is None
+            assert db.get(Task, "demo-task-2").title == "修复任务列表日期筛选"
+            assert fields == {row.id: set(row.fields) for row in db.scalars(select(Task))}

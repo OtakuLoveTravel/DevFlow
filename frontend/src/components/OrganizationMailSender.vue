@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {t} from '../i18n'
 import {computed,onMounted,ref,watch} from 'vue'
 import {api} from '../api/client'
 
@@ -7,7 +8,7 @@ const props=defineProps<{modelValue?:string|null;teamIds:string[];project:boolea
 const emit=defineEmits<{'update:modelValue':[id:string|null];invalid:[value:boolean]}>()
 const originalId=props.modelValue
 const senders=ref<Sender[]>([]),loading=ref(false),failed=ref(false)
-const fallback=computed(()=>props.project?'使用团队默认发件人':'暂不指定团队发件人')
+const fallback=computed(()=>props.project?t('使用团队默认发件人'):t('暂不指定团队发件人'))
 const available=computed(()=>senders.value.filter(sender=>props.teamIds.every(id=>sender.team_ids.includes(id))))
 const unavailable=computed(()=>!!props.modelValue&&!available.value.some(sender=>sender.id===props.modelValue))
 const invalid=computed(()=>unavailable.value&&props.modelValue!==originalId)
@@ -26,20 +27,20 @@ onMounted(load)
 <template>
  <div class="sender-picker">
   <template v-if="creatingTeam">
-   <p>创建后为团队授权邮箱，再到「编辑团队」选择发件人。</p>
+   <p>{{ t('创建后为团队授权邮箱，再到「编辑团队」选择发件人。') }}</p>
   </template>
   <template v-else>
    <el-select :model-value="modelValue||undefined" :loading="loading" filterable clearable
-    :aria-label="project?'项目发件人':'团队默认发件人'" :placeholder="fallback"
-    no-data-text="暂无获授权的发件人" @update:model-value="(value?:string)=>emit('update:modelValue',value||null)">
+    :aria-label="project?t('项目发件人'):t('团队默认发件人')" :placeholder="fallback"
+    :no-data-text="t('暂无获授权的发件人')" @update:model-value="(value?:string)=>emit('update:modelValue',value||null)">
     <el-option v-if="unavailable" :value="modelValue!" disabled
-     :label="loading?'正在核对原发件人':invalid?'请重新选择发件人':'保留原发件人'"/>
+     :label="loading?t('正在核对原发件人'):invalid?t('请重新选择发件人'):t('保留原发件人')"/>
     <el-option v-for="s in available" :key="s.id" :value="s.id" :label="s.owner_name+' · '+s.email"/>
    </el-select>
-   <div v-if="failed" role="alert">发件人加载失败，原配置不变。<el-button link type="primary" @click="load">重新加载</el-button></div>
-   <p v-else-if="invalid" role="alert">发件人未获全部关联团队授权，请重新选择或使用默认发件人。</p>
-   <p v-else-if="unavailable&&!loading">原发件人当前不可选，未修改时保留原配置。</p>
-   <p v-else-if="!loading&&!available.length">暂无可选发件人，请先为关联团队授权邮箱。</p>
+   <div v-if="failed" role="alert">{{ t('发件人加载失败，原配置不变。') }}<el-button link type="primary" @click="load">{{ t('重新加载') }}</el-button></div>
+   <p v-else-if="invalid" role="alert">{{ t('发件人未获全部关联团队授权，请重新选择或使用默认发件人。') }}</p>
+   <p v-else-if="unavailable&&!loading">{{ t('原发件人当前不可选，未修改时保留原配置。') }}</p>
+   <p v-else-if="!loading&&!available.length">{{ t('暂无可选发件人，请先为关联团队授权邮箱。') }}</p>
    <el-button v-if="modelValue" link type="primary" @click="emit('update:modelValue',null)">{{fallback}}</el-button>
   </template>
  </div>

@@ -1,11 +1,25 @@
-import { createApp } from 'vue'
+import { createApp, h, watchEffect } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
-import ElementPlus from 'element-plus'
+import {locale,t} from './i18n'
+import en from 'element-plus/es/locale/lang/en'
+import dayjs from 'dayjs'
+import updateLocale from 'dayjs/plugin/updateLocale'
+import 'dayjs/locale/zh-cn'
+import ElementPlus,{ElConfigProvider} from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
 import './styles.css'
 import App from './App.vue'
 const routes=['/','/tasks','/tasks/:id','/mine','/timeline','/reports','/assistant','/organization','/deployments','/customers','/branches','/settings','/automation'].map(path=>({path,component:{template:'<span />'}}))
 const router=createRouter({history:createWebHistory(),routes})
-createApp(App).use(createPinia()).use(router).use(ElementPlus,{locale:zhCn}).mount('#app')
+dayjs.extend(updateLocale)
+dayjs.updateLocale('en',{weekStart:1})
+watchEffect(()=>{
+ document.documentElement.lang=locale.value
+ document.title=t('研发任务中心')+' · DevFlow'
+ dayjs.locale(locale.value==='en-US'?'en':'zh-cn')
+})
+createApp({
+ render:()=>h(ElConfigProvider,{locale:locale.value==='en-US'?en:zhCn},()=>h(App))
+}).use(createPinia()).use(router).use(ElementPlus).mount('#app')

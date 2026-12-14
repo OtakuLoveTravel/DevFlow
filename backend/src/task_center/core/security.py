@@ -26,7 +26,7 @@ def reads_organization(actor):
 
 # 按已匹配的路由而非 URL 前缀授权。任务归属、版本和具体动作继续由 TaskService 校验。
 _VIEWER_REQUESTS = frozenset({
-    ('POST', '/auth/logout'), ('POST', '/auth/password/change'),
+    ('POST', '/auth/locale'), ('POST', '/auth/logout'), ('POST', '/auth/password/change'),
     ('POST', '/auth/email/bind/request'), ('POST', '/auth/email/bind/confirm'),
     ('POST', '/auth/email-verification/request'), ('POST', '/auth/email-verification/confirm'),
     ('POST', '/tasks'), ('PATCH', '/tasks/{ident}'), ('POST', '/tasks/{ident}/{action}'),

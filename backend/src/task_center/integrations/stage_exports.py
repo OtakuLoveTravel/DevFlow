@@ -2,6 +2,9 @@
 from io import BytesIO
 import re
 
+from task_center.i18n import current_locale
+from task_center.integrations.stage_english import (STATUSES, english_title, english_period, english_headings,
+                                                    english_progress, localized_report)
 from task_center.integrations.reporting import STATUS_NAMES, display_time
 from task_center.integrations.stage_content import headings, period_label, progress_line, report_title
 
@@ -54,27 +57,29 @@ def build_stage_word(report: dict) -> bytes:
         fmt.keep_with_next = name in ('Title', 'Subtitle', 'Heading 1', 'Heading 2')
         if name.startswith('List'):
             fmt.left_indent, fmt.first_line_indent = Cm(.68), Cm(-.58)
+    english = current_locale.get() == 'en-US'
+    report = localized_report(report)
     stage = report['stage']
-    doc.core_properties.title = _xml(report_title(report))
+    doc.core_properties.title = _xml(english_title(report) if english else report_title(report))
     doc.add_heading(doc.core_properties.title, level=0).alignment = WD_ALIGN_PARAGRAPH.CENTER
-    doc.add_paragraph(period_label(report), 'Subtitle').alignment = WD_ALIGN_PARAGRAPH.CENTER
+    doc.add_paragraph(english_period(report) if english else period_label(report), 'Subtitle').alignment = WD_ALIGN_PARAGRAPH.CENTER
     intro = doc.add_paragraph()
-    intro.add_run('本月总结　' if report['cadence'] == 'monthly' else '本周总结　').bold = True
+    intro.add_run('Summary  ' if english else '本月总结　' if report['cadence'] == 'monthly' else '本周总结　').bold = True
     intro.add_run(_xml(stage['summary']))
     if progress_line(report):
-        doc.add_paragraph(progress_line(report), 'Subtitle')
-    for key, label in headings(report).items():
+        doc.add_paragraph(english_progress(report) if english else progress_line(report), 'Subtitle')
+    for key, label in (english_headings(report) if english else headings(report)).items():
         doc.add_heading(label, level=1)
         groups = stage['sections'][key]
         if not groups:
-            doc.add_paragraph('暂无相关记录。')
+            doc.add_paragraph('No records.' if english else '暂无相关记录。')
         for index, group in enumerate(groups, 1):
             if key == 'next_plan':
                 item = doc.add_paragraph(style='List Number')
                 item.add_run(_xml(group['project_name'])).bold = True
                 item.add_run('　' + _xml(''.join(group['points'])))
             else:
-                doc.add_heading(_index(index) + '、' + _xml(group['project_name']), level=2)
+                doc.add_heading((f'{index}. ' if english else _index(index) + '、') + _xml(group['project_name']), level=2)
                 for point in group['points']:
                     doc.add_paragraph(_xml(point), 'List Bullet')
     note = doc.add_paragraph(stage['note'], 'Subtitle')
@@ -97,27 +102,35 @@ def build_stage_excel(report: dict) -> bytes:
 
     book = Workbook()
     sheet = book.active
-    sheet.title = '报告摘要'
+    english = current_locale.get() == 'en-US'
+    report = localized_report(report)
     stage = report['stage']
-    sheet.append(['报告', _xml(report_title(report))])
-    sheet.append(['周期', period_label(report)])
-    sheet.append(['工作总结', _xml(stage['summary'])])
+    sheet.title = 'Summary' if english else '报告摘要'
+    sheet.append(['Report' if english else '报告', _xml(english_title(report) if english else report_title(report))])
+    sheet.append(['Period' if english else '周期', english_period(report) if english else period_label(report)])
+    sheet.append(['Summary' if english else '工作总结', _xml(stage['summary'])])
+    metric_labels = {'total': 'Tasks in period', 'completed': 'Completed', 'unfinished': 'Unfinished',
+                     'progress': 'Completion rate (%)', 'blocked': 'Blocked', 'carryover': 'Carried over',
+                     'scheduled': 'Scheduled next period', 'planned_minutes': 'Planned (min)', 'actual_minutes': 'Actual (min)'}
     for key, label in (('total', '本期任务数'), ('completed', '已完成'), ('unfinished', '未完成'),
                        ('progress', '完成率（%）'), ('blocked', '受阻'), ('carryover', '结转'),
                        ('scheduled', '下期已排期'), ('planned_minutes', '本期计划分钟'), ('actual_minutes', '本期实际分钟')):
-        sheet.append([label, stage['totals'][key]])
-    sheet.append(['统计说明', stage['note']])
-    sheet.append(['固定快照', report.get('snapshot_id')])
-    for key, label in headings(report).items():
+        sheet.append([metric_labels[key] if english else label, stage['totals'][key]])
+    sheet.append(['Notes' if english else '统计说明', stage['note']])
+    sheet.append(['Snapshot ID' if english else '固定快照', report.get('snapshot_id')])
+    for key, label in (english_headings(report) if english else headings(report)).items():
         details = book.create_sheet(label)
-        details.append(['项目', '编号', '任务', '执行人', '状态', '进度（%）', '未完成原因', '计划开始', '计划完成',
+        details.append(['Project', 'ID', 'Task', 'Assignee', 'Status', 'Progress (%)', 'Reason unfinished',
+                        'Planned start', 'Due date', 'Completed at', 'Planned (min)', 'Actual (min)', 'Source',
+                        'Next period' if key == 'next_plan' else 'Summary'] if english else ['项目', '编号', '任务', '执行人', '状态', '进度（%）', '未完成原因', '计划开始', '计划完成',
                         '实际完成', '本期计划分钟', '本期实际分钟', '计划来源', '下期安排' if key == 'next_plan' else '工作摘要'])
         for group in stage['sections'][key]:
             sheet.append([_xml(label + '　' + group['project_name']), _xml('\n'.join(group['points']))])
         for task in stage[key]:
-            source = {'scheduled': '已排期', 'carryover': '本期结转'}.get(task['plan_kind'], '')
+            sources = {'scheduled': 'Scheduled', 'carryover': 'Carryover'} if english else {'scheduled': '已排期', 'carryover': '本期结转'}
+            source = sources.get(task['plan_kind'], '')
             details.append([_xml(task['project_name']), _xml(task['number']), _xml(task['title']),
-                            _xml(task['assignee_name']), STATUS_NAMES.get(task['status']), task['progress'],
+                            _xml(task['assignee_name']), (STATUSES if english else STATUS_NAMES).get(task['status']), task['progress'],
                             _xml(task['reason']), task['start_date'], task['due_date'], display_time(task['completed_at']),
                             task['planned_minutes'], task['actual_minutes'], source,
                             _xml(task['plan'] if key == 'next_plan' else task['summary'])])

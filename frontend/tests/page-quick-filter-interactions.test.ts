@@ -77,7 +77,7 @@ describe('全局表单和行内状态保护',()=>{
 
 describe('发信路由原子保存与异步保护',()=>{
  it('弹窗在忙时锁定表单、取消、右上角、遮罩和ESC入口',()=>{
-  const source=readFileSync(new URL('../src/components/SettingsPanel.vue',import.meta.url),'utf8');const dialog=source.slice(source.indexOf('<el-dialog class="compact-editor-dialog" align-center :model-value="!!routing"'),source.indexOf('</el-dialog>',source.indexOf('title="配置发信路由"')));
+  const source=readFileSync(new URL('../src/components/SettingsPanel.vue',import.meta.url),'utf8');const dialog=source.slice(source.indexOf('<el-dialog class="compact-editor-dialog" align-center :model-value="!!routing"'),source.indexOf('</el-dialog>',source.indexOf(':model-value="!!routing"')));
   for(const guard of [':close-on-click-modal="false"',':close-on-press-escape="!saving"',':show-close="!saving"',':before-close="beforeCloseRoute"',':disabled="saving" @submit.prevent="saveRoute"',':disabled="saving" @click="closeRoute"'])expect(dialog).toContain(guard)
  })
  it('延迟响应期间禁止关闭、改账号和重复保存，使用捕获的账号与两个选择一次PATCH',async()=>{

@@ -16,7 +16,7 @@ from task_center import identity, organization
 router=APIRouter(prefix='/api/v1')
 
 def user_public(user):
-    data=serialize(user);data.pop('password_hash',None);return data
+    data=serialize(user);data.pop('password_hash',None);data.pop('locale',None);return data
 
 def allowed_users(db,actor,visible_project_ids=None):
     if reads_organization(actor):return list(db.scalars(select(User)))
@@ -46,7 +46,19 @@ def login(data:dict,response:Response,request:Request,db=Depends(get_db)):
 @router.get('/auth/me')
 def me(request:Request,actor=Depends(get_principal),db=Depends(get_db)):
     token=request.cookies.get('tc_session','');session=db.scalar(select(WebSession).where(WebSession.token_hash==hashlib.sha256(token.encode()).hexdigest()))
-    return {**user_public(db.get(User,actor.id)),'csrf_token':session.csrf}
+    user = db.get(User, actor.id)
+    return {**user_public(user), 'locale': user.locale, 'csrf_token': session.csrf}
+
+
+@router.post('/auth/locale')
+def save_locale(data: dict, actor=Depends(get_principal), db=Depends(get_db)) -> dict:
+    if set(data) != {'locale'} or data['locale'] not in ('zh-CN', 'en-US'):
+        raise AppError('INVALID_LOCALE', '不支持的语言', 422)
+    user = db.get(User, actor.id)
+    user.locale = data['locale']
+    db.commit()
+    return {'locale': user.locale}
+
 
 @router.post('/auth/logout')
 def logout(request:Request,response:Response,actor=Depends(get_principal),db=Depends(get_db)):
@@ -109,7 +121,8 @@ def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
     customer_query = select(Customer)
     if not reads_organization(actor):
         customer_query = customer_query.where(Customer.id.in_([link['customer_id'] for link in links]))
-    user = user_public(db.get(User, actor.id))
+    account = db.get(User, actor.id)
+    user = {**user_public(account), 'locale': account.locale}
     user['managed_project_ids'] = [p['id'] for p in projects
                                    if actor.role == 'admin' or (actor.role != 'viewer' and actor.id in p['manager_ids'])]
     user['managed_team_ids'] = [t['id'] for t in teams if actor.role == 'admin' or (actor.role != 'viewer' and any(

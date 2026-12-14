@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {t} from '../i18n'
 import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {FolderChecked,Refresh} from '@element-plus/icons-vue'
@@ -39,7 +40,7 @@ async function openFiles(){
  filesLoading.value=true
  try{
   const items=await api('/operations/backups/'+encodeURIComponent(id)+'/files')
-  if(!Array.isArray(items))throw new Error('未取得备份附件明细。')
+  if(!Array.isArray(items))throw new Error(t('未取得备份附件明细。'))
   if(request===filesRequest&&!disposed&&admin.value&&id===latest.value?.id)files.value=items
  }catch(e){
   if(request===filesRequest&&!disposed)fileError.value=(e as Error).message
@@ -52,7 +53,7 @@ function count(value:unknown,rows:unknown){
 function summarize(row:Row):Summary{
  const id=row.id
  if(typeof id!=='string'||!/^[A-Za-z0-9_-]+$/.test(id)||row.storage_key&&row.storage_key!==id){
-  throw new Error('备份标识与目录不一致，请刷新后核对。')
+  throw new Error(t('备份标识与目录不一致，请刷新后核对。'))
  }
  return {
   id,created_at:row.created_at,
@@ -63,10 +64,10 @@ function summarize(row:Row):Summary{
 const metrics=computed(()=>{
  const s=stats.value
  return [
-  ['数据库',s.database||'—'],['附件已用 / 限额',bytes(s.storage_bytes)+' / '+bytes(s.storage_limit_bytes)],
-  ['磁盘可用 / 总量',bytes(s.disk_free_bytes)+' / '+bytes(s.disk_total_bytes)],
-  ['生成中的任务',s.active_generations??'—'],['最新备份占用',bytes(s.backup_bytes)],['全部备份占用',bytes(s.backup_total_bytes)],
-  ['待发送通知',s.notifications_pending??'—'],['需处理通知',s.notifications_attention??'—']
+  [t('数据库'),s.database||'—'],[t('附件已用 / 限额'),bytes(s.storage_bytes)+' / '+bytes(s.storage_limit_bytes)],
+  [t('磁盘可用 / 总量'),bytes(s.disk_free_bytes)+' / '+bytes(s.disk_total_bytes)],
+  [t('生成中的任务'),s.active_generations??'—'],[t('最新备份占用'),bytes(s.backup_bytes)],[t('全部备份占用'),bytes(s.backup_total_bytes)],
+  [t('待发送通知'),s.notifications_pending??'—'],[t('需处理通知'),s.notifications_attention??'—']
  ]
 })
 async function read(){
@@ -81,7 +82,7 @@ async function read(){
   stats.value=values
  }else{
   stats.value={}
-  statusError.value='运行状态加载失败，请刷新重试。'
+  statusError.value=t('运行状态加载失败，请刷新重试。')
  }
  latest.value=null
  if(backups.status==='fulfilled'&&Array.isArray(backups.value)){
@@ -90,7 +91,7 @@ async function read(){
    try{latest.value=summarize(row)}
    catch(e){backupError.value=(e as Error).message}
   }
- }else backupError.value='最新备份加载失败，请刷新重试。'
+ }else backupError.value=t('最新备份加载失败，请刷新重试。')
 }
 async function refresh(){
  if(busy.value||!admin.value)return
@@ -102,15 +103,15 @@ async function createBackup(){
  busy.value='create'
  try{
   if(latest.value||backupError.value){
-   await ElMessageBox.confirm('新备份创建并校验成功后会替代当前备份。若需留存旧版，请先将它复制到独立存储。','创建新备份',{
-    type:'warning',confirmButtonText:'创建并替代',cancelButtonText:'取消'
+   await ElMessageBox.confirm(t('新备份创建并校验成功后会替代当前备份。若需留存旧版，请先将它复制到独立存储。'),t('创建新备份'),{
+    type:'warning',confirmButtonText:t('创建并替代'),cancelButtonText:t('取消')
    })
   }
   if(disposed||!admin.value)return
   const created=await api('/operations/backup','POST')
   if(disposed||!admin.value)return
-  if(created?.cleanup_pending)ElMessage.warning('新备份已创建，旧备份清理未完成，请管理员检查存储。')
-  else ElMessage.success('新备份已创建')
+  if(created?.cleanup_pending)ElMessage.warning(t('新备份已创建，旧备份清理未完成，请管理员检查存储。'))
+  else ElMessage.success(t('新备份已创建'))
   await read()
  }catch(e){
   if(e!=='cancel'&&e!=='close'&&!disposed)ElMessage.error((e as Error).message)
@@ -122,34 +123,34 @@ onMounted(refresh)
 <template>
  <section v-if="admin" class="backup-settings" :aria-busy="!!busy">
   <header class="backup-heading">
-   <h3>最新备份</h3>
+   <h3>{{ t('最新备份') }}</h3>
    <div class="backup-buttons">
-    <el-button :icon="Refresh" :loading="busy==='load'" :disabled="locked" @click="refresh">刷新状态</el-button>
-    <el-button type="primary" :icon="FolderChecked" :loading="busy==='create'" :disabled="locked" @click="createBackup">创建在线备份</el-button>
+    <el-button :icon="Refresh" :loading="busy==='load'" :disabled="locked" @click="refresh">{{ t('刷新状态') }}</el-button>
+    <el-button type="primary" :icon="FolderChecked" :loading="busy==='create'" :disabled="locked" @click="createBackup">{{ t('创建在线备份') }}</el-button>
    </div>
   </header>
-  <p>只保留最新一份应用备份。新备份创建并校验成功后会替代旧备份，如需留存请先另存副本。</p>
+  <p>{{ t('只保留最新一份应用备份。新备份创建并校验成功后会替代旧备份，如需留存请先另存副本。') }}</p>
   <div v-if="backupError" class="empty-backup warning" role="alert">{{backupError}}</div>
   <article v-else-if="latest" class="backup-summary">
    <dl>
-    <div><dt>创建时间（北京时间）</dt><dd>{{fmtDate(latest.created_at)}}</dd></div>
-    <div class="backup-id"><dt>备份 ID</dt><dd><code>{{latest.id}}</code></dd></div>
-    <div><dt>附件</dt><dd>
-     <button type="button" class="file-link" :aria-label="'查看备份附件明细，共 '+(latest.files??'未知')+' 份'"
-      :disabled="locked||filesLoading" @click="openFiles">{{latest.files??'—'}} 份</button>
+    <div><dt>{{ t('创建时间（北京时间）') }}</dt><dd>{{fmtDate(latest.created_at)}}</dd></div>
+    <div class="backup-id"><dt>{{ t('备份 ID') }}</dt><dd><code>{{latest.id}}</code></dd></div>
+    <div><dt>{{ t('附件') }}</dt><dd>
+     <button type="button" class="file-link" :aria-label="t('查看备份附件明细，共 ')+(latest.files??t('未知'))+t(' 份')"
+      :disabled="locked||filesLoading" @click="openFiles">{{latest.files??'—'}} {{ t('份') }}</button>
     </dd></div>
-    <div><dt>导入原件</dt><dd>{{latest.imports??'—'}} 份</dd></div>
+    <div><dt>{{ t('导入原件') }}</dt><dd>{{latest.imports??'—'}} {{ t('份') }}</dd></div>
    </dl>
-   <el-button type="primary" plain :disabled="locked" @click="selectedId=latest.id">恢复</el-button>
+   <el-button type="primary" plain :disabled="locked" @click="selectedId=latest.id">{{ t('恢复备份') }}</el-button>
   </article>
-  <div v-else class="empty-backup" role="status">{{busy==='load'?'正在加载最新备份…':busy==='create'?'正在创建备份…':'暂无应用备份。点击「创建在线备份」保存数据库、附件和导入原件。'}}</div>
-  <p v-if="latest">点「恢复」可校验并试恢复到隔离目录。正式恢复需要管理员停服操作。</p>
+  <div v-else class="empty-backup" role="status">{{busy==='load'?t('正在加载最新备份…'):busy==='create'?t('正在创建备份…'):t('暂无应用备份。点击「创建在线备份」保存数据库、附件和导入原件。')}}</div>
+  <p v-if="latest">{{ t('点「恢复」可校验并试恢复到隔离目录。正式恢复需要管理员停服操作。') }}</p>
   <RetentionSettings v-if="!statusError" :stats="stats" :disabled="!!busy"
    @pending="retentionBusy=$event" @refresh="refresh"/>
-  <h3 class="status-heading">运行状态</h3>
+  <h3 class="status-heading">{{ t('运行状态') }}</h3>
   <p v-if="statusError" class="warning" role="alert">{{statusError}}</p>
   <template v-else>
-   <p v-if="stats.storage_warning" class="warning" role="alert">附件已用空间接近存储限额，请及时检查。</p>
+   <p v-if="stats.storage_warning" class="warning" role="alert">{{ t('附件已用空间接近存储限额，请及时检查。') }}</p>
    <dl class="runtime">
     <div v-for="[label,value] in metrics" :key="label">
      <dt>{{label}}</dt><dd>{{value}}</dd>
@@ -159,14 +160,14 @@ onMounted(refresh)
   <BackupRestoreDialog v-if="latest&&latest.id===selectedId" :key="latest.id"
    :backup-id="latest.id" :created-at="latest.created_at" @close="selectedId=''"/>
   <el-dialog v-if="latest&&latest.id===fileId" :model-value="true" class="compact-editor-dialog backup-files-dialog"
-   align-center width="min(900px,96vw)" title="备份附件明细" @close="closeFiles">
-   <p>{{fmtDate(latest.created_at)}}（北京时间） · 备份 ID <code>{{fileId}}</code></p>
-   <p v-if="filesLoading" role="status">正在读取备份时的附件和关联任务…</p>
+   align-center width="min(900px,96vw)" :title="t('备份附件明细')" @close="closeFiles">
+   <p>{{fmtDate(latest.created_at)}}{{ t('（北京时间） · 备份 ID') }} <code>{{fileId}}</code></p>
+   <p v-if="filesLoading" role="status">{{ t('正在读取备份时的附件和关联任务…') }}</p>
    <p v-else-if="fileError" class="warning" role="alert">{{fileError}}
-    <el-button link type="primary" @click="openFiles">重新加载</el-button>
+    <el-button link type="primary" @click="openFiles">{{ t('重新加载') }}</el-button>
    </p>
    <template v-else>
-    <p>共 {{files.length}} 份附件，显示备份时的任务关联。</p>
+    <p>{{ t('共') }} {{files.length}} {{ t('份附件，显示备份时的任务关联。') }}</p>
     <BackupRecords :rows="files"/>
    </template>
   </el-dialog>

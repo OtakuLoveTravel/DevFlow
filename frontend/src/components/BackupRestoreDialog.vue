@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {t} from '../i18n'
 import {computed,onBeforeUnmount,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {CopyDocument} from '@element-plus/icons-vue'
@@ -11,7 +12,7 @@ const emit=defineEmits<{close:[]}>()
 const store=useWorkspace()
 const admin=computed(()=>store.user?.role==='admin')
 const verifying=ref(false),error=ref('')
-const counts={users:'成员',projects:'项目',tasks:'任务',report_snapshots:'报告快照',files:'附件',import_sources:'导入原件'}
+const counts={get users(){return t('成员')},get projects(){return t('项目')},get tasks(){return t('任务')},get report_snapshots(){return t('报告快照')},get files(){return t('附件')},get import_sources(){return t('导入原件')}}
 type Trial={verified:boolean;backup_id:string}&Record<keyof typeof counts,number>
 const result=ref<Trial|null>(null)
 const commandField=ref<HTMLTextAreaElement>()
@@ -33,11 +34,11 @@ async function preview(){
  try{
   const trial:Trial=await api('/operations/backups/'+encodeURIComponent(id)+'/restore-preview','POST')
   if(token!==request)return
-  if(trial?.backup_id!==id)throw new Error('备份记录已变化，请关闭后刷新状态。')
+  if(trial?.backup_id!==id)throw new Error(t('备份记录已变化，请关闭后刷新状态。'))
   if(trial.verified!==true||!Object.keys(counts).every(key=>{
    const count=trial[key as keyof typeof counts]
    return Number.isSafeInteger(count)&&count>=0
-  }))throw new Error('未能确认试恢复结果，请重试。')
+  }))throw new Error(t('未能确认试恢复结果，请重试。'))
   result.value=trial
  }catch(e){
   if(token===request)error.value=(e as Error).message
@@ -50,55 +51,55 @@ async function copyCommand(){
  if(!field||!admin.value)return
  try{
   await navigator.clipboard.writeText(command.value)
-  ElMessage.success('已复制恢复命令')
+  ElMessage.success(t('已复制恢复命令'))
  }catch{
   // 内网 HTTP 页面通常没有 Clipboard API。保留文本选择供手动复制。
   field.focus()
   field.select()
   try{
-   if(document.execCommand('copy')){ElMessage.success('已复制恢复命令');return}
+   if(document.execCommand('copy')){ElMessage.success(t('已复制恢复命令'));return}
   }catch{/* 浏览器可能关闭旧的复制接口。 */}
-  ElMessage.info('已选中命令，请手动复制')
+  ElMessage.info(t('已选中命令，请手动复制'))
  }
 }
 </script>
 
 <template>
- <el-dialog v-if="admin" :model-value="true" title="恢复备份" width="min(680px,94vw)"
+ <el-dialog v-if="admin" :model-value="true" :title="t('恢复备份')" width="min(680px,94vw)"
   class="compact-editor-dialog backup-restore-dialog" align-center :close-on-click-modal="false" @close="emit('close')">
   <div class="restore-body">
    <dl class="selection">
-    <dt>创建时间</dt><dd>{{fmtDate(createdAt)}}（北京时间）</dd>
-    <dt>备份 ID</dt><dd><code>{{backupId}}</code></dd>
+    <dt>{{ t('创建时间') }}</dt><dd>{{fmtDate(createdAt)}}{{ t('（北京时间）') }}</dd>
+    <dt>{{ t('备份 ID') }}</dt><dd><code>{{backupId}}</code></dd>
    </dl>
    <div class="trial-head">
-    <h3>先验证备份</h3>
-    <el-button type="primary" :loading="verifying" @click="preview">校验并试恢复</el-button>
+    <h3>{{ t('先验证备份') }}</h3>
+    <el-button type="primary" :loading="verifying" @click="preview">{{ t('校验并试恢复') }}</el-button>
    </div>
-   <p>试恢复只写入隔离目录，完成后自动清理，当前数据不会切换。</p>
+   <p>{{ t('试恢复只写入隔离目录，完成后自动清理，当前数据不会切换。') }}</p>
    <div role="status" :aria-busy="verifying">
-    <p v-if="verifying">正在校验数据库、附件和导入原件…</p>
-    <p v-else-if="error" class="failure" role="alert">试恢复未通过。{{error}}</p>
+    <p v-if="verifying">{{ t('正在校验数据库、附件和导入原件…') }}</p>
+    <p v-else-if="error" class="failure" role="alert">{{ t('试恢复未通过。') }}{{error}}</p>
     <div v-else-if="result" class="trial-result">
-     <strong>校验并试恢复通过</strong>
+     <strong>{{ t('校验并试恢复通过') }}</strong>
      <dl>
       <div v-for="(label,key) in counts" :key="key"><dt>{{label}}</dt><dd>{{result[key]}}</dd></div>
      </dl>
     </div>
    </div>
-   <h3 class="offline">正式恢复需管理员停服操作</h3>
+   <h3 class="offline">{{ t('正式恢复需管理员停服操作') }}</h3>
    <ol>
-    <li>停服并保留原数据卷。恢复到新的空目录，切勿覆盖当前数据。</li>
-    <li>按 README 安装依赖后，在源码根目录运行下方命令。请替换实际路径，Docker 部署按挂载路径调整，详见 <code>docs/deploy-105.md</code>。</li>
-    <li>核对备份时间之后的写入、邮件和订阅记录，防止数据丢失或重复发信。确认后将应用切换到新目录再启动。</li>
+    <li>{{ t('停服并保留原数据卷。恢复到新的空目录，切勿覆盖当前数据。') }}</li>
+    <li>{{ t('按 README 安装依赖后，在源码根目录运行下方命令。请替换实际路径，Docker 部署按挂载路径调整，详见') }} <code>docs/deploy-105.md</code>。</li>
+    <li>{{ t('核对备份时间之后的写入、邮件和订阅记录，防止数据丢失或重复发信。确认后将应用切换到新目录再启动。') }}</li>
    </ol>
-   <label for="restore-command">离线恢复命令</label>
+   <label for="restore-command">{{ t('离线恢复命令') }}</label>
    <textarea id="restore-command" ref="commandField" :value="command" readonly spellcheck="false"
     rows="2" @focus="commandField?.select()"/>
   </div>
   <template #footer>
-   <el-button @click="emit('close')">关闭</el-button>
-   <el-button :icon="CopyDocument" @click="copyCommand">复制命令</el-button>
+   <el-button @click="emit('close')">{{ t('关闭') }}</el-button>
+   <el-button :icon="CopyDocument" @click="copyCommand">{{ t('复制命令') }}</el-button>
   </template>
  </el-dialog>
 </template>

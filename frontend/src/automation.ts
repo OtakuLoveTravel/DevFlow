@@ -1,35 +1,36 @@
+import {t} from './i18n'
 import {onScopeDispose, ref, shallowRef, watch} from 'vue'
 import {api} from './api/client'
 import type {Row} from './domain'
 
 export const phaseNames:Record<string,string> = {
-  ready:'可执行', missing:'缺条件', claimed:'已领取', running:'执行中',
-  blocked:'受阻', review:'待验收', peer:'他人已领取',
+  get ready(){return t('可执行')}, get missing(){return t('缺条件')}, get claimed(){return t('已领取')}, get running(){return t('执行中')},
+  get blocked(){return t('受阻')}, get review(){return t('待验收')}, get peer(){return t('他人已领取')},
 }
 
 export function clientSummary(tasks:Row[]) {
   const active = tasks.filter(t => Date.parse(t.lease_expires_at) > Date.now())
   const running = active.filter(t => t.phase === 'running').length
   const claimed = active.filter(t => t.phase === 'claimed').length
-  return [running && `${running} 项执行中`, claimed && `${claimed} 项已领取`].filter(Boolean).join(' · ')
-    || '当前执行情况未知'
+  return [running && t('{v0} 项执行中',{v0:running}), claimed && t('{v0} 项已领取',{v0:claimed})].filter(Boolean).join(' · ')
+    || t('当前执行情况未知')
 }
 
 export function dispatchLabel(note:Row) {
   if (note.status === 'preview') {
-    if (note.error?.includes('未配置')) return '未配置'
-    if (note.error?.includes('未验证')) return '未验证'
+    if (note.error?.includes('未配置')) return t('未配置')
+    if (note.error?.includes('未验证')) return t('未验证')
   }
   const names:Record<string,string> = {
-    preview:'未投递', pending:'排队中', sending:'发送中', retry:'等待重试',
-    failed:'发送失败', uncertain:'待核对', needs_attention:'需处理', sent:'已发送', blocked:'待处理',
+    get preview(){return t('未投递')}, get pending(){return t('排队中')}, get sending(){return t('发送中')}, get retry(){return t('等待重试')},
+    get failed(){return t('发送失败')}, get uncertain(){return t('待核对')}, get needs_attention(){return t('需处理')}, get sent(){return t('已发送')}, get blocked(){return t('待处理')},
   }
-  return names[note.status] || '状态未知'
+  return names[note.status] || t('状态未知')
 }
 
 export function subscriptionPrompt(url:string|null) {
   if (!url) return ''
-  return `请订阅 ${url}，校验来源和安装包，使用本人账号和安全文件中的个人 Key 接入。核对授权项目和本机目录，已有订阅请更新并保留启停状态。首次安装保持暂停，等我明确启用。`
+  return t('请订阅 {v0}，校验来源和安装包，使用本人账号和安全文件中的个人 Key 接入。核对授权项目和本机目录，已有订阅请更新并保留启停状态。首次安装保持暂停，等我明确启用。',{v0:url})
 }
 
 // 账号、任务版本或全局范围切换时作废上次响应，包括不支持取消请求的传输层。
