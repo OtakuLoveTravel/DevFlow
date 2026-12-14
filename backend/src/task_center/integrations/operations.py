@@ -141,11 +141,12 @@ def _managed_files(directory, manifest):
     return True
 
 
-def _prune_previous(db, keep):
-    """Run after the new backup has been checked and its registry commit has succeeded."""
-    if _latest(db).id != keep:
-        raise AppError("BACKUP_CHANGED", "最新备份已变更，请刷新后再试", 409)
-    directories = []
+def directory_bytes(directory):
+    return sum(path.stat().st_size for path in directory.rglob("*")
+               if not path.is_symlink() and path.is_file())
+
+
+def previous_backups(db, keep):
     for row in db.scalars(select(BackupManifest).where(BackupManifest.id != keep)).all():
         try:
             directory = _registered_directory(DATA_DIR / "backups", row)
@@ -155,18 +156,37 @@ def _prune_previous(db, keep):
         except (AppError, OSError):
             logger.warning("无法安全清理旧备份，已保留其记录")
             continue
-        directories.append(directory)
+        yield row, directory, directory_bytes(directory)
+
+
+def _prune_previous(db, keep):
+    """Run after the new backup has been checked and its registry commit has succeeded."""
+    if _latest(db).id != keep:
+        raise AppError("BACKUP_CHANGED", "最新备份已变更，请刷新后再试", 409)
+    directories = []
+    for row, directory, size in previous_backups(db, keep):
+        directories.append((directory, size))
         db.delete(row)
+
     if directories:
         # Fail closed on a busy/failing registry. A retry can still inspect every original.
         db.commit()
     removed = 0
-    for directory in directories:
+    freed = 0
+    for directory, size in directories:
         try:
             shutil.rmtree(directory)
             removed += 1
+            freed += size
         except OSError:
             logger.warning("旧备份目录未完全清理，请管理员核对存储")
+    if removed:
+        from task_center.integrations.retention import record, write_lock
+        from task_center.models import User
+        write_lock(db)
+        owner = db.get(User, _latest(db).created_by)
+        record(db, owner.name if owner else "系统", "rotation", backups=removed, bytes=freed)
+        db.commit()
     return removed
 
 
@@ -348,21 +368,27 @@ def preview_restore(db, backup_id):
 def retain_latest_backup(db, backup_id):
     """Explicit maintenance for upgrades. Require the operator's exact, verified selection."""
     with backup_lock() as root:
-        directory = _selected(db, root, backup_id)
-        manifest = _verified_manifest(directory)
-        for name, key in (("files", "files"), ("imports", "import_sources")):
-            for item in manifest.get(key, []):
-                storage_key = item["storage_key"]
-                if not safe_storage_key(storage_key) or (name == "imports" and storage_key.endswith(".credentials.json")):
-                    raise AppError("BACKUP_INVALID", "备份清单中的文件路径无效")
-                path = directory / name / storage_key
-                if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
-                        or path.stat().st_size != item.get("size") or sha256(path) != item["sha256"]):
-                    raise AppError("BACKUP_INVALID", "文件校验失败，已保留原备份")
+        verify_latest(db, root, backup_id)
         return _prune_previous(db, backup_id)
 
 
+def verify_latest(db, root, backup_id):
+    directory = _selected(db, root, backup_id)
+    manifest = _verified_manifest(directory)
+    for name, key in (("files", "files"), ("imports", "import_sources")):
+        for item in manifest.get(key, []):
+            storage_key = item["storage_key"]
+            if not safe_storage_key(storage_key) or (name == "imports" and storage_key.endswith(".credentials.json")):
+                raise AppError("BACKUP_INVALID", "备份清单中的文件路径无效")
+            path = directory / name / storage_key
+            if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
+                    or path.stat().st_size != item.get("size") or sha256(path) != item["sha256"]):
+                raise AppError("BACKUP_INVALID", "文件校验失败，已保留原备份")
+
+
+
 def operation_status(db):
+    from task_center.integrations.retention import status_fields
     from task_center.integrations.records import Notification, GenerationRun
     disk = shutil.disk_usage(DATA_DIR)
     size = sum(p.stat().st_size for p in (DATA_DIR / "files").glob("*") if p.is_file())
@@ -375,5 +401,5 @@ def operation_status(db):
         "notifications_attention": sum(by_status.get(status, 0) for status in ("failed", "uncertain", "needs_attention")),
         "latest_backup": latest_backup(db),
         "active_generations": db.scalar(select(func.count()).select_from(GenerationRun).where(GenerationRun.status == "running")),
-        "audit_retention_days": None, "file_retention_days": None,
+        **status_fields(db),
     }

@@ -3,9 +3,12 @@ import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {FolderChecked,Refresh} from '@element-plus/icons-vue'
 import {api} from '../api/client'
+import {backupSize as bytes} from '../backup'
 import {fmtDate,type Row} from '../domain'
 import {useWorkspace} from '../stores/workspace'
 import BackupRestoreDialog from './BackupRestoreDialog.vue'
+import BackupRecords from './BackupRecords.vue'
+import RetentionSettings from './RetentionSettings.vue'
 
 type Summary={id:string;created_at:string;files:number|null;imports:number|null}
 const store=useWorkspace()
@@ -14,9 +17,34 @@ const stats=shallowRef<Row>({})
 const latest=shallowRef<Summary|null>(null)
 const busy=ref<'load'|'create'|''>('')
 const statusError=ref(''),backupError=ref(''),selectedId=ref('')
+const retentionBusy=ref(false)
+const locked=computed(()=>!!busy.value||retentionBusy.value)
+const fileId=ref(''),fileError=ref(''),filesLoading=ref(false),files=shallowRef<Row[]>([])
+let filesRequest=0
 let disposed=false
 onBeforeUnmount(()=>{disposed=true})
 
+function closeFiles(){
+ filesRequest++
+ fileId.value=fileError.value=''
+ files.value=[]
+ filesLoading.value=false
+}
+async function openFiles(){
+ if(!admin.value||locked.value||!latest.value||filesLoading.value)return
+ const id=latest.value.id,request=++filesRequest
+ fileId.value=id
+ fileError.value=''
+ files.value=[]
+ filesLoading.value=true
+ try{
+  const items=await api('/operations/backups/'+encodeURIComponent(id)+'/files')
+  if(!Array.isArray(items))throw new Error('未取得备份附件明细。')
+  if(request===filesRequest&&!disposed&&admin.value&&id===latest.value?.id)files.value=items
+ }catch(e){
+  if(request===filesRequest&&!disposed)fileError.value=(e as Error).message
+ }finally{if(request===filesRequest)filesLoading.value=false}
+}
 function count(value:unknown,rows:unknown){
  if(typeof value==='number'&&Number.isSafeInteger(value)&&value>=0)return value
  return Array.isArray(rows)?rows.length:null
@@ -32,31 +60,23 @@ function summarize(row:Row):Summary{
   imports:count(row.import_source_count,row.manifest?.import_sources)
  }
 }
-function bytes(value:unknown){
- if(typeof value!=='number'||!Number.isFinite(value)||value<0)return '—'
- const units=['B','KiB','MiB','GiB','TiB']
- const index=Math.min(units.length-1,Math.floor(Math.log(Math.max(1,value))/Math.log(1024)))
- return (value/1024**index).toFixed(index?1:0)+' '+units[index]
-}
-function days(value:unknown){
- return value===null?'未设置':typeof value==='number'?value+' 天':'—'
-}
 const metrics=computed(()=>{
  const s=stats.value
  return [
   ['数据库',s.database||'—'],['附件已用 / 限额',bytes(s.storage_bytes)+' / '+bytes(s.storage_limit_bytes)],
   ['磁盘可用 / 总量',bytes(s.disk_free_bytes)+' / '+bytes(s.disk_total_bytes)],
-  ['待发送通知',s.notifications_pending??'—'],['需处理通知',s.notifications_attention??'—'],
-  ['生成中的任务',s.active_generations??'—'],['审计记录保留期',days(s.audit_retention_days)],['文件保留期',days(s.file_retention_days)]
+  ['生成中的任务',s.active_generations??'—'],['最新备份占用',bytes(s.backup_bytes)],['全部备份占用',bytes(s.backup_total_bytes)],
+  ['待发送通知',s.notifications_pending??'—'],['需处理通知',s.notifications_attention??'—']
  ]
 })
 async function read(){
+ closeFiles()
  selectedId.value=''
  statusError.value=backupError.value=''
  const [status,backups]=await Promise.allSettled([api('/operations/status'),api('/operations/backups')])
  if(disposed||!admin.value)return
  if(status.status==='fulfilled'&&status.value){
-  // 运行状态中也包含完整的文件清单，界面只保留标量指标。
+  // 附件明细只在管理员点击本次备份的数量后读取。
   const {latest_backup,...values}=status.value
   stats.value=values
  }else{
@@ -78,7 +98,7 @@ async function refresh(){
  try{await read()}finally{busy.value=''}
 }
 async function createBackup(){
- if(busy.value||!admin.value)return
+ if(locked.value||!admin.value)return
  busy.value='create'
  try{
   if(latest.value||backupError.value){
@@ -104,8 +124,8 @@ onMounted(refresh)
   <header class="backup-heading">
    <h3>最新备份</h3>
    <div class="backup-buttons">
-    <el-button :icon="Refresh" :loading="busy==='load'" :disabled="!!busy" @click="refresh">刷新状态</el-button>
-    <el-button type="primary" :icon="FolderChecked" :loading="busy==='create'" :disabled="!!busy" @click="createBackup">创建在线备份</el-button>
+    <el-button :icon="Refresh" :loading="busy==='load'" :disabled="locked" @click="refresh">刷新状态</el-button>
+    <el-button type="primary" :icon="FolderChecked" :loading="busy==='create'" :disabled="locked" @click="createBackup">创建在线备份</el-button>
    </div>
   </header>
   <p>只保留最新一份应用备份。新备份创建并校验成功后会替代旧备份，如需留存请先另存副本。</p>
@@ -114,13 +134,18 @@ onMounted(refresh)
    <dl>
     <div><dt>创建时间（北京时间）</dt><dd>{{fmtDate(latest.created_at)}}</dd></div>
     <div class="backup-id"><dt>备份 ID</dt><dd><code>{{latest.id}}</code></dd></div>
-    <div><dt>附件</dt><dd>{{latest.files??'—'}} 份</dd></div>
+    <div><dt>附件</dt><dd>
+     <button type="button" class="file-link" :aria-label="'查看备份附件明细，共 '+(latest.files??'未知')+' 份'"
+      :disabled="locked||filesLoading" @click="openFiles">{{latest.files??'—'}} 份</button>
+    </dd></div>
     <div><dt>导入原件</dt><dd>{{latest.imports??'—'}} 份</dd></div>
    </dl>
-   <el-button type="primary" plain :disabled="!!busy" @click="selectedId=latest.id">恢复</el-button>
+   <el-button type="primary" plain :disabled="locked" @click="selectedId=latest.id">恢复</el-button>
   </article>
   <div v-else class="empty-backup" role="status">{{busy==='load'?'正在加载最新备份…':busy==='create'?'正在创建备份…':'暂无应用备份。点击「创建在线备份」保存数据库、附件和导入原件。'}}</div>
   <p v-if="latest">点「恢复」可校验并试恢复到隔离目录。正式恢复需要管理员停服操作。</p>
+  <RetentionSettings v-if="!statusError" :stats="stats" :disabled="!!busy"
+   @pending="retentionBusy=$event" @refresh="refresh"/>
   <h3 class="status-heading">运行状态</h3>
   <p v-if="statusError" class="warning" role="alert">{{statusError}}</p>
   <template v-else>
@@ -133,17 +158,32 @@ onMounted(refresh)
   </template>
   <BackupRestoreDialog v-if="latest&&latest.id===selectedId" :key="latest.id"
    :backup-id="latest.id" :created-at="latest.created_at" @close="selectedId=''"/>
+  <el-dialog v-if="latest&&latest.id===fileId" :model-value="true" class="compact-editor-dialog backup-files-dialog"
+   align-center width="min(900px,96vw)" title="备份附件明细" @close="closeFiles">
+   <p>{{fmtDate(latest.created_at)}}（北京时间） · 备份 ID <code>{{fileId}}</code></p>
+   <p v-if="filesLoading" role="status">正在读取备份时的附件和关联任务…</p>
+   <p v-else-if="fileError" class="warning" role="alert">{{fileError}}
+    <el-button link type="primary" @click="openFiles">重新加载</el-button>
+   </p>
+   <template v-else>
+    <p>共 {{files.length}} 份附件，显示备份时的任务关联。</p>
+    <BackupRecords :rows="files"/>
+   </template>
+  </el-dialog>
  </section>
 </template>
 
 <style scoped>
+:global(.el-overlay-dialog>.el-dialog.backup-files-dialog){margin:auto!important}
+.file-link{font:inherit;color:#126c54;text-decoration:underline;text-underline-offset:3px;border:none;background:none;padding:3px 8px;margin:-3px -8px;cursor:pointer}
+.file-link:disabled{cursor:default;color:#64786e}
 .backup-settings{flex:none;min-width:0;padding:16px 0;color:#233d34}
 .backup-heading,.backup-buttons,.backup-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .backup-heading,.backup-summary{justify-content:space-between}
 .backup-buttons .el-button{margin:0}
 h3{margin:0;font-size:16px;color:#203d32}
-.status-heading{margin-top:28px}
-p,.empty-backup{color:#536c61;font-size:13px;line-height:1.65;margin:7px 0}
+.status-heading{margin-top:20px}
+p,.empty-backup{color:#536c61;font-size:13px;line-height:1.65;margin:7px 0;overflow-wrap:anywhere}
 .backup-summary,.empty-backup{margin-top:14px;padding:18px;border:1px solid #d7e6de;border-radius:10px;background:#f7fbf9}
 dl{display:grid;margin:0;gap:16px}
 .backup-summary dl{flex:1;min-width:0;grid-template-columns:minmax(160px,1fr) minmax(245px,1.6fr) repeat(2,minmax(74px,.55fr))}

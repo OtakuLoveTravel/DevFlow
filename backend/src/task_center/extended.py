@@ -24,6 +24,7 @@ from task_center.integrations.reporting import summary, build_excel, build_word,
 from task_center.integrations.mail import REPORT_PREFIXES, enqueue_notification, account_view, encrypt_secret, allowed_mail_hosts, send_message, process_outbox, route_account
 from task_center.integrations.providers import model_config, public_config, config_defaults, resolve_provider, stream_provider
 from task_center.integrations.assistant import conversation_for, run_for, start_run, recover_generation_runs, cancel_generation
+from task_center.integrations import retention
 from task_center.integrations.operations import create_backup, latest_backup, operation_status, preview_restore
 
 router=APIRouter(prefix='/api/v1')
@@ -709,6 +710,37 @@ def get_operation_status(db=Depends(get_db),actor=Depends(get_principal)):
     return operation_status(db)
 
 
+def _require_operations_admin(actor):
+    if actor.role != 'admin' or actor.agent_id:
+        raise AppError('FORBIDDEN', '仅组织管理员可管理数据保留与备份', 403)
+
+
+@router.put('/operations/retention')
+def save_retention(payload: dict, db=Depends(get_db), actor=Depends(get_principal)):
+    _require_operations_admin(actor)
+    return retention.save(db, actor, payload)
+
+
+@router.get('/operations/backups/{backup_id}/files')
+def backup_files(backup_id: str, db=Depends(get_db), actor=Depends(get_principal)):
+    _require_operations_admin(actor)
+    return retention.snapshot_files(db, backup_id)
+
+
+@router.post('/operations/cleanup/preview')
+def cleanup_preview(db=Depends(get_db), actor=Depends(get_principal)):
+    _require_operations_admin(actor)
+    return retention.cleanup(db, actor)
+
+
+@router.post('/operations/cleanup')
+def cleanup_execute(payload: dict, db=Depends(get_db), actor=Depends(get_principal)):
+    _require_operations_admin(actor)
+    if not isinstance(payload.get('token'), str) or not payload['token']:
+        raise AppError('PREVIEW_REQUIRED', '请先预览清理范围')
+    return retention.cleanup(db, actor, payload['token'])
+
+
 @router.post('/operations/backup')
 def backup_operation(db=Depends(get_db),actor=Depends(get_principal)):
     if actor.role!='admin': raise AppError('FORBIDDEN','仅组织管理员可创建备份',403)
@@ -786,4 +818,10 @@ def scheduler_tick():
         _process_subscriptions(); _process_export_jobs(); process_outbox()
     except Exception:
         logger.exception('Scheduler tick failed')
-    finally: _scheduler_lock.release()
+    try:
+        with SessionLocal() as db:
+            retention.run_due(db)
+    except Exception:
+        logger.exception('Retention scheduler failed')
+    finally:
+        _scheduler_lock.release()
