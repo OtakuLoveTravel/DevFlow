@@ -1,9 +1,12 @@
 """Persistent records owned by assistant, delivery notifications and reporting."""
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import Boolean, Index, Integer, JSON, String, Text, UniqueConstraint, ForeignKey, text
+from sqlalchemy import (
+    Boolean, Column, DDL, ForeignKey, Index, Integer, JSON, String, Table, Text, UniqueConstraint, event, text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 from task_center.core.database import Base
+from task_center.integrations import report_index_v1
 
 
 def uid():
@@ -75,6 +78,7 @@ class NotificationAttempt(Base):
 
 
 class ReportSnapshot(Base):
+    __table_args__ = (Index(report_index_v1.INDEX_NAME, *report_index_v1.INDEX_COLUMNS),)
     __tablename__ = 'report_snapshots'
     cadence: Mapped[str] = mapped_column(String, default='weekly', server_default='weekly')
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
@@ -88,6 +92,18 @@ class ReportSnapshot(Base):
     data: Mapped[dict] = mapped_column(JSON)
     created_by: Mapped[str] = mapped_column(String)
     created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+snapshot_refs = Table(
+    'report_snapshot_refs', Base.metadata,
+    Column('snapshot_id', String, ForeignKey('report_snapshots.id', ondelete='CASCADE', onupdate='CASCADE'),
+           primary_key=True),
+    Column('data', JSON, nullable=False),
+)
+for sql in report_index_v1.CREATE_SQL:
+    event.listen(snapshot_refs, 'after_create', DDL(sql).execute_if(dialect='sqlite'))
+for sql in report_index_v1.DROP_SQL:
+    event.listen(snapshot_refs, 'before_drop', DDL(sql).execute_if(dialect='sqlite'))
 
 
 class ReportSubscription(Base):

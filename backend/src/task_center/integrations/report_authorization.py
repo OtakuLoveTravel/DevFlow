@@ -1,49 +1,32 @@
 """报告权限只在一次请求内批量加载。访问判定仍由 TaskService 执行。"""
 from functools import cached_property
 
-from sqlalchemy import JSON, literal_column, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only
 
 from task_center.core.errors import AppError
 from task_center.core.security import Principal, principal_for_user
-from task_center.integrations.records import ReportSnapshot
+from task_center.integrations.records import ReportSnapshot, snapshot_refs
 from task_center.models import File, Project, Task, TaskFile, User
 from task_center.services import TaskService
 
 
-# 历史列表只读取授权所需的引用，避免把快照里重复的任务正文、附件内容和成员明细载入 Python。
-# 老版本没有 _team_project_ids 时，仍要从 tasks 与 by_project 恢复项目范围。
-_REFERENCES = literal_column("""
-json_object(
-    'tasks', (SELECT json_group_array(json_object(
-        'id', json_extract(t.value, '$.id'),
-        'project_id', json_extract(t.value, '$.project_id'),
-        'attachments', (SELECT json_group_array(json_object('id', json_extract(a.value, '$.id')))
-                        FROM json_each(t.value, '$.attachments') AS a)))
-        FROM json_each(report_snapshots.data, '$.tasks') AS t),
-    'worklogs', (SELECT json_group_array(json_object(
-        'id', json_extract(w.value, '$.id'),
-        'task_id', json_extract(w.value, '$.task_id'),
-        'user_id', json_extract(w.value, '$.user_id')))
-        FROM json_each(report_snapshots.data, '$.worklogs') AS w),
-    'by_project', (SELECT json_group_array(json_object('project_id', json_extract(p.value, '$.project_id')))
-                   FROM json_each(report_snapshots.data, '$.by_project') AS p),
-    '_team_project_ids', json_extract(report_snapshots.data, '$._team_project_ids'),
-    '_project_ids', json_extract(report_snapshots.data, '$._project_ids'),
-    '_has_subject_name', json_type(report_snapshots.data, '$.subject_user_name') IS NOT NULL,
-    'subject_user_name', json_extract(report_snapshots.data, '$.subject_user_name')
-)
-""", type_=JSON).label('data')
-
-
 def history_rows(db: Session, team_id: str, user_id: str | None, cadence: str):
+    """列表只读元数据和授权引用，读取某一具体版本时才加载原始快照。"""
     row = ReportSnapshot
-    query = select(row.id, row.team_id, row.subject_user_id, row.snapshot_key, row.week_start, row.cutoff,
-                   row.revision, row.supersedes_id, _REFERENCES).where(
-        row.cadence == cadence, row.team_id == team_id, row.subject_user_id == user_id)
-    if cadence == 'weekly' and user_id:
-        return db.execute(query.order_by(row.week_start.desc(), row.created_at.desc(), row.revision.desc())).all()
-    return db.execute(query.order_by(row.week_start.desc(), row.revision.desc(), row.created_at.desc())).all()
+    query = (
+        select(row.id, row.team_id, row.subject_user_id, row.snapshot_key, row.week_start, row.cutoff,
+               row.revision, row.supersedes_id, row.cadence, snapshot_refs.c.data)
+        .join(snapshot_refs, snapshot_refs.c.snapshot_id == row.id)
+        .where(row.team_id == team_id, row.cadence == cadence, row.subject_user_id == user_id)
+    )
+    if cadence == 'daily':
+        order = (row.created_at.desc(), row.revision.desc(), row.id.desc())
+    elif cadence == 'weekly' and user_id:
+        order = (row.created_at.desc(), row.revision.desc())
+    else:
+        order = (row.revision.desc(), row.created_at.desc())
+    return db.execute(query.order_by(row.week_start.desc(), *order)).all()
 
 
 class ReportAccess:

@@ -85,12 +85,12 @@ class DailyScope:
                    for t in snapshot.data['tasks'])
 
     def history(self) -> list[dict]:
-        statement = select(ReportSnapshot).filter_by(cadence='daily', team_id=self.team.id, subject_user_id=self.user_id)
-        statement = statement.order_by(ReportSnapshot.week_start.desc(), ReportSnapshot.created_at.desc(),
-                                       ReportSnapshot.revision.desc(), ReportSnapshot.id.desc())
+        from task_center.integrations.report_authorization import history_rows
+
+        snapshots = history_rows(self.db, self.team.id, self.user_id, 'daily')
         return [dict(snapshot_id=s.id, date=s.week_start, cutoff=s.cutoff, revision=s.revision,
                      supersedes_id=s.supersedes_id)
-                for s in self.db.scalars(statement) if self.allows(s)]
+                for s in snapshots if self.allows(s)]
 
     def report(self, value: str | None, snapshot_id: str | None = None, generate: bool = False,
                refresh: bool = False) -> dict:

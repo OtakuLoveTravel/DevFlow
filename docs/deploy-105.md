@@ -38,6 +38,21 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | `0020` | 新增任务来源关联，原任务、依赖和附件关系保留 |
 | `0021` | 新增本人订阅、月发送日和独立月份记录。历史代设订阅保留原范围 |
 | `0022` | 新增可空的 `projects.created_at`。已有项目时间留空，新项目按实际创建时间记录。升级前后的项目总数、原有字段和授权关系应一致 |
+| `0023` | 为日报、周报、月报建立历史索引。每份快照应对应一条 `report_snapshot_refs` 记录，原有报告正文、版本和投递记录保持不变 |
+
+首次建立索引时需要读取全部历史快照，重启前请在独立副本演练，预留构建时间和磁盘空间。可在副本上执行以下只读查询，两项缺失计数都应为 0。
+
+```sql
+SELECT count(*) AS missing_refs
+FROM report_snapshots AS s
+LEFT JOIN report_snapshot_refs AS r ON r.snapshot_id = s.id
+WHERE r.snapshot_id IS NULL;
+
+SELECT count(*) AS orphan_refs
+FROM report_snapshot_refs AS r
+LEFT JOIN report_snapshots AS s ON s.id = r.snapshot_id
+WHERE s.id IS NULL;
+```
 
 升级时还要核对已停用登录的成员。登录开关仅限制网页登录，已经授予的项目关系、独立 MCP 凭据、发件账号和订阅继续按各自规则生效。如需撤回权限，请按[账号交接清单](organization-and-login.md#停用登录后会发生什么)分别处理。
 

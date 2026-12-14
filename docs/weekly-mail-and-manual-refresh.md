@@ -54,6 +54,8 @@
 - **团队报告**需要相应的团队管理权限。只管理部分项目的主管可以预览获授权项目的周报和月报，即使已有全队快照也只显示授权范围。保存、导出全队报告、订阅团队报告和查看团队日报需要完整的团队项目管理权限。
 - **历史快照**按当前权限复核当时收录的项目、任务及相关材料。权限变化后，历史列表会过滤无权读取的版本，直接打开该版本或下载也可能被拒绝。
 
+从迁移 `0023` 起，打开「历史快照」时，系统读取版本信息和授权核对所需的项目、任务、工时、附件等引用。列表保留生成时的成员姓名，正文在选中版本时才加载。索引随原文在同一事务中更新，不保存某次查询的授权结果。项目权限收回后，重新查看列表或打开旧链接都会按最新权限复核。
+
 ## 保存、回看和导出
 
 | 查看场景 | 保存行为 |
@@ -176,6 +178,7 @@ PYTHON_DOTENV_DISABLED=1 TASK_CENTER_DATA_DIR="$PWD/.agent-tmp/report-check/data
   backend/tests/test_weekly_snapshot_performance.py backend/tests/test_weekly_enrichment.py \
   backend/tests/test_stage_reports.py backend/tests/test_daily_reports.py \
   backend/tests/test_personal_reports.py backend/tests/test_weekly_mail.py \
+  backend/tests/test_report_history_visibility.py backend/tests/test_report_snapshot_refs.py \
   backend/tests/test_report_delivery.py backend/tests/test_migrations.py
 npm --prefix frontend test -- daily-reports.test.ts report-toolbar-layout.test.ts \
   current-report-subscription.test.ts report-plan-drill.test.ts \
