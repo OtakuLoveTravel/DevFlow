@@ -43,7 +43,9 @@ def bundle_bytes():
         for path,name in sorted(files.items(), key=lambda pair:pair[1]):
             info = zipfile.ZipInfo(name,(2026,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
             archive.writestr(info,path.read_bytes())
-        archive.writestr('devflow-subscription/runtime/requirements.txt','mcp>=2.3,<3\n')
+        info = zipfile.ZipInfo('devflow-subscription/runtime/requirements.txt',(2026,1,1,0,0,0))
+        info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
+        archive.writestr(info,'mcp>=2.3,<3\n')
     return output.getvalue()
 
 

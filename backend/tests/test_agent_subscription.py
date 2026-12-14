@@ -7,6 +7,14 @@ from fastapi.testclient import TestClient
 from test_mcp import mcp_db
 
 
+def test_subscription_bundle_hash_does_not_change_with_wall_clock(monkeypatch):
+    from task_center.agent_subscription import bundle_bytes
+    monkeypatch.setattr(zipfile.time, 'localtime', lambda *_: (2026,12,14,10,0,0,0,0,0))
+    first = bundle_bytes()
+    monkeypatch.setattr(zipfile.time, 'localtime', lambda *_: (2026,12,14,10,1,0,0,0,0))
+    assert bundle_bytes() == first
+
+
 def test_public_manifest_and_bundle_deploy_without_personal_secrets(monkeypatch):
     from task_center.main import app
     monkeypatch.setenv('TASK_CENTER_PUBLIC_URL','http://192.168.1.105:8000')
