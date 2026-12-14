@@ -124,7 +124,23 @@ export function applyTaskTemplate(current:Row,template:Row[]|Row):Row{
 }
 
 export const clampPage=(page:number,total:number,size:number)=>Math.max(1,Math.min(page,Math.max(1,Math.ceil(total/size))))
-export function workspaceChecklist(projects:Row[],workspaces:Row[]):Row[]{return projects.map(project=>{const row=workspaces.find(w=>w.project_id===project.id&&!w.customer_id);return {...project,project_id:project.id,workspace_id:row?.id,local_directory:row?.local_directory||'',configured:!!row?.local_directory}})}
+export function workspaceChecklist(projects:Row[],workspaces:Row[]):Row[]{
+ const defaults=new Map<string,Row>(),customers=new Map<string,Row[]>()
+ for(const row of workspaces){
+  if(!row.local_directory?.trim())continue
+  if(!row.customer_id)defaults.set(row.project_id,row)
+  else{
+   const group=customers.get(row.project_id)??[]
+   group.push(row)
+   customers.set(row.project_id,group)
+  }
+ }
+ return projects.map(project=>{
+  const base=defaults.get(project.id),customerDirectories=customers.get(project.id)??[]
+  return {...project,project_id:project.id,workspace_id:base?.id,local_directory:base?.local_directory||'',
+          customerDirectories,configured:!!base||customerDirectories.length>0}
+ })
+}
 
 export function taskStatusSummary(tasks:Row[]):Record<string,number>{
  const result:Record<string,number>={total:tasks.length,effective:0,unassigned:0}

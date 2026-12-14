@@ -88,7 +88,23 @@ class WorkspaceService:
 
     def status(self):
         projects=TaskService(self.db,self.actor).get_visible_projects()
-        items=[{**self.context(p['id']),'project_name':p['name'],'configuration_required':True} for p in projects]
+        rows = self._rows([project['id'] for project in projects])
+        customer_counts = {}
+        for (pid, key), row in rows.items():
+            if key and row.local_directory.strip():
+                customer_counts[pid] = customer_counts.get(pid, 0) + 1
+        items = []
+        for project in projects:
+            pid = project['id']
+            base = rows.get((pid, ''))
+            directory = base.local_directory if base and base.local_directory.strip() else ''
+            count = customer_counts.get(pid, 0)
+            # Project coverage is broader than the execution context of a customerless task.
+            items.append(dict(project_id=pid, project_name=project['name'], git_url=project.get('git_url') or '',
+                              customer_id=None, customer_name='', git_branch='', inherited_project_directory=False,
+                              local_directory=directory, default_configured=bool(directory),
+                              customer_directory_count=count, workspace_configured=bool(directory or count),
+                              configuration_required=True))
         return {'projects':items,'missing_count':sum(not p['workspace_configured'] for p in items)}
 
     def _rows(self, projects):

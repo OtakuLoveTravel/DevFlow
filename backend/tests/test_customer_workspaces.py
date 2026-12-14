@@ -82,3 +82,21 @@ def test_imported_pending_review_without_delivery_can_return_for_real_submission
     obj=db.get(Task,t['id']);obj.status='pending_review';obj.source_status='开发完成（等待测试）';db.commit()
     returned=s.action(t['id'],'reject',{'expected_version':t['version'],'reason':'需补交可核查成果'})
     assert returned['status']=='in_progress'
+
+
+def test_customer_only_workspace_counts_once_without_leaking_into_defaults(customer_ctx):
+    from task_center.workspace import WorkspaceService
+    db, _, alice, bob = customer_ctx
+    service = WorkspaceService(db, principal_for_user(alice))
+    service.save({'project_id':'project','customer_id':'c1','local_directory':'/client'})
+    status = service.status()
+    assert status['missing_count'] == 0
+    item, = status['projects']
+    assert item['workspace_configured'] and item['customer_directory_count'] == 1
+    assert not item['local_directory'] and not item['default_configured']
+    assert not service.context('project')['workspace_configured']
+    assert not service.context('project','c2')['workspace_configured']
+    assert service.context('project','c1')['local_directory'] == '/client'
+    assert WorkspaceService(db,principal_for_user(bob)).status()['missing_count'] == 1
+    service.delete(service.list()[0]['id'])
+    assert service.status()['missing_count'] == 1
