@@ -19,12 +19,12 @@ from task_center.core.errors import AppError
 from task_center.core.security import get_principal, principal_for_user, require_manager
 from task_center.models import User, Team, TeamMember, Project, ProjectTeam, ProjectMember, Task, File, AuditEvent
 from task_center.services import TaskService, serialize
-from task_center.integrations.records import (Setting, MailAccount, Notification, NotificationAttempt, ReportSnapshot, ReportSubscription, Conversation, Message, GenerationRun, GenerationEvent, DraftMeta, DraftRevision, ExportJob, BackupManifest, now, uid)
+from task_center.integrations.records import (Setting, MailAccount, Notification, NotificationAttempt, ReportSnapshot, ReportSubscription, Conversation, Message, GenerationRun, GenerationEvent, DraftMeta, DraftRevision, ExportJob, now, uid)
 from task_center.integrations.reporting import summary, build_excel, build_word, SHANGHAI, export_authorization, check_export_authorization, in_period, effective_completion_time, display_time, enrich_weekly_report
 from task_center.integrations.mail import REPORT_PREFIXES, enqueue_notification, account_view, encrypt_secret, allowed_mail_hosts, send_message, process_outbox, route_account
 from task_center.integrations.providers import model_config, public_config, config_defaults, resolve_provider, stream_provider
 from task_center.integrations.assistant import conversation_for, run_for, start_run, recover_generation_runs, cancel_generation
-from task_center.integrations.operations import create_backup, operation_status
+from task_center.integrations.operations import create_backup, latest_backup, operation_status, preview_restore
 
 router=APIRouter(prefix='/api/v1')
 logger=logging.getLogger(__name__)
@@ -718,7 +718,15 @@ def backup_operation(db=Depends(get_db),actor=Depends(get_principal)):
 @router.get('/operations/backups')
 def list_backups(db=Depends(get_db),actor=Depends(get_principal)):
     if actor.role!='admin': raise AppError('FORBIDDEN','仅组织管理员可查看备份',403)
-    return [serialize(b) for b in db.scalars(select(BackupManifest).order_by(BackupManifest.created_at.desc()))]
+    latest = latest_backup(db)
+    return [latest] if latest else []
+
+
+@router.post('/operations/backups/{backup_id}/restore-preview')
+def preview_backup_restore(backup_id: str, db=Depends(get_db), actor=Depends(get_principal)):
+    if actor.role != 'admin':
+        raise AppError('FORBIDDEN', '仅组织管理员可试恢复备份', 403)
+    return preview_restore(db, backup_id)
 
 
 def _process_export_jobs():

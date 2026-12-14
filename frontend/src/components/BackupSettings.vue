@@ -1,0 +1,170 @@
+<script setup lang="ts">
+import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue'
+import {ElMessage,ElMessageBox} from 'element-plus'
+import {FolderChecked,Refresh} from '@element-plus/icons-vue'
+import {api} from '../api/client'
+import {fmtDate,type Row} from '../domain'
+import {useWorkspace} from '../stores/workspace'
+import BackupRestoreDialog from './BackupRestoreDialog.vue'
+
+type Summary={id:string;created_at:string;files:number|null;imports:number|null}
+const store=useWorkspace()
+const admin=computed(()=>store.user?.role==='admin')
+const stats=shallowRef<Row>({})
+const latest=shallowRef<Summary|null>(null)
+const busy=ref<'load'|'create'|''>('')
+const statusError=ref(''),backupError=ref(''),selectedId=ref('')
+let disposed=false
+onBeforeUnmount(()=>{disposed=true})
+
+function count(value:unknown,rows:unknown){
+ if(typeof value==='number'&&Number.isSafeInteger(value)&&value>=0)return value
+ return Array.isArray(rows)?rows.length:null
+}
+function summarize(row:Row):Summary{
+ const id=row.id
+ if(typeof id!=='string'||!/^[A-Za-z0-9_-]+$/.test(id)||row.storage_key&&row.storage_key!==id){
+  throw new Error('备份标识与目录不一致，请刷新后核对。')
+ }
+ return {
+  id,created_at:row.created_at,
+  files:count(row.file_count,row.manifest?.files),
+  imports:count(row.import_source_count,row.manifest?.import_sources)
+ }
+}
+function bytes(value:unknown){
+ if(typeof value!=='number'||!Number.isFinite(value)||value<0)return '—'
+ const units=['B','KiB','MiB','GiB','TiB']
+ const index=Math.min(units.length-1,Math.floor(Math.log(Math.max(1,value))/Math.log(1024)))
+ return (value/1024**index).toFixed(index?1:0)+' '+units[index]
+}
+function days(value:unknown){
+ return value===null?'未设置':typeof value==='number'?value+' 天':'—'
+}
+const metrics=computed(()=>{
+ const s=stats.value
+ return [
+  ['数据库',s.database||'—'],['附件已用 / 限额',bytes(s.storage_bytes)+' / '+bytes(s.storage_limit_bytes)],
+  ['磁盘可用 / 总量',bytes(s.disk_free_bytes)+' / '+bytes(s.disk_total_bytes)],
+  ['待发送通知',s.notifications_pending??'—'],['需处理通知',s.notifications_attention??'—'],
+  ['生成中的任务',s.active_generations??'—'],['审计记录保留期',days(s.audit_retention_days)],['文件保留期',days(s.file_retention_days)]
+ ]
+})
+async function read(){
+ selectedId.value=''
+ statusError.value=backupError.value=''
+ const [status,backups]=await Promise.allSettled([api('/operations/status'),api('/operations/backups')])
+ if(disposed||!admin.value)return
+ if(status.status==='fulfilled'&&status.value){
+  // 运行状态中也包含完整的文件清单，界面只保留标量指标。
+  const {latest_backup,...values}=status.value
+  stats.value=values
+ }else{
+  stats.value={}
+  statusError.value='运行状态加载失败，请刷新重试。'
+ }
+ latest.value=null
+ if(backups.status==='fulfilled'&&Array.isArray(backups.value)){
+  const row=backups.value[0]
+  if(row){
+   try{latest.value=summarize(row)}
+   catch(e){backupError.value=(e as Error).message}
+  }
+ }else backupError.value='最新备份加载失败，请刷新重试。'
+}
+async function refresh(){
+ if(busy.value||!admin.value)return
+ busy.value='load'
+ try{await read()}finally{busy.value=''}
+}
+async function createBackup(){
+ if(busy.value||!admin.value)return
+ busy.value='create'
+ try{
+  if(latest.value||backupError.value){
+   await ElMessageBox.confirm('新备份创建并校验成功后会替代当前备份。若需留存旧版，请先将它复制到独立存储。','创建新备份',{
+    type:'warning',confirmButtonText:'创建并替代',cancelButtonText:'取消'
+   })
+  }
+  if(disposed||!admin.value)return
+  const created=await api('/operations/backup','POST')
+  if(disposed||!admin.value)return
+  if(created?.cleanup_pending)ElMessage.warning('新备份已创建，旧备份清理未完成，请管理员检查存储。')
+  else ElMessage.success('新备份已创建')
+  await read()
+ }catch(e){
+  if(e!=='cancel'&&e!=='close'&&!disposed)ElMessage.error((e as Error).message)
+ }finally{busy.value=''}
+}
+onMounted(refresh)
+</script>
+
+<template>
+ <section v-if="admin" class="backup-settings" :aria-busy="!!busy">
+  <header class="backup-heading">
+   <h3>最新备份</h3>
+   <div class="backup-buttons">
+    <el-button :icon="Refresh" :loading="busy==='load'" :disabled="!!busy" @click="refresh">刷新状态</el-button>
+    <el-button type="primary" :icon="FolderChecked" :loading="busy==='create'" :disabled="!!busy" @click="createBackup">创建在线备份</el-button>
+   </div>
+  </header>
+  <p>只保留最新一份应用备份。新备份创建并校验成功后会替代旧备份，如需留存请先另存副本。</p>
+  <div v-if="backupError" class="empty-backup warning" role="alert">{{backupError}}</div>
+  <article v-else-if="latest" class="backup-summary">
+   <dl>
+    <div><dt>创建时间（北京时间）</dt><dd>{{fmtDate(latest.created_at)}}</dd></div>
+    <div class="backup-id"><dt>备份 ID</dt><dd><code>{{latest.id}}</code></dd></div>
+    <div><dt>附件</dt><dd>{{latest.files??'—'}} 份</dd></div>
+    <div><dt>导入原件</dt><dd>{{latest.imports??'—'}} 份</dd></div>
+   </dl>
+   <el-button type="primary" plain :disabled="!!busy" @click="selectedId=latest.id">恢复</el-button>
+  </article>
+  <div v-else class="empty-backup" role="status">{{busy==='load'?'正在加载最新备份…':busy==='create'?'正在创建备份…':'暂无应用备份。点击「创建在线备份」保存数据库、附件和导入原件。'}}</div>
+  <p v-if="latest">点「恢复」可校验并试恢复到隔离目录。正式恢复需要管理员停服操作。</p>
+  <h3 class="status-heading">运行状态</h3>
+  <p v-if="statusError" class="warning" role="alert">{{statusError}}</p>
+  <template v-else>
+   <p v-if="stats.storage_warning" class="warning" role="alert">附件已用空间接近存储限额，请及时检查。</p>
+   <dl class="runtime">
+    <div v-for="[label,value] in metrics" :key="label">
+     <dt>{{label}}</dt><dd>{{value}}</dd>
+    </div>
+   </dl>
+  </template>
+  <BackupRestoreDialog v-if="latest&&latest.id===selectedId" :key="latest.id"
+   :backup-id="latest.id" :created-at="latest.created_at" @close="selectedId=''"/>
+ </section>
+</template>
+
+<style scoped>
+.backup-settings{flex:none;min-width:0;padding:16px 0;color:#233d34}
+.backup-heading,.backup-buttons,.backup-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.backup-heading,.backup-summary{justify-content:space-between}
+.backup-buttons .el-button{margin:0}
+h3{margin:0;font-size:16px;color:#203d32}
+.status-heading{margin-top:28px}
+p,.empty-backup{color:#536c61;font-size:13px;line-height:1.65;margin:7px 0}
+.backup-summary,.empty-backup{margin-top:14px;padding:18px;border:1px solid #d7e6de;border-radius:10px;background:#f7fbf9}
+dl{display:grid;margin:0;gap:16px}
+.backup-summary dl{flex:1;min-width:0;grid-template-columns:minmax(160px,1fr) minmax(245px,1.6fr) repeat(2,minmax(74px,.55fr))}
+dt{font-size:12px;color:#567266}
+dd{margin:7px 0 0;font-size:14px;font-weight:550;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+code{font-size:13px;font-weight:500;user-select:all}
+.runtime{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:14px}
+.runtime div{padding:15px 16px;border:1px solid #e2ebe6;border-radius:9px}
+.warning{color:#a04a16}
+@media(max-width:1120px){
+ .runtime{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .backup-summary dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:680px){
+ code{font-size:12px}
+ .backup-heading,.backup-summary{display:grid;grid-template-columns:minmax(0,1fr)}
+ .backup-buttons{gap:6px}
+ .backup-buttons .el-button{padding:6px 8px;flex:auto}
+ .backup-summary,.runtime div,.empty-backup{padding:12px}
+ .backup-summary dl>div:nth-child(-n+2){grid-column:1/-1}
+ .runtime,.backup-summary dl{gap:10px}
+ .status-heading{margin-top:20px}
+}
+</style>

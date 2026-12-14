@@ -15,7 +15,28 @@ docker compose -f deploy/compose.yaml images
 docker compose -f deploy/compose.yaml build task-center
 ```
 
-从源码构建使用 [Dockerfile](../deploy/Dockerfile)。使用[预构建模板](../deploy/Dockerfile.prebuilt)时，构建上下文应包含后端源码、数据库迁移、依赖锁、Alembic 和 Python 项目配置、前端构建目录 `frontend-dist/`、两份客户端技能目录及三个执行脚本。以模板中每一条 `COPY` 为准。不要打包本地配置、真实数据、凭证或开发日志。
+从源码构建使用 [Dockerfile](../deploy/Dockerfile)。使用[预构建模板](../deploy/Dockerfile.prebuilt)时，构建上下文应包含后端源码、数据库迁移、依赖锁、Alembic 和 Python 项目配置、前端构建目录 `frontend-dist/`、两份客户端技能目录、三个执行脚本和 `scripts/restore.py`。以模板中每一条 `COPY` 为准。不要打包本地配置、真实数据、凭证或开发日志。
+
+## 将应用备份恢复到新目录
+
+在「系统设置 → 运行与备份 → 恢复」核对最新备份时间，选「校验并试恢复」检查还原结果。页面不直接覆盖运行中的数据库。如果要恢复另存的旧版本，请指定那一份的完整目录。目录内应有 `manifest.json`、`database.sqlite3` 以及清单引用的文件。单独的 `pre-migration-*.sqlite3` 不包含全部文件。
+
+以下命令在主机上使用带恢复脚本的匹配镜像。先按[备份与恢复步骤](getting-started.md#升级和恢复)将应用备份复制到主机，确认当前用户有读取权限。用实际镜像 ID 和备份目录替换示例值。只读挂载输入，将新的输出目录放在仓库和运行卷之外。
+
+```bash
+IMAGE_ID='替换为匹配备份的镜像ID'
+BACKUP_DIR='/path/to/backup-id'
+RECOVERY_ROOT="$(mktemp -d "$HOME/devflow-recovery.XXXXXXXX")"
+docker run --rm --pull=never --network=none --read-only --user "$(id -u):$(id -g)" \
+  --tmpfs /tmp:rw,mode=1777 --cap-drop=ALL --security-opt=no-new-privileges \
+  --mount "type=bind,src=$BACKUP_DIR,dst=/backup,readonly" \
+  --mount "type=bind,src=$RECOVERY_ROOT,dst=/restore" \
+  "$IMAGE_ID" python scripts/restore.py /backup /restore/data
+```
+
+脚本只写入新目录或空目录。核验完成后再发布 `$RECOVERY_ROOT/data`，校验失败时不切换。恢复库清空历史浏览器会话、邮箱验证码和未随卷复制的旧备份记录，导出缓存按需重建。
+
+正式恢复时停服并保留原数据卷、配置和密钥。先在断网环境中核对备份时点之后的新数据、停用登录的账号、独立授权、订阅及待发邮件，避免遗漏写入或重复投递。确认运行用户能读写恢复目录（默认容器 UID/GID 为 `10001:10001`），再将验证后的目录挂载到 `/data`，按下文启动和核查。需要回退时先保留新写入。
 
 ## 切换
 

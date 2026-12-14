@@ -125,15 +125,12 @@ describe('管理页面和工时表的时间排序',()=>{
   expect(ids(state.pagedRows)).toEqual(['a','b'])
   app.unmount()
  })
- it('设置中凭证和备份各自排序，永久有效的凭证双向排在末尾',async()=>{
+ it('设置中的凭证按到期时间排序，永久有效的凭证双向排在末尾',async()=>{
   const {state,app}=await mount(SettingsPanel)
   state.credentials=[{id:'forever',permanent:true,expires_at:null},{id:'early',expires_at:'2026-12-04'},{id:'late',expires_at:'2026-12-18'}]
-  state.backups=[{id:'b1',created_at:'2026-12-10'},{id:'b2',created_at:'2026-12-02'}]
   state.onCredentialSortChange({prop:'expires_at',order:'ascending'})
   expect(ids(state.credentialRows)).toEqual(['early','late','forever'])
   state.onCredentialSortChange({prop:'expires_at',order:'descending'})
-  state.onBackupSortChange({prop:'created_at',order:'ascending'})
-  expect(ids(state.backupRows)).toEqual(['b2','b1'])
   expect(ids(state.credentialRows)).toEqual(['late','early','forever'])
   expect(state.credentialSort.prop).toBe('expires_at')
   app.unmount()
