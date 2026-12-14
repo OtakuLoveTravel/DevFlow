@@ -1,5 +1,7 @@
 # DevFlow 文档
 
+项目说明与截图 · [简体中文](../README.zh-CN.md) · [English](../README.en.md)
+
 [项目首页](../README.md) · [界面截图](screenshots.md) · [安装与备份](getting-started.md) · [参与开发](../CONTRIBUTING.md)
 
 [语言设置、英文演示与升级](internationalization.md)

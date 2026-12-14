@@ -1,6 +1,6 @@
 # DevFlow
 
-[English](#try-devflow) · [简体中文](#研发任务中心) · [MulanPSL-2.0](LICENSE)
+[English](README.en.md) · [简体中文](README.zh-CN.md) · [MulanPSL-2.0](LICENSE)
 
 DevFlow is a self-hosted task tracker for small teams working with AI agents. Turn a support ticket into a linked bug, assign the fix, and review each delivery with its test evidence. The same records feed personal and team reports.
 

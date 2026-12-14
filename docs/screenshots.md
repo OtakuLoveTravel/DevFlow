@@ -1,5 +1,7 @@
 # DevFlow 界面导览
 
+双语导览 · [简体中文](../README.zh-CN.md#界面导览) · [English](../README.en.md#product-tour)
+
 [项目首页](../README.md) · [本地体验](../README.md#本地体验) · [使用手册](README.md)
 
 下图来自独立演示库和合成的 Word 导出样本。初次启动演示时，日期按当天生成。不同角色能看到的团队、任务、报告和操作也会不同。
