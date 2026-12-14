@@ -92,7 +92,7 @@ Codex 本机扫描与指定项目会话已开始接入，配置、命令、定�
 
 执行流程：`list_my_tasks → get_task → claim_task → update_progress / log_work → prepare_upload → HTTP PUT → complete_upload → submit_result`。
 
-新增用 `create_task` / `draft_tasks`，均生成草稿。Agent不会自行发布、验收、改派、合并或部署。每个写请求使用唯一 `request_id`，任务修改附 `expected_version`，执行回填附有效 `lease_id`。网络超时以相同请求ID重试，不能换ID重复提交。完整字段和错误见 [MCP契约](docs/mcp-contract.md)。
+新增用 `create_task` / `draft_tasks`，均生成草稿。用户明确委托的任务管理可在独立 `tasks:manage` 授权内，按本人当前权限发布、修改、开始或验收最新交付；自动订阅只负责开发和送验，不自动发布、验收、推送或部署。每个写请求使用唯一 `request_id`，任务修改附 `expected_version`，执行回填附有效 `lease_id`。网络超时以相同请求ID重试，不能换ID重复提交。完整字段和错误见 [MCP契约](docs/mcp-contract.md)。
 
 ## 数据与恢复
 

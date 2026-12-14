@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse
 
 from task_center.core import database
 from task_center.core.errors import AppError
-from .service import TOOL_SCOPE, authenticate, dispatch, token_digest
+from .service import TOOL_SCOPE, WRITE_TOOLS, authenticate, dispatch, token_digest
 from .tools import TOOL_DESCRIPTIONS, TOOL_SCHEMAS
 
 logger = logging.getLogger(__name__)
@@ -41,7 +41,7 @@ async def _list_tools(ctx, params):
             credential, _ = authenticate(db, token)
             return set(credential.scopes)
     scopes = await anyio.to_thread.run_sync(read)
-    return types.ListToolsResult(tools=[types.Tool(name=name, description=TOOL_DESCRIPTIONS[name], inputSchema=schema, annotations=types.ToolAnnotations(readOnlyHint=name not in {'create_task', 'draft_tasks', 'update_task', 'claim_task', 'renew_claim', 'release_claim', 'update_progress', 'change_task_status', 'log_work', 'prepare_upload', 'complete_upload', 'submit_result'}, destructiveHint=False, idempotentHint=True, openWorldHint=False)) for name, schema in TOOL_SCHEMAS.items() if TOOL_SCOPE[name] in scopes])
+    return types.ListToolsResult(tools=[types.Tool(name=name, description=TOOL_DESCRIPTIONS[name], inputSchema=schema, annotations=types.ToolAnnotations(readOnlyHint=name not in WRITE_TOOLS, destructiveHint=False, idempotentHint=True, openWorldHint=False)) for name, schema in TOOL_SCHEMAS.items() if TOOL_SCOPE[name] in scopes])
 
 
 async def _call_tool(ctx, params):
@@ -59,7 +59,7 @@ async def _call_tool(ctx, params):
 
 
 def get_mcp_server():
-    return Server('研发任务中心', version='1.0.0', instructions='只操作明确授权的任务。更新前读取 version；写入传唯一 request_id。执行前领取租约；成果用 submit_result 送验。新增仅产生草稿，不自行发布、验收、改派、合并或部署。', on_list_tools=_list_tools, on_call_tool=_call_tool, get_tool_input_schema=TOOL_SCHEMAS.get)
+    return Server('研发任务中心', version='1.0.0', instructions='只操作明确授权的任务。更新前读取 version；写入传唯一 request_id。执行前领取租约；成果用 submit_result 送验。新增仅产生草稿。用户明确委托的任务管理需要tasks:manage，且只能行使代表成员已有权限；自动订阅不发布或验收，不自行改派、合并或部署。', on_list_tools=_list_tools, on_call_tool=_call_tool, get_tool_input_schema=TOOL_SCHEMAS.get)
 
 
 class AuthenticatedMCPApp:

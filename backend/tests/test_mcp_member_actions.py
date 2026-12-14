@@ -206,3 +206,16 @@ def test_member_edit_respects_human_rights_but_execution_keeps_draft_lock(mcp_db
     assert e.value.code=='FIELD_LOCKED'
     result=call(mcp_db,'edit_task',request_id='member-edit-lock',task_id=t['id'],expected_version=t['version'],patch={'title':'本人管理权限修改'})
     assert result['title']=='本人管理权限修改' and not result['ai_execution_confirmed']
+
+
+def test_member_management_discovery_marks_mutations_as_writes(mcp_db):
+    import asyncio
+    from types import SimpleNamespace
+    from task_center.entrypoints.mcp.server import _list_tools,get_mcp_server
+    grant(mcp_db)
+    ctx=SimpleNamespace(request=SimpleNamespace(headers={'authorization':'Bearer '+mcp_db['token']}))
+    tools=asyncio.run(_list_tools(ctx,None));rows={t.name:t for t in tools.tools}
+    assert rows['list_tasks'].annotations.read_only_hint is True
+    for name in ['publish_task','edit_task','start_task','complete_task']:
+        assert rows[name].annotations.read_only_hint is False
+    assert 'tasks:manage' in get_mcp_server().instructions
