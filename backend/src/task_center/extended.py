@@ -715,6 +715,15 @@ def _require_operations_admin(actor):
         raise AppError('FORBIDDEN', '仅组织管理员可管理数据保留与备份', 403)
 
 
+@router.get('/operations/logs')
+def operation_logs(operator: str = '', task: str = '', action: str = '', start: str = '', end: str = '',
+                   order: str = 'desc', page: int = 1, size: int = 20,
+                   db=Depends(get_db), actor=Depends(get_principal)):
+    from task_center.integrations.operation_logs import search
+    _require_operations_admin(actor)
+    return search(db, operator, task, action, start, end, order, page, size)
+
+
 @router.put('/operations/retention')
 def save_retention(payload: dict, db=Depends(get_db), actor=Depends(get_principal)):
     _require_operations_admin(actor)

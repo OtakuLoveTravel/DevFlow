@@ -28,7 +28,7 @@ function toggleTime(){
      </button>
     </th>
     <template v-if="history">
-     <th>{{ t('方式') }}</th><th>{{ t('操作人') }}</th><th>{{ t('审计记录') }}</th><th>{{ t('附件') }}</th><th>{{ t('旧备份') }}</th><th>{{ t('清理空间') }}</th>
+     <th>{{ t('方式') }}</th><th>{{ t('操作人') }}</th><th>{{ t('系统操作日志') }}</th><th>{{ t('附件') }}</th><th>{{ t('旧备份') }}</th><th>{{ t('清理空间') }}</th>
     </template>
     <template v-else><th>{{ t('附件名称') }}</th><th>{{ t('关联任务') }}</th><th>{{ t('大小') }}</th></template>
    </tr></thead>
@@ -38,7 +38,7 @@ function toggleTime(){
      <template v-if="history">
       <td :data-label="t('方式')">{{modes[r.mode]||'—'}}</td>
       <td :data-label="t('操作人')">{{r.actor||t('系统')}}</td>
-      <td :data-label="t('审计记录')">{{r.audits??'—'}} {{ t('条') }}</td>
+      <td :data-label="t('系统操作日志')">{{r.audits??'—'}} {{ t('条') }}</td>
       <td :data-label="t('附件')">{{r.files??'—'}} {{ t('份') }}</td>
       <td :data-label="t('旧备份')">{{r.backups??'—'}} {{ t('份') }}</td>
       <td :data-label="t('清理空间')">{{backupSize(r.bytes)}}</td>

@@ -12,6 +12,7 @@ import BackupRecords from './BackupRecords.vue'
 import RetentionSettings from './RetentionSettings.vue'
 
 type Summary={id:string;created_at:string;files:number|null;imports:number|null}
+const emit=defineEmits<{logs:[]}>()
 const store=useWorkspace()
 const admin=computed(()=>store.user?.role==='admin')
 const stats=shallowRef<Row>({})
@@ -145,7 +146,7 @@ onMounted(refresh)
   </article>
   <div v-else class="empty-backup" role="status">{{busy==='load'?t('正在加载最新备份…'):busy==='create'?t('正在创建备份…'):t('暂无应用备份。点击「创建在线备份」保存数据库、附件和导入原件。')}}</div>
   <p v-if="latest">{{ t('点「恢复」可校验并试恢复到隔离目录。正式恢复需要管理员停服操作。') }}</p>
-  <RetentionSettings v-if="!statusError" :stats="stats" :disabled="!!busy"
+  <RetentionSettings @logs="emit('logs')" v-if="!statusError" :stats="stats" :disabled="!!busy"
    @pending="retentionBusy=$event" @refresh="refresh"/>
   <h3 class="status-heading">{{ t('运行状态') }}</h3>
   <p v-if="statusError" class="warning" role="alert">{{statusError}}</p>

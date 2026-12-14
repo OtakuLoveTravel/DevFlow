@@ -60,6 +60,7 @@ _MESSAGES = {
     '关联团队无效或重复': 'Invalid or duplicate linked team.',
     '项目不存在或未授权': 'Project not found or access denied.',
     '团队不存在或不可见': 'Team not found or not visible.',
+    '分页或排序参数无效': 'Invalid pagination or sort order.',
     '日期区间错误': 'Invalid date range.',
     '模板名称和类型必填': 'Enter a template name and type.',
     '模板不存在': 'Template not found.',
