@@ -9,7 +9,7 @@
 | 内网入口 | `http://192.168.1.105:8000` |
 | 部署目录 | `/opt/devflow` |
 | Compose | `/opt/devflow/compose.yaml`，来源[配置模板](../deploy/compose.105.yaml) |
-| 镜像标签 | `devflow-task-center:20261214-ai-confirmation-0018` |
+| 镜像标签 | `devflow-task-center:20261214-handoff-efcbea3` |
 | 业务数据 | `/opt/devflow/data`，容器内`/data` |
 | 独立运行配置 | `/opt/devflow/config.env`，权限0600 |
 | 发布镜像选择 | `/opt/devflow/.env`，只保存`DEVFLOW_IMAGE` |
@@ -134,3 +134,13 @@ ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCo
 本轮后端639项、前端190项通过，类型检查和生产构建通过；隔离本地HTTP及页面流程、旧库升级/降级、独立审查问题回归均已完成。镜像无网络、只读及500MB环境下迁移预检通过。更新备份、切换和校验约116.5秒，服务healthy、OOM=false、重启0次，memory/swap上限仍为524288000字节。
 
 线上只读核验既有1份有效凭证的未确认任务列表为空；公开订阅task_policy已声明人工确认、ai_instructions和未确认任务排除。完整结果在 /opt/devflow/releases/20261214-ai-confirmation-0018/deployment-verification.json。未执行真实任务确认、Agent开发或邮件测试，也未推送代码。
+
+## 半小时订阅与本地成果交接上线（2026-12-14）
+
+应用提交 `8caefea` 增加项目内任务单、短期授权检查点和成果JSON；`efcbea3` 固定所有ZIP条目元数据，使重新订阅SHA-256不随时间变化。当前镜像为 `devflow-task-center:20261214-handoff-efcbea3`，已推送 `origin/master`。新开发会话只开发、验证及中文本地提交；状态、材料预取、附件上传和平台送验由调度器负责。旧协议和finish记录继续兼容。
+
+后端全量662项通过，订阅/执行器专项112项通过；新增同内容不同文件名附件及跨时钟哈希回归均先失败后通过。独立审查复核了材料失败重试、超时前成果识别、旧阻塞清除和无需MCP依赖的本地只读检查。本轮未修改前端，未重复运行前端测试。
+
+两次切换均生成完整备份，最终恢复点为 `/opt/devflow/backups/20261214-handoff-efcbea3`，对应部署结果位于 `/opt/devflow/releases/20261214-handoff-efcbea3/deployment-verification.json`。最终切换45.5秒，schema仍0018，19用户、859任务、1凭证、23文件及关键表内容哈希保持不变；容器healthy、OOM=false，内存和swap限制仍各524288000字节。
+
+本人本机已安全重新订阅，保留账户、Key引用、项目映射和四条历史，原定时任务ID不变。实际调度回读为ACTIVE、每30分钟、projectless，容量6；一分钟监督健康。安装文件逐项与线上包一致，稳定SHA、健康检查及官方MCP只读验证通过，可见一项已确认的本人共同执行任务。旧误阻塞会话已核实idle且命令退出，仅保留历史并解除本地隔离，等待后续扫描重新领取；本轮未冒报该业务任务已开发、送验或完成。新协议完整开发闭环已用合成仓库回归验证，真实开发会话与长期半小时调度仍由后续运行验收。
