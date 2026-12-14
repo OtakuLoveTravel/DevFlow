@@ -75,12 +75,11 @@ def personal_config(manifest,profile,account,key_file,installed,mappings):
     installed=Path(installed).resolve()
     identity=hashlib.sha256((manifest['base_url']+'\0'+profile['credential_id']).encode()).hexdigest()[:24]
     personal=installed/'personal'/identity
-    first=next(iter(mappings.values()))
     host=urlsplit(manifest['mcp_url'])
     return {'account_name':profile['account_name'],'user_id':profile['user_id'],'credential_id':profile['credential_id'],
         'mcp_url':manifest['mcp_url'],'subscription_url':manifest['base_url']+'/agent-subscription',
         'token_file':str(Path(key_file).expanduser().resolve()),'state_dir':str(personal/'state'),
-        'controller_directory':str(Path(first['directory']).resolve()),'controller_project_id':first['codex_project_id'],
+        'controller_directory':str(personal),'controller_project_id':None,
         'projects':mappings,'paused':True,'max_parallel_tasks':6,'max_runtime_seconds':14400,
         'insecure_http_hosts':[host.hostname] if host.scheme=='http' else []}
 
@@ -107,14 +106,16 @@ def schedule_descriptor(config,config_path,installed):
     root=Path(installed).resolve()
     command=shlex.join([str(root/'runtime/.venv/bin/python'),str(root/'runtime/scripts/codex_runner.py'),'--config',str(Path(config_path).resolve())])
     prompt=f'''执行本人 DevFlow 订阅扫描，账户名称 {config['account_name']}；不要读取或输出Key。
-先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账本地finish完成记录并自动送验，再补充本次派发。当前目录必须为 {config['controller_directory']}。本地最多6个任务槽位，同一仓库目录串行；已隔离任务仍占槽。
+Runner需访问平台网络、读取个人配置与Key安全文件，并读写中央状态目录 {config['state_dir']}。先核对会话权限；目录超出可写根或网络受限时，首个Runner命令即通过客户端现有审批机制申请所需访问。Codex exec_command使用sandbox_permissions=require_escalated及用途说明，可按客户端规则申请仅包含Python、Runner脚本、--config个人配置参数的精确prefix_rule；不得使用宽泛Python或shell前缀，不关闭沙箱、不修改全局权限。审批拒绝则停止并报告。
+扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账本地finish完成记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。本地最多6个任务槽位，同一仓库目录串行；已隔离任务仍占槽。
+LOCAL_PERMISSION_DENIED或旧版PermissionError只代表本地访问失败，按客户端审批机制重跑原命令，不能据此认定平台凭证失效、block或recover；业务授权和租约错误则停止相应任务操作并报告。
 只有本次响应dispatches非空时，核对客户端list_projects的ID与目录，按dispatch.target、title、prompt创建独立会话。
-Codex使用create_thread，必须明确projectId和local环境；不可projectless、worktree或最近项目。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
+开发任务使用create_thread，必须明确dispatch.target的projectId和local环境；不可projectless、worktree或最近项目。会话标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id或run_id。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
 不重复派发或删除状态；创建结果不确定时停止并报告。暂停时不得领取、执行或自行恢复。草稿不自动发布；本人主执行或共同执行人列表包含本人均可依授权执行，不要只筛主执行人；同一任务只有一个有效租约。
 平台变更仅Runner/MCP；不能改用浏览器、人类会话、普通REST或SQL绕过接口。不得自行验收、推送或部署。
 开始后每半小时回报由一分钟监督服务处理，关键事件由任务会话progress。无变化简短记录；持续到用户停用订阅。'''
     return {'name':'DevFlow 个人任务订阅：'+config['account_name'],'kind':'cron','executionEnvironment':'local',
-        'projectId':config['controller_project_id'],'status':'PAUSED' if config.get('paused',True) or (Path(config['state_dir'])/'PAUSED').exists() else 'ACTIVE',
+        'projectId':None,'status':'PAUSED' if config.get('paused',True) or (Path(config['state_dir'])/'PAUSED').exists() else 'ACTIVE',
         'rrule':'FREQ=MINUTELY;INTERVAL=5','prompt':prompt}
 
 
@@ -149,8 +150,6 @@ def update_install(target,content,record,manifest,profile,key_file,mappings,capa
         template=personal_config(manifest,profile,profile['account_name'],key_file,target,mappings)
         merged={**old,**template,'state_dir':old['state_dir'],'paused':old.get('paused',True),
                 'max_parallel_tasks':capacity if capacity is not None else old.get('max_parallel_tasks',6)}
-        if mappings==old['projects']:
-            merged.update(controller_directory=old['controller_directory'],controller_project_id=old['controller_project_id'])
         if type(merged['max_parallel_tasks']) is not int or not 1<=merged['max_parallel_tasks']<=6:
             raise SetupError('PARALLEL_LIMIT_INVALID')
         # Hardlinks retain the runner.lock inode across the directory swap.

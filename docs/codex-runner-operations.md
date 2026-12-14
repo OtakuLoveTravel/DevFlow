@@ -12,8 +12,9 @@
 - 凭证为永久有效模式，可在平台「系统设置 → 在线 MCP」立即吊销或轮换；当前仅授权已配置本机工作区的“数据治理平台”，并不扩大到组织所有项目。
 - Key 明文保存在仓库根 `.keys/codex-runner.agent-key`，权限 `0600`；目录权限 `0700` 且被 Git 忽略。不要把该文件作为附件上传或复制进提示词、日志。
 - 当前本地平台 MCP 为 `http://127.0.0.1:8000/mcp`。后续远程平台必须使用 HTTPS。
-- 五分钟独立扫描定时任务位于本机 Codex 的当前项目 `boosting-efficiency-with-ai`，定时任务 ID 为 `55102e9a-f2e0-4dc3-a667-f149ae2eb733`。每次扫描会话都在该项目运行。
+- 五分钟独立扫描定时任务不归属业务项目，调度配置使用 `projectId:null`，Runner命令以workdir指定个人订阅控制目录。现有定时任务 ID 为 `55102e9a-f2e0-4dc3-a667-f149ae2eb733`，重新订阅更新原任务，不重复创建。
 - 真正开发任务的会话由 `create_thread` 创建，必须显式传入任务映射的 `projectId` 和 `environment:{type:"local"}`；当前对应 Codex 项目 `data-governance-platform`，ID 为 `d7d4b423-5eb3-4e2b-8d09-52be726914f3`。
+- 开发会话标题只显示任务功能说明，不拼接任务编号；任务ID、run_id和真实threadId仍用于内部绑定和回填。
 - 轻量 Python 监督服务每分钟执行 `supervise`；续租不调用模型，状态回报按距离上次回报的时间计算，每 30 分钟一次。关键事件由任务会话立即 `progress`。
 
 本机必须开机且平台可达；五分钟扫描需要 Codex 桌面运行，监督服务作为用户 LaunchAgent 在用户登录后运行。电脑休眠时不能保证五分钟扫描或半小时回报；恢复后重新核对租约，不使用过期租约执行。
@@ -42,8 +43,8 @@
   "user_id": "<罗章成在该平台的用户ID>",
   "token_file": "/absolute/path/.keys/codex-runner.agent-key",
   "state_dir": "/absolute/path/.agent-tmp/codex-runner/state",
-  "controller_directory": "/absolute/path/boosting-efficiency-with-ai",
-  "controller_project_id": "<Codex扫描项目ID>",
+  "controller_directory": "/absolute/path/devflow-subscription/personal/<本人身份目录>",
+  "controller_project_id": null,
   "max_parallel_tasks": 1,
   "max_runtime_seconds": 14400,
   "projects": {
@@ -71,6 +72,10 @@
 ## 4. 命令
 
 以下命令的工作目录均为仓库根；需要先按 [README](../README.md) 准备 `.venv` 依赖。平台 MCP 访问及中央状态写入若受会话沙箱限制，按现有审批机制申请对应命令所需权限，禁止关闭沙箱。
+
+新任务会话的 `check` 会锁定并写入中央状态；中央状态不在目标项目可写根时，应在首次执行前申请命令访问权限。`LOCAL_PERMISSION_DENIED`（旧版 `PermissionError`）是本地访问失败，输出 `stage` 和 `errno` 便于定位，不表示平台撤销授权，不据此轮换Key、block或recover。客户端审批通过后重跑原命令，check成功才继续。审批范围应限定执行器Python、Runner脚本和本人 `--config` 参数，不采用宽泛解释器前缀或关闭沙箱。
+
+停止规则只约束授权检查、租约、任务状态与真实业务阻塞。补丁格式、编译、测试等可修正工具错误由执行会话自行修复和复验，每轮仍先check；不能因一次补丁校验失败就释放租约、隔离任务并要求人工重新授权。已经隔离的旧任务保持原恢复流程，维护者确认旧会话和命令停止后再recover、扫描重新派发。
 
 ```bash
 # 本地状态，不调用模型或读取业务数据库

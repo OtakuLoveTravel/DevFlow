@@ -61,11 +61,12 @@ def test_different_users_have_separate_state_roots(tmp_path):
     assert first['state_dir']!=second['state_dir']
 
 
-def test_schedule_descriptor_is_paused_and_project_bound(tmp_path):
+def test_schedule_descriptor_is_paused_and_outside_business_project(tmp_path):
     m=module();key,manifest,p=resources(tmp_path)
     c=m.personal_config(manifest,p,'成员甲',key,tmp_path/'installed',{'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}})
     result=m.schedule_descriptor(c,tmp_path/'config.json',tmp_path/'installed')
-    assert result['status']=='PAUSED' and result['projectId']=='desktop1'
+    assert result['status']=='PAUSED' and result['projectId'] is None
+    assert c['controller_directory'] == str(tmp_path/'installed/personal'/Path(c['state_dir']).parent.name)
     assert result['rrule']=='FREQ=MINUTELY;INTERVAL=5'
     assert str(tmp_path/'config.json') in result['prompt']
     assert 'private-test-value' not in result['prompt']
@@ -138,7 +139,8 @@ def update_subscription(tmp_path,monkeypatch):
 @pytest.mark.parametrize('paused',[True,False])
 def test_resubscribe_updates_skill_schedule_and_preserves_personal_state(update_subscription,paused):
     m,key,manifest,profile,mapping,first=update_subscription
-    config=Path(first['config']);old=json.loads(config.read_text());old.update(paused=paused,max_parallel_tasks=3)
+    config=Path(first['config']);old=json.loads(config.read_text());old.update(paused=paused,max_parallel_tasks=3,
+        controller_directory=mapping['p1']['directory'],controller_project_id='desktop1')
     config.write_text(json.dumps(old))
     state=Path(old['state_dir']);state.mkdir(parents=True)
     (state/'state.json').write_text(json.dumps({'schema':1,'jobs':{},'history':[{'run_id':'old'}]}))
@@ -148,9 +150,12 @@ def test_resubscribe_updates_skill_schedule_and_preserves_personal_state(update_
     assert Path(first['installed'],'SKILL.md').read_text()=='two'
     c=json.loads(config.read_text());assert c['paused']==paused and c['max_parallel_tasks']==6
     assert c['token_file']==str(key) and c['projects']==old['projects']
+    assert c['state_dir']==old['state_dir'] and c['controller_directory']==str(config.parent)
+    assert c['controller_project_id'] is None
     assert json.loads((state/'state.json').read_text())['history']==[{'run_id':'old'}]
     s=json.loads(schedule.read_text());assert s['automation_id']=='existing-cron'
     assert s['status']==('PAUSED' if paused else 'ACTIVE')
+    assert s['projectId'] is None
     assert key.read_text()=='private-test-value'
 
 

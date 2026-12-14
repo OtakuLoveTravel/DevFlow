@@ -12,6 +12,43 @@ def run(value):
     return asyncio.run(value)
 
 
+@pytest.mark.parametrize('denied,stage', [('config', 'config'), ('key', 'validation'), ('lock', 'state_lock')])
+def test_cli_reports_local_permission_denial_without_exposing_key(setup_runner, monkeypatch, capsys, denied, stage):
+    """本地拒绝必须给出可恢复诊断，不能报成平台失权或泄露凭证。"""
+    import errno
+    import importlib.util
+    import sys
+
+    r, _, repo, _ = setup_runner
+    config_path = repo.parent / 'config.json'
+    config_path.write_text(json.dumps(r.config))
+    targets = {'config': config_path, 'key': Path(r.config['token_file']),
+               'lock': Path(r.config['state_dir']) / 'runner.lock'}
+    before = (Path(r.config['state_dir']) / 'state.json')
+    original = before.read_bytes() if before.exists() else None
+    spec = importlib.util.spec_from_file_location('runner_cli', Path(__file__).resolve().parents[2] / 'scripts/codex_runner.py')
+    cli = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cli)
+    path_open = Path.open
+
+    def denied_open(path, *args, **kwargs):
+        if path == targets[denied]:
+            raise PermissionError(errno.EACCES, 'sensitive-test-token', str(path))
+        return path_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', denied_open)
+    monkeypatch.setattr(sys, 'argv', ['codex_runner.py', '--config', str(config_path), 'status'])
+    assert cli.main() == 1
+    output = capsys.readouterr().out
+    result = json.loads(output)
+    assert result['code'] == 'LOCAL_PERMISSION_DENIED'
+    assert result['stage'] == stage
+    assert result['errno'] == 13
+    assert result['requires_client_approval'] is True
+    assert 'sensitive-test-token' not in output and 'test-token' not in output
+    assert (before.read_bytes() if before.exists() else None) == original
+
+
 @pytest.fixture
 def setup_runner(tmp_path):
     from task_center.agent_runner.runner import Runner
@@ -65,6 +102,8 @@ def test_scan_claims_once_and_binds_explicit_project(setup_runner):
     dispatch=first['dispatches'][0]
     assert dispatch['target']=={'type':'project','projectId':'desktop-p1','environment':{'type':'local'}}
     assert str(repo) in dispatch['prompt']
+    assert dispatch['title'] == '开发任务'
+    assert dispatch['task_id'] == 't1'  # 编号只影响展示，内部绑定不丢失。
     assert run(r.scan())['dispatches']==[]
     assert len([c for c in p.calls if c[0]=='claim_task'])==1
 

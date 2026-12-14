@@ -97,15 +97,25 @@ async def execute(args, config):
 
 def main():
     args = parser().parse_args()
-    config = json.loads(Path(args.config).read_text())
-    config['_config_path'] = str(Path(args.config).resolve())
     # Suppress HTTP/protocol logging, which can otherwise disclose inputs or URLs.
     logging.disable(logging.CRITICAL)
+    stage = 'config'
     try:
+        config = json.loads(Path(args.config).read_text())
+        config['_config_path'] = str(Path(args.config).resolve())
+        stage = 'validation'
         validate_config(config)
+        stage = 'state_lock'
         with state_lock(config['state_dir']):
+            stage = 'execution'
             result = asyncio.run(execute(args, config))
         print(json.dumps(result, ensure_ascii=False))
+    except PermissionError as error:
+        # Do not echo exception text: it may contain credential/config values.
+        print(json.dumps({'ok': False, 'code': 'LOCAL_PERMISSION_DENIED',
+            'stage': stage, 'errno': error.errno, 'requires_client_approval': True,
+            'hint': '本地访问被拒绝，不代表平台授权撤销。先按客户端审批机制取得该Runner命令所需访问，再重跑原命令；成功check前禁止代码操作，不因此直接block或recover。'}, ensure_ascii=False))
+        return 1
     except Exception as error:
         print(json.dumps({'ok':False,'code':Runner.error_code(error)},ensure_ascii=False))
         return 1
