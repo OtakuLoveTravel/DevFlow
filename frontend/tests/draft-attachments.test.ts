@@ -35,6 +35,15 @@ const writes=(path:string)=>vi.mocked(fetch).mock.calls.filter(([p,o])=>String(p
 beforeEach(()=>{stored=[];draft=null;failName='';loseResponse=false;vi.stubGlobal('document',{hidden:false});vi.stubGlobal('fetch',vi.fn(server))})
 afterEach(()=>vi.unstubAllGlobals())
 describe('新任务附件上传与重试',()=>{
+ it('内网 HTTP 无 subtle 时仍按完整 SHA-256 核验内容和丢失的上传响应',async()=>{
+  vi.stubGlobal('crypto',{getRandomValues:crypto.getRandomValues.bind(crypto)})
+  loseResponse=true
+  const queue=[item('报告.txt','本周甲')]
+  expect(await uploadDraftAttachments('draft-one',queue)).toEqual({uploaded:1,failed:0})
+  expect(queue[0].sha256).toBe(createHash('sha256').update('本周甲').digest('hex'))
+  await uploadDraftAttachments('draft-one',[item('报告.txt','本周甲'),item('报告.txt','本周乙')])
+  expect(writes('/api/v1/files')).toHaveLength(2)
+ })
  it('先保存一次草稿，再顺序上传文档和剪贴板图片，正确设置source权限',async()=>{const {state,app}=mount();await flush();state.dialog=true;const queue=[item('需求.txt'),item('clipboard.png','synthetic-image')];await state.save(payload,queue);expect(writes('/api/v1/tasks')).toHaveLength(1);expect(writes('/api/v1/files')).toHaveLength(2);expect(queue.map(row=>row.status)).toEqual(['uploaded','uploaded']);for(const [,o] of writes('/api/v1/files')){const body=o?.body as FormData;expect(body.get('task_id')).toBe('draft-one');expect(body.get('kind')).toBe('source');expect(body.get('shared')).toBe('true');expect(body.get('sensitive')).toBe('false')}expect(state.dialog).toBe(false);expect(state.selected).toBe('draft-one');app.unmount()})
  it('部分失败保留弹窗与原草稿，重试更新表单但只补失败文件',async()=>{const {state,app}=mount();await flush();state.dialog=true;const queue=[item('a.txt'),item('b.txt')];failName='b.txt';await state.save(payload,queue);expect(state.dialog).toBe(true);expect(state.savedDraft.id).toBe('draft-one');expect(queue.map(row=>row.status)).toEqual(['uploaded','failed']);failName='';await state.save({...payload,title:'修订标题'},queue);expect(writes('/api/v1/tasks')).toHaveLength(1);expect(writes('/api/v1/files')).toHaveLength(3);const patch=vi.mocked(fetch).mock.calls.find(([,o])=>o?.method==='PATCH')!;expect(JSON.parse(String(patch[1]?.body))).toEqual({title:'修订标题',expected_version:1});expect(queue.map(row=>row.status)).toEqual(['uploaded','uploaded']);expect(state.dialog).toBe(false);app.unmount()})
  it('上传成功但响应丢失时核验服务器sha256，不重复上传同内容文件',async()=>{loseResponse=true;const queue=[item('copy.txt')];const result=await uploadDraftAttachments('draft-one',queue);expect(result.failed).toBe(0);expect(queue[0]?.status).toBe('uploaded');expect(writes('/api/v1/files')).toHaveLength(1);await uploadDraftAttachments('draft-one',queue);expect(writes('/api/v1/files')).toHaveLength(1)})

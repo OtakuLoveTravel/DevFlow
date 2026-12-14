@@ -37,6 +37,7 @@ class TeamMember(Base):
 
 class Project(Base):
     __tablename__ = "projects"
+    created_at = Column(String, default=now)
     status = Column(String,nullable=False,default="active")
     id = pk(); name = Column(String, nullable=False); description = Column(Text, default=""); mail_account_id = Column(String, nullable=True)
     git_url=Column(Text,default='')
@@ -141,6 +142,9 @@ class WorkLog(Base):
     id = pk(); task_id = fk("tasks"); user_id = fk("users"); work_date = Column(String); minutes = Column(Integer)
     note = Column(Text, default=""); created_at = Column(String, default=now)
     started_at = Column(String, nullable=True); ended_at = Column(String, nullable=True)
+
+ARCHIVED_DELIVERY = '原台账材料归档（不代表新流程交付或验收）'
+
 
 class Delivery(Base):
     __tablename__ = "deliveries"

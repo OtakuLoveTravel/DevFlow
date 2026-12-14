@@ -5,6 +5,8 @@ from fastapi.responses import Response
 from task_center.core.database import get_db
 from task_center.core.errors import AppError
 from task_center.core.security import get_principal
+from task_center.integrations.report_autosave import autosave_report
+from task_center.integrations.report_delivery import REPORT_SNAPSHOT_LOCK
 from task_center.integrations.stage_reporting import stage_history, stage_report
 from task_center.models import AuditEvent
 
@@ -14,7 +16,7 @@ router = APIRouter(prefix='/reports/stage')
 def _public(report):
     fields = ('cadence', 'report_type', 'team_id', 'team_name', 'subject_user_id', 'subject_user_name',
               'start', 'end', 'next_end', 'cutoff', 'snapshot', 'snapshot_id', 'revision', 'supersedes_id',
-              'can_generate', 'can_export', 'stage')
+              'can_generate', 'can_export', 'stage', 'subscription')
     return {key: report[key] for key in fields if key in report}
 
 
@@ -27,9 +29,15 @@ def preview(team_id: str, report_type: str = 'personal', cadence: str = 'weekly'
 
 @router.post('/generate')
 def generate(body: dict, db=Depends(get_db), actor=Depends(get_principal)) -> dict:
-    report = stage_report(db, actor, body.get('team_id'), body.get('report_type', 'personal'),
-                          body.get('cadence', 'weekly'), body.get('user_id'), body.get('date'), generate=True)
+    with REPORT_SNAPSHOT_LOCK:
+        report = stage_report(db, actor, body.get('team_id'), body.get('report_type', 'personal'),
+                              body.get('cadence', 'weekly'), body.get('user_id'), body.get('date'), generate=True)
     return _public(report)
+
+
+@router.post('/autosave')
+def autosave(body: dict, db=Depends(get_db), actor=Depends(get_principal)) -> dict:
+    return _public(autosave_report(db, actor, body))
 
 
 @router.get('/history')

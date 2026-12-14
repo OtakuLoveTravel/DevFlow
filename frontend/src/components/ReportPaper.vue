@@ -5,7 +5,7 @@ import {fmtDate,hours,statusLabel,type Row} from '../domain'
 import {periodLabel,type SectionKey,type ProjectSection} from '../reportCenter'
 import {useKeywordPagination} from '../composables/useKeywordFilter'
 
-const props=defineProps<{report:Row}>()
+const props=defineProps<{report:Row,autoSaved?:boolean}>()
 const stage=computed(()=>props.report.stage)
 const monthly=computed(()=>props.report.cadence==='monthly')
 const cadence=computed(()=>monthly.value?'月':'周')
@@ -41,7 +41,7 @@ function viewTasks(key:SectionKey,group:ProjectSection){
  <article class="stage-paper">
   <header>
    <h2>{{title}}</h2>
-   <p>{{periodLabel(report.start,report.end)}}</p>
+   <p>{{periodLabel(report.start,report.end)}}<span v-if="autoSaved" class="save-state screen-only" role="status"> · 已自动保存</span></p>
   </header>
   <div class="abstract" v-if="stage.summary">
    <p><strong>本{{cadence}}总结</strong>{{stage.summary}}</p>
@@ -93,6 +93,8 @@ function viewTasks(key:SectionKey,group:ProjectSection){
  </el-dialog>
 </template>
 <style scoped>
+.save-state{display:none}
+@media(max-width:1180px){.save-state{display:inline;white-space:nowrap}}
 .stage-paper{
  margin:0 auto;background:#fff;border:1px solid #e0e8e4;border-radius:5px;width:min(100%,940px);
  box-shadow:0 2px 8px #183d3206;padding:34px clamp(36px,6vw,80px) 32px;overflow-wrap:anywhere;

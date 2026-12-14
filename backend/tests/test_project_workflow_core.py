@@ -184,12 +184,19 @@ def test_new_user_defaults_name_initial_password_and_reset_revokes(api_ctx):
     assert reset.status_code==200 and reset.json()['temp_password']=='123456'
 
 
-def test_cannot_disable_last_project_manager(api_ctx):
+def test_disable_login_keeps_last_project_manager_and_permissions(api_ctx):
     c,login,factory,_=api_ctx;login('admin')
     c.patch('/api/v1/projects/project',json={'manager_ids':['alice']})
     response=c.patch('/api/v1/users/alice',json={'active':False})
-    assert response.status_code==400,response.text
-    assert response.json()['code']=='VALIDATION_ERROR'
+    assert response.status_code==200,response.text
+    assert not response.json()['active'] and response.json()['available']
+    assert c.post('/api/v1/auth/login',json={'email':'alice@example.local','password':'Test123!'}).status_code==401
+    with factory() as db:
+        assert db.scalar(select(ProjectMember.role).filter_by(project_id='project',user_id='alice'))=='manager'
+    assert c.patch('/api/v1/projects/project',json={'manager_ids':['alice']}).status_code==200
+    assert c.patch('/api/v1/users/alice',json={'active':True}).status_code==200
+    login('alice')
+    assert c.get('/api/v1/bootstrap').json()['user']['managed_project_ids']==['project']
 
 
 @pytest.mark.parametrize('status',['draft','in_progress','pending_review','paused','accepted','cancelled'])

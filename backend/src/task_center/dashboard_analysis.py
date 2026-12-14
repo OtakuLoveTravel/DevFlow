@@ -95,7 +95,7 @@ def organization_signals(db=Depends(get_db), actor=Depends(get_principal)) -> di
     from sqlalchemy import func, select
     from task_center.integrations.records import Notification, ReportSubscription
 
-    if actor.agent_id or actor.role != "admin":
+    if actor.agent_id or actor.role not in ("admin", "viewer"):
         raise AppError("FORBIDDEN", "仅组织管理员可查看全组织投递情况", 403)
     return {
         "mail_attention": db.scalar(select(func.count(Notification.id)).where(
@@ -110,24 +110,30 @@ def team_workload(team_id: str, start: str, end: str, project_id: str | None = N
                   customer_id: str | None = None, db=Depends(get_db), actor=Depends(get_principal)):
     """仅提供当前主责团队的成员投入，不组装任务正文、附件或整份项目报告。"""
     from sqlalchemy import select
-    from task_center.effort import effective_worklogs, planned_worklogs
+    from task_center.effort import planned_worklogs
     from task_center.integrations.reporting import checked_period
-    from task_center.models import Team, TeamMember
+    from task_center.models import Task, Team, TeamMember
 
     checked_period(start, end)
     team = db.get(Team, team_id)
-    if actor.agent_id or not team or (actor.role != 'admin' and team.manager_id != actor.id and not db.scalar(
+    if actor.agent_id or not team or (actor.role not in ('admin','viewer') and team.manager_id != actor.id and not db.scalar(
         select(TeamMember.id).where(TeamMember.team_id == team_id, TeamMember.user_id == actor.id,
                                     TeamMember.role == 'manager')
     )):
         raise AppError('FORBIDDEN', '仅团队负责人可查看团队投入', 403)
-    tasks = _scope(db, actor, dict(team_id=team_id, project_id=project_id, customer_id=customer_id))
-    # 任务服务只有在当前身份有管理权限时才授权维护负责人。普通参与关系仅允许看自己的投入。
-    managed = {t['id'] for t in tasks if 'set_owners' in t['allowed_actions']}
-    ids = [t['id'] for t in tasks if t['status'] in ('todo','in_progress','pending_review','accepted')]
+    service = TaskService(db, actor)
+    filters = dict(team_id=team_id, project_id=project_id, customer_id=customer_id,
+                   status=['todo', 'in_progress', 'pending_review', 'accepted'])
+    with service.task_list_scope(filters, statistics=True) as tasks:
+        if project_id and not service.project_access(project_id):
+            raise AppError('FORBIDDEN', '当前项目授权已变化，请刷新后重试', 403)
+        ids = [t['id'] for t in tasks if t['project_status'] != 'paused']
+        # 上下文持有已授权的任务实例和分摊结果。复核他人工时的读取范围。
+        managed = {tid for tid in ids if service.reads_work(db.get(Task, tid))}
+        actual = service.listed_worklogs(ids)
     members = {}
-    for metric, entries in (('planned_minutes', planned_worklogs(db, ids)),
-                            ('actual_minutes', effective_worklogs(db, ids))):
+    for metric, entries in (('planned_minutes', planned_worklogs(db, ids, start=start, end=end)),
+                            ('actual_minutes', actual)):
         for row in entries:
             if row.user_id != actor.id and row.task_id not in managed:
                 continue

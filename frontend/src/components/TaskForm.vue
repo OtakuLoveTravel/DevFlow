@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type {PendingAttachment} from '../composables/useDraftAttachments'
-import {computed,reactive,ref,watch} from 'vue';import {ElMessage} from 'element-plus';import {useWorkspace} from '../stores/workspace';import {type Row,types,priorities,taskGuides,taskFieldDefinitions,applyRecommendationBatch,applyTaskTemplate,systemTaskFieldKeys} from '../domain'
+import {newRequestId} from '../browserCrypto'
+import {computed,reactive,ref,watch} from 'vue';import {ElMessage} from 'element-plus';import {useWorkspace} from '../stores/workspace';import {type Row,types,taskGuides,taskFieldDefinitions,applyRecommendationBatch,applyTaskTemplate,systemTaskFieldKeys} from '../domain'
+import PrioritySelect from './PrioritySelect.vue'
 const props=defineProps<{initial?:Row;busy?:boolean;savedDraftId?:string}>(),emit=defineEmits(['save','cancel']);const store=useWorkspace()
 const form=reactive<Row>({title:'',execution_mode:'standard',type:'development',priority:'normal',customer_id:store.customerId||null,project_id:store.projectId||store.projects[0]?.id||'',owner_team_id:store.teamId||store.teams[0]?.id||'',owner_ids:store.user?.id?[store.user.id]:[],assignee_id:'',acceptor_id:'',description:'',deliverable:'',acceptance_criteria:'',estimated_minutes:0,start_date:'',due_date:'',test_date:'',review_date:'',release_date:'',require_file:false,fields:{},collaborator_ids:[],milestone_id:''})
 watch(()=>props.initial,value=>{if(value)Object.assign(form,JSON.parse(JSON.stringify(value)));if(!form.fields)form.fields={}},{immediate:true})
@@ -14,7 +16,7 @@ function addAttachments(files:File[]){
   if(file.size>20*1024*1024){ElMessage.warning(file.name+'：单文件不能超过20 MiB');continue}
   if(attachments.value.some(row=>row.file.name===file.name&&row.file.size===file.size&&row.file.lastModified===file.lastModified))continue
   if(attachments.value.length>=20){ElMessage.warning('每个任务最多选择20个附件');break}
-  attachments.value.push({uid:crypto.randomUUID(),file,status:'pending',error:''})
+  attachments.value.push({uid:newRequestId(),file,status:'pending',error:''})
  }
 }
 function pasteAttachments(event:ClipboardEvent){
@@ -43,20 +45,39 @@ const projectCustomers=computed(()=>store.customers)
 
 const selectedProject=computed(()=>store.projects.find(p=>p.id===form.project_id))
 const projectTeams=computed(()=>store.teams.filter(t=>!selectedProject.value?.team_ids||selectedProject.value.team_ids.includes(t.id)))
-const projectUsers=computed(()=>store.users.filter(u=>u.active!==false&&(u.role==='admin'||!selectedProject.value?.members||selectedProject.value.members.some((m:Row)=>m.user_id===u.id))))
-const defaultAcceptor=computed(()=>projectUsers.value.find(u=>u.id===form.owner_ids?.[0])?.name||'任务负责人')
+const viewer=computed(()=>store.user?.role==='viewer')
+const projectUsers=computed(()=>store.users.filter(u=>u.role==='admin'||!selectedProject.value?.members||
+ selectedProject.value.members.some((m:Row)=>m.user_id===u.id)))
+const projectOwners=computed(()=>projectUsers.value.filter(u=>
+ (u.id===store.user?.id&&(!props.initial?.id||props.initial.owner_ids?.includes(u.id)))||!selectedProject.value?.members||
+ selectedProject.value.members.some((m:Row)=>m.user_id===u.id)))
+const acceptors=computed(()=>projectUsers.value.filter(u=>u.role!=='viewer'))
+const activeManager=computed(()=>acceptors.value.find(u=>selectedProject.value?.manager_ids?.includes(u.id)))
+function defaultOwners(){
+ if(!viewer.value)return store.user?.id?[store.user.id]:[]
+ return activeManager.value?[activeManager.value.id]:[]
+}
+const defaultReviewer=computed(()=> {
+ for(const id of form.owner_ids||[]){
+  const owner=acceptors.value.find(u=>u.id===id)
+  if(owner)return owner
+ }
+ return activeManager.value
+})
+const defaultAcceptor=computed(()=>defaultReviewer.value?.name||'请选择验收人')
 watch(()=>form.project_id,(projectId,previousProjectId)=>{
  if(previousProjectId!==undefined&&projectId!==previousProjectId){
   applyRecommendationBatch(form,[])
   form.owner_ids=(form.owner_ids||[]).filter((id:string)=>projectUsers.value.some(u=>u.id===id))
-  if(!form.owner_ids.length&&store.user?.id)form.owner_ids=[store.user.id]
+  if(!form.owner_ids.length)form.owner_ids=defaultOwners()
  }
+ if(viewer.value&&!props.initial?.id)form.owner_ids=defaultOwners()
  if(!projectTeams.value.some(t=>t.id===form.owner_team_id))form.owner_team_id=projectTeams.value[0]?.id||''
  if(!projectUsers.value.some(u=>u.id===form.assignee_id))form.assignee_id=''
- if(!projectUsers.value.some(u=>u.id===form.acceptor_id))form.acceptor_id=''
+ if(!acceptors.value.some(u=>u.id===form.acceptor_id))form.acceptor_id=''
  form.collaborator_ids=(form.collaborator_ids||[]).filter((id:string)=>projectUsers.value.some(u=>u.id===id))
 },{immediate:true})
-function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warning('尚未加入项目，请联系项目负责人或管理员添加项目授权后创建任务');return;}if(!form.owner_ids?.length){ElMessage.warning('请选择任务负责人');return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning('请填写标题、项目和主责团队');return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=form.owner_ids?.[0]||store.user?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
+function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warning('尚未加入项目，请联系项目负责人或管理员添加项目授权后创建任务');return;}if(!form.owner_ids?.length){ElMessage.warning('请选择任务负责人');return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning('请填写标题、项目和主责团队');return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=defaultReviewer.value?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
 </script>
 <template><el-form label-position="top" class="task-form compact-task-form simple-task-form" :disabled="busy" @submit.prevent="submit" @paste="pasteAttachments"><el-alert v-if="!store.projects.length" title="尚未加入项目" description="所有成员均可创建任务。请联系项目负责人或管理员将你加入所属项目，刷新后即可选择项目并保存任务。" type="warning" :closable="false" show-icon/>
  <div v-if="form.related_task_id" class="related-hint">保存后双向关联，各自验收。请在原任务中按权限查看材料，附件不会自动复制。</div>
@@ -66,10 +87,10 @@ function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warn
   <el-form-item label="所属项目 *"><el-select filterable v-model="form.project_id" :disabled="!!(savedDraftId||initial?.id||form.related_task_id)"><el-option v-for="p in store.projects" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item>
   <el-form-item label="主责团队 *"><el-select filterable v-model="form.owner_team_id" :disabled="!!(savedDraftId||initial?.id)"><el-option v-for="t in projectTeams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item>
   <el-form-item label="所属客户"><el-select filterable v-model="form.customer_id" clearable placeholder="项目默认 / 无客户"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
-  <el-form-item label="优先级"><el-select v-model="form.priority"><el-option v-for="(label,value) in priorities" :key="value" :label="label" :value="value"/></el-select></el-form-item>
-  <el-form-item label="任务负责人"><el-select v-model="form.owner_ids" multiple filterable><el-option v-for="u in projectUsers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
+  <el-form-item label="优先级"><PrioritySelect v-model="form.priority"/></el-form-item>
+  <el-form-item label="任务负责人"><el-select v-model="form.owner_ids" multiple filterable><el-option v-for="u in projectOwners" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
   <el-form-item label="执行人（可多选）"><el-select v-model="executorIds" multiple clearable filterable placeholder="留空待认领"><el-option v-for="u in projectUsers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
-  <el-form-item label="验收人"><el-select v-model="form.acceptor_id" filterable clearable :placeholder="'默认 · '+defaultAcceptor"><el-option v-for="u in projectUsers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
+  <el-form-item label="验收人"><el-select v-model="form.acceptor_id" filterable clearable :placeholder="defaultReviewer?'默认 · '+defaultAcceptor:defaultAcceptor"><el-option v-for="u in acceptors" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
   <el-form-item label="截止时间"><el-date-picker v-model="form.due_date" type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" placeholder="最晚完成日期"/></el-form-item>
  </div>
  <div class="form-grid">

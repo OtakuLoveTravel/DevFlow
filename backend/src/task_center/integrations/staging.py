@@ -21,7 +21,7 @@ def validate_payload(db,actor,conversation,payload):
     for key in ('project_id','owner_team_id','title'):
         if not data.get(key):raise AppError('VALIDATION_ERROR',f'缺少 {key}')
     svc._validate(data)
-    if set(data.get('fields',{})) & {'source','_paused_from','_discarded_draft'}:raise AppError('FIELD_LOCKED','系统来源和状态字段不可修改',409)
+    if set(data.get('fields',{})) & {'source','_paused_from','_discarded_draft','_discarded_task'}:raise AppError('FIELD_LOCKED','系统来源和状态字段不可修改',409)
     if data.get('milestone_id'):
         milestone=db.get(Milestone,data['milestone_id'])
         if not milestone or milestone.project_id!=data['project_id']:raise AppError('VALIDATION_ERROR','里程碑不属于该项目')
@@ -34,7 +34,7 @@ def validate_payload(db,actor,conversation,payload):
         for ident in values:
             user=db.get(User,ident)
             member=db.scalar(select(ProjectMember.id).where(ProjectMember.project_id==prototype.project_id,ProjectMember.user_id==ident))
-            if not user or not user.active or not member:raise AppError('VALIDATION_ERROR','成员未获项目授权')
+            if not user or not member:raise AppError('VALIDATION_ERROR','成员未获项目授权')
     for key,kind in [('source_file_ids','source'),('template_file_ids','template')]:
         values=data.get(key,[])
         if not isinstance(values,list) or len(values)>20:raise AppError('VALIDATION_ERROR','附件编号格式无效')

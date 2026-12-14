@@ -10,9 +10,10 @@ from task_center.core.database import get_db
 from task_center.core.errors import AppError
 from task_center.core.security import Principal, get_principal
 from task_center.integrations.daily_reporting import DailyScope
-from task_center.integrations.personal_reporting import personal_scope, personal_snapshot, check_personal_snapshot
+from task_center.integrations.personal_reporting import personal_scope, personal_snapshot
 from task_center.integrations.records import ReportSubscription, ReportSnapshot, Notification
-from task_center.integrations.report_delivery import retryable_report, self_recipient, sender_issue, team_recipient
+from task_center.integrations.report_autosave import autosave_report
+from task_center.integrations.report_delivery import REPORT_SNAPSHOT_LOCK, retryable_report, self_recipient, sender_issue, team_recipient
 from task_center.integrations.reporting import build_excel, build_word
 from task_center.models import Team, TeamMember, User
 from task_center.services import TaskService, serialize
@@ -90,6 +91,8 @@ def _values(db: Session, actor: Principal, body: dict, self_service: bool) -> di
 
 
 def _can_manage(db: Session, actor: Principal, row: ReportSubscription) -> bool:
+    if actor.role == 'viewer':
+        return False
     if row.self_service:
         # 本人撤权或换绑邮箱后仍可暂停，重新开启时重新核对权限。
         return row.owner_id == actor.id
@@ -113,6 +116,8 @@ def _can_manage(db: Session, actor: Principal, row: ReportSubscription) -> bool:
 def subscription_options(db=Depends(get_db), actor=Depends(get_principal)) -> dict:
     from task_center.extended import _manager_team, require_complete_team_scope
 
+    if actor.role == 'viewer':
+        return {'personal_team_ids': [], 'team_ids': []}
     memberships = select(TeamMember.team_id).where(TeamMember.user_id == actor.id)
     personal = list(db.scalars(select(Team.id).where(
         (Team.manager_id == actor.id) | Team.id.in_(memberships)).order_by(Team.id)))
@@ -195,6 +200,8 @@ def _save(db: Session, row: ReportSubscription) -> dict:
 
 @router.post('/report-subscriptions')
 def add_subscription(body: dict, db=Depends(get_db), actor=Depends(get_principal)) -> dict:
+    if actor.role == 'viewer':
+        raise AppError('FORBIDDEN', '只读成员无权管理订阅', 403)
     mode = _validate_mode(body)
     if mode:
         TaskService(db, actor).write_lock()
@@ -246,7 +253,8 @@ def get_personal(team_id:str,user_id:str|None=None,week_start:str|None=None,snap
 def generate_personal(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
     if not isinstance(body.get('team_id'),str):raise AppError('VALIDATION_ERROR','请选择团队')
     if body.get('user_id') is not None and not isinstance(body['user_id'],str):raise AppError('VALIDATION_ERROR','成员格式不正确')
-    return personal_snapshot(db,actor,body['team_id'],body.get('user_id'),body.get('week_start'),True)
+    with REPORT_SNAPSHOT_LOCK:
+        return personal_snapshot(db,actor,body['team_id'],body.get('user_id'),body.get('week_start'),True)
 
 
 @router.get('/reports/personal/export')
@@ -262,14 +270,25 @@ def export_personal(team_id:str,user_id:str|None=None,week_start:str|None=None,f
 
 @router.get('/reports/personal/history')
 def personal_history(team_id:str,user_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal)):
-    subject,projects=personal_scope(db,actor,team_id,user_id or actor.id)
-    result=[]
-    identifiers=db.scalars(select(ReportSnapshot.id).where(ReportSnapshot.cadence=='weekly',ReportSnapshot.team_id==team_id,ReportSnapshot.subject_user_id==subject.id).order_by(ReportSnapshot.week_start.desc(),ReportSnapshot.created_at.desc())).all()
-    for ident in identifiers:
-        snapshot=db.get(ReportSnapshot,ident)
-        try:check_personal_snapshot(db,actor,snapshot)
-        except AppError:continue
-        result.append({'snapshot_id':snapshot.id,'week_start':snapshot.week_start,'cutoff':snapshot.cutoff,'subject_user_id':subject.id,'subject_user_name':snapshot.data.get('subject_user_name',subject.name),'report_type':'personal','revision':snapshot.revision,'supersedes_id':snapshot.supersedes_id})
+    from task_center.core.security import principal_for_user
+    from task_center.integrations.report_authorization import ReportAccess, history_rows
+
+    subject, projects = personal_scope(db, actor, team_id, user_id or actor.id)
+    snapshots = history_rows(db, team_id, subject.id, 'weekly')
+    if not snapshots:
+        return []
+    access = ReportAccess(db, principal_for_user(subject), (s.data for s in snapshots))
+    projects = set(projects)
+    result = []
+    for snapshot in snapshots:
+        try:
+            access.check_personal(snapshot, projects)
+        except AppError:
+            continue
+        name = snapshot.data['subject_user_name'] if snapshot.data['_has_subject_name'] else subject.name
+        result.append(dict(snapshot_id=snapshot.id, week_start=snapshot.week_start, cutoff=snapshot.cutoff,
+                           subject_user_id=subject.id, subject_user_name=name,
+                           report_type='personal', revision=snapshot.revision, supersedes_id=snapshot.supersedes_id))
     return result
 
 
@@ -281,10 +300,16 @@ def get_daily(team_id: str, date: str | None = None, report_type: str = 'persona
 
 @router.post('/reports/daily/generate')
 def generate_daily(body: dict, db=Depends(get_db), actor=Depends(get_principal)) -> dict:
-    scope = DailyScope(db, actor, body.get('team_id'), body.get('report_type', 'personal'), body.get('user_id'))
-    report = scope.report(body.get('date'), generate=True)
-    db.commit()
+    with REPORT_SNAPSHOT_LOCK:
+        scope = DailyScope(db, actor, body.get('team_id'), body.get('report_type', 'personal'), body.get('user_id'))
+        report = scope.report(body.get('date'), generate=True)
+        db.commit()
     return report
+
+
+@router.post('/reports/daily/autosave')
+def autosave_daily(body: dict, db=Depends(get_db), actor=Depends(get_principal)) -> dict:
+    return autosave_report(db, actor, body, daily=True)
 
 
 @router.get('/reports/daily/history')

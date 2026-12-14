@@ -20,7 +20,7 @@ from task_center.core.security import get_principal, principal_for_user, require
 from task_center.models import User, Team, TeamMember, Project, ProjectTeam, ProjectMember, Task, File, AuditEvent
 from task_center.services import TaskService, serialize
 from task_center.integrations.records import (Setting, MailAccount, Notification, NotificationAttempt, ReportSnapshot, ReportSubscription, Conversation, Message, GenerationRun, GenerationEvent, DraftMeta, DraftRevision, ExportJob, BackupManifest, now, uid)
-from task_center.integrations.reporting import summary, build_excel, build_word, SHANGHAI, export_authorization, check_export_authorization, check_weekly_authorization, in_period, effective_completion_time, display_time, enrich_weekly_report
+from task_center.integrations.reporting import summary, build_excel, build_word, SHANGHAI, export_authorization, check_export_authorization, in_period, effective_completion_time, display_time, enrich_weekly_report
 from task_center.integrations.mail import REPORT_PREFIXES, enqueue_notification, account_view, encrypt_secret, allowed_mail_hosts, send_message, process_outbox, route_account
 from task_center.integrations.providers import model_config, public_config, config_defaults, resolve_provider, stream_provider
 from task_center.integrations.assistant import conversation_for, run_for, start_run, recover_generation_runs, cancel_generation
@@ -49,6 +49,15 @@ def _manager_team(db,actor,team_id):
     return team
 
 
+def report_team(db, actor, team_id):
+    if actor.role != 'viewer' or actor.agent_id:
+        return _manager_team(db, actor, team_id)
+    team = db.get(Team, team_id)
+    if not team:
+        raise AppError('NOT_FOUND','未找到团队',404)
+    return team
+
+
 def _owned_account(db,actor,account_id):
     require_manager(actor)
     account=db.get(MailAccount,account_id)
@@ -63,9 +72,12 @@ def initialize_from_environment():
         if os.getenv('LLM_BASE_URL') and not db.get(Setting,'model_config'):
             db.add(Setting(key='model_config',value=config_defaults()))
         admin=db.scalar(select(User).where(User.role=='admin',User.active==True))
-        email=os.getenv('SMTP_FROM') or os.getenv('SMTP_USERNAME')
+        email=os.getenv('SMTP_FROM','').strip() or os.getenv('SMTP_USERNAME','').strip()
         if admin and email and os.getenv('SMTP_HOST'):
-            existing=db.scalar(select(MailAccount).where(MailAccount.email==email,MailAccount.owner_id==admin.id))
+            # 登录开关可能改变可选管理员。原部署邮箱保留原所有者及状态，其他人的个人邮箱独立维护。
+            existing=db.scalar(select(MailAccount.id).where(
+                func.lower(func.trim(MailAccount.email)) == email.lower(),
+                (MailAccount.owner_id == admin.id) | (MailAccount.secret_env == 'SMTP_PASSWORD')))
             if not existing:
                 teams=list(db.scalars(select(Team)).all())
                 account=MailAccount(owner_id=admin.id,email=email,name='已配置邮箱',smtp_host=os.getenv('SMTP_HOST'),smtp_port=int(os.getenv('SMTP_PORT','465')),security='tls' if os.getenv('SMTP_SECURITY','ssl') in ('ssl','tls') else 'starttls',auth_type='password',secret_env='SMTP_PASSWORD',team_ids=[t.id for t in teams],status='unverified')
@@ -76,18 +88,20 @@ def initialize_from_environment():
 
 
 @router.get('/reports/summary')
-def reports_summary(start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal),customer_id:str|None=None,mine:bool=False,status:str|None=None):
-    return summary(db,actor,locals_filters(start=start,end=end,team_id=team_id,project_id=project_id,customer_id=customer_id,mine=mine,status=status))
+def reports_summary(start:str|None=None,end:str|None=None,team_id:str|None=None,project_id:str|None=None,db=Depends(get_db),actor=Depends(get_principal),customer_id:str|None=None,mine:bool=False,status:str|None=None,compact:bool=False):
+    return summary(db,actor,locals_filters(start=start,end=end,team_id=team_id,project_id=project_id,customer_id=customer_id,mine=mine,status=status),compact=compact)
 
 
 def locals_filters(**kwargs): return {k:v for k,v in kwargs.items() if v is not None and v!=''}
 
 
 def require_complete_team_scope(db,actor,team_id):
+    from task_center.integrations.report_authorization import ReportAccess
+
     projects=list(db.scalars(select(ProjectTeam.project_id).where(ProjectTeam.team_id==team_id)))
-    if actor.role=='admin': return sorted(projects)
-    service=TaskService(db,actor)
-    if any(not service.project_access(pid) or not service.manages(Task(project_id=pid,owner_team_id=team_id)) for pid in projects):
+    if not projects or actor.role=='admin': return sorted(projects)
+    access = ReportAccess(db, actor, [])
+    if not access.manages_projects(team_id, projects):
         raise AppError('SNAPSHOT_SCOPE_INCOMPLETE','生成团队报告需要管理该团队全部项目。当前可预览已授权范围。',403)
     return sorted(projects)
 
@@ -112,8 +126,8 @@ def weekly_members(data,start,next_start):
 _DEFAULT_WEEKLY_RECIPIENTS=object()
 
 
-def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_RECIPIENTS,generate=False,recalculate=False,snapshot_id=None,refresh=False):
-    team=_manager_team(db,actor,team_id)
+def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_RECIPIENTS,generate=False,recalculate=False,snapshot_id=None,refresh_reason='',*,with_details=True):
+    team=(_manager_team if generate else report_team)(db,actor,team_id)
     delivery_warning=''
     manager=db.get(User,team.manager_id)
     if generate:
@@ -132,55 +146,35 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_
     end=start+timedelta(days=7); next_start=end.isoformat()
     key=f'{team_id}:{start.isoformat()}'
     from task_center.effort import latest_snapshot
-    previous=latest_snapshot(db,key)
-    recalculate = recalculate or refresh
+    # 点开明确的历史版本时，不再额外读取和解码当前最新版正文。
+    previous=None if snapshot_id and not (recalculate or refresh_reason) else latest_snapshot(db,key)
+    recalculate = recalculate or bool(refresh_reason)
     snapshot=db.get(ReportSnapshot,snapshot_id) if snapshot_id else (None if recalculate else previous)
     if snapshot_id and (not snapshot or snapshot.snapshot_key.split(":revision:")[0]!=key):raise AppError("NOT_FOUND","报告版本不存在",404)
     revision=(previous.revision+1) if recalculate and previous else 1
     if recalculate and previous:key=f"{key}:revision:{revision}"
     if generate: complete_projects=require_complete_team_scope(db,actor,team_id)
     if snapshot:
-        # Snapshot contents retain the original data scope; cached data never grants access.
-        service=TaskService(db,actor)
-        # 与 get_task 共用 _load 的现时可见权限；读取快照不构建动态详情或重算全局工时。
-        for task in snapshot.data.get('tasks',[]): service._load(task['id'])
-        allowed_projects={p['id'] for p in service.get_visible_projects()}
-        for work in snapshot.data.get('worklogs',[]):
-            task=db.get(Task,work.get('task_id'))
-            if not task or task.project_id not in allowed_projects: raise AppError('FORBIDDEN','周报授权范围已变化，请联系主管重新核对',403)
-        try:
-            captured_projects=snapshot.data.get('_team_project_ids')
-            if captured_projects is None:
-                captured_projects=sorted({t.get('project_id') for t in snapshot.data.get('tasks',[]) if t.get('project_id')} | {p.get('project_id') for p in snapshot.data.get('by_project',[]) if p.get('project_id')})
-            if actor.role!='admin' and any(not service.project_access(pid) or not service.manages(Task(project_id=pid,owner_team_id=team_id)) for pid in captured_projects):
-                raise AppError('SNAPSHOT_SCOPE_INCOMPLETE','读取历史全队周报需要其捕获项目的管理权限',403,{'scope_kind':'team_projects'})
-            check_weekly_authorization(db,actor,snapshot.data)
-        except AppError as exc:
-            details={'reason_code':exc.code,'scope_kind':(exc.details or {}).get('scope_kind','team_projects'),'captured_task_count':len(snapshot.data.get('tasks',[])),'snapshot_revision':snapshot.revision}
-            raise AppError('SNAPSHOT_SCOPE_CHANGED','周报附件或字段授权已变化，请联系主管核对',403,details) from exc
-        data=dict(snapshot.data); data['snapshot_id']=snapshot.id; data['snapshot']=True; data['cutoff']=snapshot.cutoff
+        from task_center.integrations.report_authorization import ReportAccess
+        visible=ReportAccess(db, actor, [snapshot.data]).check_weekly_snapshot(snapshot)
+        data=dict(visible,snapshot_id=snapshot.id,snapshot=True,cutoff=snapshot.cutoff)
     else:
         data=summary(db,actor,{'team_id':team_id,'start':start.isoformat(),'end':next_start})
-        active=[t for t in data['tasks'] if t['status'] not in ('draft','cancelled','accepted')]
-        data['carryover']=[t for t in active if not t.get('start_date') or t['start_date']<next_start]
-        data['next_week']=[t for t in active if t.get('start_date') and next_start<=t['start_date']<(end+timedelta(days=7)).isoformat()]
-        data['blocked_tasks']=[t for t in active if t.get('blocked_reason')]
         data['team_id']=team_id; data['team_name']=team.name; data['week_start']=start.isoformat(); data['snapshot']=False; data['cutoff']=now()
-        weekly_members(data,start.isoformat(),next_start)
         if generate:
             data['_authorization']=export_authorization(db,actor,data)
             data['_team_project_ids']=complete_projects
-            if refresh and previous:
+            if refresh_reason and previous:
                 from task_center.integrations.reporting import same_report_facts
                 if same_report_facts(previous.data, data):
-                    return weekly_snapshot(db, actor, team_id, week_start, snapshot_id=previous.id)
-                data['recalculation_reason'] = '订阅到期，按最新工作记录生成'
+                    return weekly_snapshot(db, actor, team_id, week_start, snapshot_id=previous.id, with_details=with_details)
+                data['recalculation_reason'] = refresh_reason
             snapshot=ReportSnapshot(revision=revision,supersedes_id=previous.id if recalculate and previous else None,snapshot_key=key,team_id=team_id,week_start=start.isoformat(),cutoff=data['cutoff'],data=data,created_by=actor.id)
             db.add(snapshot); db.flush(); data=dict(data,snapshot_id=snapshot.id,snapshot=True)
     if generate:
         account=route_account(db,team_id=team_id)
         for address in list(dict.fromkeys(recipients)):
-            user=db.scalar(select(User).where(User.email==address,User.active==True))
+            user=db.scalar(select(User).where(User.email==address))
             if not user: raise AppError('RECIPIENT_UNVERIFIED','周报收件人必须是已登记且已授权的成员')
             if not manager or address!=manager.email:
                 if not db.scalar(select(TeamMember).where(TeamMember.team_id==team_id,TeamMember.user_id==user.id,TeamMember.role.in_(['manager','supervisor']))): raise AppError('FORBIDDEN','周报仅可发送给获准的对应主管',403)
@@ -192,8 +186,10 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_
                 db.add(Notification(dedupe_key=dedupe,team_id=team_id,snapshot_id=snapshot.id,account_id=account.id if account else None,recipient=address,recipient_user_id=user.id,subject=f'{team.name} 周报 {start.isoformat()}',body=body,status='pending' if ready else 'preview',error='' if ready else '发件人或收件人未验证，仅预览'))
         db.commit()
     if snapshot:data.update(revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,recalculation_reason=data.get('recalculation_reason', "日期推算投入显式重算" if snapshot.supersedes_id else ""))
-    weekly_members(data,start.isoformat(),next_start)
-    data=enrich_weekly_report(data)
+    data.setdefault('report_type','team')
+    if with_details:
+        weekly_members(data,start.isoformat(),next_start)
+        data=enrich_weekly_report(data)
     if delivery_warning:data['delivery_warning']=delivery_warning
     return {k:v for k,v in data.items() if not k.startswith('_')}
 
@@ -205,18 +201,33 @@ def get_weekly(team_id:str,week_start:str|None=None,snapshot_id:str|None=None,db
 
 @router.get('/reports/weekly/history')
 def weekly_history(team_id:str,db=Depends(get_db),actor=Depends(get_principal)):
-    _manager_team(db,actor,team_id)
-    rows=[]
-    for snapshot in db.execute(select(ReportSnapshot.id,ReportSnapshot.week_start,ReportSnapshot.cutoff,ReportSnapshot.revision,ReportSnapshot.supersedes_id).where(ReportSnapshot.cadence=='weekly',ReportSnapshot.team_id==team_id,ReportSnapshot.subject_user_id.is_(None)).order_by(ReportSnapshot.week_start.desc(),ReportSnapshot.revision.desc())):
-        try:weekly_snapshot(db,actor,team_id,snapshot.week_start,snapshot_id=snapshot.id)
-        except AppError:continue
-        rows.append(dict(snapshot_id=snapshot.id,week_start=snapshot.week_start,cutoff=snapshot.cutoff,revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,report_type='team'))
+    from task_center.integrations.report_authorization import ReportAccess, history_rows
+
+    report_team(db, actor, team_id)
+    snapshots = history_rows(db, team_id, None, 'weekly')
+    if not snapshots:
+        return []
+    access = ReportAccess(db, actor, (s.data for s in snapshots))
+    rows = []
+    for snapshot in snapshots:
+        try:
+            start = date.fromisoformat(snapshot.week_start)
+            start -= timedelta(days=start.weekday())
+            if snapshot.snapshot_key.split(':revision:')[0] != f'{team_id}:{start}':
+                continue
+            access.check_weekly_snapshot(snapshot)
+        except (AppError, ValueError):
+            continue
+        rows.append(dict(snapshot_id=snapshot.id, week_start=snapshot.week_start, cutoff=snapshot.cutoff,
+                         revision=snapshot.revision, supersedes_id=snapshot.supersedes_id, report_type='team'))
     return rows
 
 
 @router.post('/reports/weekly/generate')
 def generate_weekly(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
-    return weekly_snapshot(db,actor,body.get('team_id'),body.get('week_start'),body.get('recipients',_DEFAULT_WEEKLY_RECIPIENTS),True)
+    from task_center.integrations.report_delivery import REPORT_SNAPSHOT_LOCK
+    with REPORT_SNAPSHOT_LOCK:
+        return weekly_snapshot(db,actor,body.get('team_id'),body.get('week_start'),body.get('recipients',_DEFAULT_WEEKLY_RECIPIENTS),True)
 
 
 @router.get('/reports/weekly/export')
@@ -311,6 +322,9 @@ def add_mail_account(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
 
 @router.patch('/mail-accounts/{account_id}')
 def change_mail_account(account_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    from task_center import organization
+    if body.get('set_default_team_id') or body.get('project_id'):
+        organization.begin_write(db,actor)
     row=_owned_account(db,actor,account_id); data=_mail_values(db,actor,body)
     if 'status' in body:
         if body['status'] not in ('disabled','active'): raise AppError('VALIDATION_ERROR','邮箱状态无效')
@@ -319,17 +333,11 @@ def change_mail_account(account_id:str,body:dict,db=Depends(get_db),actor=Depend
     if any(k in data and getattr(row,k)!=v for k,v in data.items() if k in ('email','smtp_host','smtp_port','security','auth_type','secret_env','secret_file','encrypted_secret')): row.status='unverified'; row.verified_at=None
     for key,value in data.items(): setattr(row,key,value)
     if body.get('set_default_team_id'):
-        team=_manager_team(db,actor,body['set_default_team_id'])
-        if team.id not in row.team_ids: raise AppError('MAIL_ROUTE_FORBIDDEN','先将发件账号授权给团队')
-        team.default_mail_account_id=row.id
+        team=organization.managed_target(db,actor,Team,body['set_default_team_id'])
+        organization.set_sender(db,actor,team,row.id)
     if body.get('project_id'):
-        svc=TaskService(db,actor)
-        project=next((p for p in svc.get_visible_projects() if (p.get('id') if isinstance(p,dict) else p.id)==body['project_id']),None)
-        if not project: raise AppError('FORBIDDEN','无权设置项目发件账号',403)
-        shared_teams=list(db.scalars(select(ProjectTeam.team_id).where(ProjectTeam.project_id==body['project_id'])))
-        if not set(shared_teams).intersection(row.team_ids): raise AppError('MAIL_ROUTE_FORBIDDEN','邮箱未授权项目团队')
-        if not any(svc.manages(Task(project_id=body['project_id'],owner_team_id=tid)) for tid in set(shared_teams).intersection(row.team_ids)): raise AppError('FORBIDDEN','无权管理项目发件账号',403)
-        db.get(Project,body['project_id']).mail_account_id=row.id
+        project=organization.managed_target(db,actor,Project,body['project_id'])
+        organization.set_sender(db,actor,project,row.id)
     db.commit(); return account_view(row)
 
 
@@ -726,7 +734,7 @@ def _process_export_jobs():
             if claimed.rowcount!=1: continue
             job=db.get(ExportJob,job_id); user=db.get(User,job.owner_id)
             try:
-                if not user or not user.active: raise AppError('FORBIDDEN','导出用户已停用',403)
+                if not user: raise AppError('FORBIDDEN','导出用户不存在',403)
                 actor=principal_for_user(user); svc=TaskService(db,actor)
                 check_export_authorization(db,actor,job.report_data)
                 report=job.report_data

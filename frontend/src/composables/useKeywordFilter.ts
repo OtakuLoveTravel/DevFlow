@@ -1,5 +1,6 @@
 import {computed,ref,toValue,watch,type MaybeRefOrGetter} from 'vue'
 import {usePagination} from './usePagination'
+import type {SortValues} from './tableSort'
 import type {Row} from '../domain'
 
 function visibleText(value:unknown):string{
@@ -16,8 +17,8 @@ export function useKeywordFilter<T>(rows:MaybeRefOrGetter<T[]>,fields:(row:T)=>u
  const filteredRows=computed(()=>toValue(rows).filter(row=>matchesKeyword(keyword.value,...fields(row))))
  return {keyword,filteredRows}
 }
-export function useKeywordPagination<T extends Row>(rows:MaybeRefOrGetter<T[]>,fields:(row:T)=>unknown[]){
- const search=useKeywordFilter(rows,fields),pagination=usePagination(search.filteredRows)
+export function useKeywordPagination<T extends Row>(rows:MaybeRefOrGetter<T[]>,fields:(row:T)=>unknown[],values?:SortValues){
+ const search=useKeywordFilter(rows,fields),pagination=usePagination(search.filteredRows,values)
  watch(search.keyword,()=>pagination.page.value=1,{flush:'sync'})
  return {...search,...pagination}
 }

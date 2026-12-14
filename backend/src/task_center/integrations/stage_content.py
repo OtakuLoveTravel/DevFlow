@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import re
 
+from task_center.models import ARCHIVED_DELIVERY
 from task_center.integrations.reporting import _task_brief, display_time, effective_completion_time, in_period
 
 _ACTION = re.compile(r'^(补充|补齐|修复|调整|完善|核对|排查|整理|编写|完成|优化|新增|开发|实现|更新|梳理|统一|改造|验证|清理|对接|发布|升级|解决|测试|修改|设计|搭建|支持)(.{3,})$')
@@ -53,7 +54,7 @@ def _evidence(task, logs, report):
               and (not subject or e.get('actor_id', subject) == subject)]
     delivered.sort(key=lambda d: (d.get('version') or 0, d['created_at']), reverse=True)
     events.sort(key=lambda e: e['created_at'], reverse=True)
-    records = [d.get('summary') for d in delivered]
+    records = [d.get('summary') for d in delivered if d.get('summary') != ARCHIVED_DELIVERY]
     records.extend((e.get('details') or {}).get('note') for e in events if e.get('action') == 'progress')
     records.extend(w.get('note') for w in sorted(logs, key=lambda w: w['work_date'], reverse=True))
     title = _task_brief(task.get('title'))
@@ -268,6 +269,11 @@ def compose_stage(report: dict) -> dict:
     stage['summary'] = _summary(stage, report.get('cadence') == 'monthly')
     stage['note'] = ('完成时间按北京时间统计。进度和原因以报告截止时的记录为准。'
                      '下期计划包括本期结转和已排期工作。')
+    if subject and report.get('cadence') == 'weekly':
+        if report.get('execution_scope'):
+            stage['note'] = '自然周为周一至周日。仅统计本人执行、共同执行或当周有实际执行记录的任务，仅负责或验收的任务不计入。' + stage['note']
+        elif report.get('snapshot'):
+            stage['note'] = '该历史版本可能包含仅负责或验收的任务。' + stage['note']
     missing = sum(t['reason'] == _MISSING_REASON for t in unfinished)
     if missing:
         stage['note'] = f'有 {missing} 项工作尚未填写未完成原因，正文仅列出已登记的进度。' + stage['note']

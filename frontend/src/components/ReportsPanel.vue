@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue'
+// Element Plus 的星期栏和整周选取使用 Day.js 的周起始日。
+import 'dayjs/locale/zh-cn'
 import {ElMessage} from 'element-plus'
-import {ArrowLeft,ArrowRight,Clock,Download,Message,MoreFilled,User,OfficeBuilding,DataAnalysis} from '@element-plus/icons-vue'
-import {api,query,download} from '../api/client'
+import {ArrowLeft,ArrowRight,Clock,Download,Message,MoreFilled,User,OfficeBuilding,DataAnalysis,Refresh} from '@element-plus/icons-vue'
+import {api,ApiError,query,download} from '../api/client'
 import {useKeywordPagination} from '../composables/useKeywordFilter'
 import {useWorkspace} from '../stores/workspace'
 import {type Row,today,fmtDate,weekRangeLabel} from '../domain'
@@ -15,6 +17,7 @@ import PersonalReports from './PersonalReports.vue'
 
 const props=defineProps<{query?:Row}>()
 const store=useWorkspace(),user=computed<Row>(()=>store.user||{})
+const viewer=computed(()=>user.value.role==='viewer')
 const mounted=ref(false),linkError=ref(''),content=ref<HTMLElement>()
 const mode=ref<'report'|'analysis'|'subscriptions'>('report'),scope=ref<ReportScope>('personal')
 const cadence=ref<Cadence>('weekly')
@@ -25,6 +28,7 @@ function resizeTools(){narrow.value=!!narrowScreen?.matches}
 const tab=computed({
  get:()=>mode.value==='report'?cadence.value:mode.value,
  set:(value:Cadence|'analysis'|'subscriptions')=>{
+  if(viewer.value&&value==='subscriptions')return
   if(value==='analysis'||value==='subscriptions')mode.value=value
   else{mode.value='report';cadence.value=value}
  }
@@ -35,12 +39,16 @@ const date=computed({
  get:()=>dates[cadence.value],
  set:(value:string)=>{if(validDate(value))dates[cadence.value]=periodStart(cadence.value,value)}
 })
-const current=computed(()=>periodStart(cadence.value))
+const businessDate=ref(today())
+const current=computed(()=>periodStart(cadence.value,businessDate.value))
+function syncDay(){businessDate.value=today()}
 const dateFormat=computed(()=>{
  if(cadence.value==='monthly')return 'YYYY 年 M 月'
  if(cadence.value==='daily')return 'YYYY.MM.DD'
  const end=offsetPeriod('daily',date.value,6)
- return 'YYYY.MM.DD[ – '+end.slice(end.slice(0,4)===date.value.slice(0,4)?5:0).replaceAll('-','.')+']'
+ const crossesYear=end.slice(0,4)!==date.value.slice(0,4)
+ if(crossesYear&&narrow.value)return 'YYYY.M.D[–'+end.split('-').map(Number).join('.')+']'
+ return 'YYYY.MM.DD[ – '+end.slice(crossesYear?0:5).replaceAll('-','.')+']'
 })
 function shiftPeriod(by:number){date.value=offsetPeriod(cadence.value,date.value,by)}
 
@@ -70,6 +78,8 @@ function showReports(value:ReportScope){
 }
 
 const report=ref<Row|null>(null),error=ref(''),busy=ref(false),generating=ref(false),exporting=ref(false)
+const saveWarning=ref(''),autoSaved=ref(false)
+const subscriptionDialog=ref<InstanceType<typeof PersonalReports>>()
 const selectedSnapshot=ref(''),historyDialog=ref(false),historyBusy=ref(false),historyError=ref('')
 const history=ref<Row[]>([]),detailsOpen=ref(false),sendDialog=ref(false),recipients=ref(''),sending=ref(false)
 const endpoint=computed(()=>cadence.value==='daily'?'/reports/daily':'/reports/stage')
@@ -80,16 +90,31 @@ function scopeParams(){
 }
 function params(){return {...scopeParams(),date:date.value}}
 const requestKey=computed(()=>JSON.stringify([user.value.id,mode.value,eligible.value,params()]))
-const mayGenerate=computed(()=>eligible.value&&!!report.value&&!report.value.snapshot&&
+const isCurrentReport=computed(()=>!viewer.value&&mode.value==='report'&&eligible.value&&!selectedSnapshot.value&&
+ date.value===current.value&&(scope.value==='team'||subject.value===user.value.id))
+const canSubscribeHere=computed(()=>isCurrentReport.value&&!!report.value&&
+ (cadence.value==='daily'||report.value.can_generate===true))
+const subscriptionLabel=computed(()=>{
+ const row=report.value?.subscription
+ if(!row)return '订阅到邮箱'
+ if(!row.enabled)return '订阅已暂停'
+ return row.status==='blocked'?'投递受阻':'已订阅'
+})
+function onSubscribed(row:Row){
+ if(!canSubscribeHere.value||!report.value||!row?.self_service||row.owner_id!==user.value.id||
+    row.team_id!==reportTeam.value||row.cadence!==cadence.value||row.report_type!==scope.value)return
+ report.value.subscription=row
+}
+const mayGenerate=computed(()=>!viewer.value&&eligible.value&&!!report.value&&!report.value.snapshot&&
  !selectedSnapshot.value&&(cadence.value==='daily'||report.value.can_generate===true))
 const canExport=computed(()=>!!report.value?.can_export&&!!report.value?.snapshot_id&&
  (!selectedSnapshot.value||report.value.snapshot_id===selectedSnapshot.value))
-const maySend=computed(()=>scope.value==='team'&&cadence.value==='weekly'&&
+const maySend=computed(()=>!viewer.value&&scope.value==='team'&&cadence.value==='weekly'&&
  !selectedSnapshot.value&&!!report.value?.can_generate)
 const running=computed(()=>busy.value||generating.value||exporting.value||sending.value)
 let request=0,historyRequest=0
 function invalidate(){
- request++;historyRequest++;report.value=null;error.value='';busy.value=false
+ request++;historyRequest++;report.value=null;error.value='';busy.value=false;saveWarning.value='';autoSaved.value=false
  generating.value=false;exporting.value=false;sending.value=false
  history.value=[];historyDialog.value=false;historyBusy.value=false;historyError.value=''
  detailsOpen.value=false;sendDialog.value=false;recipients.value=''
@@ -103,13 +128,37 @@ watch([mounted,requestKey,selectedSnapshot,linkError],()=>{
 })
 watch(mode,()=>{if(content.value)content.value.scrollTop=0})
 async function loadReport(){
- if(!eligible.value||running.value||linkError.value)return
+ if(!eligible.value||mode.value!=='report'||running.value||linkError.value)return
+ syncDay()
  const id=++request
- busy.value=true;error.value='';report.value=null
+ const url=endpoint.value,body=params(),snapshot_id=selectedSnapshot.value
+ const read=()=>api(url+query({...body,snapshot_id}))
+ const save=isCurrentReport.value
+ busy.value=true;error.value='';report.value=null;autoSaved.value=false;saveWarning.value=''
  try{
-  const data=await api(endpoint.value+query({...params(),snapshot_id:selectedSnapshot.value}))
-  if(id===request)report.value=data
- }catch(e){if(id===request)error.value=(e as Error).message}
+  if(!save){
+   const data=await read()
+   if(id===request)report.value=data
+   return
+  }
+  // 当期只请求一次。保存和读取使用同一份内容，历史链接始终只读。
+  const data=await api(url+'/autosave','POST',body)
+  if(id!==request)return
+  report.value=data
+  autoSaved.value=!!data.snapshot&&!!data.snapshot_id
+ }catch(e){
+  if(id!==request)return
+  // 跨日、写入异常时仍可查阅原范围，不能把旧版标成已自动保存。
+  if(save&&e instanceof ApiError&&(e.code==='REPORT_PERIOD_CHANGED'||e.status>=500||e.status===405)){
+   try{
+    const data=await read()
+    if(id!==request)return
+    report.value=data
+    saveWarning.value=e.code==='REPORT_PERIOD_CHANGED'?e.message:
+     '自动保存未成功，当前显示'+(data.snapshot?'上次保存的版本。':'实时预览。')
+   }catch(readError){if(id===request)error.value=(readError as Error).message}
+  }else error.value=(e as Error).message
+ }
  finally{if(id===request)busy.value=false}
 }
 async function generate(){
@@ -175,6 +224,7 @@ async function sendWeek(){
 }
 function more(command:string){
  if(command==='history')openHistory()
+ if(command==='refresh')loadReport()
  if(command==='latest')selectedSnapshot.value=''
  if(command==='save')generate()
  if(command==='current')date.value=current.value
@@ -219,6 +269,7 @@ function applyQuery(){
 }
 onMounted(()=>{
  narrowScreen?.addEventListener('change',resizeTools)
+ if(typeof window!=='undefined')window.addEventListener('focus',syncDay)
  if(!applyQuery())restore()
  mounted.value=true
 })
@@ -230,6 +281,7 @@ watch(()=>user.value.id,()=>{
 })
 onBeforeUnmount(()=>{
  narrowScreen?.removeEventListener('change',resizeTools)
+ if(typeof window!=='undefined')window.removeEventListener('focus',syncDay)
  invalidate()
  if(!user.value.id||linkError.value)return
  try{
@@ -246,7 +298,7 @@ onBeforeUnmount(()=>{
      <button type="button" :aria-pressed="mode==='report'&&scope==='personal'" @click="showReports('personal')"><el-icon><User/></el-icon>个人报告</button>
      <button v-if="teamOptions.length" type="button" :aria-pressed="mode==='report'&&scope==='team'" @click="showReports('team')"><el-icon><OfficeBuilding/></el-icon>团队报告</button>
      <button type="button" :aria-pressed="tab==='analysis'" @click="tab='analysis'"><el-icon><DataAnalysis/></el-icon>周期分析</button>
-     <button type="button" :aria-pressed="tab==='subscriptions'" @click="tab='subscriptions'"><el-icon><Message/></el-icon>邮件订阅</button>
+     <button v-if="!viewer" type="button" :aria-pressed="tab==='subscriptions'" @click="tab='subscriptions'"><el-icon><Message/></el-icon>邮件订阅</button>
     </nav>
     <div class="subjects" v-if="mode==='report'&&activeTeam&&!linkError">
      <el-select v-if="availableTeams.length>1" v-model="reportTeam" filterable aria-label="选择团队" placeholder="选择团队">
@@ -264,28 +316,40 @@ onBeforeUnmount(()=>{
     </div>
     <div class="navigator">
      <button type="button" :aria-label="'上一'+prefix[cadence]" @click="shiftPeriod(-1)"><el-icon><ArrowLeft/></el-icon></button>
-     <el-date-picker :key="cadence" v-model="date" :type="cadence==='monthly'?'month':'date'" :clearable="false" :editable="false"
-      :format="dateFormat" value-format="YYYY-MM-DD" :aria-label="cadenceNames[cadence]+'日期'" :class="{weekly:cadence==='weekly'}"/>
+     <el-date-picker :key="cadence" v-model="date" :type="cadence==='monthly'?'month':cadence==='weekly'?'week':'date'"
+      :clearable="false" :editable="false" :show-week-number="false" :format="dateFormat" value-format="YYYY-MM-DD"
+      :aria-label="cadence==='weekly'?'选择自然周（周一至周日）':cadenceNames[cadence]+'日期'"
+      :title="cadence==='weekly'?weekRangeLabel(date):undefined" :class="{weekly:cadence==='weekly'}"/>
      <button type="button" :aria-label="'下一'+prefix[cadence]" @click="shiftPeriod(1)"><el-icon><ArrowRight/></el-icon></button>
     </div>
     <div class="report-actions">
      <template v-if="!compact">
       <button v-if="current!==date" type="button" class="period-reset" @click="date=current">{{cadence==='daily'?'今天':'本'+prefix[cadence]}}</button>
+      <button v-if="isCurrentReport&&autoSaved" type="button" class="autosaved" :disabled="running"
+       :title="'已自动保存 v'+report?.revision+' · '+fmtDate(report?.cutoff)+'，点击刷新'" aria-label="刷新并自动保存" @click="loadReport">
+       <el-icon><Refresh/></el-icon><span role="status">已自动保存</span>
+      </button>
       <el-button class="history" text :icon="Clock" :disabled="running" @click="openHistory">历史快照</el-button>
       <el-button v-if="selectedSnapshot" text type="primary" :disabled="running" @click="selectedSnapshot=''">返回最新</el-button>
-      <el-button v-else-if="!report?.snapshot" :loading="generating" :disabled="!mayGenerate||running" @click="generate">保存快照</el-button>
+      <el-button v-else-if="mayGenerate&&!isCurrentReport" :loading="generating" :disabled="running" @click="generate">保存快照</el-button>
      </template>
+     <el-button v-if="canSubscribeHere" :icon="Message" class="subscribe-current" :disabled="running"
+      :type="subscriptionLabel==='投递受阻'?'warning':report?.subscription?.enabled?'primary':'default'" plain
+      :aria-label="subscriptionLabel" @click="subscriptionDialog?.openCurrent()">
+      {{compact&&!report?.subscription?'订阅':subscriptionLabel}}
+     </el-button>
      <template v-if="cadence!=='daily'">
       <el-button type="primary" :icon="Download" :loading="exporting" :disabled="running||(!mayGenerate&&!canExport)"
-       @click="exportReport('docx')">{{mayGenerate?(compact?'保存并导出':'保存并导出 Word'):'导出 Word'}}</el-button>
+       @click="exportReport('docx')">{{mayGenerate?(compact?'保存并导出':'保存并导出 Word'):compact?'导出':'导出 Word'}}</el-button>
       <el-dropdown trigger="click" @command="more">
        <el-button class="more" aria-label="更多报告操作" :disabled="running||!report" :icon="MoreFilled"/>
        <template #dropdown>
         <el-dropdown-menu>
          <template v-if="compact">
+          <el-dropdown-item v-if="isCurrentReport&&autoSaved" command="refresh">刷新并自动保存</el-dropdown-item>
           <el-dropdown-item command="history">历史快照</el-dropdown-item>
           <el-dropdown-item v-if="selectedSnapshot" command="latest">返回最新</el-dropdown-item>
-          <el-dropdown-item v-else-if="mayGenerate" command="save">保存快照</el-dropdown-item>
+          <el-dropdown-item v-else-if="mayGenerate&&!isCurrentReport" command="save">保存快照</el-dropdown-item>
           <el-dropdown-item v-if="current!==date" command="current">回到本{{prefix[cadence]}}</el-dropdown-item>
          </template>
          <el-dropdown-item v-if="cadence==='weekly'" command="details">查看周报明细</el-dropdown-item>
@@ -300,6 +364,7 @@ onBeforeUnmount(()=>{
    </div>
   </div>
   <div class="report-content" ref="content">
+   <div v-if="saveWarning" class="notice screen-only" role="alert">{{saveWarning}} <el-button :disabled="running" @click="loadReport">重新读取</el-button></div>
    <ReportAnalysis v-if="tab==='analysis'" :key="user.id"/>
    <PersonalReports v-else-if="tab==='subscriptions'" :key="user.id" :team-id="reportTeam" :cadence="cadence" :scope="scope"/>
    <div v-else-if="linkError" class="notice" role="alert">{{linkError}} <el-button @click="showReports('personal')">查看个人报告</el-button></div>
@@ -310,15 +375,17 @@ onBeforeUnmount(()=>{
    <div v-else-if="error" class="notice" role="alert">{{error}} <el-button @click="loadReport">重试</el-button></div>
    <DailyReportContent v-else-if="cadence==='daily'&&report" :report="report"/>
    <template v-else-if="report?.stage">
-    <div v-if="!report.can_generate&&!report.snapshot" class="notice screen-only">当前仅可预览获授权的项目，保存和导出全队报告需要完整的团队项目权限。</div>
-    <ReportPaper :key="requestKey+selectedSnapshot" :report="report"/>
+    <div v-if="!viewer&&!report.can_generate&&!report.snapshot" class="notice screen-only">当前仅可预览获授权的项目，保存和导出全队报告需要完整的团队项目权限。</div>
+    <ReportPaper :key="requestKey+selectedSnapshot" :report="report" :auto-saved="autoSaved"/>
     <div class="paper-links screen-only">
      <el-button v-if="cadence==='weekly'" text @click="detailsOpen=true">查看周报明细</el-button>
      <el-button v-if="!report.snapshot" text @click="loadReport">刷新预览</el-button>
-     <el-button text type="primary" :icon="Message" @click="tab='subscriptions'">管理邮件订阅</el-button>
+     <el-button v-if="!viewer" text type="primary" :icon="Message" @click="tab='subscriptions'">管理邮件订阅</el-button>
     </div>
    </template>
   </div>
+  <PersonalReports v-if="canSubscribeHere" :key="requestKey" dialog-only ref="subscriptionDialog"
+   :team-id="reportTeam" :scope="scope" :cadence="cadence" @saved="onSubscribed"/>
   <el-dialog v-model="historyDialog" :title="cadenceNames[cadence]+'历史快照'" align-center destroy-on-close width="min(560px,94vw)">
    <el-skeleton v-if="historyBusy" :rows="4" animated/>
    <p v-else-if="historyError" role="alert">{{historyError}} <el-button @click="openHistory">重试</el-button></p>
@@ -350,7 +417,7 @@ onBeforeUnmount(()=>{
 </template>
 <style scoped>
 .report-workspace{height:100%;min-height:0;display:flex;flex-direction:column;gap:10px}
-.report-controls{border:1px solid #dee8e2;background:white;border-radius:11px;padding:0 18px;flex:none}
+.report-controls{border:1px solid #dee8e2;background:white;border-radius:11px;padding:0 18px;flex:none;container:report-tools / inline-size}
 .scope-line,.report-tabs,.subjects,.period-line,.navigator,.report-actions,.period,.paper-links{display:flex;align-items:center;gap:10px}
 .scope-line,.period-line{flex-wrap:wrap}
 .scope-line{justify-content:space-between}
@@ -378,6 +445,9 @@ nav .el-icon{font-size:16px}
 .period-reset{color:#176955;margin-right:auto;height:32px}
 .report-actions{justify-content:flex-end;flex:auto;gap:7px}
 .report-actions .el-button,.paper-links .el-button{padding-inline:11px;margin-left:0}
+.autosaved{display:flex;align-items:center;gap:4px;border:0;background:none;color:#4e7164;font-size:12px;cursor:pointer;padding:0 3px;height:32px;white-space:nowrap}
+.autosaved:hover{color:#176955}
+.autosaved .el-icon{font-size:15px}
 .report-actions .more{padding:7px 9px}
 .report-content{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 .preview-placeholder{background:#fff;max-width:940px;margin:0 auto;padding:44px}
@@ -385,9 +455,29 @@ nav .el-icon{font-size:16px}
 .notice{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;background:#fff8ec;color:#86501f;padding:13px;font-size:13px;border-radius:7px;margin-bottom:10px}
 .version{width:100%;padding:14px 3px;border-bottom:1px solid #e1ebe6;justify-content:space-between;flex-wrap:wrap}
 .version small{font-size:12px}
+@media(max-width:1180px){
+ .autosaved span{display:none}
+}
 @media(max-width:1090px){
  .report-controls{padding:0 13px}.report-tabs{gap:17px}.period-line{gap:6px}.period button{width:46px}
  .report-actions{gap:5px}.report-actions .el-button{padding-inline:8px}.subjects .el-select{width:130px}
+}
+@container report-tools (max-width:760px){
+ .report-actions :deep(.el-button:not(.more) .el-icon){display:none}
+ .report-actions :deep(.el-button .el-icon+span){margin-left:0}
+ .navigator :deep(.el-input__prefix){display:none}
+ .navigator :deep(.el-date-editor.weekly){width:149px}
+ .navigator :deep(.weekly .el-input__wrapper){padding:0}
+ .navigator :deep(.weekly .el-input__inner){font-size:12px}
+ .navigator button{width:23px}
+ .report-actions .el-button{padding-inline:6px}
+}
+@container report-tools (max-width:640px){
+ .period button{width:38px}
+ .navigator button{width:19px}
+ .navigator :deep(.el-input__inner){font-size:12px}
+ .report-actions .el-button{padding-inline:5px;font-size:12px}
+ .report-actions{gap:4px}
 }
 @media(max-width:800px){
  .scope-line{gap:0 12px}.subjects{justify-content:flex-start;flex-wrap:wrap;gap:7px}

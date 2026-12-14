@@ -23,7 +23,7 @@ watch(() => props.task.id, () => { expanded.value = false })
       <strong>任务邮件</strong>
       <button v-if="task.status !== 'draft'" type="button" :disabled="loading" @click="refresh">刷新</button>
       <RouterLink v-if="managed" to="/settings?tab=notifications" @click="$emit('navigate')">通知队列</RouterLink>
-      <RouterLink to="/automation" @click="$emit('navigate')">智能订阅 →</RouterLink>
+      <RouterLink v-if="store.user?.role!=='viewer'" to="/automation" @click="$emit('navigate')">智能订阅 →</RouterLink>
     </header>
     <div v-if="task.status === 'draft'">草稿不发信，发布后通知执行人。待认领任务不群发。</div>
     <div v-else-if="loading" role="status">正在读取投递记录…</div>

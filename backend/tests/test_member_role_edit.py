@@ -65,3 +65,33 @@ def test_project_member_sees_authorized_project_teams_without_secret_teams(api_c
     login('alice')
     assert {row['id'] for row in client.get('/api/v1/teams').json()}=={'team','cross-team'}
     assert {row['id'] for row in client.get('/api/v1/bootstrap').json()['teams']}=={'team','cross-team'}
+
+def test_create_profile_with_login_disabled_remains_assignable(api_ctx):
+    c, login, _, _ = api_ctx
+    login('admin')
+    user = dict(name='仅分工成员', username='login-paused', password='Test123!',
+                role='member', active=False, available=True)
+    created = c.post('/api/v1/users', json=user)
+    assert created.status_code == 200, created.text
+    profile = created.json()
+    assert not profile['active'] and profile['available']
+    assert c.post('/api/v1/auth/login', json={'identifier': user['username'], 'password': user['password']}).status_code == 401
+    assert c.post('/api/v1/projects/project/members', json={'user_id': profile['id']}).status_code == 200
+    task = c.post('/api/v1/tasks', json=dict(title='日常排班', project_id='project', owner_team_id='team',
+                                              assignee_id=profile['id'])).json()
+    assert task['assignee_id'] == profile['id']
+    assert c.post('/api/v1/users', json={'name':'异常标记','active':'false'}).status_code == 400
+
+
+def test_disabling_login_invalidates_old_session_even_after_reenable(api_ctx):
+    c, login, _, _ = api_ctx
+    login('alice')
+    previous = c.cookies.get('tc_session')
+    login('admin')
+    for enabled in (False, True):
+        assert c.patch('/api/v1/users/alice', json={'active':enabled}).status_code == 200
+    c.cookies.clear()
+    c.cookies.set('tc_session',previous)
+    assert c.get('/api/v1/auth/me').status_code == 401
+    login('alice')
+    assert c.get('/api/v1/auth/me').status_code == 200

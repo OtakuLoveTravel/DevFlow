@@ -1,4 +1,5 @@
 import {api,query} from '../api/client'
+import {sha256Hex} from '../browserCrypto'
 import type {Row} from '../domain'
 
 export interface PendingAttachment {
@@ -13,7 +14,7 @@ const hashes=new WeakMap<File,Promise<string>>()
 function normalizedFilename(file:File){return Array.from(file.name.replaceAll('\\','/').split('/').at(-1)||'file').slice(0,200).join('')}
 async function fileHash(file:File){
  let pending=hashes.get(file)
- if(!pending){pending=file.arrayBuffer().then(bytes=>crypto.subtle.digest('SHA-256',bytes)).then(bytes=>Array.from(new Uint8Array(bytes),value=>value.toString(16).padStart(2,'0')).join(''));hashes.set(file,pending)}
+ if(!pending){pending=file.arrayBuffer().then(sha256Hex);hashes.set(file,pending)}
  try{return await pending}catch(error){hashes.delete(file);throw error}
 }
 function match(record:Row,item:PendingAttachment){return record.kind==='source'&&record.shared===true&&record.sensitive!==true&&record.ready!==false&&record.filename===normalizedFilename(item.file)&&Number(record.size)===item.file.size&&record.sha256?.toLowerCase()===item.sha256}

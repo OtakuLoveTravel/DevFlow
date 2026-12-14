@@ -41,6 +41,19 @@ describe('导入草稿应用模板',()=>{
 
 describe('登录和退出时的请求隔离',()=>{
  beforeEach(()=>{setActivePinia(createPinia());vi.restoreAllMocks()})
+ it('初始化已含完整成员与项目关联时，刷新只补读本人工作区',async()=>{
+  const data={user:{id:'u'},projects:[{id:'one',created_at:'2026-12-14',members:[],team_ids:[],customer_links:[]}],teams:[{id:'t',members:[]}]}
+  const seen:string[]=[]
+  vi.spyOn(globalThis,'fetch').mockImplementation(async path=>{
+   seen.push(String(path))
+   return new Response(JSON.stringify(String(path).endsWith('/bootstrap')?data:[]))
+  })
+  const store=useWorkspace()
+  await store.refresh()
+  expect(seen).toEqual(['/api/v1/bootstrap','/api/v1/workspaces'])
+  expect(store.projects).toEqual(data.projects)
+  expect(store.teams).toEqual(data.teams)
+ })
  it('上一个账号的迟到刷新不会恢复旧身份及项目',async()=>{
   let finish!:(r:Response)=>void
   vi.spyOn(globalThis,'fetch').mockImplementation(async path=>String(path).endsWith('/bootstrap')?

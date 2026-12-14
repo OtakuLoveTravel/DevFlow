@@ -33,9 +33,12 @@ def test_agent_creation_defaults_start_to_creation_day_and_acceptor_to_first_own
  assert result['acceptor_id']==alice.id and result['status']=='draft'
 
 
-def test_inactive_secondary_executor_rejected_and_assignment_unchanged(ext_ctx):
+def test_login_disabled_does_not_change_task_roles_or_availability(ext_ctx):
  db,admin,alice,bob,*_=ext_ctx;task=ext_draft(db,admin);bob.active=False;db.commit();service=TaskService(db,principal_for_user(admin))
- with pytest.raises(AppError) as error:service.action(task['id'],'reassign',{'assignee_id':alice.id,'collaborator_ids':[bob.id],'reason':'共同执行','expected_version':task['version']})
- assert error.value.code=='VALIDATION_ERROR'
- db.rollback();assert db.get(Task,task['id']).version==task['version']
- assert list(db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id==task['id'])))==[]
+ result=service.action(task['id'],'reassign',{'assignee_id':alice.id,'collaborator_ids':[bob.id],'reason':'共同执行','expected_version':task['version']})
+ assert result['collaborator_ids']==[bob.id]
+ updated=service.update_task(task['id'],{'owner_ids':[bob.id],'assignee_id':bob.id,'acceptor_id':bob.id,'expected_version':result['version']})
+ assert updated['assignee_id']==updated['acceptor_id']==bob.id and updated['owner_ids']==[bob.id]
+ assert bob.id in {r['user_id'] for r in service.recommend({'project_id':'project'})}
+ bob.available=False;db.commit()
+ assert bob.id not in {r['user_id'] for r in service.recommend({'project_id':'project'})}

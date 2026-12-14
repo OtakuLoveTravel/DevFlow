@@ -96,10 +96,10 @@ def test_self_credential_runtime_scope_tracks_project_revocation_and_disabled_ac
     credential=response.json()
     with factory() as db:
         assert authenticate(db,credential['token'])[1].project_ids==['project']
+        db.get(User,'alice').active=False;db.commit()
+        assert authenticate(db,credential['token'])[1].project_ids==['project']
         db.query(ProjectMember).filter_by(user_id='alice',project_id='project').delete();db.commit()
         assert authenticate(db,credential['token'])[1].project_ids==[]
-        db.get(User,'alice').active=False;db.commit()
-        with pytest.raises(AppError):authenticate(db,credential['token'])
 
 
 def test_admin_grant_loses_scope_when_issuer_loses_admin_role(api_ctx):
@@ -114,8 +114,12 @@ def test_member_scope_validation_and_admin_target_membership_still_apply(api_ctx
     client,login,factory,_=api_ctx;login('alice')
     assert client.post('/api/v1/agent-credentials',json=payload(scopes=['admin:all'])).status_code==400
     login('admin');assert client.post('/api/v1/agent-credentials',json=payload(project_ids=['secret'])).status_code==403
-    with factory() as db:db.get(User,'alice').active=False;db.commit()
-    assert client.post('/api/v1/agent-credentials',json=payload()).status_code==400
+    assert client.patch('/api/v1/users/alice',json={'active':False}).status_code==200
+    grant=client.post('/api/v1/agent-credentials',json=payload())
+    assert grant.status_code==200,grant.text
+    with factory() as db:
+        assert authenticate(db,grant.json()['token'])[1].project_ids==['project']
+    assert client.post('/api/v1/agent-credentials',json=payload(project_ids=['secret'])).status_code==403
 
 
 def test_legacy_issuer_does_not_own_other_members_credential(api_ctx):

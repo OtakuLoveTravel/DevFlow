@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import {computed,onMounted,reactive,ref} from 'vue'
+import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {Message,Refresh} from '@element-plus/icons-vue'
-import {api} from '../api/client'
+import {api,ApiError} from '../api/client'
 import {useWorkspace} from '../stores/workspace'
 import {fmtDate,nameOf,type Row} from '../domain'
 import {cadenceNames,type Cadence,type ReportScope} from '../reportCenter'
 import {useQuickKeywordPagination} from '../composables/useQuickFilters'
 import QuickFilters from './QuickFilters.vue'
 
-const props=defineProps<{teamId?:string,cadence?:Cadence,scope?:ReportScope}>()
+const props=defineProps<{teamId?:string,cadence?:Cadence,scope?:ReportScope,dialogOnly?:boolean}>()
+const emit=defineEmits<{saved:[row:Row]}>()
 const store=useWorkspace(),rows=ref<Row[]>([]),loading=ref(false),saving=ref(false)
 const loadError=ref(''),optionsError=ref(''),dialog=ref(false),editing=ref(''),saveError=ref('')
 const form=reactive<Row>({self_service:true,team_id:'',report_type:'personal',cadence:'weekly',enabled:true})
@@ -20,11 +21,25 @@ const personalTeams=computed(()=>store.teams.filter(team=>options.value.personal
 const managedTeams=computed(()=>store.teams.filter(team=>options.value.team_ids.includes(team.id)))
 const canSubscribe=computed(()=>verified.value&&(personalTeams.value.length>0||managedTeams.value.length>0))
 function teamsFor(scope:ReportScope){return scope==='team'?managedTeams.value:personalTeams.value}
+const currentTeam=computed(()=>store.teams.find(team=>team.id===props.teamId))
+const currentSubscription=computed(()=>rows.value.find(row=>row.self_service===true&&
+ row.owner_id===store.user?.id&&row.team_id===props.teamId&&row.report_type===props.scope&&row.cadence===props.cadence))
+const currentError=ref(''),currentReady=ref(false)
+const currentWarning=computed(()=>props.dialogOnly&&currentSubscription.value?blocked(currentSubscription.value):'')
+const resuming=computed(()=>props.dialogOnly&&currentSubscription.value?.enabled===false)
+// 从报告切换账号、团队或周期后，旧弹窗的异步结果不能再改写新表单。
+let session=0
+watch([()=>props.teamId,()=>props.scope,()=>props.cadence,()=>store.user?.id,email,verified,()=>currentTeam.value?.id],()=>{
+ if(props.dialogOnly){
+  session++;dialog.value=false;currentReady.value=false;loading.value=false;saving.value=false
+ }
+},{flush:'sync'})
+onBeforeUnmount(()=>{session++})
 const choices=computed(()=>form.self_service?teamsFor(form.report_type):store.teams)
 const available=computed(()=>{
  const team=store.teams.find(t=>t.id===form.team_id)
  const members=team?.members?[...team.members.map((m:Row)=>m.user_id),team.manager_id]:null
- return store.users.filter(u=>u.active!==false&&(!members||members.includes(u.id)))
+ return store.users.filter(u=>!members||members.includes(u.id))
 })
 const days=['一','二','三','四','五','六','日']
 const deliveryNames:Record<string,string>={
@@ -62,35 +77,66 @@ const {quick:subscriptionQuick,quickOptions:subscriptionQuickOptions,keyword:sub
 
 async function load(){
  if(loading.value)return
+ const id=session
  loading.value=true;loadError.value='';optionsError.value=''
  try{
   const [list,scopes]=await Promise.allSettled([api('/report-subscriptions'),api('/report-subscriptions/options')])
-  if(list.status==='fulfilled')rows.value=list.value
-  else{rows.value=[];loadError.value=list.reason.message}
-  if(scopes.status==='fulfilled')options.value={personal_team_ids:scopes.value.personal_team_ids||[],team_ids:scopes.value.team_ids||[]}
-  else{options.value={personal_team_ids:[],team_ids:[]};optionsError.value=scopes.reason.message}
- }finally{loading.value=false}
+  if(id!==session)return
+  if(list.status==='fulfilled'&&Array.isArray(list.value))rows.value=list.value
+  else{rows.value=[];loadError.value=list.status==='rejected'?list.reason.message:'订阅列表读取失败，请重试。'}
+  if(scopes.status==='fulfilled'&&Array.isArray(scopes.value?.personal_team_ids)&&Array.isArray(scopes.value?.team_ids)){
+   options.value=scopes.value
+  }else{
+   options.value={personal_team_ids:[],team_ids:[]}
+   optionsError.value=scopes.status==='rejected'?scopes.reason.message:'订阅权限读取失败，请重试。'
+  }
+  return !loadError.value&&!optionsError.value
+ }finally{if(id===session)loading.value=false}
 }
 function changeScope(){
  form.team_id=choices.value.find(team=>team.id===form.team_id)?.id||choices.value[0]?.id||''
  form.addresses='';form.subject_user_ids=[];saveError.value=''
 }
 function edit(row?:Row,cadence:Cadence=props.cadence||'weekly'){
- if(saving.value)return
+ if(saving.value||props.dialogOnly)return
  const defaultScope=props.scope==='team'&&managedTeams.value.length||!personalTeams.value.length?'team':'personal'
  const teams=teamsFor(defaultScope)
  const team=teams.find(t=>t.id===props.teamId)||teams[0]
  // 只有从现有行点编辑才允许修改原订阅，新增时切换团队不能覆盖原记录。
- const existing=row
+ fillForm(row,team?.id||'',defaultScope,cadence)
+ dialog.value=true
+}
+function fillForm(existing:Row|undefined,teamId:string,scope:ReportScope,cadence:Cadence){
  editing.value=existing?.id||'';saveError.value=''
  Object.assign(form,{
-  self_service:existing?!!existing.self_service:true,team_id:existing?.team_id||team?.id||'',
-  cadence:existing?.cadence||cadence,report_type:existing?.report_type||defaultScope,
+  self_service:existing?!!existing.self_service:true,team_id:existing?.team_id||teamId,
+  cadence:existing?.cadence||cadence,report_type:existing?.report_type||scope,
   weekday:existing?.weekday??4,month_day:existing?.month_day??0,time:existing?.time||'17:30',enabled:existing?.enabled??true,
   subject_user_ids:[...existing?.subject_user_ids||[]],addresses:(existing?.recipients||[]).join(', ')
  })
- dialog.value=true
 }
+async function openCurrent(){
+ if(!props.dialogOnly||saving.value||(loading.value&&dialog.value))return
+ const {teamId,scope,cadence}=props
+ const id=++session
+ loading.value=false;editing.value='';currentError.value='';saveError.value=''
+ currentReady.value=false;dialog.value=true
+ if(!verified.value)return
+ if(!store.user?.id||!teamId||!currentTeam.value||!scope||!['team','personal'].includes(scope)||
+    !cadence||!Object.hasOwn(cadenceNames,cadence)){
+  currentError.value='请返回报告中心，重新选择团队、报告范围和周期。'
+  return
+ }
+ if(!await load()||session!==id||!dialog.value)return
+ if(!teamsFor(scope).some(team=>team.id===teamId)){
+  currentError.value=scope==='team'?'当前没有订阅此团队报告的权限，请联系管理员核对团队及全部项目的管理权限。':
+   '当前没有订阅此团队个人报告的权限，请联系管理员核对团队成员身份。'
+  return
+ }
+ fillForm(currentSubscription.value,teamId,scope,cadence)
+ currentReady.value=true
+}
+defineExpose({openCurrent})
 function canReceive(row:Row){
  return !row.self_service||(verified.value&&teamsFor(row.report_type).some(team=>team.id===row.team_id))
 }
@@ -100,6 +146,9 @@ const duplicate=computed(()=>!!form.self_service&&rows.value.some(item=>item.sel
 const invalidScope=computed(()=>form.self_service&&!choices.value.some(team=>team.id===form.team_id))
 async function save(){
  if(saving.value||duplicate.value)return
+ if(props.dialogOnly&&(!dialog.value||!currentReady.value||
+    !form.self_service||form.team_id!==props.teamId||form.report_type!==props.scope||form.cadence!==props.cadence||
+    editing.value!==(currentSubscription.value?.id||'')))return
  if(form.self_service&&!verified.value){saveError.value='请先绑定并验证本人邮箱。';return}
  if(!form.team_id||invalidScope.value){saveError.value='请选择有权订阅的团队。';return}
  if(!form.self_service&&(!editing.value||(form.report_type==='personal'&&!form.subject_user_ids.length))){
@@ -110,19 +159,29 @@ async function save(){
   saveError.value='请选择有效发送日和发送时间。';return
  }
  const payload:Row={cadence:form.cadence,report_type:form.report_type,team_id:form.team_id,
-  weekday:form.weekday,time:form.time,enabled:form.enabled}
+  weekday:form.weekday,time:form.time,enabled:resuming.value||form.enabled}
  if(form.self_service)Object.assign(payload,{self_service:true,month_day:form.month_day})
  else if(form.report_type==='personal')payload.subject_user_ids=form.subject_user_ids
  else payload.recipients=String(form.addresses).split(/[,，\n]/).map(t=>t.trim()).filter(Boolean)
+ const id=session
  saving.value=true;saveError.value=''
  try{
   const result=await api('/report-subscriptions'+(editing.value?'/'+editing.value:''),editing.value?'PATCH':'POST',payload)
+  if(id!==session)return
   dialog.value=false;subscriptionQuick.value='all';subscriptionKeyword.value=''
-  await load()
-  if(result?.status==='blocked')ElMessage.warning('订阅已保存，'+(result.last_error||'请核对发信状态'))
-  else ElMessage.success('报告订阅已保存')
- }catch(e){saveError.value=(e as Error).message}
- finally{saving.value=false}
+  if(!props.dialogOnly)await load()
+  if(id!==session)return
+  if(result?.status==='blocked')ElMessage.warning('订阅已保存，但暂时无法发信。'+(result.last_error||'请联系管理员核对发信配置。'))
+  else ElMessage.success(payload.enabled?'报告订阅已保存':'报告订阅已暂停')
+  emit('saved',result)
+ }catch(e){
+  if(id!==session)return
+  if(props.dialogOnly&&e instanceof ApiError&&['SUBSCRIPTION_EXISTS','FORBIDDEN','NOT_FOUND'].includes(e.code)){
+   // 其他窗口可能已经创建订阅，重新读取后再由本人确认，不能将新增请求自动改为覆盖。
+   currentError.value=e.message;currentReady.value=false
+  }else saveError.value=(e as Error).message
+ }
+ finally{if(id===session)saving.value=false}
 }
 async function toggle(row:Row){
  if(saving.value||(!row.enabled&&!canReceive(row)))return
@@ -148,10 +207,10 @@ async function retry(row:Row,item:Row){
  }catch(e){ElMessage.error((e as Error).message)}
  finally{saving.value=false}
 }
-onMounted(load)
+onMounted(()=>{if(!props.dialogOnly)load()})
 </script>
 <template>
- <section class="panel subscriptions">
+ <section v-if="!dialogOnly" class="panel subscriptions">
   <header>
    <div>
     <h2>我的邮件订阅</h2>
@@ -212,12 +271,25 @@ onMounted(load)
  </section>
 
  <el-dialog v-model="dialog" align-center :close-on-press-escape="!saving" :show-close="!saving" :close-on-click-modal="false"
-  :title="editing?'编辑报告订阅':'订阅'+cadenceNames[form.cadence as Cadence]" width="min(500px,94vw)" destroy-on-close>
-  <el-form :disabled="saving" label-position="top" @submit.prevent="save">
+  :title="editing?'编辑报告订阅':dialogOnly?'订阅当前报告':'订阅'+cadenceNames[form.cadence as Cadence]" width="min(500px,94vw)" destroy-on-close>
+  <template v-if="dialogOnly&&!currentReady">
+   <p v-if="!verified">报告只发送到本人已验证的邮箱。请先到「我的账号」<RouterLink class="text-link" to="/settings?tab=account">绑定并验证邮箱</RouterLink>。</p>
+   <p v-else-if="loading" role="status">正在核对当前报告的订阅和权限…</p>
+   <p v-else role="alert" class="issue">{{currentError||loadError||optionsError}}</p>
+   <div class="dialog-actions">
+    <el-button @click="dialog=false">关闭</el-button>
+    <el-button v-if="verified&&!loading" type="primary" @click="openCurrent">重试</el-button>
+   </div>
+  </template>
+  <el-form v-else :disabled="saving" label-position="top" @submit.prevent="save">
    <div v-if="form.self_service" class="recipient">
+    <strong v-if="dialogOnly">{{currentTeam?.name}} · {{reportName(form)}}</strong>
     <p v-if="verified">收件邮箱　{{email}}</p>
     <p v-else>请先<RouterLink class="text-link" to="/settings?tab=account">绑定并验证邮箱</RouterLink>。</p>
+    <p v-if="verified">{{resuming?'本订阅已暂停。恢复后':'启用后'}}，系统将按计划自动保存报告并发送到本人邮箱。</p>
+    <p v-if="currentWarning" class="issue">订阅提示　{{currentWarning}}</p>
    </div>
+   <template v-if="!dialogOnly">
    <el-form-item v-if="form.self_service&&managedTeams.length&&personalTeams.length" label="报告范围">
     <el-radio-group v-model="form.report_type" @change="changeScope">
      <el-radio-button value="personal">我的报告</el-radio-button><el-radio-button value="team">团队报告</el-radio-button>
@@ -244,6 +316,7 @@ onMounted(load)
      <el-radio-button value="daily">日报</el-radio-button>
     </el-radio-group>
    </el-form-item>
+   </template>
    <div class="schedule">
     <el-form-item label="发送日">
      <span v-if="form.cadence==='daily'">周一至周五</span>
@@ -260,12 +333,14 @@ onMounted(load)
     </el-form-item>
    </div>
    <p v-if="form.cadence==='monthly'&&form.month_day>28" class="muted small">当月没有所选日期时，改在当月最后一天发送。</p>
-   <el-checkbox v-if="editing" v-model="form.enabled">启用订阅</el-checkbox>
+   <el-checkbox v-if="editing&&!resuming" v-model="form.enabled">启用订阅</el-checkbox>
    <p v-if="duplicate" role="status" class="issue">这个团队已订阅同类报告。可切换团队或范围，也可返回列表编辑原订阅。</p>
    <p v-else-if="saveError" role="alert" class="issue">{{saveError}}</p>
    <div class="dialog-actions">
     <el-button @click="dialog=false">取消</el-button>
-    <el-button native-type="submit" type="primary" :loading="saving" :disabled="form.self_service&&(!verified||invalidScope||duplicate)">保存订阅</el-button>
+    <el-button native-type="submit" type="primary" :loading="saving" :disabled="form.self_service&&(!verified||invalidScope||duplicate)">
+     {{resuming?'恢复订阅':form.enabled?'保存订阅':'暂停订阅'}}
+    </el-button>
    </div>
   </el-form>
  </el-dialog>
@@ -291,7 +366,13 @@ small{margin-left:4px}.subscribe-actions .el-button,.actions .el-button{margin:0
 .issue,.sub-row .issue{color:#a04a21;font-size:13px}
 .schedule{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .schedule :deep(.el-date-editor){width:100%}
-.recipient{padding:12px 14px;border-radius:8px;color:#235746;background:#edf7f2;font-size:13px;margin-bottom:16px;overflow-wrap:anywhere}
+.recipient{padding:12px 14px;border-radius:8px;color:#235746;background:#edf7f2;font-size:13px;line-height:1.6;margin-bottom:16px;overflow-wrap:anywhere}
+.recipient strong{display:block;font-size:14px;margin-bottom:4px}
+.recipient p+p{margin-top:5px}
+.issue{overflow-wrap:anywhere}
+@media(max-width:460px){
+ .schedule{grid-template-columns:minmax(0,1fr);gap:0}
+}
 @media(max-width:760px){
  .subscriptions{padding:16px}.sub-row{grid-template-columns:1fr 1fr;gap:8px}
  .deliveries{grid-column:1/-1}.actions{grid-column:1/-1;justify-content:flex-end}

@@ -16,10 +16,15 @@ const renderer=createRenderer<Node,Node>({
 const response=(value:any)=>new Response(JSON.stringify(value))
 const flush=async()=>{await nextTick();for(let i=0;i<22;i++)await Promise.resolve();await nextTick()}
 function mount(component:any,role='manager',props:Record<string,any>={}){
- vi.stubGlobal('fetch',vi.fn(async url=>{
+ vi.stubGlobal('fetch',vi.fn(async (url,init)=>{
   const path=String(url)
   if(path.endsWith('/options'))return response({personal_team_ids:['t','other'],team_ids:role==='member'?[]:['t']})
   if(path.includes('/history')||path.endsWith('/report-subscriptions'))return response([])
+  if(path.endsWith('/autosave')){
+   const body=JSON.parse(String(init?.body))
+   return response({...body,snapshot:true,snapshot_id:'auto',revision:1,can_generate:true,
+    can_export:body.cadence!==undefined,stage:{},subscription:null})
+  }
   const query=new URL(path,'http://local').searchParams
   return response({report_type:query.get('report_type'),snapshot:false,can_generate:true,stage:{}})
  }))
@@ -35,6 +40,19 @@ function mount(component:any,role='manager',props:Record<string,any>={}){
 const posts=()=>vi.mocked(fetch).mock.calls.filter(([,opts])=>opts?.method==='POST')
 afterEach(()=>vi.unstubAllGlobals())
 describe('个人与团队阶段报告',()=>{
+ it('按北京时间自然周定位，跨年周的周日和周一分别归属正确',async()=>{
+  const {state,app}=mount(ReportsPanel)
+  state.date='2027-01-03';await flush()
+  expect(state.params().date).toBe('2026-12-28')
+  expect(state.dateFormat).toContain('2027.01.03')
+  state.narrow=true
+  expect(state.dateFormat).toBe('YYYY.M.D[–2027.1.3]')
+  state.shiftPeriod(1);await flush()
+  expect(state.params().date).toBe('2027-01-04')
+  state.date='2027-01-02';await flush()
+  expect(state.params().date).toBe('2026-12-28')
+  app.unmount()
+ })
  it.each([['personal','u','docx'],['weekly','','xlsx']])('周报明细 %s 按正在阅读的版本下载',async(path,userId,format)=>{
   const {state,app}=mount(ReportWeekDetails,'manager',{teamId:'t',week:'2026-12-07',userId,snapshotId:'first'})
   await flush()
@@ -55,7 +73,10 @@ describe('个人与团队阶段报告',()=>{
   const {state,app}=mount(ReportsPanel)
   await flush()
   expect(state.tab).toBe('weekly')
-  expect(String(vi.mocked(fetch).mock.calls[0][0])).toContain('/reports/stage?')
+  expect(posts().map(([url])=>url)).toEqual(['/api/v1/reports/stage/autosave'])
+  expect(JSON.parse(String(posts()[0][1]?.body))).toEqual(state.params())
+  expect(state.autoSaved).toBe(true)
+  expect(state.canExport).toBe(true)
   expect(state.params()).toMatchObject({report_type:'personal',user_id:'u',cadence:'weekly'})
   const previous=state.date
   state.tab='monthly';state.date='2024-02-29';await flush()
@@ -64,6 +85,72 @@ describe('个人与团队阶段报告',()=>{
   expect(state.date).toBe('2023-12-01')
   state.tab='weekly';await flush()
   expect(state.date).toBe(previous)
+  app.unmount()
+ })
+ it.each(['daily','weekly','monthly'])('当期 %s 自动保存，手动刷新复核内容，导出不再生成一版',async cadence=>{
+  const {state,app}=mount(ReportsPanel)
+  state.tab=cadence;await flush()
+  const path=cadence==='daily'?'/api/v1/reports/daily/autosave':'/api/v1/reports/stage/autosave'
+  expect(posts().map(([url])=>url)).toEqual([path])
+  expect(state.canSubscribeHere).toBe(true)
+  expect(state.subscriptionLabel).toBe('订阅到邮箱')
+  state.onSubscribed({owner_id:'u',self_service:true,team_id:'t',report_type:'personal',cadence,enabled:true,status:'active',time:'17:30'})
+  expect(state.subscriptionLabel).toBe('已订阅')
+  state.scope='team';await flush()
+  expect(state.subscriptionLabel).toBe('订阅到邮箱')
+  expect(JSON.parse(String(posts().at(-1)?.[1]?.body))).toEqual(state.params())
+  expect(state.params()).not.toHaveProperty('user_id')
+  await state.loadReport()
+  expect(posts().map(([url])=>url)).toEqual([path,path,path])
+  if(cadence!=='daily'){
+   vi.mocked(fetch).mockResolvedValueOnce(new Response('{}',{status:422}))
+   await state.exportReport('docx')
+   expect(String(vi.mocked(fetch).mock.calls.at(-1)?.[0])).toContain('snapshot_id=auto')
+   expect(posts()).toHaveLength(3)
+  }
+  app.unmount()
+ })
+ it('代查、切换到其他期次或历史链接不自动写入，部分项目只能预览',async()=>{
+  const {state,app}=mount(ReportsPanel)
+  state.subject='v';await flush()
+  expect(posts()).toHaveLength(0)
+  expect(state.canSubscribeHere).toBe(false)
+  state.date='2020-03-01';state.subject='u';await flush()
+  expect(posts()).toHaveLength(0)
+  expect(state.autoSaved).toBe(false)
+  expect(state.mayGenerate).toBe(true)
+  vi.mocked(fetch).mockResolvedValueOnce(response({snapshot:false,can_generate:false,can_export:false,stage:{}}))
+  state.scope='team';state.date=state.current;await flush()
+  expect(state.autoSaved||state.canSubscribeHere||state.mayGenerate).toBe(false)
+  app.unmount()
+ })
+ it('跨账号订阅回调不能污染当前状态，暂停和发信异常独立标明',async()=>{
+  const {state,app}=mount(ReportsPanel)
+  await flush()
+  const row={owner_id:'u',self_service:true,team_id:'t',report_type:'personal',cadence:'weekly',enabled:true}
+  for(const diff of [{owner_id:'v'},{self_service:false},{team_id:'other'},{cadence:'monthly'},{report_type:'team'}]){
+   state.onSubscribed({...row,...diff})
+   expect(state.report.subscription).toBeNull()
+  }
+  state.onSubscribed({...row,enabled:false})
+  expect(state.subscriptionLabel).toBe('订阅已暂停')
+  state.onSubscribed({...row,status:'blocked'})
+  expect(state.subscriptionLabel).toBe('投递受阻')
+  app.unmount()
+ })
+ it('自动保存慢响应不会覆盖新范围，服务端跨日拒绝后只读打开原期次',async()=>{
+  const {state,app}=mount(ReportsPanel)
+  let finish!:(value:Response)=>void
+  vi.mocked(fetch).mockImplementationOnce(async()=>new Promise(resolve=>finish=resolve))
+  await flush()
+  state.tab='monthly';await flush()
+  finish(response({snapshot:true,snapshot_id:'stale',cadence:'weekly'}));await flush()
+  expect(state.report.snapshot_id).toBe('auto')
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({code:'REPORT_PERIOD_CHANGED',message:'周期已变化'}),{status:409}))
+  await state.loadReport()
+  expect(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.method).toBe('GET')
+  expect(state.autoSaved).toBe(false)
+  expect(state.saveWarning).toContain('周期')
   app.unmount()
  })
  it('邮件链接按授权打开指定历史版本，导出绑定相同版本',async()=>{
@@ -244,5 +331,23 @@ it('同一周期连续打开两个历史版本时，慢请求不会覆盖后选�
  finish(response({snapshot:true,snapshot_id:'a',can_export:true}));await flush()
  expect(state.report.snapshot_id).toBe('b')
  expect(state.canExport).toBe(true)
+ app.unmount()
+})
+
+it('只读成员可以跨团队选人并查看停用账号报告，预览不发起自动保存、发送或订阅',async()=>{
+ const {state,app,store}=mount(ReportsPanel,'viewer')
+ store.teams=[{id:'t',name:'其他团队',manager_id:'v',members:[{user_id:'v'}]}]
+ store.users=[{id:'v',name:'成员乙',active:false}]
+ await flush()
+ expect(state.reportMembers.map((u:any)=>u.id)).toEqual(['v'])
+ expect(state.teamOptions.map((t:any)=>t.id)).toEqual(['t'])
+ state.showReports('team');await flush()
+ expect(state.mayGenerate).toBe(false)
+ expect(state.maySend).toBe(false)
+ state.tab='daily';await flush()
+ expect(state.canSubscribeHere).toBe(false)
+ expect(state.mayGenerate).toBe(false)
+ expect(posts()).toHaveLength(0)
+ state.tab='subscriptions';expect(state.tab).toBe('daily')
  app.unmount()
 })

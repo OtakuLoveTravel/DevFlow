@@ -77,7 +77,7 @@ def seed_demo():
                 fields['_paused_from'] = 'in_progress'
             task = Task(
                 id=task_id, number=f'TC-DEMO-{index:03}', title=title, type=kind,
-                priority='high' if kind in ('bug', 'ticket') else 'normal',
+                priority={'bug': 'urgent', 'ticket': 'high', 'document': 'low'}.get(kind, 'normal'),
                 project_id=f'project-{project}', owner_team_id=team_id,
                 assignee_id=assignee, acceptor_id=acceptor, status=status, version=1,
                 description=title+'。这是仅供本地体验的合成任务。',

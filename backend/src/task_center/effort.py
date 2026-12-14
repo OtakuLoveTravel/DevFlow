@@ -81,11 +81,31 @@ def interval_days(first,last):
 def _rounded_allocation(amounts):
     """最大余数法，整数分钟守恒且不依赖输入/筛选顺序。"""
     if not amounts:return {}
+    if all(isinstance(value, int) for value in amounts.values()):
+        return amounts
     result={key:int(value) for key,value in amounts.items()}
     total=int(sum(amounts.values())+Fraction(1,2))
     order=sorted(amounts,key=lambda key:(-(amounts[key]-result[key]),key))
     for key in order[:total-sum(result.values())]:result[key]+=1
     return result
+
+
+def _daily_minutes(entries: list[dict], used: int = 0) -> dict[str, int]:
+    """日期记录均为整数分钟，分母相同，直接比较余数等价于分数排序。"""
+    total = sum(row['raw'] for row in entries)
+    budget = max(0, max(row['raw'] for row in entries) - used)
+    if not budget:
+        return {row['id']: 0 for row in entries}
+    amounts = {}
+    remainders = []
+    for row in entries:
+        key = row['id']
+        amounts[key], remainder = divmod(budget * row['raw'], total)
+        if remainder:
+            remainders.append((-remainder, key))
+    for _, key in sorted(remainders)[:budget - sum(amounts.values())]:
+        amounts[key] += 1
+    return amounts
 
 
 def _union_allocations(entries):
@@ -109,9 +129,15 @@ def effective_worklogs(db, task_ids):
     if not task_ids:return []
     wanted=set(task_ids)
     # 项目/任务筛选不能改变分摊值；暂停范围也不占用活动任务的预算。
-    tasks={t.id:t for t in db.scalars(select(Task).join(Project,Task.project_id==Project.id).where(Task.status!='paused',Project.status!='paused'))}
-    manual=list(db.scalars(select(WorkLog).where(WorkLog.task_id.in_(tasks))))
-    efforts=list(db.scalars(select(DateEffort).where(DateEffort.status=='calculated',DateEffort.task_id.in_(tasks))))
+    manual = db.execute(select(*WorkLog.__table__.columns).select_from(WorkLog)
+                        .join(Task, WorkLog.task_id == Task.id).join(Project, Task.project_id == Project.id)
+                        .where(Task.status != 'paused', Project.status != 'paused')).all()
+    efforts = db.execute(select(DateEffort.task_id, DateEffort.participants, DateEffort.daily_minutes,
+                                DateEffort.start_date, DateEffort.end_date, DateEffort.calculated_at,
+                                Task.actual_start_at, Task.completed_at, Task.accepted_at)
+                         .join(Task, DateEffort.task_id == Task.id).join(Project, Task.project_id == Project.id)
+                         .where(DateEffort.status == 'calculated', Task.status == 'accepted',
+                                Project.status != 'paused')).all()
     users={w.user_id for w in manual if w.task_id in wanted}
     users.update(u for e in efforts if e.task_id in wanted for u in e.participants)
     if not users:return []
@@ -119,7 +145,7 @@ def effective_worklogs(db, task_ids):
     groups=defaultdict(list)
     for work in manual:
         if work.user_id not in users:continue
-        base={c.name:getattr(work,c.name) for c in work.__table__.columns}
+        base=work._mapping
         interval=parse_interval(work.started_at,work.ended_at)
         if interval:
             for day,first,last in interval_days(*interval):
@@ -127,26 +153,26 @@ def effective_worklogs(db, task_ids):
                 raw=Fraction(int((last-first).total_seconds()*1000000),60000000)
                 groups[(work.user_id,day)].append(dict(base,id=ident,original_worklog_id=work.id,work_date=day,source='manual',basis='manual_interval',interval_precision='exact',interval=(first,last),weight=Fraction(1),raw=raw))
         else:
-            groups[(work.user_id,work.work_date)].append(dict(base,source='manual',basis='manual_duration',interval_precision='duration_only',interval=None,weight=Fraction(1),raw=Fraction(work.minutes)))
+            groups[(work.user_id,work.work_date)].append(dict(base,source='manual',basis='manual_duration',interval_precision='duration_only',interval=None,weight=1,raw=work.minutes))
     for effort in efforts:
-        task=tasks[effort.task_id]
-        if task.status!='accepted' or not effort.participants:continue
         participants=effort.participants
-        interval=parse_interval(task.actual_start_at,task.completed_at or task.accepted_at)
+        if not participants or users.isdisjoint(participants):continue
+        interval=parse_interval(effort.actual_start_at,effort.completed_at or effort.accepted_at)
         if interval:
             days=[(d,f,l) for d,f,l in interval_days(*interval)]
         else:
             day=date.fromisoformat(effort.start_date);end=date.fromisoformat(effort.end_date);days=[]
             while day<=end:days.append((day.isoformat(),None,None));day+=timedelta(days=1)
         share,remainder=divmod(effort.daily_minutes,len(participants))
+        weight=Fraction(1,len(participants)) if interval else None
         for index,user in enumerate(participants):
             if user not in users or (effort.task_id,user) in overrides:continue
             for day,first,last in days:
-                weight=Fraction(1,len(participants))
-                raw=(Fraction(int((last-first).total_seconds()*1000000),60000000)*weight if first else Fraction(share+(index<remainder)))
+                raw=(Fraction(int((last-first).total_seconds()*1000000),60000000)*weight if first else share+(index<remainder))
                 groups[(user,day)].append(dict(id=f'date:{effort.task_id}:{user}:{day}',task_id=effort.task_id,user_id=user,work_date=day,note='',created_at=effort.calculated_at,source='date_derived',basis=BASIS,start_date=effort.start_date,end_date=effort.end_date,daily_minutes=effort.daily_minutes,started_at=first.isoformat() if first else None,ended_at=last.isoformat() if last else None,interval_precision='exact' if first else 'date_only',interval=(first,last) if first else None,weight=weight,raw=raw))
     rows=[]
     for group in groups.values():
+        if not any(row['task_id'] in wanted for row in group):continue
         precise=[r for r in group if r['interval']]
         legacy=[r for r in group if r['interval_precision']=='duration_only']
         inferred=[r for r in group if r['interval_precision']=='date_only']
@@ -160,7 +186,9 @@ def effective_worklogs(db, task_ids):
             for r in derived_precise:amounts[r['id']]*=factor
         precise_total=sum(amounts.values())
         for r in legacy:amounts[r['id']]=r['raw']
-        if inferred:
+        if inferred and not precise:
+            amounts.update(_daily_minutes(inferred, legacy_total))
+        elif inferred:
             raw_total=sum(r['raw'] for r in inferred)
             budget=max(Fraction(0),max(r['raw'] for r in inferred)-legacy_total-precise_total)
             for r in inferred:amounts[r['id']]=budget*r['raw']/raw_total if raw_total else Fraction(0)
@@ -221,17 +249,19 @@ def planning_issue(task):
     return ''
 
 
-def planned_worklogs(db,task_ids):
-    """全局成员计划日去重后筛选；同session缓存跨快照提交复用，签名变化重建。"""
+def planned_worklogs(db,task_ids, *, start: str | None = None, end: str | None = None):
+    """按成员、自然日全局分摊后筛选任务。可提前跳过区间外的日期，结束日不包含在内。"""
     if not task_ids:return []
     wanted=set(task_ids)
     source=list(db.execute(select(Task.id,Task.assignee_id,Task.start_date,Task.due_date).join(Project,Task.project_id==Project.id).where(Task.status.not_in(['paused','draft','cancelled']),Project.status!='paused').order_by(Task.id)).all())
     collaborators=list(db.execute(select(TaskCollaborator.task_id,TaskCollaborator.user_id).where(TaskCollaborator.task_id.in_([row.id for row in source])).order_by(TaskCollaborator.task_id,TaskCollaborator.user_id)).all())
-    signature=(tuple(tuple(row) for row in source),tuple(tuple(row) for row in collaborators))
+    signature=(start,end,tuple(tuple(row) for row in source),tuple(tuple(row) for row in collaborators))
     cached=db.info.get('planned_worklogs_cache')
     if cached and cached['signature']==signature:return [row for row in cached['rows'] if row.task_id in wanted]
     people=defaultdict(set)
     for row in collaborators:people[row.task_id].add(row.user_id)
+    from_day=date.fromisoformat(start) if start else date.min
+    until=date.fromisoformat(end) if end else None
     groups=defaultdict(list)
     for task in source:
         users=sorted(people[task.id]|({task.assignee_id} if task.assignee_id else set()))
@@ -240,15 +270,16 @@ def planned_worklogs(db,task_ids):
         except (ValueError,TypeError,OverflowError):continue
         if last<first:continue
         share,remainder=divmod(480,len(users))
-        day=first
-        while day<=last:
+        day=max(first,from_day)
+        start_date,end_date=first.isoformat(),last.isoformat()
+        while day<=last and (until is None or day<until):
+            work_date=day.isoformat()
             for index,user in enumerate(users):
-                groups[(user,day.isoformat())].append({'id':f'plan:{task.id}:{user}:{day.isoformat()}','task_id':task.id,'user_id':user,'work_date':day.isoformat(),'raw':Fraction(share+(index<remainder)),'start_date':first.isoformat(),'end_date':last.isoformat()})
+                groups[(user,work_date)].append({'id':f'plan:{task.id}:{user}:{work_date}','task_id':task.id,'user_id':user,'work_date':work_date,'raw':share+(index<remainder),'start_date':start_date,'end_date':end_date})
             day+=timedelta(days=1)
     rows=[]
     for group in groups.values():
-        total=sum(row['raw'] for row in group);budget=max(row['raw'] for row in group)
-        allocated=_rounded_allocation({row['id']:budget*row['raw']/total if total else Fraction(0) for row in group})
+        allocated=_daily_minutes(group)
         for item in group:
             raw=int(item['raw']);value=allocated[item['id']]
             rows.append(SimpleNamespace(**{key:value for key,value in item.items() if key!='raw'},minutes=value,raw_minutes=raw,deduplicated_minutes=raw-value,source='plan_derived',allocation_basis=PLANNING_BASIS,basis=PLANNING_BASIS,interval_precision='date_only',note='计划日期去重分摊'))

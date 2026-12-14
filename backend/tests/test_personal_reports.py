@@ -192,7 +192,7 @@ def test_scheduler_personal_batch_queues_once_without_smtp(ext_ctx,monkeypatch):
 
 
 @pytest.mark.parametrize('change',['owner_inactive','subject_inactive','email_changed','project_revoked','disabled'])
-def test_personal_outbox_refuses_revoked_or_rebound_delivery(ext_ctx,monkeypatch,change):
+def test_personal_outbox_checks_authorization_and_email_independently_of_login(ext_ctx,monkeypatch,change):
     from task_center.report_subscriptions import add_subscription
     from task_center.integrations.personal_reporting import deliver_subscription
     from task_center.integrations.records import ReportSubscription
@@ -207,10 +207,14 @@ def test_personal_outbox_refuses_revoked_or_rebound_delivery(ext_ctx,monkeypatch
     elif change=='project_revoked':db.delete(db.scalar(select(ProjectMember).where(ProjectMember.user_id=='alice')))
     else:sub.enabled=False
     db.commit();monkeypatch.setattr(database,'SessionLocal',factory)
-    def no_send(*args):pytest.fail('已撤权或换绑个人报告不得发送')
-    monkeypatch.setattr(mail,'send_message',no_send)
+    monkeypatch.setattr(mail,'send_message',lambda *args:None)
     mail.process_outbox();db.expire_all()
-    assert db.scalar(select(Notification)).status=='needs_attention'
+    expected='sent' if change in ('owner_inactive','subject_inactive') else 'needs_attention'
+    assert db.scalar(select(Notification)).status==expected
+    if expected=='sent':
+        deliver_subscription(db,sub,'2026-12-14')
+        mail.process_outbox();db.expire_all()
+        assert list(db.scalars(select(Notification.status)))==['sent','sent']
 
 
 @pytest.mark.parametrize('email',[None,'','   '])

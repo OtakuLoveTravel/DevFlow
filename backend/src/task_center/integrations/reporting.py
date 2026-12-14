@@ -1,5 +1,5 @@
 """One permission-filtered query feeds dashboards, snapshots and both export formats."""
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 import re
@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from task_center.core.errors import AppError
+from task_center.models import ARCHIVED_DELIVERY
 from task_center.task_types import TASK_TYPES, material_text
 from task_center.integrations.records import ReportSnapshot, Notification, uid, now
 
@@ -49,11 +50,22 @@ def effective_completion_time(task):
 
 
 def same_report_facts(captured: dict, current: dict) -> bool:
-    """订阅到点后仅在授权范围、主体或报告事实改变时留存新版本。"""
-    return all(captured.get(key) == current.get(key) for key in (
+    """比较共同的报告内容。团队周报的操作按钮与本人参与标记随查看人变化。"""
+    if any(captured.get(key) != current.get(key) for key in (
         'team_name', 'subject_user_name', '_project_ids', '_team_project_ids', 'member_roster',
-        'tasks', 'worklogs', 'planned_entries', 'stage',
-    ))
+        'worklogs', 'planned_entries', 'stage', 'execution_scope',
+    )):
+        return False
+    old, new = captured.get('tasks', []), current.get('tasks', [])
+    if len(old) != len(new):
+        return False
+    viewer_fields = {'has_my_execution_history', 'allowed_actions', 'available_actions'}
+    for before, after in zip(old, new):
+        if before != after and (
+                {k: v for k, v in before.items() if k not in viewer_fields}
+                != {k: v for k, v in after.items() if k not in viewer_fields}):
+            return False
+    return True
 
 
 def capture_return_reasons(db: Session, visible_tasks: list[dict]) -> None:
@@ -83,9 +95,38 @@ def checked_period(start, end):
         raise AppError('VALIDATION_ERROR','结束日期必须晚于开始日期（结束日不包含在区间内）')
 
 
-def summary(db, actor, filters=None):
-    from task_center.services import TaskService, serialize
-    from task_center.models import User, Project, WorkLog, File, TaskEvent, Delivery, PlanVersion, Task, Customer
+def personal_effort(task, user_id):
+    """成员行与个人快照只展示本人的工时。旧快照可能保留生成者当时可看的团队合计。"""
+    logs = [work for work in task.get('worklogs', []) if work.get('user_id') == user_id]
+    manual = sum((work.get('minutes') or 0) for work in logs if work.get('source', 'manual') == 'manual')
+    derived = sum((work.get('minutes') or 0) for work in logs if work.get('source') == 'date_derived')
+    return dict(task, worklogs=logs, actual_minutes=manual+derived, manual_minutes=manual,
+                date_derived_minutes=derived,
+                raw_minutes=sum(work.get('raw_minutes', work.get('minutes')) or 0 for work in logs),
+                deduplicated_minutes=sum(work.get('deduplicated_minutes') or 0 for work in logs))
+
+
+def weekly_executors(task, start, end):
+    """本人执行、共同执行或当周留下实际执行证据。验收、派发和原台账归档不计入。"""
+    users = set(task.get('collaborator_ids') or [])
+    if task.get('assignee_id'):
+        users.add(task['assignee_id'])
+    for item in task.get('events', []):
+        if item.get('action') in ('start', 'progress', 'submit') and in_period(item.get('created_at'), start, end):
+            users.add(item.get('actor_id'))
+    for item in task.get('deliveries', []):
+        if item.get('summary') != ARCHIVED_DELIVERY and in_period(item.get('created_at'), start, end):
+            users.add(item.get('created_by'))
+    for work in task.get('worklogs', []):
+        if (work.get('source','manual') == 'manual' and (work.get('raw_minutes', work.get('minutes')) or 0) > 0
+                and in_period(work.get('work_date'), start, end)):
+            users.add(work.get('user_id'))
+    users.discard(None)
+    return users
+
+
+def summary(db, actor, filters=None, *, compact=False):
+    from task_center.services import TaskService
     filters = {k:v for k,v in (filters or {}).items() if v is not None and v != ''}
     start, end = filters.get('start'), filters.get('end')
     checked_period(start,end)
@@ -98,62 +139,92 @@ def summary(db, actor, filters=None):
     if selected is not None and (not isinstance(selected,list) or len(selected)>5000 or any(not isinstance(tid,str) for tid in selected)): raise AppError('VALIDATION_ERROR','任务筛选须为最多5000个任务ID')
     selected=list(dict.fromkeys(selected or []))
     if filters.get('task_id'): selected=[filters['task_id']]
-    if selected:
-        tasks=[svc.get_task(tid) for tid in selected]
-        if any(task_filters.get(k) and t.get('owner_team_id' if k=='team_id' else k) != task_filters[k] for t in tasks for k in task_filters):
-            raise AppError('NOT_FOUND','筛选范围内未找到工单',404)
-    else:
-        tasks = svc.list_tasks({k:v for k,v in listing_filters.items() if v})
+    listing = {k:v for k,v in listing_filters.items() if v}
+    scoped_ids = None
     if selected and (filters.get('mine') or filters.get('task_scope')=='related'):
-        execution_ids={t['id'] for t in svc.list_tasks({k:v for k,v in listing_filters.items() if v})}
-        tasks=[t for t in tasks if t['id'] in execution_ids]
+        with svc.task_list_scope(listing, statistics=True) as scoped:
+            scoped_ids = {t['id'] for t in scoped}
+    with svc.task_list_scope({} if selected else listing, selected_ids=selected or None, statistics=compact) as tasks:
+        if selected and any(task_filters.get(k) and t.get('owner_team_id' if k=='team_id' else k) != task_filters[k]
+                            for t in tasks for k in task_filters):
+            raise AppError('NOT_FOUND','筛选范围内未找到工单',404)
+        if scoped_ids is not None:
+            tasks=[t for t in tasks if t['id'] in scoped_ids]
+        return _summarize(svc, tasks, filters, selected, compact)
+
+
+def _summarize(svc, tasks, filters, selected, compact):
+    from task_center.services import serialize
+    from task_center.models import User, Project, WorkLog, TaskEvent, Delivery, Task
+    from task_center.effort import (effective_worklogs, DESCRIPTION, BASIS, planned_worklogs, planning_issue,
+                                    PLANNING_BASIS, PLANNING_DESCRIPTION)
+
+    db, actor, cache = svc.db, svc.actor, svc._view_cache
+    start, end = filters.get('start'), filters.get('end')
     personal_id = filters.get('personal_user_id')
-    if personal_id and personal_id!=actor.id:
+    if personal_id and personal_id != actor.id:
         raise AppError('FORBIDDEN','个人统计主体必须与当前报告身份一致',403)
-    if personal_id:
-        from task_center.models import TaskCollaborator
-        related=set(db.scalars(select(TaskCollaborator.task_id).where(TaskCollaborator.user_id==personal_id)))
-        from task_center import models
-        owner_model=getattr(models,'TaskOwner',None)
-        if owner_model is not None:
-            related.update(db.scalars(select(owner_model.task_id).where(owner_model.user_id==personal_id)))
-        tasks=[t for t in tasks if t.get('assignee_id')==personal_id or personal_id in t.get('owner_ids',[]) or t['id'] in related]
-        if filters.get('personal_project_ids') is not None:
-            tasks=[t for t in tasks if t['project_id'] in filters['personal_project_ids']]
-    tasks=[t for t in tasks if t.get('status')!='paused' and t.get('project_status')!='paused']
-    if personal_id:
-        capture_return_reasons(db, tasks)
+    if personal_id and filters.get('personal_project_ids') is not None:
+        allowed = set(filters['personal_project_ids'])
+        tasks = [t for t in tasks if t['project_id'] in allowed]
+    tasks = [t for t in tasks if t.get('status') != 'paused' and t.get('project_status') != 'paused']
+    users, projects, customers = cache['users'], cache['projects'], cache['customers']
     task_ids = [t['id'] for t in tasks]
-    users = {u.id: u.name for u in db.scalars(select(User)).all()}
-    projects = {p.id:p.name for p in db.scalars(select(Project)).all()}
-    customers = {c.id:c.name for c in db.scalars(select(Customer))}
-    from task_center.effort import effective_worklogs, DESCRIPTION, BASIS, planned_worklogs, planning_issue, PLANNING_BASIS, PLANNING_DESCRIPTION
-    worklogs = effective_worklogs(db,task_ids)
-    # Reassignment does not erase the contributor's own work history. Only retain
-    # personal log fields, and only while the underlying project is still authorized.
-    if not selected and not filters.get('mine'):
-        projects_allowed=[p['id'] for p in svc.get_visible_projects()]
-        history_query=select(WorkLog).join(Task,Task.id==WorkLog.task_id).where(WorkLog.user_id==actor.id,Task.project_id.in_(projects_allowed))
-        if filters.get('project_id'): history_query=history_query.where(Task.project_id==filters['project_id'])
-        if filters.get('team_id'): history_query=history_query.where(Task.owner_team_id==filters['team_id'])
-        if filters.get('customer_id'): history_query=history_query.where(Task.customer_id==filters['customer_id'])
-        known={w.id for w in worklogs}
-        worklogs.extend(w for w in effective_worklogs(db,list({w.task_id for w in db.scalars(history_query)})) if w.user_id==actor.id and w.id not in known)
-    log_tasks={w.task_id:db.get(Task,w.task_id) for w in worklogs}
-    worklogs=[w for w in worklogs if log_tasks[w.task_id].status!='paused' and db.get(Project,log_tasks[w.task_id].project_id).status!='paused']
+    models = cache['listed']
+    managed = {tid for tid in task_ids if svc.reads_work(models[tid])} if not personal_id else set()
+    events, deliveries = defaultdict(list), defaultdict(list)
+    # 个人归属的计算需要执行证据，精简响应也须先判定归属再省略明细。
+    needs_evidence = not compact or bool(personal_id)
+    if needs_evidence and task_ids:
+        event_query = select(TaskEvent).where(TaskEvent.task_id.in_(task_ids)).order_by(TaskEvent.created_at)
+        delivery_query = select(Delivery).where(Delivery.task_id.in_(task_ids))
+        if personal_id:
+            event_query = event_query.where(TaskEvent.actor_id == personal_id)
+            delivery_query = delivery_query.where(Delivery.created_by == personal_id)
+        for event in db.scalars(event_query):
+            if event.action != 'worklog' or event.actor_id == actor.id or event.task_id in managed:
+                events[event.task_id].append(serialize(event))
+        for delivery in db.scalars(delivery_query):
+            deliveries[delivery.task_id].append(serialize(delivery))
+
+    worklogs = [w for w in svc.listed_worklogs(task_ids) if w.user_id == actor.id or w.task_id in managed]
+    by_task = defaultdict(list)
+    if needs_evidence:
+        for work in worklogs:
+            by_task[work.task_id].append(dict(serialize(work), user_name=users.get(work.user_id, '')))
     if personal_id:
-        worklogs=[w for w in worklogs if w.user_id==personal_id and (filters.get('personal_project_ids') is None or log_tasks[w.task_id].project_id in filters['personal_project_ids'])]
-    def visible_log(work): return work.user_id==personal_id if personal_id else work.user_id==actor.id or (log_tasks.get(work.task_id) is not None and svc.manages(log_tasks[work.task_id]))
-    period_logs = [w for w in worklogs if in_period(w.work_date,start,end) and visible_log(w)]
-    planning=planned_worklogs(db,task_ids)
-    plan_models={task_id:log_tasks.get(task_id) or db.get(Task,task_id) for task_id in task_ids}
-    def visible_plan(work):return work.user_id==personal_id if personal_id else work.user_id==actor.id or svc.manages(plan_models[work.task_id])
-    planning=[work for work in planning if visible_plan(work)]
-    period_plans=[work for work in planning if in_period(work.work_date,start,end)]
-    planning_by_task={}
-    for work in planning:planning_by_task.setdefault(work.task_id,[]).append(work)
-    period_plans_by_task={}
-    for work in period_plans:period_plans_by_task.setdefault(work.task_id,[]).append(work)
+        # 任务已经转派时，按本人本周执行记录归属。仅验收、管理和代导入不产生个人成果。
+        tasks = [t for t in tasks if personal_id in weekly_executors(
+            dict(t, events=events[t['id']], deliveries=deliveries[t['id']], worklogs=by_task[t['id']]), start, end)]
+        if not compact:
+            capture_return_reasons(db, tasks)
+        task_ids = [t['id'] for t in tasks]
+        included = set(task_ids)
+        worklogs = [w for w in worklogs if w.task_id in included]
+    log_tasks = dict(models)
+    if not selected and not filters.get('mine') and not personal_id:
+        # 筛掉或转派的任务只保留本人仍有项目权限的工时，不导出任务详情。
+        history = select(Task).where(Task.id.in_(select(WorkLog.task_id).where(WorkLog.user_id == actor.id)),
+            Task.project_id.in_(projects),Task.status!='paused')
+        for key, column in (('project_id',Task.project_id),('team_id',Task.owner_team_id),('customer_id',Task.customer_id)):
+            if filters.get(key):
+                history = history.where(column == filters[key])
+        known = set(task_ids)
+        extra = {t.id:t for t in db.scalars(history)
+                 if t.id not in known and cache['project_statuses'].get(t.project_id) != 'paused'}
+        if extra:
+            log_tasks.update(extra)
+            worklogs.extend(w for w in effective_worklogs(db, list(extra)) if w.user_id == actor.id)
+    period_logs = [w for w in worklogs if in_period(w.work_date,start,end)]
+    planning = planned_worklogs(db, task_ids, **({'start': start, 'end': end} if compact else {}))
+    planning = [w for w in planning if w.user_id == actor.id or w.task_id in managed]
+    period_plans = [w for w in planning if in_period(w.work_date,start,end)]
+    planning_by_task, period_minutes = defaultdict(list), Counter()
+    if not compact:
+        for work in planning:
+            planning_by_task[work.task_id].append(work)
+    for work in period_plans:
+        period_minutes[work.task_id] += work.minutes
     active = [t for t in tasks if t['status'] not in ('draft','cancelled')]
     accepted = [t for t in active if t['status']=='accepted']
     accepted_period = [t for t in accepted if in_period(effective_completion_time(t),start,end)]
@@ -183,51 +254,52 @@ def summary(db, actor, filters=None):
     for work in period_plans:
         member=members.setdefault(work.user_id,{'user_id':work.user_id,'name':users.get(work.user_id,'历史成员'),'tasks':0,'accepted':0,'actual_minutes':0,'planned_minutes':0,'blocked':0})
         member['planned_minutes']+=work.minutes
-    project_rows=[]
-    project_minutes={}
-    for work in period_logs:
-        pid=log_tasks[work.task_id].project_id
-        project_minutes[pid]=project_minutes.get(pid,0)+work.minutes
-    for pid in dict.fromkeys([t['project_id'] for t in tasks]+list(project_minutes)):
-        own=[t for t in active if t['project_id']==pid]
-        done=sum(t['status']=='accepted' for t in own)
-        project_rows.append({'project_id':pid,'name':projects.get(pid,''),'tasks':len(own),'accepted':done,'progress':closure_percentage(done,len(own)),'planned_minutes':sum(work.minutes for work in period_plans if plan_models[work.task_id].project_id==pid),'actual_minutes':project_minutes.get(pid,0)})
-    customer_rows=[]
-    customer_minutes={}
-    for work in period_logs:
-        cid=log_tasks[work.task_id].customer_id
-        customer_minutes[cid]=customer_minutes.get(cid,0)+work.minutes
-    for cid in dict.fromkeys([t.get('customer_id') for t in tasks]+list(customer_minutes)):
-        own=[t for t in active if t.get('customer_id')==cid]
-        done=sum(t['status']=='accepted' for t in own)
-        customer_rows.append({'customer_id':cid,'name':customers.get(cid,'未关联客户'),'tasks':len(own),'accepted':done,'progress':closure_percentage(done,len(own)),'planned_minutes':sum(work.minutes for work in period_plans if plan_models[work.task_id].customer_id==cid),'actual_minutes':customer_minutes.get(cid,0)})
-    detailed=[]
+    def grouped_totals(key, names, fallback):
+        counts, closed, planned, actual = Counter(), Counter(), Counter(), Counter()
+        for task in active:
+            counts[task.get(key)] += 1
+            closed[task.get(key)] += task['status'] == 'accepted'
+        for work in period_logs:
+            actual[getattr(log_tasks[work.task_id], key)] += work.minutes
+        for tid, minutes in period_minutes.items():
+            planned[getattr(models[tid], key)] += minutes
+        ids = dict.fromkeys([t.get(key) for t in tasks] + list(actual))
+        return [{key:ident, 'name':names.get(ident, fallback), 'tasks':counts[ident], 'accepted':closed[ident],
+                 'progress':closure_percentage(closed[ident],counts[ident]), 'planned_minutes':planned[ident],
+                 'actual_minutes':actual[ident]} for ident in ids]
+
+    project_rows = grouped_totals('project_id', projects, '')
+    customer_rows = grouped_totals('customer_id', customers, '未关联客户')
+    detailed = []
     for t in tasks:
-        row=dict(t); row.pop('execution_context',None); row['assignee_name']=users.get(t.get('assignee_id'),'未分配'); row['project_name']=projects.get(t['project_id'],''); row['customer_name']=customers.get(t.get('customer_id'),'')
-        row['worklogs']=[dict(serialize(w),user_name=users.get(w.user_id,'')) for w in worklogs if w.task_id==t['id'] and visible_log(w)]
-        row.update(planned_entries=[dict(serialize(work),user_name=users.get(work.user_id,'')) for work in planning_by_task.get(t['id'],[])],planned_minutes=sum(work.minutes for work in planning_by_task.get(t['id'],[])),period_planned_minutes=sum(work.minutes for work in period_plans_by_task.get(t['id'],[])),planning_issue=planning_issue(t),planning_basis=PLANNING_BASIS)
-        row['attachments']=[{k:getattr(f,k) for k in ('id','filename','kind','sha256','size')} for f in svc.task_files(t['id']) if svc.file_access(f)]
-        row['events']=[serialize(e) for e in db.scalars(select(TaskEvent).where(TaskEvent.task_id==t['id']).order_by(TaskEvent.created_at)).all() if (e.actor_id==personal_id if personal_id else e.action!='worklog' or e.actor_id==actor.id or svc.manages(db.get(Task,t['id'])))]
-        row['deliveries']=[serialize(d) for d in db.scalars(select(Delivery).where(Delivery.task_id==t['id'])).all()]
-        row['plans']=[serialize(p) for p in db.scalars(select(PlanVersion).where(PlanVersion.task_id==t['id'])).all()]
-        if personal_id:
-            row['fields']={}
-            row['deliveries']=[d for d in row['deliveries'] if d.get('created_by')==personal_id]
-            row['plans']=[]
-            row['plan_versions']=[]
+        tid = t['id']
+        row = dict(t, assignee_name=users.get(t.get('assignee_id'),'未分配'),
+                   project_name=projects.get(t['project_id'],''), customer_name=customers.get(t.get('customer_id'),''),
+                   period_planned_minutes=period_minutes[tid])
+        if not compact:
+            plans = planning_by_task[tid]
+            row.update(worklogs=by_task[tid], events=events[tid], deliveries=deliveries[tid],
+                       planned_entries=[dict(serialize(work),user_name=users.get(work.user_id,'')) for work in plans],
+                       planned_minutes=sum(work.minutes for work in plans), planning_issue=planning_issue(t),
+                       planning_basis=PLANNING_BASIS, plans=t['plan_versions'],
+                       attachments=[{k:getattr(f,k) for k in ('id','filename','kind','sha256','size')}
+                                    for f in svc.task_files(tid) if svc.file_access(f)])
+            if personal_id:
+                row.update(fields={},plans=[],plan_versions=[])
+                row = personal_effort(row, personal_id)
         detailed.append(row)
     roster=[]
     if filters.get('team_id') and not personal_id:
         from task_center.models import Team,TeamMember,ProjectTeam,ProjectMember
         team=db.get(Team,filters['team_id'])
         team_projects=set(db.scalars(select(ProjectTeam.project_id).join(Project,Project.id==ProjectTeam.project_id).where(ProjectTeam.team_id==filters['team_id'],Project.status!='paused')))
-        managed={pid for pid in team_projects if svc.project_access(pid) and svc.manages(Task(project_id=pid,owner_team_id=filters['team_id']))}
+        managed={pid for pid in team_projects if svc.project_access(pid) and svc.reads_work(Task(project_id=pid,owner_team_id=filters['team_id']))}
         ids=set(db.scalars(select(ProjectMember.user_id).where(ProjectMember.project_id.in_(managed))))
-        team_manager=actor.role=='admin' or (team and team.manager_id==actor.id) or bool(db.scalar(select(TeamMember.id).where(TeamMember.team_id==filters['team_id'],TeamMember.user_id==actor.id,TeamMember.role.in_(['manager','supervisor']))))
+        team_manager=actor.role in ('admin','viewer') or (team and team.manager_id==actor.id) or bool(db.scalar(select(TeamMember.id).where(TeamMember.team_id==filters['team_id'],TeamMember.user_id==actor.id,TeamMember.role.in_(['manager','supervisor']))))
         if team_manager:
             ids.update(db.scalars(select(TeamMember.user_id).where(TeamMember.team_id==filters['team_id'])))
             if team:ids.add(team.manager_id)
-        roster=[{'user_id':user.id,'name':user.name} for user in db.scalars(select(User).where(User.id.in_(ids),User.active.is_(True)).order_by(User.name,User.id))]
+        roster=[{'user_id':user.id,'name':user.name} for user in db.scalars(select(User).where(User.id.in_(ids)).order_by(User.name,User.id))]
     for person in roster:members.setdefault(person['user_id'],{'user_id':person['user_id'],'name':person['name'],'tasks':0,'accepted':0,'actual_minutes':0,'planned_minutes':0,'blocked':0})
     return {'closure':closure,'totals':totals,'by_member':list(members.values()),'member_roster':roster,'by_project':project_rows,'by_customer':customer_rows,'tasks':detailed,'planned_entries':[dict(serialize(work),user_name=users.get(work.user_id,'')) for work in period_plans],'worklogs':[dict(serialize(w),user_name=users.get(w.user_id,'')) for w in period_logs],'filters':filters,'generated_at':now(),'timezone':'Asia/Shanghai','interval':'[start, end)'}
 
@@ -265,12 +337,15 @@ def enrich_weekly_report(report):
     tasks=[t for t in data.get('tasks',[]) if t.get('status')!='paused' and t.get('project_status')!='paused']
     included_ids={t['id'] for t in tasks}
     logs=[w for w in logs if w.get('task_id') in included_ids]
+    logs_by_task = defaultdict(list)
+    for log in logs:
+        logs_by_task[log['task_id']].append(log)
     details=[]
     for original in tasks:
         task=deepcopy(original);status=task.get('status');completion=effective_completion_time(task)
         completed=status=='accepted' and in_period(completion,start,end)
         reasons=[]
-        own_logs=[w for w in logs if w.get('task_id')==task.get('id')]
+        own_logs=logs_by_task[task['id']]
         if completed:reasons.append('本周完成')
         if any((w.get('minutes') or 0)>0 for w in own_logs):reasons.append('本周实际工时')
         # 导入入库时间不能把早已完成的历史任务当成本周新增。
@@ -303,7 +378,8 @@ def enrich_weekly_report(report):
         numerator=sum(task_planned(task) for task in eligible) if new_planning else done_planned
         denominator=sum(task_actual(task) for task in eligible) if new_planning else done_actual
         unfinished=[t for t in selected if t.get('status') not in ('accepted','cancelled')]
-        missing=sum(not any(w.get('task_id')==t['id'] and (w.get('minutes') or 0)>0 for w in selected_logs) for t in selected)
+        logged={w.get('task_id') for w in selected_logs if (w.get('minutes') or 0)>0}
+        missing=sum(t['id'] not in logged for t in selected)
         return {'allocation_basis':data.get('totals',{}).get('allocation_basis'),'raw_minutes':sum(w.get('raw_minutes',w.get('minutes',0)) or 0 for w in selected_logs),'deduplicated_minutes':sum(w.get('deduplicated_minutes',0) or 0 for w in selected_logs),'manual_minutes':sum(w.get('minutes') or 0 for w in selected_logs if w.get('source','manual')=='manual'),'date_derived_minutes':sum(w.get('minutes') or 0 for w in selected_logs if w.get('source')=='date_derived'),'effort_basis':data.get('totals',{}).get('effort_basis','手工填报'),'planning_basis':PLANNING_BASIS if new_planning else None,'planning_description':PLANNING_DESCRIPTION if new_planning else '历史快照保留当时预计口径，请查看最新重算版本。','efficiency_numerator_minutes':numerator,'efficiency_denominator_minutes':denominator,'efficiency_task_ids':[task['id'] for task in eligible],'efficiency_covered_tasks':len(eligible),'efficiency_excluded_tasks':len(done)-len(eligible),'total':len(selected),'completed':len(done),'completion_rate':round(len(done)/len(selected)*100,1) if selected else 0,'planned_minutes':planned_total,'actual_minutes':actual,'completed_planned_minutes':done_planned,'completed_period_planned_minutes':sum(row.get('minutes',0) for row in done_plan_rows if in_period(row.get('work_date'),start,end)) if new_planning else done_planned,'completed_actual_minutes':done_actual,'completed_period_actual_minutes':done_period_actual,'completion_efficiency':round(numerator/denominator*100,1) if eligible and denominator>0 else None,'blocked':sum(bool(t.get('blocked_reason')) for t in unfinished),'overdue':sum(bool(t.get('due_date') and t['due_date']<as_of) for t in unfinished),'unassigned':sum(not t.get('assignee_id') for t in unfinished),'missing_plan':sum(bool(t.get('planning_issue')) if new_planning else not t.get('start_date') or not t.get('due_date') for t in selected),'missing_worklogs':missing}
 
     explanations=[
@@ -312,13 +388,13 @@ def enrich_weekly_report(report):
         '完成时间采用实际完成确认时间 accepted_at，缺失时采用来源完成时间 completed_at；仅当前已完成状态且完成日期落在本周的任务计入本周完成。',
         '实际工时按同一成员的真实起止区间合并去重，并分摊到重叠任务；只有日期的台账按每天8小时推算并去除并行重复。旧手工日志若无起止时间，保留原分钟并标明无法精确去重。同日推算扣除已登记投入；推算不代表考勤。',
         '完成效率=本周已完成任务预计分钟÷这些任务全生命周期按成员区间去重后分摊的累计有效投入分钟×100；无对应实际工时返回空值，不能解释为零效率，也不能据此推断成员生产力。',
-        '成员任务按负责人、执行人、协作者及本人本周工时关联；一项任务可关联多人，成员任务数和预计工时不可直接相加为团队总计。',
+        '成员任务按执行、共同执行和本周实际工作记录归属，仅负责或验收不计入。一项任务可关联多人，成员任务数不可直接相加。',
         '逾期和阻塞按快照当前未完成任务及报告周末（快照早于周末时采用快照日期）核对；不能证明该周当时是否已阻塞。',
         '个人报告和成员分析只含本人获授权的手工及推算投入；跨项目统一分配后才筛选，其他任务详情不会随分摊信息泄漏。本地目录配置不进入报告。',
     ]
     if new_planning:
         explanations[4]='完成效率仅比较本周完成且同时有有效计划/实际投入的同一批任务：完整计划周期去重分摊分钟÷完整实际周期去重分摊分钟×100；周内投入另按周裁切，缺失资料的完成任务单列，不按零效率处理。'
-        explanations[5]='成员任务可按管理负责人、执行人、协作者关联，但预计/实际投入只归执行与实际登记成员；负责人不会自动获得其他执行人的工时。计划投入已按成员全局去重分摊，各成员分摊分钟可以加总，关联任务数不可相加。'
+        explanations[5]+='计划投入按成员全局去重分摊，各成员分摊分钟可以加总。'
         explanations.append(PLANNING_DESCRIPTION)
     else:explanations.append('历史快照的预计工时按当时保存的估时口径显示，未套用新的计划日期去重算法；请查看最新重算版本。')
     if data.get('totals',{}).get('allocation_basis')!='person_interval_union_allocation_v2':
@@ -327,8 +403,9 @@ def enrich_weekly_report(report):
     if unknown:explanations.append(f'快照有 {unknown} 项已完成任务缺少完成日期，无法归属具体周，未伪造日期。')
 
     def observations(selected,selected_logs,counts):
+        logged={w.get('task_id') for w in selected_logs if (w.get('minutes') or 0)>0}
         unfinished=[t for t in selected if t.get('status') not in ('accepted','cancelled')]
-        rules=[('blocked','受阻任务',[t for t in unfinished if t.get('blocked_reason')],'逐项明确依赖人、解除条件和复查日期。'),('overdue','逾期任务',[t for t in unfinished if t.get('due_date') and t['due_date']<as_of],'核对当前进展和承诺日期，记录延期原因并与相关人确认新计划。'),('unassigned','未分配任务',[t for t in unfinished if not t.get('assignee_id')],'由项目负责人明确执行人，或由有权项目成员认领。'),('missing_plan','计划信息待完善',[t for t in selected if (bool(t.get('planning_issue')) if new_planning else not t.get('start_date') or not t.get('due_date'))],'补充计划开始、截止日期与执行人员，核对逆序日期；未知信息保持为空，不用估时补造。'),('missing_worklogs','本周缺少实际工时记录',[t for t in selected if not any(w.get('task_id')==t['id'] and (w.get('minutes') or 0)>0 for w in selected_logs)],'对照实际工作补录真实发生日期、分钟和说明；未发生工作不补造工时。')]
+        rules=[('blocked','受阻任务',[t for t in unfinished if t.get('blocked_reason')],'逐项明确依赖人、解除条件和复查日期。'),('overdue','逾期任务',[t for t in unfinished if t.get('due_date') and t['due_date']<as_of],'核对当前进展和承诺日期，记录延期原因并与相关人确认新计划。'),('unassigned','未分配任务',[t for t in unfinished if not t.get('assignee_id')],'由项目负责人明确执行人，或由有权项目成员认领。'),('missing_plan','计划信息待完善',[t for t in selected if (bool(t.get('planning_issue')) if new_planning else not t.get('start_date') or not t.get('due_date'))],'补充计划开始、截止日期与执行人员，核对逆序日期；未知信息保持为空，不用估时补造。'),('missing_worklogs','本周缺少实际工时记录',[t for t in selected if t['id'] not in logged],'对照实际工作补录真实发生日期、分钟和说明；未发生工作不补造工时。')]
         analysis=[];improvements=[]
         for code,title,items,action in rules:
             if not items:continue
@@ -369,20 +446,28 @@ def enrich_weekly_report(report):
     personal=data.get('report_type')=='personal'
     data.setdefault('report_type','personal' if personal else 'team')
     if personal:members={data['subject_user_id']:data.get('subject_user_name') or data['subject_user_id']}
+    by_executor = defaultdict(list)
+    for task in details:
+        for ident in weekly_executors(task, start, end):
+            by_executor[ident].append(task)
+    logs_by_member = defaultdict(list)
+    for work in logs:
+        logs_by_member[work.get('user_id')].append(work)
     member_rows=[]
     for ident,name in members.items():
-        member_logs=[w for w in logs if w.get('user_id')==ident]
-        log_tasks={w.get('task_id') for w in member_logs}
-        related=[t for t in details if personal or t.get('assignee_id')==ident or ident in t.get('owner_ids',[]) or ident in t.get('collaborator_ids',[]) or t['id'] in log_tasks]
-        selected=deepcopy(related)
+        member_logs=logs_by_member[ident]
+        member_minutes=Counter()
+        for work in member_logs:
+            member_minutes[work['task_id']] += work.get('minutes') or 0
+        related=details if personal else by_executor[ident]
+        selected=[personal_effort(task,ident) for task in related]
         for task in selected:
-            task['worklogs']=[w for w in task.get('worklogs',[]) if w.get('user_id')==ident]
             task['planned_entries']=[row for row in task.get('planned_entries',[]) if row.get('user_id')==ident]
             if new_planning:task.update(planned_minutes=sum(row.get('minutes',0) for row in task['planned_entries']),period_planned_minutes=sum(row.get('minutes',0) for row in task['planned_entries'] if in_period(row.get('work_date'),start,end)))
             task['events']=[e for e in task.get('events',[]) if e.get('actor_id')==ident]
             task['deliveries']=[d for d in task.get('deliveries',[]) if d.get('created_by')==ident]
             task['fields']={};task['plans']=[];task['plan_versions']=[];task.pop('execution_context',None)
-            task['period_actual_minutes']=sum(w.get('minutes') or 0 for w in member_logs if w.get('task_id')==task['id'])
+            task['period_actual_minutes']=member_minutes[task['id']]
         row_counts=metrics(selected,member_logs);row_analysis,row_improvements=observations(selected,member_logs,row_counts)
         if new_planning:
             for task in selected:task['efficiency_eligible']=task['id'] in row_counts['efficiency_task_ids']
@@ -424,7 +509,7 @@ def build_excel(report):
     ws=wb.create_sheet('计划变更'); ws.append(['工单','版本','开始','完成','预计测试','预计验收','预计上线','原因'])
     for t in report.get('task_details',report.get('tasks',[])):
         for p in t.get('plans',[]): ws.append([t.get('number'),p.get('version'),p.get('start_date'),p.get('due_date'),p.get('test_date'),p.get('review_date'),p.get('release_date'),p.get('reason')])
-    ws=wb.create_sheet('成员汇总'); ws.append(['姓名','当前任务','区间验收','计划分钟','实际分钟','受阻'])
+    ws=wb.create_sheet('成员汇总'); ws.append(['姓名','当前任务' if report.get('report_type')=='personal' else '当前主执行任务','区间完成','计划分钟','实际分钟','受阻'])
     for m in report.get('by_member',[]): ws.append([m.get('name'),m.get('tasks'),m.get('accepted'),m.get('planned_minutes'),m.get('actual_minutes'),m.get('blocked')])
     ws=wb.create_sheet('项目汇总'); ws.append(['项目','有效任务','已完成','计划分钟','实际分钟'])
     for project in report.get('by_project',[]): ws.append([project.get('name'),project.get('tasks'),project.get('accepted'),project.get('planned_minutes'),project.get('actual_minutes')])
@@ -549,31 +634,9 @@ def build_word(report):
 
 
 def export_authorization(db,actor,report):
-    """Fingerprint privileges for the original snapshot fields, independent of newer data."""
-    from task_center.core.security import principal_for_user
-    from task_center.models import User,Task,File,ProjectMember,TeamMember,TaskCollaborator
-    from task_center.services import TaskService
-    user=db.get(User,actor.id,populate_existing=True)
-    if not user or not user.active: raise AppError('EXPORT_SCOPE_CHANGED','导出身份已失效',403)
-    actor=principal_for_user(user); svc=TaskService(db,actor)
-    result={'role':actor.role,'tasks':{},'files':{},'worklogs':{}}
-    for item in report.get('tasks',[]):
-        task=db.get(Task,item['id'])
-        if not task or not svc.can_access(task): raise AppError('EXPORT_SCOPE_CHANGED','工单授权已变化，请重新生成导出',403,{'scope_kind':'task'})
-        pm=db.scalar(select(ProjectMember).where(ProjectMember.project_id==task.project_id,ProjectMember.user_id==actor.id))
-        tm=db.scalar(select(TeamMember).where(TeamMember.team_id==task.owner_team_id,TeamMember.user_id==actor.id))
-        collaborator=bool(db.scalar(select(TaskCollaborator.id).where(TaskCollaborator.task_id==task.id,TaskCollaborator.user_id==actor.id)))
-        result['tasks'][task.id]={'project_role':pm.role if pm else None,'team_role':tm.role if tm else None,'manages':svc.manages(task),'assignee':task.assignee_id==actor.id,'acceptor':task.acceptor_id==actor.id,'collaborator':collaborator}
-        for index in item.get('attachments',[]):
-            file=db.get(File,index['id'])
-            result['files'][index['id']]=bool(file and svc.file_access(file))
-            if not result['files'][index['id']]: raise AppError('EXPORT_SCOPE_CHANGED','附件授权已变化，请重新生成导出',403,{'scope_kind':'attachment'})
-    for work in report.get('worklogs',[]):
-        task=db.get(Task,work.get('task_id'))
-        allowed=bool(task and svc.project_access(task.project_id) and (work.get('user_id')==actor.id or (svc.can_access(task) and svc.manages(task))))
-        if not allowed: raise AppError('EXPORT_SCOPE_CHANGED','工时授权已变化，请重新生成导出',403,{'scope_kind':'worklog'})
-        result['worklogs'][work['id']]={'project_id':task.project_id,'own':work.get('user_id')==actor.id}
-    return result
+    """按当前账号权限核对原始字段，保留导出任务的权限指纹格式。"""
+    from task_center.integrations.report_authorization import ReportAccess
+    return ReportAccess(db, actor, [report]).authorization(report)
 
 
 def check_export_authorization(db,actor,report):
@@ -583,10 +646,5 @@ def check_export_authorization(db,actor,report):
 
 
 def check_weekly_authorization(db,actor,report):
-    """Shared team reports compare effective fields, rather than the creator's identity."""
-    current=export_authorization(db,actor,report)
-    # Old snapshots may carry fingerprints for no-longer-rendered fields or a
-    # different creator. Current access to every captured field is authoritative;
-    # requiring management prevents a narrower reader seeing private report data.
-    if any(not fields.get('manages') for fields in current['tasks'].values()):
-        raise AppError('EXPORT_SCOPE_CHANGED','查看历史团队报告需要完整任务管理权限',403,{'scope_kind':'task_management'})
+    from task_center.integrations.report_authorization import ReportAccess
+    ReportAccess(db, actor, [report]).check_team_fields(report)

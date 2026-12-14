@@ -32,12 +32,15 @@ const groups=[
   {path:'/customers',label:'客户档案',icon:OfficeBuilding,restricted:true},
   {path:'/branches',label:'Git 分支',icon:Share,restricted:true},
   {path:'/settings',label:'系统设置',icon:Setting}]}]
-const visibleGroups=computed(()=>groups.map(group=>({...group,items:group.items.filter(item=>!('restricted' in item)||isManager(store.user!))})))
+const viewer=computed(()=>store.user?.role==='viewer')
+const visibleGroups=computed(()=>groups.map(group=>({...group,items:group.items.filter(item=>
+ viewer.value?item.path!=='/automation':!('restricted' in item)||isManager(store.user!)
+)})))
 const nav=computed(()=>visibleGroups.value.flatMap(group=>group.items))
 const activePath=computed(()=>route.path==='/assistant'?'/':route.path.startsWith('/tasks/')?'/tasks':route.path)
 const current=computed(()=>nav.value.find(n=>n.path===activePath.value))
 const controls=computed(()=>!['/settings','/assistant','/organization','/reports'].includes(activePath.value))
-const workspaceRole=computed(()=>store.user?.role==='admin'?'组织管理员':isManager(store.user!)?'主管工作台':'成员工作台')
+const workspaceRole=computed(()=>viewer.value?'只读成员':store.user?.role==='admin'?'组织管理员':isManager(store.user!)?'主管工作台':'成员工作台')
 watch(()=>route.fullPath,()=>{menu.value=false})
 const dateText=today()
 async function login(){logging.value=true;try{await store.login(loginForm.value.identifier,loginForm.value.password);loginForm.value.password='';ElMessage.success('登录成功')}catch(e){ElMessage.error((e as Error).message)}finally{logging.value=false}}
@@ -93,7 +96,7 @@ onMounted(()=>store.restore())
      </div>
     </div>
     <div class="topbar-right">
-     <button class="assistant-trigger" aria-label="打开智能助手" :aria-expanded="assistantOpen" aria-controls="intelligent-assistant" @click="openAssistant">
+     <button v-if="!viewer" class="assistant-trigger" aria-label="打开智能助手" :aria-expanded="assistantOpen" aria-controls="intelligent-assistant" @click="openAssistant">
       <el-icon><ChatDotRound/></el-icon><span>智能助手</span>
      </button>
      <el-button v-if="canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">新建任务</el-button>
@@ -108,12 +111,12 @@ onMounted(()=>store.restore())
     <OrganizationPanel v-else-if="current && activePath==='/organization'"/>
     <DeploymentsPanel v-else-if="activePath==='/deployments'"/>
     <CustomersPanel v-else-if="current && (activePath==='/customers'||activePath==='/branches')" :mode="activePath==='/customers'?'customers':'branches'"/>
-    <AutomationPanel v-else-if="activePath==='/automation'"/>
+    <AutomationPanel v-else-if="current&&activePath==='/automation'"/>
     <SettingsPanel v-else-if="activePath==='/settings'" :initial-tab="String(route.query.tab||'')"/>
     <el-empty v-else description="当前账号无权查看此页面"><RouterLink to="/" class="text-link">返回工作总览</RouterLink></el-empty>
     </div>
    </section>
   </main>
-  <el-dialog v-model="assistantOpen" title="智能助手" width="min(1100px,96vw)" align-center class="assistant-floating assistant-dialog" :destroy-on-close="false" :close-on-click-modal="false" :close-on-press-escape="true" @close="closeAssistant"><div id="intelligent-assistant" class="assistant-dialog-content"><AssistantPanel v-if="assistantVisited"/></div></el-dialog>
+  <el-dialog v-if="!viewer" v-model="assistantOpen" title="智能助手" width="min(1100px,96vw)" align-center class="assistant-floating assistant-dialog" :destroy-on-close="false" :close-on-click-modal="false" :close-on-press-escape="true" @close="closeAssistant"><div id="intelligent-assistant" class="assistant-dialog-content"><AssistantPanel v-if="assistantVisited"/></div></el-dialog>
  </div>
 </template>

@@ -80,9 +80,20 @@ def validate_and_parse(filename,raw):
 async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',shared=False,sensitive=False):
     service=TaskService(db,actor)
     if kind not in ('source','template','output'):raise AppError('VALIDATION_ERROR','附件用途无效')
+    def load_for_upload():
+        if actor.role != 'viewer':
+            return service._load(task_id,True)
+        task = service._load(task_id)
+        db.refresh(task)
+        if not service.viewer_author(task) or task.status != 'draft' or kind == 'output':
+            raise AppError('FORBIDDEN','只读成员只能为自建草稿补充材料',403)
+        return task
+
+    if actor.role == 'viewer' and not task_id:
+        raise AppError('FORBIDDEN','请先创建本人草稿，再上传材料',403)
     if task_id:
-        task=service._load(task_id,True)
-        if kind!='output' and not service.manages(task):raise AppError('FORBIDDEN','来源与模板仅主管可上传',403)
+        task=load_for_upload()
+        if kind!='output' and not (service.manages(task) or service.viewer_author(task)):raise AppError('FORBIDDEN','来源与模板仅主管可上传',403)
         if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
         if kind=='output' and task.status not in ('todo','in_progress') and not service.manages(task):raise AppError('INVALID_TRANSITION','当前状态不能上传产出')
     elif actor.agent_id or (actor.role not in ('admin','manager') and not any(service.can_create_tasks(p['id']) for p in service.get_visible_projects())):raise AppError('FORBIDDEN','需要已授权项目才能上传任务材料',403)
@@ -95,7 +106,7 @@ async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',sha
     content_type,text,status,evidence=await anyio.to_thread.run_sync(validate_and_parse,filename,raw,limiter=PARSE_LIMITER)
     service.write_lock()
     if task_id:
-        task=service._load(task_id,True);db.refresh(task)
+        task=load_for_upload();db.refresh(task)
         if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
         if len(service.task_files(task_id))>=20:raise AppError('QUOTA_EXCEEDED','单任务最多20个附件')
     used=db.scalar(select(func.sum(File.size))) or 0

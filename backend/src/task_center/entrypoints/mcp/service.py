@@ -73,7 +73,8 @@ def _credential_projects(db, credential, user):
     if user.role not in ('admin','organization_admin'):
         projects &= set(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id==user.id)))
     issuer=db.get(User,credential.created_by)
-    if not issuer or not issuer.active or issuer.must_change_password:
+    # 用户的 active 只控制网页登录。独立凭证仍受当前身份、项目授权和吊销状态约束。
+    if not issuer or issuer.must_change_password:
         return set()
     if issuer.role=='admin':return projects
     if issuer.id!=user.id:return set()
@@ -99,8 +100,9 @@ def authenticate(db, token: str) -> tuple[AgentCredential, Principal]:
     if credential_expired(credential):
         raise AppError('CREDENTIAL_EXPIRED', 'Agent 凭证已过期', 401)
     user = db.get(User, credential.user_id)
-    if not user or not user.active:
-        raise AppError('UNAUTHENTICATED', '代表成员已禁用', 401)
+    if not user:
+        raise AppError('UNAUTHENTICATED', '代表成员不存在', 401)
+    if user.role=='viewer':raise AppError('FORBIDDEN','只读成员不能使用代理凭证',403)
     if user.must_change_password:raise AppError('PASSWORD_CHANGE_REQUIRED','请先登录网页修改初始密码',428)
     live_projects = _credential_projects(db,credential,user)
     actor = Principal(id=user.id, role=user.role, name=user.name, agent_id=credential.id, scopes=list(credential.scopes), project_ids=list(live_projects))
@@ -155,6 +157,7 @@ def human_credential_actor(db, actor: Principal) -> Principal:
         raise AppError('FORBIDDEN', 'Agent 不能管理凭证', 403)
     current=db.get(User,actor.id,populate_existing=True)
     if not current or not current.active:raise AppError('FORBIDDEN','当前成员不存在或已禁用',403)
+    if current.role=='viewer':raise AppError('FORBIDDEN','只读成员不能管理代理凭证',403)
     if current.must_change_password:raise AppError('PASSWORD_CHANGE_REQUIRED','请先修改初始密码',428)
     return Principal(id=current.id,role=current.role,name=current.name)
 
@@ -163,8 +166,9 @@ def issue_credential(db, actor: Principal, data: dict) -> dict:
     actor=human_credential_actor(db,actor)
     if actor.role!='admin' and data.get('user_id')!=actor.id:raise AppError('FORBIDDEN','仅可为本人创建Agent凭证',403)
     user = db.get(User, data.get('user_id'))
-    if not user or not user.active:
-        raise AppError('VALIDATION_ERROR', '代表成员不存在或已禁用')
+    if not user:
+        raise AppError('VALIDATION_ERROR', '代表成员不存在')
+    if user.role=='viewer':raise AppError('FORBIDDEN','只读成员不能使用代理凭证',403)
     if not isinstance(data.get('name'), str):
         raise AppError('VALIDATION_ERROR', '请填写凭证名称')
     name = data['name'].strip()
@@ -286,7 +290,7 @@ def authorized_file(db, credential, actor, file_id, draft_creation=False):
         # The explicit grant adds Agent read access, never member sharing.
         # Linked sources remain bound to a currently visible in-scope task.
         issuer = db.get(User, credential.created_by)
-        if not issuer or not issuer.active or not actor.project_ids:
+        if not issuer or not actor.project_ids:
             raise AppError('NOT_FOUND', '来源授权已失效', 404)
         issuer_actor = Principal(id=issuer.id, role=issuer.role, name=issuer.name)
         if contexts and (not visible or not _visible_file_contexts(db, file, issuer_actor, actor.project_ids, require_readable=True)):
@@ -313,7 +317,7 @@ def lease_is_current(db, lease, task):
         return False
     owner = db.get(AgentCredential, lease.credential_id)
     user = db.get(User, lease.assignee_id)
-    if not owner or not owner.active or credential_expired(owner) or not user or not user.active or user.must_change_password:
+    if not owner or not owner.active or credential_expired(owner) or not user or user.role == 'viewer' or user.must_change_password:
         return False
     if owner.user_id != user.id or task.project_id not in _credential_projects(db,owner,user) or (owner.task_types and task.type not in owner.task_types):
         return False

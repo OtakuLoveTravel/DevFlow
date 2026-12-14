@@ -3,18 +3,19 @@ import {isOverdue, statisticalTasks, type Row} from './domain'
 export type View = 'mine' | 'owned' | 'review' | 'project' | 'team' | 'organization'
 export function scopeFor(user:Row, projects:Row[], teams:Row[]) {
   const admin=user.role==='admin'
+  const organization=admin || user.role==='viewer'
   const visible=new Set(projects.filter(p=>p.status!=='paused').map(p=>p.id))
-  const managed=new Set(projects.filter(p=>visible.has(p.id)).filter(p=>admin || p.manager_ids?.includes(user.id) ||
+  const managed=new Set(projects.filter(p=>visible.has(p.id)).filter(p=>organization || p.manager_ids?.includes(user.id) ||
     user.managed_project_ids?.includes(p.id) || p.members?.some((m:Row)=>m.user_id===user.id && m.role==='manager')).map(p=>p.id))
-  const groups=new Set(teams.filter(t=>admin || t.manager_id===user.id || user.managed_team_ids?.includes(t.id) ||
+  const groups=new Set(teams.filter(t=>organization || t.manager_id===user.id || user.managed_team_ids?.includes(t.id) ||
     t.members?.some((m:Row)=>m.user_id===user.id && m.role==='manager')).map(t=>t.id))
   const views:{id:View;label:string}[]=[
     {id:'mine',label:'我的工作'}, {id:'owned',label:'我提出或负责'}, {id:'review',label:'我验收'}
   ]
   if(managed.size) views.push({id:'project',label:'项目进展'})
   if(groups.size) views.push({id:'team',label:'团队负荷'})
-  if(admin) views.push({id:'organization',label:'组织概览'})
-  return {id:user.id, visible, managed, groups, admin, views}
+  if(organization) views.push({id:'organization',label:'组织概览'})
+  return {id:user.id, visible, managed, groups, admin, organization, views}
 }
 export const isOpen=(t:Row)=>['todo','in_progress','pending_review'].includes(t.status)
 export const executes=(t:Row,id:string)=>t.assignee_id===id || !!t.collaborator_ids?.includes(id)
@@ -30,7 +31,7 @@ export function viewTasks(tasks:Row[], view:View, scope:ReturnType<typeof scopeF
       case 'review':return ['pending_review','accepted'].includes(t.status) && reviews(t,scope.id)
       case 'project':return scope.managed.has(t.project_id)
       case 'team':return scope.groups.has(t.owner_team_id)
-      case 'organization':return scope.admin
+      case 'organization':return scope.organization
       default:return false
     }
   })

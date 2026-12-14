@@ -21,3 +21,9 @@
 迁移 `0016` 新增可空的客户字段，`0017` 新增建议和幂等操作表。升级前按[安装指南](getting-started.md#升级和恢复)保留完整备份。
 
 用两个演示账号检查会话隔离，分别验证有客户、无客户和修改客户后的建议。模型回复中出现其他客户或成员时，应检查建议仍受当前用户授权和人工锁定字段的约束。自动化测试见 [test_assistant_staging.py](../backend/tests/test_assistant_staging.py) 与 [workflow-interactions.test.ts](../frontend/tests/workflow-interactions.test.ts)。
+
+## 内网浏览器兼容
+
+部分浏览器在局域网 HTTP 网页中不提供 `crypto.randomUUID` 或 `crypto.subtle`。客户端可以利用浏览器提供的安全随机字节生成请求编号，缺少原生摘要接口时按需加载 SHA-256。重试同一条消息沿用原请求编号，重试附件时仍核对文件摘要。若浏览器连安全随机字节也不支持，页面会提示更换浏览器或使用 HTTPS。
+
+此兼容处理不为 HTTP 增加传输加密。正式使用仍建议按[安装指南](getting-started.md)配置 HTTPS。

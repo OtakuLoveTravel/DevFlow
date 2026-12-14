@@ -74,6 +74,77 @@ def ext_draft(db,admin,title='测试任务'):
     return TaskService(db,principal_for_user(admin)).create_task({'title':title,'project_id':'project','owner_team_id':'team','assignee_id':'alice','acceptor_id':'admin','acceptance_criteria':'结果正确','deliverable':'可复现验证结果与交付说明'})
 
 
+@pytest.mark.parametrize('status', ['active', 'disabled'])
+def test_environment_sender_keeps_owner_and_routes_after_login_disabled(ext_ctx, monkeypatch, status):
+    from task_center import extended
+    from task_center.api import patch_user
+
+    db, admin, alice, _, _, _ = ext_ctx
+    monkeypatch.setenv('SMTP_HOST', 'smtp.qq.com')
+    monkeypatch.setenv('SMTP_FROM', 'sender@example.org')
+    monkeypatch.setenv('SMTP_PORT', '465')
+    extended.initialize_from_environment()
+    account = db.scalars(select(MailAccount)).one()
+    account.status, account.verified_at = status, '2026-12-14'
+    alice.role = 'admin'
+    db.add(Team(id='unconfigured', name='未配置团队', manager_id=alice.id))
+    db.commit()
+    patch_user(admin.id, {'active': False}, principal_for_user(alice), db)
+    if status == 'disabled':
+        # 改用 SMTP_USERNAME 后仍为同一部署邮箱。原账号停用时也不能另建一份。
+        monkeypatch.delenv('SMTP_FROM')
+        monkeypatch.setenv('SMTP_USERNAME', ' Sender@Example.ORG ')
+    extended.initialize_from_environment()
+    db.expire_all()
+    accounts = list(db.scalars(select(MailAccount)))
+    assert len(accounts) == 1
+    saved = accounts[0]
+    assert (saved.id, saved.owner_id, saved.status, saved.verified_at) == (account.id, 'admin', status, '2026-12-14')
+    assert db.get(Team, 'team').default_mail_account_id == saved.id
+    assert db.get(Team, 'unconfigured').default_mail_account_id is None
+
+
+def test_environment_sender_does_not_take_over_personal_mail_or_model_settings(ext_ctx, monkeypatch):
+    from task_center import extended
+
+    db, _, alice, _, _, _ = ext_ctx
+    monkeypatch.setenv('SMTP_HOST', 'smtp.qq.com')
+    monkeypatch.setenv('SMTP_FROM', 'sender@example.org')
+    monkeypatch.setenv('SMTP_PORT', '465')
+    monkeypatch.setenv('LLM_BASE_URL', 'https://model.example.org')
+    db.add(Setting(key='model_config', value={'default_model': 'manual'}))
+    db.add(MailAccount(id='personal', owner_id=alice.id, email='sender@example.org',
+                       smtp_host='smtp.qq.com', encrypted_secret='private', team_ids=['team'],
+                       status='active', verified_at='2026-12-14'))
+    db.get(Team, 'team').default_mail_account_id = 'personal'
+    db.commit()
+    extended.initialize_from_environment()
+    extended.initialize_from_environment()
+    db.expire_all()
+    accounts = list(db.scalars(select(MailAccount)))
+    assert len(accounts) == 2
+    deployment = next(a for a in accounts if a.id != 'personal')
+    assert deployment.owner_id == 'admin' and deployment.secret_env == 'SMTP_PASSWORD'
+    personal = db.get(MailAccount, 'personal')
+    assert personal.owner_id == alice.id and personal.encrypted_secret == 'private' and not personal.secret_env
+    assert db.get(Team, 'team').default_mail_account_id == 'personal'
+    assert db.get(Setting, 'model_config').value == {'default_model': 'manual'}
+
+
+def test_environment_sender_only_deduplicates_the_matching_address(ext_ctx, monkeypatch):
+    from task_center import extended
+
+    db, *_ = ext_ctx
+    monkeypatch.setenv('SMTP_HOST', 'smtp.qq.com')
+    monkeypatch.setenv('SMTP_PORT', '465')
+    for email in ('first@example.org', 'second@example.org', ' SECOND@EXAMPLE.ORG '):
+        monkeypatch.setenv('SMTP_FROM', email)
+        extended.initialize_from_environment()
+    accounts = list(db.scalars(select(MailAccount)))
+    assert sorted(a.email for a in accounts) == ['first@example.org', 'second@example.org']
+    assert db.get(MailAccount, db.get(Team, 'team').default_mail_account_id).email == 'first@example.org'
+
+
 def test_outbox_preview_is_transactional_and_deduplicated(ext_ctx):
     from task_center.services import TaskService
     from task_center.integrations.mail import enqueue_notification
@@ -345,6 +416,36 @@ def test_model_partial_eof_is_error_not_success(monkeypatch):
     assert next(stream)=={'type':'text_delta','text':'部分文字'}
     with pytest.raises(AppError) as error: list(stream)
     assert error.value.code=='MODEL_STREAM_INTERRUPTED'
+
+
+@pytest.mark.parametrize('revoke_project', [False, True])
+def test_queued_export_survives_login_disable_but_rechecks_project_scope(ext_ctx, monkeypatch, revoke_project):
+    from openpyxl import load_workbook
+    from task_center import extended
+    from task_center.api import patch_user
+    from task_center.integrations.records import ExportJob
+    from task_center.services import TaskService
+
+    db, admin, alice, _, _, root = ext_ctx
+    actor = principal_for_user(admin)
+    task = ext_draft(db, admin, '排队中的任务快照')
+    TaskService(db, actor).action(task['id'], 'publish', {'expected_version': 1})
+    job = extended.create_export_job({'format': 'xlsx'}, db, principal_for_user(alice))
+    patch_user(alice.id, {'active': False}, actor, db)
+    if revoke_project:
+        db.query(ProjectMember).filter_by(user_id=alice.id, project_id='project').delete()
+        db.commit()
+    monkeypatch.setattr(extended, 'DATA_DIR', root)
+    extended._process_export_jobs()
+    db.expire_all()
+    saved = db.get(ExportJob, job['id'])
+    if revoke_project:
+        assert saved.status == 'failed' and not saved.storage_key
+    else:
+        assert saved.status == 'complete', saved.error
+        book = load_workbook(root / 'snapshots' / saved.storage_key)
+        assert '排队中的任务快照' in [cell for row in book['任务明细'].values for cell in row]
+        book.close()
 
 
 def test_async_export_rejects_revoked_attachment_scope(ext_ctx,monkeypatch):

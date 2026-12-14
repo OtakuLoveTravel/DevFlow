@@ -9,6 +9,7 @@ from task_center.core.security import get_principal
 from task_center.core.errors import AppError
 from task_center.entrypoints.mcp.models import TaskLease
 from task_center.models import Task,Customer,ProjectCustomer,UserWorkspace,Project,ProjectMember,AuditEvent,uid
+from task_center.core.security import reads_organization
 from task_center.services import TaskService,serialize
 
 router=APIRouter(prefix='/api/v1',tags=['项目客户与个人工作区'])
@@ -35,7 +36,7 @@ def validate_directory(value):
     return value
 
 def manages_project(db,actor,project_id):
-    if actor.agent_id:return False
+    if actor.agent_id or actor.role=='viewer':return False
     if actor.role=='admin':return bool(db.get(Project,project_id))
     return bool(db.scalar(select(ProjectMember.id).where(ProjectMember.project_id==project_id,ProjectMember.user_id==actor.id,ProjectMember.role=='manager')))
 
@@ -44,10 +45,10 @@ def require_project_manager(db,actor,project_id):
 
 def require_management_access(db,actor):
     managed=db.scalar(select(ProjectMember.id).where(ProjectMember.user_id==actor.id,ProjectMember.role=="manager"))
-    if actor.agent_id or (actor.role not in ("admin","manager") and not managed):raise AppError("FORBIDDEN","需要项目管理权限",403)
+    if actor.agent_id or actor.role=="viewer" or (actor.role not in ("admin","manager") and not managed):raise AppError("FORBIDDEN","需要项目管理权限",403)
 
 def visible_customers(db,actor):
-    if actor.role=='admin' and not actor.agent_id:return list(db.scalars(select(Customer).order_by(Customer.name)))
+    if reads_organization(actor):return list(db.scalars(select(Customer).order_by(Customer.name)))
     ids=[p['id'] for p in TaskService(db,actor).get_visible_projects()]
     linked=select(ProjectCustomer.customer_id).where(ProjectCustomer.project_id.in_(ids))
     return list(db.scalars(select(Customer).where(Customer.id.in_(linked)).order_by(Customer.name)))

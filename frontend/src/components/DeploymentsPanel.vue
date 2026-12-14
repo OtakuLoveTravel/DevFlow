@@ -5,26 +5,40 @@ import {api,query} from '../api/client'
 import {useWorkspace} from '../stores/workspace'
 import {nameOf,fmtDate,readableDeploymentSource,customerDeploymentProjects,type Row} from '../domain'
 import {usePagination} from '../composables/usePagination'
+import {timeValue} from '../composables/tableSort'
 import QuickFilters from './QuickFilters.vue'
+import ListPageHeader from './ListPageHeader.vue'
 import {useQuickFilter} from '../composables/useQuickFilters'
 import {matchesKeyword} from '../composables/useKeywordFilter'
 const props=defineProps<{customerId?:string;projectId?:string;projectCustomerId?:string}>()
 const store=useWorkspace(),rows=ref<Row[]>([]),loading=ref(false),saving=ref(false),dialog=ref(false),editing=ref(''),form=reactive<Row>({}),revealed=ref<Row>({}),revealing=ref(''),clearServer=ref(false),clearDatabase=ref(false),sourceOpen=ref(false),sourceText=ref(''),sourceLoading=ref(false)
+const canEdit=computed(()=>!!store.user&&store.user.role!=='viewer')
+// 交给选择器的 disabled 必须是布尔值，新增时的空 ID 会被组件当作已禁用。
+const assignmentsLocked=computed(()=>!!editing.value&&form.can_manage_deployers===false)
 const keyword=ref('')
 const filteredRows=computed(()=>rows.value.filter(row=>{
  const projectId=props.projectId||(props.customerId?'':store.projectId),customerId=props.customerId||store.customerId
- return (!projectId||row.project_id===projectId)&&(!customerId||row.customer_id===customerId)&&(!props.projectCustomerId||row.project_customer_id===props.projectCustomerId)&&matchesKeyword(keyword.value,row.name,nameOf(store.projects,row.project_id),nameOf(store.customers,row.customer_id),row.server_ip,row.server_username,row.database_address,row.database_username,row.database_schema,row.deploy_directory,states[row.status]||row.status,environments[row.environment]||row.environment,row.implementation_owner_names,row.deployer_names,...textFields.map(field=>row[field.key]))
+ const detail=canEdit.value?[row.server_username,row.database_address,row.database_username,row.database_schema,...textFields.map(field=>row[field.key])]:[]
+ return (!projectId||row.project_id===projectId)&&(!customerId||row.customer_id===customerId)&&(!props.projectCustomerId||row.project_customer_id===props.projectCustomerId)&&matchesKeyword(keyword.value,row.name,nameOf(store.projects,row.project_id),nameOf(store.customers,row.customer_id),row.server_ip,row.deploy_directory,states[row.status]||row.status,environments[row.environment]||row.environment,row.implementation_owner_names,row.deployer_names,...detail)
 }))
 const scopedRows=computed(()=>rows.value.filter(row=>{
  const projectId=props.projectId||(props.customerId?'':store.projectId),customerId=props.customerId||store.customerId
  return (!projectId||row.project_id===projectId)&&(!customerId||row.customer_id===customerId)&&(!props.projectCustomerId||row.project_customer_id===props.projectCustomerId)
 }))
+function latestMaintenance(components:Row[]){
+ let latest:string|undefined,latestTime=-Infinity
+ for(const row of components){
+  const time=timeValue(row.updated_at)
+  if(time!==null&&time>latestTime){latest=row.updated_at;latestTime=time}
+ }
+ return latest
+}
 const groupedRows=computed<Row[]>(()=>{
  const groups=new Map<string,Row>()
  for(const row of scopedRows.value){const key=JSON.stringify([row.project_id,row.customer_id||null]);let group=groups.get(key);if(!group){group={id:key,project_id:row.project_id,customer_id:row.customer_id,project_customer_id:row.project_customer_id,components:[]};groups.set(key,group)}group.components.push(row)}
  const unique=(values:any[])=>Array.from(new Set(values.filter(Boolean)))
  return Array.from(groups.values()).map(group=>{const components:Row[]=group.components,statuses=unique(components.map(r=>states[r.status]||r.status||'未填写')),env=unique(components.map(r=>environments[r.environment]||r.environment||'未填写'))
- return {...group,status_label:statuses.length===1?statuses[0]:'混合（'+statuses.join('、')+'）',environment_label:env.join('、'),server_count:unique(components.map(r=>r.server_ip?.trim())).length,implementation_owner_names:unique(components.flatMap(r=>r.implementation_owner_names||r.implementation_owner_ids?.map((id:string)=>nameOf(store.users,id))||[])),deployer_names:unique(components.flatMap(r=>r.deployer_names||r.deployer_ids?.map((id:string)=>nameOf(store.users,id))||[])),updated_at:components.map(r=>r.updated_at).filter(Boolean).sort().at(-1)}})
+ return {...group,status_label:statuses.length===1?statuses[0]:'混合（'+statuses.join('、')+'）',environment_label:env.join('、'),server_count:unique(components.map(r=>r.server_ip?.trim())).length,implementation_owner_names:unique(components.flatMap(r=>r.implementation_owner_names||r.implementation_owner_ids?.map((id:string)=>nameOf(store.users,id))||[])),deployer_names:unique(components.flatMap(r=>r.deployer_names||r.deployer_ids?.map((id:string)=>nameOf(store.users,id))||[])),updated_at:latestMaintenance(components)}})
 })
 const keywordGroups=computed(()=>{const matches=new Set(filteredRows.value.map(r=>r.id));return groupedRows.value.filter(group=>matchesKeyword(keyword.value,nameOf(store.projects,group.project_id),nameOf(store.customers,group.customer_id),group.status_label,group.environment_label,group.implementation_owner_names,group.deployer_names)||group.components.some((r:Row)=>matches.has(r.id)))})
 const {quick,quickOptions,filteredRows:filteredGroups}=useQuickFilter(keywordGroups,()=>[
@@ -33,7 +47,7 @@ const {quick,quickOptions,filteredRows:filteredGroups}=useQuickFilter(keywordGro
  {value:'mine',label:'本人负责',matches:(group:Row)=>group.components.some((row:Row)=>[...(row.implementation_owner_ids||[]),...(row.deployer_ids||[])].includes(store.user?.id))},
  {value:'production',label:'生产环境',matches:(group:Row)=>group.components.some((row:Row)=>row.environment==='production')}
 ])
-const {page,pageSize,pagedRows}=usePagination(filteredGroups)
+const {page,pageSize,pagedRows,tableSort,onSortChange}=usePagination(filteredGroups)
 const groupOpen=ref(false),selectedGroupId=ref(''),fixedPair=ref<Row|null>(null)
 const activeGroup=computed(()=>groupedRows.value.find(group=>group.id===selectedGroupId.value))
 function openGroup(group:Row){selectedGroupId.value=group.id;groupOpen.value=true}
@@ -44,48 +58,67 @@ let detailRequest=0,loadRequest=0
 const states:Record<string,string>={not_deployed:'未部署',deploying:'部署中',deployed:'已部署',update_pending:'待更新',failed:'部署失败',disabled:'已停用'}
 const environments:Record<string,string>={development:'开发',test:'测试',staging:'预发布',production:'生产',custom:'自定义'}
 const managedProjects=computed(()=>customerDeploymentProjects(store.projects,store.projectCustomers,store.user?.id,props.customerId).filter(project=>!props.projectId||project.id===props.projectId))
-const projectMembers=computed(()=>{const project=store.projects.find(p=>p.id===form.project_id);return store.users.filter(u=>u.active!==false&&(!project?.members||project.members.some((m:Row)=>m.user_id===u.id)))})
+const projectMembers=computed(()=>{const project=store.projects.find(p=>p.id===form.project_id);return store.users.filter(u=>!project?.members||project.members.some((m:Row)=>m.user_id===u.id))})
 const customers=computed(()=>store.customers.filter(c=>store.projectCustomers.some(r=>r.project_id===form.project_id&&r.customer_id===c.id)))
 const textFields=[{key:'startup_instructions',label:'启动说明'},{key:'backup_instructions',label:'备份说明'},{key:'restart_instructions',label:'重启说明'},{key:'update_instructions',label:'更新说明'},{key:'build_instructions',label:'打包说明'},{key:'notes',label:'备注'}]
 async function load(){const request=++loadRequest;loading.value=true;try{const result=await api('/deployments'+query({project_id:props.projectId||(props.customerId?undefined:store.projectId),customer_id:props.customerId||store.customerId,project_customer_id:props.projectCustomerId}));if(request===loadRequest)rows.value=result}catch(e){if(request===loadRequest)ElMessage.error((e as Error).message)}finally{if(request===loadRequest)loading.value=false}}
-async function open(row?:Row,group?:Row){if(saving.value)return;fixedPair.value=group||null;const request=++detailRequest;detailTab.value=row?'connection':'basic';detailLoading.value=false;dialog.value=true;clearSource();revealed.value={};clearServer.value=false;clearDatabase.value=false;editing.value=row?.id||'';Object.keys(form).forEach(k=>delete form[k]);Object.assign(form,{project_id:props.projectId||(managedProjects.value.some(p=>p.id===store.projectId)?store.projectId:managedProjects.value[0]?.id)||'',customer_id:props.customerId||null,project_customer_id:props.projectCustomerId||null,name:'',environment:'production',status:'not_deployed',deployer_ids:[],implementation_owner_ids:[],server_ip:'',server_username:'',server_password:'',database_address:'',database_username:'',database_password:'',database_schema:'',deploy_directory:'',backup_instructions:'',startup_instructions:'',restart_instructions:'',update_instructions:'',build_instructions:'',notes:''});if(group)Object.assign(form,{project_id:group.project_id,customer_id:group.customer_id,project_customer_id:group.project_customer_id||null});if(row){detailLoading.value=true;try{const result=await api('/deployments/'+row.id);if(request!==detailRequest||!dialog.value)return;Object.assign(form,result)}catch(e){if(request===detailRequest){ElMessage.error((e as Error).message);dialog.value=false}return}finally{if(request===detailRequest)detailLoading.value=false}}}
-async function save(){if(saving.value)return;if(!form.project_id||!form.customer_id||!form.name.trim()){ElMessage.warning('请选择已关联的项目、客户并填写实施名称');return}if(props.customerId&&(!managedProjects.value.some(p=>p.id===form.project_id)&&!editing.value)){ElMessage.warning('请选择当前客户关联且由你负责的项目');return}if(props.customerId)form.customer_id=props.customerId;if(props.projectId)form.project_id=props.projectId;if(props.projectCustomerId)form.project_customer_id=props.projectCustomerId;saving.value=true;try{const keys=['project_id','customer_id','project_customer_id','name','environment','status','deployer_ids','implementation_owner_ids','server_ip','server_username','database_address','database_username','database_schema','deploy_directory',...textFields.map(f=>f.key)];const data=Object.fromEntries(keys.map(k=>[k,form[k]]));for(const kind of ['server','database'])if(form[kind+'_password'])data[kind+'_password']=form[kind+'_password'];if(editing.value&&form.can_manage_deployers===false){delete data.project_id;delete data.customer_id;delete data.project_customer_id;delete data.deployer_ids;delete data.implementation_owner_ids}if(clearServer.value)data.server_password=null;if(clearDatabase.value)data.database_password=null;if(editing.value)data.expected_version=form.version;await api('/deployments'+(editing.value?'/'+editing.value:''),editing.value?'PATCH':'POST',data);dialog.value=false;await load();ElMessage.success('实施信息已保存')}catch(e){ElMessage.error((e as Error).message)}finally{saving.value=false}}
+async function open(row?:Row,group?:Row){if(!canEdit.value||saving.value)return;fixedPair.value=group||null;const request=++detailRequest;detailTab.value=row?'connection':'basic';detailLoading.value=false;dialog.value=true;clearSource();revealed.value={};clearServer.value=false;clearDatabase.value=false;editing.value=row?.id||'';Object.keys(form).forEach(k=>delete form[k]);Object.assign(form,{project_id:props.projectId||(managedProjects.value.some(p=>p.id===store.projectId)?store.projectId:managedProjects.value[0]?.id)||'',customer_id:props.customerId||null,project_customer_id:props.projectCustomerId||null,name:'',environment:'production',status:'not_deployed',deployer_ids:[],implementation_owner_ids:[],server_ip:'',server_username:'',server_password:'',database_address:'',database_username:'',database_password:'',database_schema:'',deploy_directory:'',backup_instructions:'',startup_instructions:'',restart_instructions:'',update_instructions:'',build_instructions:'',notes:''});if(group)Object.assign(form,{project_id:group.project_id,customer_id:group.customer_id,project_customer_id:group.project_customer_id||null});if(row){detailLoading.value=true;try{const result=await api('/deployments/'+row.id);if(request!==detailRequest||!dialog.value)return;Object.assign(form,result)}catch(e){if(request===detailRequest){ElMessage.error((e as Error).message);dialog.value=false}return}finally{if(request===detailRequest)detailLoading.value=false}}}
+async function save(){if(!canEdit.value||form.can_edit===false||detailLoading.value||saving.value)return;if(!form.project_id||!form.customer_id||!form.name.trim()){ElMessage.warning('请选择已关联的项目、客户并填写实施名称');return}if(props.customerId&&(!managedProjects.value.some(p=>p.id===form.project_id)&&!editing.value)){ElMessage.warning('请选择当前客户关联且由你负责的项目');return}if(props.customerId)form.customer_id=props.customerId;if(props.projectId)form.project_id=props.projectId;if(props.projectCustomerId)form.project_customer_id=props.projectCustomerId;saving.value=true;try{const keys=['project_id','customer_id','project_customer_id','name','environment','status','deployer_ids','implementation_owner_ids','server_ip','server_username','database_address','database_username','database_schema','deploy_directory',...textFields.map(f=>f.key)];const data=Object.fromEntries(keys.map(k=>[k,form[k]]));for(const kind of ['server','database'])if(form[kind+'_password'])data[kind+'_password']=form[kind+'_password'];if(assignmentsLocked.value){delete data.project_id;delete data.customer_id;delete data.project_customer_id;delete data.deployer_ids;delete data.implementation_owner_ids}if(clearServer.value)data.server_password=null;if(clearDatabase.value)data.database_password=null;if(editing.value)data.expected_version=form.version;await api('/deployments'+(editing.value?'/'+editing.value:''),editing.value?'PATCH':'POST',data);dialog.value=false;await load();ElMessage.success('实施信息已保存')}catch(e){ElMessage.error((e as Error).message)}finally{saving.value=false}}
 let sourceRequest=0
 function clearSource(){sourceRequest++;sourceOpen.value=false;sourceText.value='';sourceLoading.value=false}
-async function viewSource(){if(!editing.value||sourceLoading.value)return;const request=++sourceRequest,id=editing.value;sourceLoading.value=true;sourceOpen.value=true;try{const result=await api('/deployments/'+id+'/reveal','POST',{kind:'source'});if(request===sourceRequest&&dialog.value&&editing.value===id)sourceText.value=readableDeploymentSource(result.source||'')}catch(e){if(request===sourceRequest){ElMessage.error((e as Error).message);sourceOpen.value=false}}finally{if(request===sourceRequest)sourceLoading.value=false}}
-async function reveal(kind:string){if(!editing.value||revealing.value)return;const id=editing.value,request=detailRequest;revealing.value=kind;try{const data=await api('/deployments/'+id+'/reveal','POST',{kind});if(dialog.value&&editing.value===id&&request===detailRequest)revealed.value[kind]=data.password??data[kind+'_password']??''}catch(e){if(request===detailRequest)ElMessage.error((e as Error).message)}finally{revealing.value=''}}
+async function viewSource(){if(!canEdit.value||!editing.value||sourceLoading.value)return;const request=++sourceRequest,id=editing.value;sourceLoading.value=true;sourceOpen.value=true;try{const result=await api('/deployments/'+id+'/reveal','POST',{kind:'source'});if(request===sourceRequest&&dialog.value&&editing.value===id)sourceText.value=readableDeploymentSource(result.source||'')}catch(e){if(request===sourceRequest){ElMessage.error((e as Error).message);sourceOpen.value=false}}finally{if(request===sourceRequest)sourceLoading.value=false}}
+async function reveal(kind:string){if(!canEdit.value||!editing.value||revealing.value)return;const id=editing.value,request=detailRequest;revealing.value=kind;try{const data=await api('/deployments/'+id+'/reveal','POST',{kind});if(dialog.value&&editing.value===id&&request===detailRequest)revealed.value[kind]=data.password??data[kind+'_password']??''}catch(e){if(request===detailRequest)ElMessage.error((e as Error).message)}finally{revealing.value=''}}
+watch(canEdit,allowed=>{
+ if(allowed)return
+ // 切换到只读角色时，丢弃还在返回的详情和先前显示过的凭据。
+ detailRequest++
+ dialog.value=false
+ detailLoading.value=false
+ editing.value=''
+ clearSource()
+ revealed.value={}
+ Object.keys(form).forEach(key=>delete form[key])
+},{flush:'sync'})
 watch(sourceOpen,value=>{if(!value){sourceRequest++;sourceText.value='';sourceLoading.value=false}})
 watch(()=>[store.projectId,store.customerId,props.customerId,props.projectId,props.projectCustomerId],()=>{page.value=1;load()});watch(dialog,value=>{if(!value){detailRequest++;detailLoading.value=false;clearSource();revealed.value={};form.server_password='';form.database_password=''}})
 watch(()=>form.project_id,()=>{if(editing.value)return;if(!props.projectCustomerId&&!fixedPair.value)form.project_customer_id=null;if(!props.customerId&&!fixedPair.value&&!customers.value.some(customer=>customer.id===form.customer_id))form.customer_id=null})
 onMounted(load)
 </script>
-<template><div class="panel list-workspace deployments-workspace"><div class="section-toolbar"><span class="muted">按客户和项目维护实施档案，服务器与组件配置在档案内查看。</span><div class="inline-controls"><el-input class="list-keyword-input" v-model="keyword" placeholder="搜索项目、客户、服务器或目录" aria-label="搜索实施信息" clearable/><el-button v-if="managedProjects.length" type="primary" @click="open()">新增实施配置</el-button></div></div>
- <QuickFilters v-model="quick" :options="quickOptions" label="实施快捷筛选"/><el-table :data="pagedRows" v-loading="loading" height="100%">
+<template>
+ <div class="panel list-workspace deployments-workspace">
+  <ListPageHeader description="按客户和项目查看实施档案、服务器与组件配置。">
+   <template #actions>
+    <el-input class="list-keyword-input" v-model="keyword" placeholder="搜索项目、客户、服务器或目录" aria-label="搜索实施信息" clearable/>
+    <el-button v-if="canEdit&&managedProjects.length" type="primary" @click="open()">新增实施配置</el-button>
+   </template>
+   <QuickFilters v-model="quick" :options="quickOptions" label="实施快捷筛选"/>
+  </ListPageHeader>
+  <el-table :data="pagedRows" :default-sort="tableSort" @sort-change="onSortChange" v-loading="loading" height="100%">
  <el-table-column label="项目 / 客户" min-width="190"><template #default="{row}"><strong>{{nameOf(store.projects,row.project_id)}}</strong><div class="muted small">{{row.customer_id?nameOf(store.customers,row.customer_id):'未关联客户'}}</div></template></el-table-column>
  <el-table-column prop="environment_label" label="环境" min-width="100" show-overflow-tooltip/>
  <el-table-column prop="status_label" label="整体部署状态" min-width="160" show-overflow-tooltip/>
  <el-table-column label="实施负责人" min-width="125"><template #default="{row}">{{row.implementation_owner_names.join('、')||'未分配'}}</template></el-table-column>
  <el-table-column label="部署人员" min-width="125"><template #default="{row}">{{row.deployer_names.join('、')||'未填写'}}</template></el-table-column>
  <el-table-column label="组件 / 服务器" width="120"><template #default="{row}">{{row.components.length}} / {{row.server_count}}</template></el-table-column>
- <el-table-column label="最近维护" min-width="160"><template #default="{row}">{{fmtDate(row.updated_at)}}</template></el-table-column>
+ <el-table-column prop="updated_at" label="最近维护" sortable="custom" min-width="175"><template #default="{row}">{{fmtDate(row.updated_at)}}</template></el-table-column>
  <el-table-column label="操作" width="100"><template #default="{row}"><el-button text @click="openGroup(row)">查看档案</el-button></template></el-table-column></el-table>
  <el-empty v-if="!loading&&!filteredGroups.length" :description="keyword?'没有匹配的实施档案':'暂无可见实施档案'"/>
  <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="filteredGroups.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper"/></div>
  <el-dialog v-model="groupOpen" :title="activeGroup?nameOf(store.projects,activeGroup.project_id)+' / '+nameOf(store.customers,activeGroup.customer_id)+' · 实施档案':'实施档案'" width="min(1180px,96vw)" align-center append-to-body destroy-on-close>
- <template v-if="activeGroup"><div class="section-toolbar"><span class="muted">{{activeGroup.components.length}} 个配置组件 · {{activeGroup.server_count}} 台服务器 · {{activeGroup.status_label}}</span><el-button v-if="managedProjects.some(p=>p.id===activeGroup?.project_id)" type="primary" @click="open(undefined,activeGroup)">新增服务器 / 组件</el-button></div>
- <el-table :data="activeGroup.components" max-height="min(58vh,560px)"><el-table-column label="组件" min-width="160"><template #default="{row}">{{componentName(row)}}</template></el-table-column><el-table-column label="环境 / 状态" min-width="130"><template #default="{row}">{{environments[row.environment]||row.environment}} / {{states[row.status]||row.status}}</template></el-table-column><el-table-column label="服务器 / 账号" min-width="155"><template #default="{row}"><div>{{row.server_ip||'—'}}</div><span class="muted">{{row.server_username||'未填账号'}}</span></template></el-table-column><el-table-column label="数据库 / 账号" min-width="155"><template #default="{row}"><div>{{row.database_address||'—'}}</div><span class="muted">{{row.database_username||'未填账号'}}</span></template></el-table-column><el-table-column prop="deploy_directory" label="部署路径" min-width="170" show-overflow-tooltip/><el-table-column label="操作" width="110"><template #default="{row}"><el-button text @click="open(row)">查看 / 编辑</el-button></template></el-table-column></el-table></template>
+ <template v-if="activeGroup"><div class="section-toolbar"><span class="muted">{{activeGroup.components.length}} 个配置组件 · {{activeGroup.server_count}} 台服务器 · {{activeGroup.status_label}}</span><el-button v-if="canEdit&&managedProjects.some(p=>p.id===activeGroup?.project_id)" type="primary" @click="open(undefined,activeGroup)">新增服务器 / 组件</el-button></div>
+ <el-table :data="activeGroup.components" max-height="min(58vh,560px)"><el-table-column label="组件" min-width="160"><template #default="{row}">{{componentName(row)}}</template></el-table-column><el-table-column label="环境 / 状态" min-width="130"><template #default="{row}">{{environments[row.environment]||row.environment}} / {{states[row.status]||row.status}}</template></el-table-column><el-table-column :label="canEdit?'服务器 / 账号':'服务器'" min-width="155"><template #default="{row}"><div>{{row.server_ip||'—'}}</div><span v-if="canEdit" class="muted">{{row.server_username||'未填账号'}}</span></template></el-table-column><el-table-column v-if="canEdit" label="数据库 / 账号" min-width="155"><template #default="{row}"><div>{{row.database_address||'—'}}</div><span class="muted">{{row.database_username||'未填账号'}}</span></template></el-table-column><el-table-column prop="deploy_directory" label="部署路径" min-width="170" show-overflow-tooltip/><el-table-column v-if="canEdit" label="操作" width="110"><template #default="{row}"><el-button text @click="open(row)">查看 / 编辑</el-button></template></el-table-column></el-table></template>
  </el-dialog>
- <el-dialog v-model="dialog" :title="editing?'实施信息与维护':'新增实施信息'" width="min(1120px,96vw)" align-center class="implementation-editor compact-editor-dialog" :close-on-press-escape="!saving" :show-close="!saving" :close-on-click-modal="false" append-to-body destroy-on-close>
+ <el-dialog v-if="canEdit" v-model="dialog" :title="editing?'实施信息与维护':'新增实施信息'" width="min(1120px,96vw)" align-center class="implementation-editor compact-editor-dialog" :close-on-press-escape="!saving" :show-close="!saving" :close-on-click-modal="false" append-to-body destroy-on-close>
  <div v-if="editing&&form.has_source_document" class="implementation-source"><span class="muted">{{form.source_reference?.file_name||form.source_reference?.file||'已归档原始部署说明'}}</span><el-button text :loading="sourceLoading" @click="viewSource">查看原始部署说明</el-button></div>
  <el-form label-position="top" :disabled="saving||form.can_edit===false" @submit.prevent="save" v-loading="detailLoading"><el-tabs v-model="detailTab">
  <el-tab-pane label="项目与人员" name="basic"><div class="implementation-grid">
  <el-form-item label="项目 *"><el-select filterable v-model="form.project_id" :disabled="!!editing||!!projectId||!!fixedPair"><el-option v-for="p in managedProjects" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item>
- <el-form-item label="客户 *"><el-select filterable v-model="form.customer_id" :disabled="!!fixedPair||!!customerId||(editing&&form.can_manage_deployers===false)"><el-option v-for="c in customers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
+ <el-form-item label="客户 *"><el-select filterable v-model="form.customer_id" :disabled="!!fixedPair||!!customerId||assignmentsLocked"><el-option v-for="c in customers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
  <el-form-item label="实施名称 *"><el-input v-model="form.name"/></el-form-item>
  <el-form-item label="环境"><el-select filterable v-model="form.environment"><el-option v-for="(label,key) in environments" :key="key" :label="label" :value="key"/></el-select></el-form-item>
  <el-form-item label="部署状态"><el-select filterable v-model="form.status"><el-option v-for="(label,key) in states" :key="key" :label="label" :value="key"/></el-select></el-form-item>
- <el-form-item label="客户实施负责人"><el-select v-model="form.implementation_owner_ids" multiple filterable :disabled="editing&&form.can_manage_deployers===false"><el-option v-for="u in projectMembers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
- <el-form-item label="部署完成人员"><el-select v-model="form.deployer_ids" multiple filterable :disabled="editing&&form.can_manage_deployers===false"><el-option v-for="u in projectMembers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
+ <el-form-item label="客户实施负责人"><el-select v-model="form.implementation_owner_ids" multiple filterable :disabled="assignmentsLocked"><el-option v-for="u in projectMembers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
+ <el-form-item label="部署完成人员"><el-select v-model="form.deployer_ids" multiple filterable :disabled="assignmentsLocked"><el-option v-for="u in projectMembers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
  </div></el-tab-pane>
  <el-tab-pane label="服务器与数据库" name="connection"><div class="implementation-grid">
  <el-form-item label="服务器 IP"><el-input v-model="form.server_ip"/></el-form-item>
@@ -99,7 +132,7 @@ onMounted(load)
  </div><p class="muted small">账号、密码和路径直接供当前授权人员查看、复制；修改后保存即可，清除密码需勾选清除。</p></el-tab-pane>
  <el-tab-pane label="运维说明" name="operations"><div class="implementation-notes"><el-form-item v-for="field in textFields" :key="field.key" :label="field.label"><el-input v-model="form[field.key]" type="textarea" :rows="3" resize="none"/></el-form-item></div></el-tab-pane>
  </el-tabs><div class="implementation-footer"><span v-if="form.updated_at" class="muted small">最近保存 {{fmtDate(form.updated_at)}} · v{{form.version}} · 最近部署 {{fmtDate(form.last_deployed_at)}}</span><div class="inline-controls"><el-button @click="dialog=false">关闭</el-button><el-button v-if="form.can_edit!==false" native-type="submit" type="primary" :loading="saving">保存实施信息</el-button></div></div></el-form></el-dialog>
- <el-dialog v-model="sourceOpen" title="原始部署说明（只读）" width="min(960px,95vw)" :close-on-click-modal="false" append-to-body destroy-on-close @closed="clearSource"><el-alert title="仅当前项目负责人和本条客户实施负责人可查看。附件内容不在文本中展开。" type="info" :closable="false"/><pre v-loading="sourceLoading" class="file-preview preserve-text">{{sourceText||'正在读取原始说明…'}}</pre></el-dialog>
+ <el-dialog v-if="canEdit" v-model="sourceOpen" title="原始部署说明（只读）" width="min(960px,95vw)" :close-on-click-modal="false" append-to-body destroy-on-close @closed="clearSource"><el-alert title="仅当前项目负责人和本条客户实施负责人可查看。附件内容不在文本中展开。" type="info" :closable="false"/><pre v-loading="sourceLoading" class="file-preview preserve-text">{{sourceText||'正在读取原始说明…'}}</pre></el-dialog>
 </template>
 
 <style scoped>

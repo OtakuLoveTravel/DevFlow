@@ -40,7 +40,7 @@ function ownsTeam(user:Row,team:Row){
  return user.id===team.manager_id||team.members?.some((m:Row)=>m.user_id===user.id&&['manager','supervisor'].includes(m.role))
 }
 export function mayViewTeam(user:Row,team:Row){
- return !user.agent_id&&(user.role==='admin'||(user.role==='manager'&&ownsTeam(user,team)))
+ return !user.agent_id&&(user.role==='admin'||user.role==='viewer'||(user.role==='manager'&&ownsTeam(user,team)))
 }
 // 团队列表还会包含仅因项目关联而可见的其他团队。按人员与项目交集提供选项，最终授权由报告接口复核。
 export function reportSubjects(user:Row,team:Row,users:Row[],projects:Row[]){
@@ -52,8 +52,8 @@ export function reportSubjects(user:Row,team:Row,users:Row[],projects:Row[]){
    member.user_id===user.id&&(member.role==='manager'||ownsTeam(user,team)))
  ))
  const people=users.some(u=>u.id===user.id)?users:[user,...users]
- return people.filter(candidate=>candidate.active!==false&&members.has(candidate.id)&&(
-  user.role==='admin'||candidate.id===user.id||
+ return people.filter(candidate=>members.has(candidate.id)&&(
+  user.role==='admin'||user.role==='viewer'||candidate.id===user.id||
   visibleProjects.some(project=>project.members?.some((m:Row)=>m.user_id===candidate.id))
  ))
 }

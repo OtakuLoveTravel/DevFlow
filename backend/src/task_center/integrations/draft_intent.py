@@ -25,7 +25,7 @@ def business_moment(value):
 
 def project_roster(db,project_id):
     if not project_id:return []
-    users=db.scalars(select(User).join(ProjectMember,ProjectMember.user_id==User.id).where(ProjectMember.project_id==project_id,User.active==True).order_by(User.name,User.id))
+    users=db.scalars(select(User).join(ProjectMember,ProjectMember.user_id==User.id).where(ProjectMember.project_id==project_id).order_by(User.name,User.id))
     return [{'id':user.id,'name':user.name} for user in users if isinstance(user.name,str) and user.name.strip()]
 
 

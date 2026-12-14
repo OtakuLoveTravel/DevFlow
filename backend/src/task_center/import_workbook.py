@@ -15,6 +15,7 @@ from xml.etree import ElementTree as ET
 from openpyxl import load_workbook
 from sqlalchemy import select
 from task_center.core.errors import AppError
+from task_center.models import ARCHIVED_DELIVERY
 from task_center.core.security import Principal, hash_password
 
 HEADERS = ['产品名','客户','需求（BUG）描述','状态','涉及端','预计完成时间','优先级','任务创建人','说明文档链接','研发','研发人力预估','研发工作量预估（人/天）','预计开始日期','测试','测试完成日期','实际交付日期','交付负责人签字','需求提出日期','预计上线时间','附件_1','附件_2','问题反馈']
@@ -260,7 +261,7 @@ def apply_workbook(db, actor: Principal, parsed: dict, data_dir: Path, *, batch_
                     db.add(TaskFile(task_id=task.id,file_id=f.id,shared=True));linked_files.append(f.id)
             links=list(dict.fromkeys(link['target'] for link in record['raw']['hyperlinks'] if link.get('target')))
             if links or linked_files or n['actual_delivery_at']:
-                delivery=Delivery(task_id=task.id,version=1,summary='原台账材料归档（不代表新流程交付或验收）',file_ids=[],links=links,created_by=actor.id)
+                delivery=Delivery(task_id=task.id,version=1,summary=ARCHIVED_DELIVERY,file_ids=[],links=links,created_by=actor.id)
                 if n['actual_delivery_at']:
                     delivery.created_at=n['actual_delivery_at']
                 else:

@@ -85,14 +85,14 @@ def test_no_user_instruction_does_not_extract_people_or_dates_from_attachments_o
     assert task['assignee_id'] is None and task['owner_ids']==[admin.id] and task.get('due_date') is None
 
 
-def test_context_gives_run_business_calendar_and_exact_active_project_roster(ext_ctx):
+def test_context_includes_all_project_members_regardless_of_login(ext_ctx):
     db,admin,alice,bob,*_=ext_ctx;conv=setup_conversation(db,admin,alice,bob);bob.active=False
     db.add(User(id='outside-intent',name='外部保密人员',email='private@test',password_hash='x',role='member'));db.commit()
     msg=message(db,conv,'生成草稿','2024-12-30T16:30:00+00:00')
     prompt=_context(db,principal_for_user(admin),conv,run(msg))[0]['content']
     assert '2024-12-31' in prompt and '星期二' in prompt
     assert '韩诗雨' in prompt and 'alice' in prompt
-    assert '杨宸' not in prompt and '外部保密人员' not in prompt and 'private@test' not in prompt
+    assert '杨宸' in prompt and '外部保密人员' not in prompt and 'private@test' not in prompt
     assert '容量' in prompt and '草稿' in prompt and 'due_date' in prompt
 
 

@@ -6,26 +6,26 @@ from fastapi import APIRouter,Depends,Request,Response,UploadFile,File as Upload
 from fastapi.responses import FileResponse
 from sqlalchemy import select,or_
 from task_center.core.database import get_db,DATA_DIR
-from task_center.core.security import get_principal,principal_for_user,hash_password,verify_password,require_manager
+from task_center.core.security import get_principal,principal_for_user,hash_password,verify_password,require_manager,reads_organization
 from task_center.core.errors import AppError
 from task_center.models import *
 from task_center.services import TYPES,TaskService,serialize,check_date,invalidate_task_leases
 from task_center.files import save_upload,public_file
-from task_center import identity
+from task_center import identity, organization
 
 router=APIRouter(prefix='/api/v1')
 
 def user_public(user):
     data=serialize(user);data.pop('password_hash',None);return data
 
-def allowed_users(db,actor):
-    if actor.role=='admin' and not actor.agent_id:return list(db.scalars(select(User)))
-    projects=[p['id'] for p in TaskService(db,actor).get_visible_projects()]
+def allowed_users(db,actor,visible_project_ids=None):
+    if reads_organization(actor):return list(db.scalars(select(User)))
+    projects = visible_project_ids if visible_project_ids is not None else [p['id'] for p in TaskService(db,actor).get_visible_projects()]
     ids=select(ProjectMember.user_id).where(ProjectMember.project_id.in_(projects))
     return list(db.scalars(select(User).where(or_(User.id==actor.id,User.id.in_(ids)))))
 
 def allowed_teams(db,actor):
-    if actor.role=='admin':return list(db.scalars(select(Team)))
+    if reads_organization(actor):return list(db.scalars(select(Team)))
     ids=select(TeamMember.team_id).where(TeamMember.user_id==actor.id)
     visible_projects=select(ProjectMember.project_id).where(ProjectMember.user_id==actor.id)
     project_teams=select(ProjectTeam.team_id).where(ProjectTeam.project_id.in_(visible_projects))
@@ -92,17 +92,36 @@ def reset_password(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
     db.add(AuditEvent(actor_id=actor.id,action='user.password.reset',details={'user_id':ident}));db.commit()
     return {'temp_password':temp_password,'user':user_public(user)}
 
+def teams_with_members(db, actor):
+    rows = {team.id: dict(serialize(team), members=[]) for team in allowed_teams(db, actor)}
+    if rows:
+        for member in db.scalars(select(TeamMember).where(TeamMember.team_id.in_(list(rows)))):
+            rows[member.team_id]['members'].append(serialize(member))
+    return list(rows.values())
+
+
 @router.get('/bootstrap')
 def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
-    service=TaskService(db,actor);projects=service.get_visible_projects();ids=[p['id'] for p in projects]
-    for p in projects:
-        p['members']=[serialize(m) for m in db.scalars(select(ProjectMember).where(ProjectMember.project_id==p['id']))]
-        p['team_ids']=list(db.scalars(select(ProjectTeam.team_id).where(ProjectTeam.project_id==p['id'])))
-        p['customer_links']=[serialize(link) for link in db.scalars(select(ProjectCustomer).where(ProjectCustomer.project_id==p['id']))]
-    teams=[{**serialize(t),'members':[serialize(m) for m in db.scalars(select(TeamMember).where(TeamMember.team_id==t.id))]} for t in allowed_teams(db,actor)]
-    links=list(db.scalars(select(ProjectCustomer).where(ProjectCustomer.project_id.in_(ids))))
-    customer_query=select(Customer) if actor.role=='admin' and not actor.agent_id else select(Customer).where(Customer.id.in_([link.customer_id for link in links]))
-    return {'customers':[serialize(c) for c in db.scalars(customer_query)],'project_customers':[serialize(link) for link in links],'user':{**user_public(db.get(User,actor.id)),'managed_project_ids':ids if actor.role=='admin' else list(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id==actor.id,ProjectMember.role=='manager'))),'managed_team_ids':[t['id'] for t in teams] if actor.role=='admin' else list(db.scalars(select(TeamMember.team_id).where(TeamMember.user_id==actor.id,TeamMember.role=='manager')))},'teams':teams,'projects':projects,'users':[user_public(u) for u in allowed_users(db,actor)],'templates':[serialize(t) for t in db.scalars(select(FieldTemplate))],'milestones':[serialize(x) for x in db.scalars(select(Milestone).where(Milestone.project_id.in_(ids)))]}
+    projects = TaskService(db,actor).get_visible_projects(with_relations=True)
+    ids = [p['id'] for p in projects]
+    teams = teams_with_members(db, actor)
+    links = [link for project in projects for link in project['customer_links']]
+    customer_query = select(Customer)
+    if not reads_organization(actor):
+        customer_query = customer_query.where(Customer.id.in_([link['customer_id'] for link in links]))
+    user = user_public(db.get(User, actor.id))
+    user['managed_project_ids'] = [p['id'] for p in projects
+                                   if actor.role == 'admin' or (actor.role != 'viewer' and actor.id in p['manager_ids'])]
+    user['managed_team_ids'] = [t['id'] for t in teams if actor.role == 'admin' or (actor.role != 'viewer' and any(
+        m['user_id'] == actor.id and m['role'] == 'manager' for m in t['members']))]
+    return {
+        'customers': [serialize(c) for c in db.scalars(customer_query)],
+        'project_customers': links, 'user': user, 'teams': teams, 'projects': projects,
+        'users': [user_public(u) for u in allowed_users(db, actor, ids)],
+        'templates': [serialize(t) for t in db.scalars(select(FieldTemplate))],
+        'milestones': [serialize(x) for x in db.scalars(select(Milestone).where(Milestone.project_id.in_(ids)))],
+    }
+
 
 @router.get('/users')
 def users(actor=Depends(get_principal),db=Depends(get_db)):return [user_public(u) for u in allowed_users(db,actor)]
@@ -114,11 +133,12 @@ def create_user(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     if not (username or email) or not name or not isinstance(password,str) or not (len(password)<=1024 and (initial or len(password)>=8)):raise AppError('VALIDATION_ERROR','请提供姓名、账号或邮箱和至少8位密码')
     identity.identity_available(db,username=username,email=email)
     role=data.get('role','member')
-    if role not in ('admin','manager','member'):raise AppError('VALIDATION_ERROR','角色无效')
+    if role not in ('admin','manager','member','viewer'):raise AppError('VALIDATION_ERROR','角色无效')
     if not isinstance(data.get('skills',[]),list) or not all(isinstance(s,str) for s in data.get('skills',[])):raise AppError('VALIDATION_ERROR','技能必须为字符串列表')
+    if not isinstance(data.get('active',True),bool):raise AppError('VALIDATION_ERROR','账号启用状态须为布尔值')
     capacity=data.get('weekly_capacity',2400)
     if not isinstance(capacity,int) or isinstance(capacity,bool) or not 0<=capacity<=10080:raise AppError('VALIDATION_ERROR','周容量超出范围')
-    user=User(email=email,username=username,must_change_password=True if initial else bool(data.get('must_change_password',bool(username))),name=name,password_hash=hash_password(password),role=role,skills=data.get('skills',[]),weekly_capacity=capacity,email_verified=False,responsibilities=str(data.get('responsibilities',''))[:10000],available=bool(data.get('available',True)))
+    user=User(email=email,username=username,active=data.get('active',True),must_change_password=True if initial else bool(data.get('must_change_password',bool(username))),name=name,password_hash=hash_password(password),role=role,skills=data.get('skills',[]),weekly_capacity=capacity,email_verified=False,responsibilities=str(data.get('responsibilities',''))[:10000],available=bool(data.get('available',True)))
     db.add(user);identity.commit_identity(db);return user_public(user)
 
 @router.patch('/users/{ident}')
@@ -138,21 +158,24 @@ def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_d
         incoming_email=identity.normalize_email(data['email'],optional=True)
         if incoming_email!=identity.normalize_email(user.email,optional=True):raise AppError('VALIDATION_ERROR','邮箱须由本人通过验证码绑定')
         data.pop('email')
-    if 'role' in data and data['role'] not in ('admin','manager','member'):raise AppError('VALIDATION_ERROR','角色无效')
+    if 'role' in data and data['role'] not in ('admin','manager','member','viewer'):raise AppError('VALIDATION_ERROR','角色无效')
     if 'active' in data and not isinstance(data['active'],bool):raise AppError('VALIDATION_ERROR','账号启用状态须为布尔值')
     if user.role=='admin' and user.active and (data.get('role',user.role)!='admin' or data.get('active') is False):
         another_admin=db.scalar(select(User.id).where(User.role=='admin',User.active.is_(True),User.id!=ident))
         if not another_admin:raise AppError('VALIDATION_ERROR','不能降级或停用最后一位有效组织管理员')
     if data.get('active') is False:
-        for project_id in db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id==ident,ProjectMember.role=='manager')):protect_last_project_manager(db,project_id,ident)
-        identity.revoke_credentials(db,ident)
+        # 停用只关闭登录。保留项目/团队关系、执行分工、邮件设置与可用性。
+        db.query(WebSession).filter(WebSession.user_id==ident).delete(synchronize_session=False)
+    if data.get('role') == 'viewer' and user.role != 'viewer':
+        # 旧的写凭证及任务租约不能随角色切换继续执行。
+        identity.revoke_credentials(db, ident)
     if 'username' in data:
         username=identity.normalize_username(data['username'])
         if not username and not user.email:raise AppError('VALIDATION_ERROR','账号与邮箱不能同时为空')
         identity.identity_available(db,username=username,exclude=ident);user.username=username
     for k in ('name','role','active','skills','weekly_capacity','available','responsibilities'):
         if k in data:
-            if k=='role' and data[k] not in ('admin','manager','member'):raise AppError('VALIDATION_ERROR','角色无效')
+            if k=='role' and data[k] not in ('admin','manager','member','viewer'):raise AppError('VALIDATION_ERROR','角色无效')
             if k=='skills' and (not isinstance(data[k],list) or any(not isinstance(s,str) for s in data[k])):raise AppError('VALIDATION_ERROR','技能须为字符串数组')
             if k=='weekly_capacity' and (not isinstance(data[k],int) or not 0<=data[k]<=10080):raise AppError('VALIDATION_ERROR','周容量超出范围')
             if k=='active' and ident==actor.id and not data[k]:raise AppError('VALIDATION_ERROR','不能停用当前账户')
@@ -162,69 +185,85 @@ def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_d
         user.password_hash=hash_password(data['password']);user.must_change_password=True;identity.revoke_credentials(db,ident)
     db.add(AuditEvent(actor_id=actor.id,action='user.update',details={'user_id':ident,'fields':list(data)}));identity.commit_identity(db);return user_public(user)
 
+@router.get('/organization/mail-senders')
+def organization_mail_senders(actor=Depends(get_principal),db=Depends(get_db)):
+    return organization.mail_senders(db, actor)
+
 @router.get('/teams')
 def teams(actor=Depends(get_principal),db=Depends(get_db)):
-    return [{**serialize(t),'members':[serialize(m) for m in db.scalars(select(TeamMember).where(TeamMember.team_id==t.id))]} for t in allowed_teams(db,actor)]
+    return teams_with_members(db, actor)
 
 @router.post('/teams')
 def create_team(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     if actor.role!='admin':raise AppError('FORBIDDEN','仅组织管理员可创建团队',403)
+    organization.begin_write(db, actor)
     if not data.get('name'):raise AppError('VALIDATION_ERROR','团队名称不能为空')
-    manager_id=data.get('manager_id',actor.id);manager=db.get(User,manager_id)
+    manager_id=data.get('manager_id',actor.id)
+    manager=db.get(User,manager_id) if isinstance(manager_id,str) else None
     if not manager or manager.role not in ('admin','manager'):raise AppError('VALIDATION_ERROR','请选择有效主管')
-    t=Team(name=data['name'],manager_id=manager_id);db.add(t);db.flush();db.add(TeamMember(team_id=t.id,user_id=manager_id,role='manager'));db.commit();return serialize(t)
+    if data.get('default_mail_account_id') not in (None,''):
+        raise AppError('MAIL_ROUTE_FORBIDDEN','请先创建团队并授权邮箱，再选择团队发件人')
+    t=Team(name=data['name'],manager_id=manager_id)
+    db.add(t);db.flush()
+    db.add(TeamMember(team_id=t.id,user_id=manager_id,role='manager'))
+    db.commit();return serialize(t)
 
 def team_manage(db,actor,ident):
-    t=db.get(Team,ident)
-    if not t:raise AppError('NOT_FOUND','团队不存在',404)
-    tm=db.scalar(select(TeamMember).where(TeamMember.team_id==ident,TeamMember.user_id==actor.id))
-    if actor.role!='admin' and not (tm and tm.role=='manager'):raise AppError('FORBIDDEN','无团队管理权限',403)
-    return t
+    return organization.managed_target(db, actor, Team, ident)
 
 @router.patch('/teams/{ident}')
 def patch_team(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
+    organization.begin_write(db, actor)
     t=team_manage(db,actor,ident)
-    for k in ('name','default_mail_account_id'):
-        if k in data:setattr(t,k,data[k])
+    if 'default_mail_account_id' in data:
+        organization.set_sender(db, actor, t, data['default_mail_account_id'], keep_existing=True)
+    if 'name' in data:t.name=data['name']
     db.commit();return serialize(t)
+
+@router.put('/teams/{ident}/members')
+def replace_team_members(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
+    organization.begin_write(db, actor)
+    result=organization.replace_members(db, actor, team_manage(db,actor,ident), data)
+    db.commit();return result
 
 @router.post('/teams/{ident}/members')
 def team_member(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    team_manage(db,actor,ident);u=db.get(User,data.get('user_id'))
-    if not u or not u.active:raise AppError('VALIDATION_ERROR','用户不存在或已停用')
-    role=data.get('role','member')
-    if role not in ('member','manager'):raise AppError('VALIDATION_ERROR','团队角色无效')
-    m=db.scalar(select(TeamMember).where(TeamMember.team_id==ident,TeamMember.user_id==u.id))
-    if not m:m=TeamMember(team_id=ident,user_id=u.id);db.add(m)
-    m.role=role;db.commit();return serialize(m)
+    organization.begin_write(db, actor)
+    member=organization.upsert_member(db, actor, team_manage(db,actor,ident), data)
+    db.commit();return serialize(member)
 
 @router.delete('/teams/{ident}/members/{user_id}')
 def leave_team(ident:str,user_id:str,actor=Depends(get_principal),db=Depends(get_db)):
-    t=team_manage(db,actor,ident)
-    if t.manager_id==user_id:raise AppError('VALIDATION_ERROR','不能移除当前团队主管')
-    db.query(TeamMember).filter_by(team_id=ident,user_id=user_id).delete();db.add(AuditEvent(actor_id=actor.id,action='team.member.remove',details={'team_id':ident,'user_id':user_id}));db.commit();return {'ok':True}
+    organization.begin_write(db, actor)
+    organization.remove_member(db, actor, team_manage(db,actor,ident), user_id)
+    db.commit();return {'ok':True}
 
 @router.get('/projects')
 def projects(actor=Depends(get_principal),db=Depends(get_db)):
-    rows=TaskService(db,actor).get_visible_projects()
-    for p in rows:
-        p['members']=[serialize(m) for m in db.scalars(select(ProjectMember).where(ProjectMember.project_id==p['id']))]
-        p['team_ids']=list(db.scalars(select(ProjectTeam.team_id).where(ProjectTeam.project_id==p['id'])))
-        p['customer_links']=[serialize(link) for link in db.scalars(select(ProjectCustomer).where(ProjectCustomer.project_id==p['id']))]
-    return rows
+    return TaskService(db,actor).get_visible_projects(with_relations=True)
 
 @router.post('/projects')
 def create_project(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    from task_center.workspace import require_management_access
+    from task_center.workspace import require_management_access, validate_git_url
+    organization.begin_write(db, actor)
     require_management_access(db,actor)
     if not data.get('name'):raise AppError('VALIDATION_ERROR','项目名称不能为空')
+    status=data.get('status','active')
+    if status not in ('active','paused'):raise AppError('VALIDATION_ERROR','项目状态无效')
     team_ids=data.get('team_ids',[])
+    if (not isinstance(team_ids,list) or any(not isinstance(tid,str) or not tid for tid in team_ids)
+            or len(set(team_ids))!=len(team_ids)):
+        raise AppError('VALIDATION_ERROR','关联团队无效或重复')
     for tid in team_ids:team_manage(db,actor,tid)
-    from task_center.workspace import validate_git_url
     git_url=validate_git_url(data.get('git_url',''))
-    p=Project(name=data['name'],description=data.get('description',''),git_url=git_url);db.add(p);db.flush();db.add(ProjectMember(project_id=p.id,user_id=actor.id,role='manager'))
+    p=Project(name=data['name'],description=data.get('description',''),git_url=git_url,status=status)
+    db.add(p);db.flush()
+    db.add(ProjectMember(project_id=p.id,user_id=actor.id,role='manager'))
     for tid in team_ids:db.add(ProjectTeam(project_id=p.id,team_id=tid))
-    set_project_managers(db,actor,p.id,data.get('manager_ids',[actor.id]));db.commit();return project_public(db,p)
+    organization.set_project_managers(db,actor,p,data.get('manager_ids',[actor.id]))
+    if 'mail_account_id' in data:
+        organization.set_sender(db,actor,p,data['mail_account_id'])
+    db.commit();return project_public(db,p)
 
 @router.get('/projects/{ident}/progress')
 def project_progress(ident:str,actor=Depends(get_principal),db=Depends(get_db),customer_id:str|None=None):
@@ -240,83 +279,67 @@ def project_progress(ident:str,actor=Depends(get_principal),db=Depends(get_db),c
     return {'project_id':ident,'tasks':items,'totals':{'effective':len(rows),'accepted':accepted,'progress':round(accepted/len(rows)*100,1) if rows else 0,'planned_minutes':sum(t.estimated_minutes for t in rows)}}
 
 def project_manage(db,actor,ident):
-    p=db.get(Project,ident)
-    if not p:raise AppError('NOT_FOUND','项目不存在',404)
-    m=db.scalar(select(ProjectMember).where(ProjectMember.project_id==ident,ProjectMember.user_id==actor.id))
-    if actor.role!='admin' and not (m and m.role=='manager'):raise AppError('FORBIDDEN','无项目管理权限',403)
-    return p
+    return organization.managed_target(db, actor, Project, ident)
 
 def project_public(db,project):
     return {**serialize(project),'manager_ids':list(db.scalars(select(ProjectMember.user_id).where(ProjectMember.project_id==project.id,ProjectMember.role=='manager')))}
 
 
-def set_project_managers(db,actor,project_id,manager_ids):
-    if not isinstance(manager_ids,list) or not manager_ids or len(manager_ids)>100 or any(not isinstance(i,str) for i in manager_ids):raise AppError('VALIDATION_ERROR','项目至少需要一位负责人，最多100位')
-    users=[db.get(User,i) for i in set(manager_ids)]
-    if any(not u or not u.active for u in users):raise AppError('VALIDATION_ERROR','请选择有效项目负责人')
-    rows=list(db.scalars(select(ProjectMember).where(ProjectMember.project_id==project_id)))
-    current={m.user_id:m for m in rows}
-    for m in rows:m.role='manager' if m.user_id in manager_ids else 'member'
-    for u in users:
-        if u.id not in current:db.add(ProjectMember(project_id=project_id,user_id=u.id,role='manager'))
-    db.add(AuditEvent(actor_id=actor.id,action='project.managers.configure',details={'project_id':project_id,'manager_ids':sorted(set(manager_ids))}))
-
-
-def protect_last_project_manager(db,project_id,user_id,new_role=None):
-    existing=db.scalar(select(ProjectMember).where(ProjectMember.project_id==project_id,ProjectMember.user_id==user_id))
-    if existing and existing.role=='manager' and new_role!='manager':
-        other=db.scalar(select(ProjectMember.id).join(User,User.id==ProjectMember.user_id).where(ProjectMember.project_id==project_id,ProjectMember.user_id!=user_id,ProjectMember.role=='manager',User.active.is_(True)))
-        if not other:raise AppError('VALIDATION_ERROR','不能移除项目最后一位负责人')
-
-
 @router.patch('/projects/{ident}')
 def patch_project(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    TaskService(db,actor).write_lock()
+    organization.begin_write(db, actor)
     p=project_manage(db,actor,ident)
     old_repository=p.git_url or ''
     if 'status' in data:
         if data['status'] not in ('active','paused'):raise AppError('VALIDATION_ERROR','项目状态无效')
         p.status=data['status']
         db.add(AuditEvent(actor_id=actor.id,action='project.status',details={'project_id':ident,'status':p.status}))
-    if 'manager_ids' in data:set_project_managers(db,actor,ident,data['manager_ids'])
+    if 'manager_ids' in data:organization.set_project_managers(db,actor,p,data['manager_ids'])
+    if 'mail_account_id' in data:
+        organization.set_sender(db, actor, p, data['mail_account_id'], keep_existing=True)
     if 'git_url' in data:
         from task_center.workspace import validate_git_url
         p.git_url=validate_git_url(data['git_url'])
     if data.get('status')=='paused' or old_repository!=(p.git_url or ''):
         invalidate_task_leases(db, select(Task.id).where(Task.project_id==ident))
-    for k in ('name','description','mail_account_id'):
+    for k in ('name','description'):
         if k in data:setattr(p,k,data[k])
     db.commit();return project_public(db,p)
 
+@router.put('/projects/{ident}/members')
+def replace_project_members(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
+    organization.begin_write(db, actor)
+    result=organization.replace_members(db, actor, project_manage(db,actor,ident), data)
+    db.commit();return result
+
 @router.post('/projects/{ident}/members')
 def project_member(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    TaskService(db,actor).write_lock()
-    project_manage(db,actor,ident);u=db.get(User,data.get('user_id'))
-    if not u or not u.active:raise AppError('VALIDATION_ERROR','请选择有效用户')
-    role=data.get('role','member')
-    if role not in ('member','manager'):raise AppError('VALIDATION_ERROR','项目角色无效')
-    protect_last_project_manager(db,ident,u.id,role)
-    m=db.scalar(select(ProjectMember).where(ProjectMember.project_id==ident,ProjectMember.user_id==u.id))
-    if not m:m=ProjectMember(project_id=ident,user_id=u.id);db.add(m)
-    m.role=role;db.add(AuditEvent(actor_id=actor.id,action='project.member.invite',details={'project_id':ident,'user_id':u.id}));db.commit();return serialize(m)
+    organization.begin_write(db, actor)
+    member=organization.upsert_member(db, actor, project_manage(db,actor,ident), data)
+    db.commit();return serialize(member)
 
 @router.delete('/projects/{ident}/members/{user_id}')
 def remove_project_member(ident:str,user_id:str,actor=Depends(get_principal),db=Depends(get_db)):
-    TaskService(db,actor).write_lock()
-    project_manage(db,actor,ident)
-    protect_last_project_manager(db,ident,user_id)
-    if user_id==actor.id:raise AppError('VALIDATION_ERROR','不能移除当前管理者')
-    from task_center.entrypoints.mcp.models import TaskLease
-    for lease in db.scalars(select(TaskLease).join(Task,Task.id==TaskLease.task_id).where(Task.project_id==ident,TaskLease.assignee_id==user_id)):lease.active=False
-    db.query(ProjectMember).filter_by(project_id=ident,user_id=user_id).delete();db.add(AuditEvent(actor_id=actor.id,action='project.member.remove',details={'project_id':ident,'user_id':user_id}));db.commit();return {'ok':True}
+    organization.begin_write(db, actor)
+    organization.remove_member(db, actor, project_manage(db,actor,ident), user_id)
+    db.commit();return {'ok':True}
 
 @router.post('/projects/{ident}/teams')
 def project_team(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    project_manage(db,actor,ident);tid=data.get('team_id')
-    if not db.get(Team,tid):raise AppError('VALIDATION_ERROR','团队不存在')
+    organization.begin_write(db, actor)
+    project=project_manage(db,actor,ident)
+    tid=data.get('team_id')
+    if not isinstance(tid,str) or not any(team.id==tid for team in allowed_teams(db,actor)):
+        raise AppError('VALIDATION_ERROR','团队不存在或不可见')
     row=db.scalar(select(ProjectTeam).where(ProjectTeam.project_id==ident,ProjectTeam.team_id==tid))
-    if not row:row=ProjectTeam(project_id=ident,team_id=tid);db.add(row)
-    db.add(AuditEvent(actor_id=actor.id,action='project.team.invite',details={'project_id':ident,'team_id':tid}));db.commit();return serialize(row)
+    if not row:
+        if project.mail_account_id:
+            team_ids=organization.project_teams(db, ident)
+            organization.check_sender(db, actor, project.mail_account_id, [*team_ids, tid])
+        row=ProjectTeam(project_id=ident,team_id=tid)
+        db.add(row)
+        db.add(AuditEvent(actor_id=actor.id,action='project.team.invite',details={'project_id':ident,'team_id':tid}))
+    db.commit();return serialize(row)
 
 @router.get('/availability')
 def availability(actor=Depends(get_principal),db=Depends(get_db)):

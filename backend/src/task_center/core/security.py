@@ -19,6 +19,21 @@ class Principal:
     scopes: list[str] = field(default_factory=list)
     project_ids: list[str] = field(default_factory=list)
 
+def reads_organization(actor):
+    """仅授予业务数据的查看范围，不授予管理权或代理权限。"""
+    return not actor.agent_id and actor.role in ('admin', 'viewer')
+
+
+# 按已匹配的路由而非 URL 前缀授权。任务归属、版本和具体动作继续由 TaskService 校验。
+_VIEWER_REQUESTS = frozenset({
+    ('POST', '/auth/logout'), ('POST', '/auth/password/change'),
+    ('POST', '/auth/email/bind/request'), ('POST', '/auth/email/bind/confirm'),
+    ('POST', '/auth/email-verification/request'), ('POST', '/auth/email-verification/confirm'),
+    ('POST', '/tasks'), ('PATCH', '/tasks/{ident}'), ('POST', '/tasks/{ident}/{action}'),
+    ('POST', '/tasks/batch-drafts'), ('POST', '/tasks/batch-publish'), ('POST', '/files'),
+})
+
+
 def hash_password(password):
     salt = os.urandom(16)
     return salt.hex() + ":" + hashlib.scrypt(password.encode(), salt=salt, n=16384, r=8, p=1).hex()
@@ -50,5 +65,9 @@ def get_principal(request: Request, db=Depends(get_db)):
     allowed = {'/api/v1/auth/me', '/api/v1/auth/logout', '/api/v1/auth/password/change'}
     if user.must_change_password and request.url.path not in allowed:
         raise AppError("PASSWORD_CHANGE_REQUIRED", "首次登录请先修改密码", 428)
+    if user.role == 'viewer' and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+        path = request.scope['route'].path.removeprefix('/api/v1')
+        if (request.method, path) not in _VIEWER_REQUESTS:
+            raise AppError('FORBIDDEN', '只读成员仅可维护本人创建的任务和登录信息', 403)
     request.state.principal = principal_for_user(user)
     return request.state.principal

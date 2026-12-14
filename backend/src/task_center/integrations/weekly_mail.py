@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from math import isfinite
 
+from task_center.models import ARCHIVED_DELIVERY
 from task_center.integrations.reporting import enrich_weekly_report, STATUS_NAMES, display_time, in_period
 
 
@@ -111,7 +112,8 @@ def render_weekly_email(report):
             if event.get('action') == 'progress' and within_week(event.get('created_at'), data) and text(note):
                 records.append(f"{display_time(event['created_at'])} 进展：{text(note)}")
         for delivery in task.get('deliveries', []):
-            if within_week(delivery.get('created_at'), data) and text(delivery.get('summary')):
+            if (within_week(delivery.get('created_at'), data) and text(delivery.get('summary'))
+                    and delivery.get('summary') != ARCHIVED_DELIVERY):
                 records.append(f"{display_time(delivery['created_at'])} 交付成果：{text(delivery['summary'])}")
         lines.extend(dict.fromkeys(records))
         if not records:

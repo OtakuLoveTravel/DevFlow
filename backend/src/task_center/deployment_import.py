@@ -452,7 +452,7 @@ def import_documents(db, actor, paths) -> dict:
                     db.add(ProjectCustomer(project_id=project.id,customer_id=customer.id))
                 deployers=[]
                 for name in record['deployer_names']:
-                    people=list(db.scalars(select(User).where(User.name==name,User.active.is_(True))))
+                    people=list(db.scalars(select(User).where(User.name==name)))
                     if len(people)==1:
                         person=people[0];deployers.append(person.id)
                         if not db.scalar(select(ProjectMember.id).where(ProjectMember.project_id==project.id,ProjectMember.user_id==person.id)):

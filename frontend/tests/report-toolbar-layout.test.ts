@@ -25,7 +25,9 @@ describe('报告阅读与范围',()=>{
   for(const label of ['个人报告','周报','月报','日报','周期分析','邮件订阅','导出 Word'])expect(html).toContain(label)
   expect(html).not.toContain('团队报告')
   expect(html).not.toContain('报告成员')
-  expect(html.match(/el-date-editor--date\b/g)).toHaveLength(1)
+  expect(html.match(/el-date-editor--week\b/g)).toHaveLength(1)
+  expect(html).not.toContain('el-date-editor--date')
+  expect(html).toContain('周一至周日')
   expect(html).not.toContain('任务总计（含草稿取消）')
  })
  it('管理角色不能查看未负责团队的团队报告，有权限才显示入口',async()=>{

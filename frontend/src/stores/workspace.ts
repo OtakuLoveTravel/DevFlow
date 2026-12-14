@@ -19,11 +19,9 @@ export const useWorkspace=defineStore('workspace',{
     const request=++this.requestId
     const data=await api('/bootstrap')
     if(request!==this.requestId)return
-    const [projects,teams,workspaces]=await Promise.all([
-      api('/projects').catch(()=>data.projects||[]),
-      api('/teams').catch(()=>data.teams||[]),
-      api('/workspaces').catch(()=>[])
-    ])
+    // 初始化已带回授权成员、团队和客户关联，避免再请求两次相同的项目和团队清单。
+    const projects=data.projects||[],teams=data.teams||[]
+    const workspaces=await api('/workspaces').catch(()=>[])
     // 完整的账号及授权范围一次更新，退出前发起的请求不能恢复旧会话。
     if(request!==this.requestId)return
     this.$patch({

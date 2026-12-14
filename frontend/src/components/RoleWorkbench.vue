@@ -9,6 +9,7 @@ import {taskClosure} from '../taskClosure'
 import {useWorkspace} from '../stores/workspace'
 import TaskDetail from './TaskDetail.vue'
 import StatusBadge from './StatusBadge.vue'
+import PriorityBadge from './PriorityBadge.vue'
 import MetricDetails from './MetricDetails.vue'
 
 const props=defineProps<{tasks:Row[],asOf:Date,loading:boolean,organization?:boolean}>()
@@ -25,7 +26,7 @@ const details=ref<InstanceType<typeof MetricDetails>>()
 const validTeams=computed(()=>store.teams.filter(t=>scope.value.groups.has(t.id)))
 const validProjects=computed(()=>store.projects.filter(p=>scope.value.managed.has(p.id)&&scope.value.visible.has(p.id)))
 watch(views,options=>{
-  const preferred:View=scope.value.admin&&!props.organization?'organization':scope.value.managed.size?'project':scope.value.groups.size?'team':'mine'
+  const preferred:View=scope.value.organization&&!props.organization?'organization':scope.value.managed.size?'project':scope.value.groups.size?'team':'mine'
   if(!options.some(v=>v.id===view.value)||!initialized.value) view.value=options.some(v=>v.id===preferred)?preferred:options[0]?.id||'mine'
   initialized.value=true
 },{immediate:true})
@@ -81,10 +82,18 @@ const filtered=computed(()=>{
 })
 const size=8
 const paged=computed(()=>filtered.value.slice((page.value-1)*size,page.value*size))
+const taskList=ref<HTMLElement>(),insights=ref<HTMLElement>(),insightList=ref<HTMLElement>()
 watch([filter,due,keyword,order],()=>page.value=1)
 watch(filtered,rows=>page.value=Math.min(page.value,Math.max(1,Math.ceil(rows.length/size))))
 const selectionKey=computed(()=>JSON.stringify([scope.value.id,allowed.value,view.value,projectId.value,teamId.value,customerId.value]))
 watch(selectionKey,()=>{clearFilter();allProjects.value=false;keyword.value='';page.value=1;selected.value='';action.value=''})
+watch([selectionKey,filter,due,keyword,order,page],()=>{
+  if(taskList.value)taskList.value.scrollTop=0
+},{flush:'post'})
+watch(selectionKey,()=>{
+  if(insights.value)insights.value.scrollTop=0
+  if(insightList.value)insightList.value.scrollTop=0
+},{flush:'post'})
 const portfolio=computed(()=>{
   const tasks=new Map<string,Row[]>()
   for(const t of source.value) if(t.status!=='draft'){
@@ -201,7 +210,10 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
   </div>
   <div v-if="notices.length" class="notices" aria-label="组织异常">
    <el-icon><Warning/></el-icon>全组织
-   <RouterLink v-for="notice in notices" :key="notice.label" :to="notice.to">{{notice.label}} {{notice.count}} 项 <el-icon><ArrowRight/></el-icon></RouterLink>
+   <template v-for="notice in notices" :key="notice.label">
+    <RouterLink v-if="scope.admin" :to="notice.to">{{notice.label}} {{notice.count}} 项 <el-icon><ArrowRight/></el-icon></RouterLink>
+    <span v-else>{{notice.label}} {{notice.count}} 项</span>
+   </template>
   </div>
   <div class="focus-strip" role="group" aria-label="按重点筛选任务">
    <button v-for="g in queue.groups" :key="g.label" :class="g.tone" :aria-pressed="filter===g.label" @click="pickGroup(g.label)">
@@ -229,13 +241,14 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
      <button @click="clearFilter" :aria-label="'取消筛选 '+currentFilter">{{currentFilter}} <el-icon><Close/></el-icon></button>
      <button @click="clearFilter">查看全部</button>
     </div>
+    <div ref="taskList" class="task-list" role="region" tabindex="0" :aria-label="view==='review'?'待我验收任务列表':'优先处理任务列表'">
     <article v-for="t in paged" :key="t.id" class="work-item">
      <button class="item-main" @click="open(t)" :title="[t.number,t.title].filter(Boolean).join(' ')">
       <span class="type" :class="t.type">{{types[t.type]||'任务'}}</span>
       <span class="item-copy">
        <b>{{t.title}}</b>
        <small>
-        <span v-if="['urgent','high'].includes(t.priority)" class="urgent">{{t.priority==='urgent'?'紧急':'高优先级'}}</span>
+        <PriorityBadge :priority="t.priority"/>
         <span>{{project(t)}}</span>
         <span v-if="t.assignee_id">{{person(t)}}</span>
         <span v-if="reason(t)" :class="{warning:t.blocked_reason||t.returned_for_changes}" :title="reason(t)">{{reason(t)}}</span>
@@ -259,13 +272,14 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
      <button v-if="keyword||currentFilter" class="text-link" @click="keyword='';clearFilter()">清除筛选</button>
      <RouterLink v-else class="text-link" to="/tasks">前往任务中心</RouterLink>
     </div>
+    </div>
     <footer v-if="filtered.length>size" class="queue-footer">
      <span>共 {{filtered.length}} 项</span>
      <el-pagination v-model:current-page="page" :pager-count="5" :page-size="size" :total="filtered.length" size="small" layout="prev,pager,next"/>
     </footer>
    </section>
 
-   <aside class="insights">
+   <aside ref="insights" class="insights" aria-label="到期与工作进展">
     <div v-if="error" class="board-card error" role="alert">{{error}} <el-button text @click="analytics">重试</el-button></div>
     <section class="board-card agenda">
      <div class="card-title">
@@ -297,6 +311,7 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
     </section>
     <section v-if="view==='team'" v-loading="fetching" class="board-card workload">
      <div class="card-title"><h3>本周成员投入</h3><small>计划 / 实际</small></div>
+     <div ref="insightList" class="insight-list" role="region" tabindex="0" aria-label="成员投入列表">
      <button v-for="u in members" :key="u.id" class="member" @click="drill(u.name+' · 当前待办',u.tasks)">
       <b>{{u.name}}</b><span v-if="summary">{{hours(u.planned)}} / {{hours(u.actual)}}</span>
       <small v-else>投入待获取</small>
@@ -304,9 +319,11 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
       <small>周容量 {{u.capacity==null?'未设置':hours(u.capacity)}}</small>
      </button>
      <p class="note">{{members.length?'协作任务计入个人待办，投入含按日期推算的工时。':'当前团队无可见成员。'}}</p>
+     </div>
     </section>
     <section v-else-if="['organization','project'].includes(view)&&projectRows.length" class="board-card portfolio">
      <div class="card-title"><h3>项目进展</h3><small>已验收 / 有效任务</small></div>
+     <div ref="insightList" class="insight-list" role="region" tabindex="0" aria-label="项目进展列表">
      <div v-for="p in projectRows" :key="p.id" class="portfolio-entry">
       <button class="project-link" @click="drill(p.name,p.rows,'当前范围内的有效任务，不包含草稿、暂停和已终止任务。')">
        <span>{{p.name}}</span><small>{{p.complete}} / {{p.rows.length}}</small>
@@ -318,7 +335,8 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
       </div>
       <small v-if="p.milestone" class="milestone"><el-icon><Flag/></el-icon> {{p.milestone.due_date.slice(5)}} · {{p.milestone.name}}</small>
      </div>
-     <button v-if="portfolio.length>4" class="more" @click="allProjects=!allProjects">{{allProjects?'收起项目':'查看全部 '+portfolio.length+' 个项目'}}</button>
+     </div>
+     <button v-if="portfolio.length>4" class="more" :aria-expanded="allProjects" @click="allProjects=!allProjects">{{allProjects?'收起项目':'查看全部 '+portfolio.length+' 个项目'}}</button>
     </section>
     <section v-else-if="closure.totals.effective_count" class="board-card delivery-log">
      <div class="card-title">
@@ -343,7 +361,7 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
 .role-board button:focus-visible,.role-board select:focus-visible{outline:2px solid #4d9683;outline-offset:2px}
 .role-board select{font-size:12px;background:white;border:1px solid #d9e4dd;border-radius:7px;padding:0 8px;height:32px;max-width:100%;color:#3f5a50;min-width:0}
 .role-board small{font-size:12px;color:var(--sub)}
-.role-board .late,.role-board .urgent{color:#b94333}
+.role-board .late{color:#b94333}
 .role-board .today{color:#a45e12}
 .role-board .el-icon{vertical-align:middle}
 .perspectives,.role-switch,.board-tools,.card-title,.list-controls,.task-state,.item-main,.progress-label,.item-copy small,.project-link,.project-status,.queue-footer,.current-filter,.notices,.chips,.context-control label,.recent,.member{display:flex;align-items:center}
@@ -446,6 +464,25 @@ progress::-moz-progress-bar{background:#43a187}
 .recent small{margin-left:auto}
 .recent .el-icon{color:var(--main)}
 .error{padding:12px;color:#ad4934}
+.task-list:focus-visible,.insight-list:focus-visible{outline:2px solid #4d9683;outline-offset:-2px}
+/* 以页面实际余高决定是否分栏滚动，组织页嵌入和小屏都可回到自然文档流。 */
+@container overview (min-width:894px) and (min-height:520px){
+ .role-board{height:100%;display:flex;flex-direction:column;padding-bottom:0}
+ .perspectives,.context-control,.notices,.focus-strip,.card-title,.current-filter,.queue-footer,.more{flex:none}
+ .board-layout{flex:1 1 0;min-height:0;grid-template-rows:minmax(0,1fr);container:overview-lists / size}
+ .priority-card,.insights{max-height:100%;min-height:0}
+ .priority-card{display:flex;flex-direction:column}
+ .task-list,.insights{min-height:0;overflow:auto;overscroll-behavior:contain}
+ .insights{grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content}
+ .queue-footer :deep(.el-pagination){padding:0;min-height:28px}
+}
+/* 右栏足够高时保留到期日与协调操作，仅滚动项目或成员。 */
+@container overview-lists (min-height:490px){
+ .insights:has(.portfolio,.workload){display:flex;flex-direction:column;overflow:visible}
+ .agenda,.coordinate,.error{flex:none}
+ .portfolio,.workload{display:flex;flex-direction:column;min-height:0}
+ .insight-list{min-height:0;overflow:auto;overscroll-behavior:contain}
+}
 @container (max-width:1050px){
  .role-switch{gap:15px}.role-switch button{font-size:13px}
  .board-layout{gap:12px}.focus-strip button{padding:11px 12px;gap:8px}
@@ -456,6 +493,9 @@ progress::-moz-progress-bar{background:#43a187}
  .board-layout{grid-template-columns:minmax(0,1fr)}
  .insights{grid-template-columns:repeat(auto-fit,minmax(min(299px,100%),1fr));align-items:start}
  .focus-strip .go{display:none}.role-switch{gap:12px}
+}
+@media(max-width:940px){
+ .board-layout{grid-template-columns:minmax(0,1fr)}
 }
 @container (max-width:730px){
  .role-switch{display:none}

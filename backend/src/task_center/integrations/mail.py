@@ -63,15 +63,15 @@ def allowed_mail_hosts(db):
     return allowed
 
 
-def check_account_route(db, account, team_id):
+def check_account_route(db, account, team_id, *, allowed_hosts=None):
     from task_center.models import Team, User
     if not account or account.status!='active' or not account.verified_at:
         raise AppError('MAIL_ACCOUNT_UNAVAILABLE','发件账号尚未验证或已失效')
     owner=db.get(User,account.owner_id)
-    if not owner or not owner.active: raise AppError('MAIL_ACCOUNT_UNAVAILABLE','邮箱所有者已停用')
+    if not owner: raise AppError('MAIL_ACCOUNT_UNAVAILABLE','邮箱所有者不存在')
     if owner.role!='admin' and (account.secret_env or account.secret_file or account.oauth_client_secret_env): raise AppError('MAIL_ACCOUNT_UNAVAILABLE','部署凭证账号所有者已不再具备管理员授权')
     if team_id and team_id not in account.team_ids: raise AppError('MAIL_ROUTE_FORBIDDEN','发件账号未授权当前团队')
-    if account.smtp_host.lower() not in allowed_mail_hosts(db): raise AppError('MAIL_HOST_FORBIDDEN','SMTP 出口不在允许名单')
+    if account.smtp_host.lower() not in (allowed_mail_hosts(db) if allowed_hosts is None else allowed_hosts): raise AppError('MAIL_HOST_FORBIDDEN','SMTP 出口不在允许名单')
 
 
 def route_account(db, task=None, team_id=None):
@@ -93,8 +93,8 @@ _PAUSED_REVIEW = '任务已暂停，送验通知暂时失效，恢复待验收�
 
 
 def task_mail_issue(db, account, team_id, user) -> str:
-    if not user or not user.active:
-        return '收件账号已停用'
+    if not user:
+        return '收件账号不存在'
     if not user.email or '@' not in user.email:
         return '收件地址未配置'
     if not user.email_verified or user.email.lower().endswith('.local'):
@@ -409,7 +409,7 @@ def process_outbox():
             try:
                 check_account_route(db,account,note.team_id)
                 user=db.get(User,note.recipient_user_id) if note.recipient_user_id else db.scalar(select(User).where(User.email==note.recipient))
-                if not user or not user.active or not user.email_verified or not user.email or user.email.lower()!=note.recipient.lower(): raise AppError('RECIPIENT_UNVERIFIED','收件人邮箱已变更、未验证或账号已停用')
+                if not user or not user.email_verified or not user.email or user.email.lower()!=note.recipient.lower(): raise AppError('RECIPIENT_UNVERIFIED','收件人邮箱已变更或未验证')
                 check_recipient_scope(db,note,user)
                 if note.dedupe_key.startswith(REPORT_PREFIXES):
                     from task_center.integrations.report_delivery import report_email

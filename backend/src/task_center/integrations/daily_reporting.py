@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from task_center.core.errors import AppError
 from task_center.core.security import Principal, principal_for_user
-from task_center.effort import effective_worklogs
+from task_center.effort import latest_snapshot
 from task_center.integrations.personal_reporting import personal_scope
 from task_center.integrations.records import ReportSnapshot, now
 from task_center.integrations.reporting import SHANGHAI, display_time, effective_completion_time, in_period
@@ -41,7 +41,7 @@ class DailyScope:
     """同一请求只读取一次任务范围，复核历史时不逐条重建任务详情。"""
 
     def __init__(self, db: Session, actor: Principal, team_id: str, report_type: str, user_id: str | None) -> None:
-        from task_center.extended import _manager_team, require_complete_team_scope
+        from task_center.extended import report_team, require_complete_team_scope
 
         if not isinstance(team_id, str) or not team_id or report_type not in ('personal', 'team'):
             raise AppError('VALIDATION_ERROR', '请选择团队和报告类型')
@@ -49,7 +49,7 @@ class DailyScope:
         if report_type == 'team':
             if user_id is not None:
                 raise AppError('VALIDATION_ERROR', '团队日报无需指定个人')
-            self.team = _manager_team(db, actor, team_id)
+            self.team = report_team(db, actor, team_id)
             self.projects = require_complete_team_scope(db, actor, team_id)
         else:
             if user_id is not None and (not isinstance(user_id, str) or not user_id):
@@ -64,11 +64,16 @@ class DailyScope:
     def tasks(self) -> dict:
         if self._tasks is None:
             service = TaskService(self.db, principal_for_user(self.subject) if self.subject else self.actor)
-            rows = service.list_tasks({'team_id': self.team.id, 'project_id': self.projects}) if self.projects else []
-            self._tasks = {task['id']: task for task in rows if task['project_status'] != 'paused' and (
-                not self.subject or task['assignee_id'] == self.user_id or self.user_id in task['owner_ids']
-                or self.user_id in task['collaborator_ids'] or task['has_my_execution_history']
-            )}
+            self._tasks, self._worklogs = {}, []
+            if self.projects:
+                filters = {'team_id': self.team.id, 'project_id': self.projects}
+                with service.task_list_scope(filters, statistics=True) as rows:
+                    self._tasks = {task['id']: task for task in rows if task['project_status'] != 'paused' and (
+                        not self.subject or task['assignee_id'] == self.user_id or self.user_id in task['owner_ids']
+                        or self.user_id in task['collaborator_ids']
+                        or service.has_execution_history(service._view_cache['listed'][task['id']])
+                    )}
+                    self._worklogs = service.listed_worklogs(self._tasks)
         return self._tasks
 
     def allows(self, snapshot: ReportSnapshot) -> bool:
@@ -81,36 +86,50 @@ class DailyScope:
 
     def history(self) -> list[dict]:
         statement = select(ReportSnapshot).filter_by(cadence='daily', team_id=self.team.id, subject_user_id=self.user_id)
-        return [dict(snapshot_id=s.id, date=s.week_start, cutoff=s.cutoff, revision=s.revision)
-                for s in self.db.scalars(statement.order_by(ReportSnapshot.week_start.desc(), ReportSnapshot.created_at.desc()))
-                if self.allows(s)]
+        statement = statement.order_by(ReportSnapshot.week_start.desc(), ReportSnapshot.created_at.desc(),
+                                       ReportSnapshot.revision.desc(), ReportSnapshot.id.desc())
+        return [dict(snapshot_id=s.id, date=s.week_start, cutoff=s.cutoff, revision=s.revision,
+                     supersedes_id=s.supersedes_id)
+                for s in self.db.scalars(statement) if self.allows(s)]
 
-    def report(self, value: str | None, snapshot_id: str | None = None, generate: bool = False) -> dict:
+    def report(self, value: str | None, snapshot_id: str | None = None, generate: bool = False,
+               refresh: bool = False) -> dict:
+        if self.actor.role == 'viewer' and generate:
+            raise AppError('FORBIDDEN', '只读成员不能保存报告', 403)
+        if refresh and (not generate or snapshot_id):
+            raise AppError('VALIDATION_ERROR', '更新日报须保存新内容，不能指定历史版本')
         day = _date(value)
         scope = sha256(','.join(self.projects).encode()).hexdigest()[:16] if self.subject else 'all'
         key = f'daily:{self.team.id}:{self.user_id or "team"}:{day}:{scope}'
-        query = select(ReportSnapshot).filter_by(snapshot_key=key)
-        row = self.db.get(ReportSnapshot, snapshot_id) if snapshot_id else self.db.scalar(query)
+        row = self.db.get(ReportSnapshot, snapshot_id) if snapshot_id else latest_snapshot(self.db, key)
         if snapshot_id and (not row or row.cadence != 'daily' or row.team_id != self.team.id
                             or row.subject_user_id != self.user_id or row.week_start != day.isoformat()):
             raise AppError('NOT_FOUND', '日报快照不存在', 404)
-        if not row:
+        if not row or refresh:
+            if refresh:
+                self._tasks = None
             data = self._facts(day)
             if not generate:
                 return {k:v for k,v in data.items() if not k.startswith('_')}
-            row = ReportSnapshot(cadence='daily', snapshot_key=key, team_id=self.team.id, subject_user_id=self.user_id,
-                                 week_start=day.isoformat(), cutoff=data['cutoff'], data=data, created_by=self.actor.id)
-            try:
-                with self.db.begin_nested():
-                    self.db.add(row)
-            except IntegrityError:
-                row = self.db.scalar(query)
-                if not row:
-                    raise
+            # 只忽略本次查询的截止时刻。任务、工时、事件、归类和授权范围都属于日报事实。
+            if not row or any(row.data.get(k) != v for k, v in data.items() if k != 'cutoff'):
+                revision = row.revision + 1 if row else 1
+                version_key = f'{key}:revision:{revision}' if row else key
+                row = ReportSnapshot(cadence='daily', snapshot_key=version_key, team_id=self.team.id,
+                                     subject_user_id=self.user_id, week_start=day.isoformat(), cutoff=data['cutoff'],
+                                     revision=revision, supersedes_id=row.id if row else None,
+                                     data=data, created_by=self.actor.id)
+                try:
+                    with self.db.begin_nested():
+                        self.db.add(row)
+                except IntegrityError:
+                    row = self.db.scalar(select(ReportSnapshot).filter_by(snapshot_key=version_key))
+                    if not row:
+                        raise
         if not self.allows(row):
             raise AppError('SNAPSHOT_SCOPE_CHANGED', '日报授权范围已变化，请重新核对', 403)
         public = {k:v for k,v in row.data.items() if not k.startswith('_')}
-        return dict(public, snapshot=True, snapshot_id=row.id, revision=row.revision)
+        return dict(public, snapshot=True, snapshot_id=row.id, revision=row.revision, supersedes_id=row.supersedes_id)
 
     def _facts(self, day):
         start, end = day.isoformat(), (day + timedelta(days=1)).isoformat()
@@ -127,8 +146,8 @@ class DailyScope:
                                                   actor_name=names.get(event.actor_id, '历史成员'),
                                                   delivery_version=details.get('delivery_version'),
                                                   note=details.get('note', '')))
-        for work in effective_worklogs(self.db, list(tasks)):
-            if work.work_date == start and (not self.subject or work.user_id == self.user_id):
+        for work in self._worklogs:
+            if work.task_id in tasks and work.work_date == start and (not self.subject or work.user_id == self.user_id):
                 effort[work.task_id].append(dict(user_id=work.user_id, user_name=names.get(work.user_id, '历史成员'),
                                                  minutes=work.minutes,
                                                  note=work.note, source=work.source))

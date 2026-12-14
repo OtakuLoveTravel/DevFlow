@@ -6,9 +6,10 @@
 
 | 想做的事 | 阅读入口 |
 | --- | --- |
+| 设置只读成员、停用登录、授权项目和选择发件人 | [团队、项目和登录权限](organization-and-login.md) |
 | 建立项目，搞清谁派发、谁执行、谁验收 | [角色和流程](small-team-workflow.md) · [任务创建及协作](member-task-authoring.md) |
 | 为需求、工单、缺陷、开发或文件工作准备材料 | [任务类型和交付](member-task-authoring.md#五类任务关联与交付) · [任务附件](task-attachments.md) |
-| 管理我的待办，暂停、恢复或终止任务 | [任务操作与闭环](task-closure-quick-actions.md) |
+| 识别优先级、按时间排序、暂停、恢复或终止任务 | [任务操作与闭环](task-closure-quick-actions.md) |
 | 汇总本期成果、未完成原因和下期计划 | [个人与团队报告、邮件订阅](weekly-mail-and-manual-refresh.md) |
 | 使用助手、控制 AI 可以执行哪些工作 | [客户与材料范围](assistant-customer.md) · [AI 执行确认](task-ai-confirmation.md) |
 | 让客户端定期领取我的授权任务 | [个人智能订阅](agent-subscription.md) · [执行器操作](codex-runner-operations.md) · [MCP 接口契约](mcp-contract.md) |

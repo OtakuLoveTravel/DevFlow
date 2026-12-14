@@ -23,6 +23,7 @@ def test_public_demo_exercises_five_types_and_is_safe_to_open_twice(tmp_path, mo
                    for user in db.scalars(select(User)))
         admin = db.get(User, "admin")
         rows = TaskService(db, principal_for_user(admin)).list_tasks()
+        assert {row["priority"] for row in rows} == {"urgent", "high", "normal", "low"}
         assert all(row["owner_ids"] for row in rows)
         assert any(t["status"] == "todo" and "claim" in t["allowed_actions"] for t in rows)
         assert any(t["status"] == "paused" and {"resume", "cancel"} <= set(t["allowed_actions"]) for t in rows)

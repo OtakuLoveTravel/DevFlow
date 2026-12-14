@@ -16,6 +16,7 @@ const {value:data, loading, error, refresh} = useAutomationData<{
 }>(() => path.value, () => store.user?.id)
 const phase = ref('')
 const limit = ref(20)
+const taskList = ref<HTMLElement>()
 const guide = ref(false)
 const prompt = computed(() => subscriptionPrompt(data.value?.subscription_url ?? null))
 const tasks = computed(() => data.value?.tasks || [])
@@ -28,7 +29,10 @@ const filters = computed(() => {
 const filtered = computed(() => tasks.value.filter(t => !phase.value || t.phase === phase.value))
 const newest = computed(() => tasks.value.map(t => t.last_report?.created_at).filter(Boolean).sort().at(-1))
 watch([path, () => store.user?.id], () => { phase.value = ''; guide.value = false; limit.value = 20 })
-watch(phase, () => { limit.value = 20 })
+watch(phase, () => {
+  limit.value = 20
+  if (taskList.value) taskList.value.scrollTop = 0
+})
 async function copyPrompt() {
   try {
     await navigator.clipboard.writeText(prompt.value)
@@ -51,7 +55,7 @@ async function copyPrompt() {
         <button type="button" class="primary" :aria-expanded="guide" @click="guide = !guide">{{ guide ? '收起指引' : '接入客户端' }}</button>
       </div>
     </section>
-    <section v-if="guide" class="box guide">
+    <section v-if="guide" class="box guide" tabindex="0" aria-label="接入客户端指引">
       <h3>在本机接入 Codex</h3>
       <ol>
         <li>在 <RouterLink to="/settings?tab=workspace">个人工作区</RouterLink> 登记项目目录。核对本机项目、Git 仓库地址和客户分支。</li>
@@ -75,6 +79,7 @@ async function copyPrompt() {
             {{ f.label }} <b>{{ f.count }}</b>
           </button>
         </nav>
+        <div ref="taskList" class="task-list" role="region" tabindex="0" aria-label="订阅任务列表">
         <p v-if="!filtered.length" class="empty">
           {{ phase ? '当前阶段没有任务。' : '当前范围暂无本人执行的在办任务。' }}
           <button v-if="phase" type="button" @click="phase = ''">查看全部</button>
@@ -105,6 +110,7 @@ async function copyPrompt() {
           <p v-else-if="task.phase !== 'peer'">暂无本人客户端回报</p>
         </article>
         <button v-if="filtered.length > limit" type="button" @click="limit += 20">加载更多</button>
+        </div>
       </section>
       <aside>
         <section class="box">
@@ -120,6 +126,7 @@ async function copyPrompt() {
             <RouterLink to="/settings?tab=workspace">个人工作区 →</RouterLink>
             <RouterLink to="/settings?tab=mcp">管理凭证 →</RouterLink>
           </div>
+          <div class="project-list" role="region" tabindex="0" aria-label="项目授权列表">
           <p v-if="!data.projects.length">请联系项目负责人加入项目。</p>
           <div v-for="project in data.projects" :key="project.id" class="project">
             <b>{{ project.name }}{{ project.paused ? ' · 已暂停' : '' }}</b>
@@ -130,6 +137,7 @@ async function copyPrompt() {
               <p>{{ key.task_types.length ? key.task_types.map((type:string) => types[type] || type).join('、') : '全部任务类型' }}</p>
               <p>{{ key.scopes.map((scope:string) => agentScopeNames[scope] || scope).join('、') }}</p>
             </details>
+          </div>
           </div>
         </section>
       </aside>
@@ -162,5 +170,22 @@ article:last-child,.project:last-child{padding-bottom:0}
 .headline .review,.headline .peer{background:#edf3f8;color:#3d5a72}
 .warning{color:#95571a}.summary{display:block;margin:10px 0 4px;color:#176955;font-size:16px}
 details{font-size:12px;margin-top:6px}.scope .actions{margin:9px 0;font-size:12px;gap:10px}
+.guide:focus-visible,.task-list:focus-visible,.project-list:focus-visible{outline:2px solid #32967b;outline-offset:-2px}
+@media(min-width:941px) and (min-height:610px){
+ .automation{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
+ .intro,.tasks nav,.scope h3,.scope>p,.scope .actions{flex:none}
+ .guide{flex:none;max-height:38%;overflow:auto;overscroll-behavior:contain}
+ .columns{flex:1 1 0;min-height:0;grid-template-rows:minmax(0,1fr);container:automation-lists / size}
+ .tasks,aside{min-height:0;max-height:100%}
+ .tasks{display:flex;flex-direction:column}
+ .task-list,aside{min-height:0;overflow:auto;overscroll-behavior:contain}
+ aside{grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content}
+}
+@container automation-lists (min-height:390px){
+ aside{display:flex;flex-direction:column;overflow:visible}
+ aside>.box:first-child{flex:none}
+ .scope{min-height:0;display:flex;flex-direction:column}
+ .project-list{min-height:0;overflow:auto;overscroll-behavior:contain}
+}
 @media(max-width:940px){.columns{grid-template-columns:minmax(0,1fr)}.box{padding:12px}.intro{align-items:start}nav button{padding:3px 6px}}
 </style>

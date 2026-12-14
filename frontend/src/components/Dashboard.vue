@@ -13,6 +13,7 @@ import {taskClosure} from '../taskClosure'
 const props=defineProps<{organization?:boolean}>()
 const analysisOpen=ref(false)
 const store=useWorkspace(),tasks=ref<Row[]>([]),loading=ref(true),loadError=ref(''),details=ref<InstanceType<typeof MetricDetails>>(),asOf=ref(new Date())
+const viewer=computed(()=>store.user?.role==='viewer')
 const overviewScope=ref('all')
 const authorizedTasks=computed(()=>statisticalTasks(tasks.value,store.projects))
 const overviewClosure=computed(()=>taskClosure(authorizedTasks.value,store.user?.id,asOf.value))
@@ -85,10 +86,10 @@ onUnmounted(()=>{alive=false;taskController?.abort();cancelAnalysis()})
   </el-alert>
   <RoleWorkbench v-else :key="actorScope" :tasks="authorizedTasks" :as-of="asOf" :loading="loading" :organization="organization" @refresh="load">
    <template v-if="!organization" #tools>
-    <el-button class="analysis-trigger" :icon="TrendCharts" :disabled="loading" @click="openAnalysis">趋势与 AI 分析</el-button>
+    <el-button class="analysis-trigger" :icon="TrendCharts" :disabled="loading" @click="openAnalysis">{{viewer?'趋势分析':'趋势与 AI 分析'}}</el-button>
    </template>
   </RoleWorkbench>
-  <el-drawer v-if="!organization" v-model="analysisOpen" title="趋势与 AI 分析" size="min(850px, 100vw)" destroy-on-close append-to-body>
+  <el-drawer v-if="!organization" v-model="analysisOpen" :title="viewer?'趋势分析':'趋势与 AI 分析'" size="min(850px, 100vw)" destroy-on-close append-to-body>
    <div class="analysis-sheet">
     <p class="range">{{analysisScope}} · 当前账号可见的全部任务，排除暂停任务和暂停项目。</p>
     <QuickFilters v-model="overviewScope" :options="overviewOptions" label="分析范围"/>
@@ -118,7 +119,7 @@ onUnmounted(()=>{alive=false;taskController?.abort();cancelAnalysis()})
      </div>
      <small>按北京时间统计。本周截至当前，点柱形可核对任务。</small>
     </section>
-    <section class="analysis-note">
+    <section v-if="!viewer" class="analysis-note">
      <div class="analysis-title"><h3>AI 总结</h3>
       <div v-if="overviewScope==='all'">
        <el-button v-if="aiLoading" text @click="cancelAnalysis">取消</el-button>
@@ -146,6 +147,9 @@ onUnmounted(()=>{alive=false;taskController?.abort();cancelAnalysis()})
 </template>
 <style scoped>
 .dashboard{min-width:0}
+@media(min-width:941px){
+ .dashboard{min-height:0;height:100%;container:overview / size}
+}
 .analysis-sheet{color:#28483c;display:grid;gap:16px;font-size:13px;grid-template-columns:minmax(0,1fr)}
 .analysis-sheet p{margin:5px 0 0;line-height:1.65;overflow-wrap:anywhere}
 .analysis-sheet .range{margin:0}

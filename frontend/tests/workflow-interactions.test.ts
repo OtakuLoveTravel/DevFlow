@@ -30,6 +30,68 @@ const writes=()=>vi.mocked(fetch).mock.calls.filter(([,o])=>o?.method&&o.method!
 beforeEach(()=>{vi.restoreAllMocks();vi.stubGlobal('document',{hidden:false});vi.spyOn(globalThis,'fetch').mockImplementation(async(path,o)=>new Response(JSON.stringify(String(path)==='/api/v1/tasks/task'?{id:'task',version:7,status:'todo',owner_ids:['u'],allowed_actions:['claim']}:String(path).includes('/reveal')?{password:'private'}:String(path)==='/api/v1/deployments/d'?{id:'d',version:3,project_id:'p',customer_id:'c',project_customer_id:'pc',name:'生产部署',can_edit:true,has_server_password:true}:[])))})
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals()})
 describe('项目工作流真实组件交互',()=>{
+ it('任务表头与筛选共用时间排序，完成时间支持历史日期与验收时间，第三次点击恢复风险优先',async()=>{
+  const {state,app}=mount(TasksPanel,{createKey:0})
+  await flush()
+  state.rows=[
+   {id:'open',status:'todo',due_date:'2000-01-01',created_at:'2024-02-01'},
+   {id:'archived',status:'accepted',completed_at:'2025-01-03',created_at:'2024-03-01'},
+   {id:'new',status:'accepted',accepted_at:'2025-01-01T18:00:00Z',created_at:'2024-01-01'}
+  ]
+  const original=state.pagedRows.map((r:any)=>r.id)
+  state.page=2
+  state.sortTaskColumn({prop:'completed_at',order:'ascending'})
+  await nextTick()
+  expect([state.page,state.sortField,state.sortDirection]).toEqual([1,'completed_at','asc'])
+  expect(state.pagedRows.map((r:any)=>r.id)).toEqual(['new','archived','open'])
+  state.sortTaskColumn({prop:'completed_at',order:'descending'})
+  expect(state.pagedRows.map((r:any)=>r.id)).toEqual(['archived','new','open'])
+  state.sortTaskColumn({prop:'created_at',order:'ascending'})
+  expect(state.taskOrder).toEqual({prop:'created_at',order:'ascending'})
+  state.sortTaskColumn({prop:'created_at',order:null})
+  expect(state.sortField).toBe('risk')
+  expect(state.pagedRows.map((r:any)=>r.id)).toEqual(original)
+  app.unmount()
+ })
+ it('统计下钻按任务完成时间、发生日期和数值工时排序，不沿用上一种明细的列',async()=>{
+  const {state,app}=mount(MetricDetails)
+  state.open('任务',[{id:'a',accepted_at:'2025-02-01',completed_at:'2025-01-01'},{id:'b',completed_at:'2025-01-02'}],'')
+  state.onSortChange({prop:'accepted_at',order:'ascending'})
+  expect(state.pagedRows[0].id).toBe('b')
+  state.open('工时',[{id:'log1',minutes:30,work_date:'2025-01-02'},{id:'log2',minutes:120,work_date:'2025-01-01'}],'','worklogs')
+  expect(state.tableSort).toBeUndefined()
+  state.onSortChange({prop:'work_date',order:'descending'})
+  expect(state.pagedRows[0].id).toBe('log1')
+  state.onSortChange({prop:'minutes',order:'ascending'})
+  expect(state.pagedRows[0].id).toBe('log1')
+  app.unmount()
+ })
+ it('内网 HTTP 发送助手消息保留请求号重试，换内容或会话后另取请求号',async()=>{
+  vi.stubGlobal('crypto',{getRandomValues:crypto.getRandomValues.bind(crypto)})
+  const {state,app}=mount(AssistantPanel)
+  await vi.waitFor(()=>expect(state.provider).toBe('openai'))
+  state.current={id:'one'};state.input='整理需求'
+  vi.mocked(fetch).mockRejectedValue(new Error('连接中断'))
+  await state.send()
+  expect(state.input).toBe('整理需求')
+  expect(state.errorText).toContain('无法连接服务')
+  await state.send()
+  state.input='整理交付材料';await state.send()
+  state.current={id:'two'};await state.send()
+  const ids=writes().map(([,o])=>JSON.parse(String(o?.body)).request_id)
+  expect(ids).toHaveLength(4)
+  expect(ids[0]).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
+  expect(ids[0]).toBe(ids[1])
+  expect(new Set(ids).size).toBe(3)
+  app.unmount()
+ })
+ it('内网 HTTP 添加多个附件时每行标识独立',async()=>{
+  vi.stubGlobal('crypto',{getRandomValues:crypto.getRandomValues.bind(crypto)})
+  const {state,app}=mount(TaskForm)
+  state.addAttachments([new File(['a'],'需求.txt'),new File(['b'],'附件.txt')])
+  expect(new Set(state.attachments.map((item:any)=>item.uid)).size).toBe(2)
+  app.unmount()
+ })
  it('任务客户下拉列出全部客户，切换项目不清空独立选择',async()=>{const {state,app,store}=mount(TaskForm);await flush();store.customers=[{id:'a',name:'客户甲'},{id:'b',name:'客户乙'}];store.projectCustomers=[{project_id:'p',customer_id:'a'}];expect(state.projectCustomers.map((c:any)=>c.id)).toEqual(['a','b']);state.form.customer_id='b';state.form.project_id='q';await flush();expect(state.form.customer_id).toBe('b');app.unmount()})
 
  it('永久Agent令牌显式选择且不传天数，轮换沿用有效期模式',async()=>{const {state,app}=mount(SettingsPanel,{},'manager');await flush();state.openCredential();expect(state.credential.permanent).toBe(false);state.credential.permanent=true;Object.assign(state.credential,{name:'永久接入',project_ids:['p']});vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({token:'synthetic-token'})));await state.saveCredential();let body=JSON.parse(String(writes().at(-1)![1]!.body));expect(body.permanent).toBe(true);expect(body).not.toHaveProperty('expires_in_days');vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({token:'synthetic-rotated'})));await state.rotate({id:'credential',name:'永久接入',permanent:true});body=JSON.parse(String(writes().at(-1)![1]!.body));expect(body).toEqual({});app.unmount()})
@@ -387,4 +449,49 @@ describe('详情暂停、继续与终止',()=>{
   expect(writes()).toHaveLength(0)
   app.unmount()
  })
+})
+
+it('只读成员跨项目建单，默认由该项目负责人验收，停用登录仍可选人', async()=>{
+ let saved:any
+ const {state,store,app}=mount(TaskForm,{onSave:(body:any)=>saved=body},'viewer')
+ store.users=[store.user!,{id:'v',name:'项目主管',active:false,role:'member'},{id:'outside',name:'组外成员'}]
+ store.projects=[{id:'p',members:[]},{id:'q',manager_ids:['v'],members:[{user_id:'v',role:'manager'}],team_ids:['t']}]
+ state.form.project_id='q';state.form.title='自建需求';await flush()
+ expect(state.projectUsers.map((u:any)=>u.id)).toEqual(['v'])
+ expect(state.form.owner_ids).toEqual(['v'])
+ state.submit()
+ expect(saved.acceptor_id).toBe('v')
+ app.unmount()
+})
+it('验收人排除只读角色、保留停用成员，负责人是只读时默认找项目负责人',async()=>{
+ let saved:any
+ const {state,app,store}=mount(TaskForm,{onSave:(body:any)=>saved=body},'admin')
+ store.users=[store.user!,{id:'read',name:'查看人',role:'viewer'},{id:'lead',name:'项目经理',active:false,role:'member'}]
+ store.projects=[{id:'q',manager_ids:['read','lead'],members:[{user_id:'read'},{user_id:'lead'}],team_ids:['t']}]
+ Object.assign(state.form,{project_id:'q',title:'验收人检查',owner_ids:['read']})
+ await flush()
+ expect(state.projectOwners.map((u:any)=>u.id)).toContain('u')
+ expect(state.acceptors.map((u:any)=>u.id)).toEqual(['u','lead'])
+ expect(state.defaultAcceptor).toBe('项目经理')
+ state.submit()
+ expect(saved.acceptor_id).toBe('lead')
+ app.unmount()
+})
+it('只读成员即便是原执行人也不能在详情登记工时，深链不能打开代理凭证编辑',async()=>{
+ const {state,app}=mount(TaskDetail,{id:'task'},'viewer');await flush()
+ state.task={id:'task',status:'in_progress',assignee_id:'u',allowed_actions:[]}
+ expect(state.canWork).toBe(false)
+ app.unmount()
+ const settings=mount(SettingsPanel,{initialTab:'mcp'},'viewer')
+ expect(settings.state.tab).toBe('account')
+ settings.app.unmount()
+})
+it('只读成员能在任务中心查看已删除任务，不出现可越权的执行按钮',async()=>{
+ const {state,app,store}=mount(TasksPanel,{createKey:0},'viewer')
+ store.projects=[{id:'q',name:'未直接授权'}];await flush()
+ expect(state.canManageRecycle).toBe(true)
+ await state.openRecycled();await flush()
+ expect(vi.mocked(fetch).mock.calls.some(([url])=>String(url).includes('include_published=true'))).toBe(true)
+ expect(state.moreRowActions({id:'v',status:'todo',allowed_actions:[]})).toEqual([])
+ app.unmount()
 })
