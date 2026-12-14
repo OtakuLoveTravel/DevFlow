@@ -1,0 +1,62 @@
+<script setup lang="ts">
+import {computed, ref, watch} from 'vue'
+import {useWorkspace} from '../stores/workspace'
+import {fmtDate, type Row} from '../domain'
+import {dispatchLabel, useAutomationData} from '../automation'
+
+const props = defineProps<{task:Row}>()
+defineEmits<{navigate:[]}>()
+const store = useWorkspace()
+const expanded = ref(false)
+const {value:notes, loading, error, refresh} = useAutomationData<Row[]>(
+  () => props.task.id && props.task.status !== 'draft' ? `/tasks/${props.task.id}/dispatch` : '',
+  () => store.user?.id && `${store.user.id}:${props.task.version}`,
+)
+const visible = computed(() => expanded.value ? notes.value : notes.value?.slice(0, 2))
+const managed = computed(() => ['admin', 'manager'].includes(store.user?.role))
+watch(() => props.task.id, () => { expanded.value = false })
+</script>
+
+<template>
+  <section class="dispatch">
+    <header>
+      <strong>任务邮件</strong>
+      <button v-if="task.status !== 'draft'" type="button" :disabled="loading" @click="refresh">刷新</button>
+      <RouterLink v-if="managed" to="/settings?tab=notifications" @click="$emit('navigate')">通知队列</RouterLink>
+      <RouterLink to="/automation" @click="$emit('navigate')">智能订阅 →</RouterLink>
+    </header>
+    <div v-if="task.status === 'draft'">草稿不发信，发布后通知执行人。待认领任务不群发。</div>
+    <div v-else-if="loading" role="status">正在读取投递记录…</div>
+    <div v-else-if="error" role="alert">{{ error }} <button type="button" @click="refresh">重试</button></div>
+    <div v-else-if="!notes?.length">{{ !task.assignee_id ? '待认领，未发送派发邮件' : '暂无投递记录' }}</div>
+    <template v-else>
+      <article v-for="note in visible" :key="note.created_at + note.recipient">
+        <div>
+          <span>{{ note.action }} · {{ note.recipient }}</span>
+          <b :class="note.status">{{ dispatchLabel(note) }}</b>
+          <time>{{ fmtDate(note.sent_at || note.created_at) }}</time>
+        </div>
+        <div v-if="note.error || note.attempts">
+          <span v-if="note.attempts">已尝试 {{ note.attempts }} 次</span>
+          <span v-if="note.error">{{ note.error }}</span>
+          <span v-if="note.next_attempt_at">下次重试 {{ fmtDate(note.next_attempt_at) }}</span>
+          <RouterLink v-if="note.mine && note.status !== 'sent' && note.error?.includes('收件')" to="/settings?tab=account" @click="$emit('navigate')">检查本人邮箱</RouterLink>
+        </div>
+      </article>
+      <button v-if="notes.length > 2" type="button" :aria-expanded="expanded" @click="expanded = !expanded">
+        {{ expanded ? '收起记录' : '全部 ' + notes.length + ' 条记录' }}
+      </button>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.dispatch{margin:10px 0;padding:10px 12px;color:#586e66;background:#f7faf9;border:1px solid #dce7e2;border-radius:8px;font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+header,article>div{display:flex;align-items:center;flex-wrap:wrap;gap:2px 10px}
+header{margin-bottom:5px}strong{color:#223e35;margin-right:auto;font-size:13px}
+article{padding:4px 0;border-top:1px solid #e3ebe8}time{margin-left:auto;font-size:11px}
+a,button{color:#176955;text-decoration:none;background:none;border:0;padding:0;font:inherit;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}a:hover,button:hover{text-decoration:underline}
+b{color:#945510}b.sent{color:#176955}b.pending,b.sending{color:#4c6c8a}
+@media(max-width:520px){time{margin-left:0}}
+</style>

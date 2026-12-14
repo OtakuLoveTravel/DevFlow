@@ -13,12 +13,43 @@ def module():
 
 def resources(tmp_path):
     key=tmp_path/'personal-key';key.write_text('private-test-value');key.chmod(0o600)
-    manifest={'schema_version':1,'base_url':'http://192.168.1.105:8000','mcp_url':'http://192.168.1.105:8000/mcp',
-              'profile_url':'http://192.168.1.105:8000/api/v1/agent-subscription/profile',
-              'skill_url':'http://192.168.1.105:8000/agent-subscription/SKILL.md','bundle_url':'http://192.168.1.105:8000/agent-subscription/bundle.zip',
+    manifest={'schema_version':1,'base_url':'http://127.0.0.1:8000','mcp_url':'http://127.0.0.1:8000/mcp',
+              'profile_url':'http://127.0.0.1:8000/api/v1/agent-subscription/profile',
+              'skill_url':'http://127.0.0.1:8000/agent-subscription/SKILL.md','bundle_url':'http://127.0.0.1:8000/agent-subscription/bundle.zip',
               'bundle_sha256':'a'*64,'skill_sha256':'b'*64,'schedule':{'status':'PAUSED','scan_interval_seconds':300,'progress_interval_seconds':1800}}
     profile={'account_name':'成员甲','user_id':'alice','credential_id':'key1','project_ids':['p1']}
     return key,manifest,profile
+
+
+def test_private_http_requires_explicit_client_origin_and_exact_port(tmp_path, monkeypatch):
+    m=module()
+    _,manifest,_=resources(tmp_path)
+    local=manifest['base_url']
+    url='http://10.20.30.40:8000'
+    for field in ('base_url','mcp_url','profile_url','skill_url','bundle_url'):
+        manifest[field]=manifest[field].replace(local,url)
+    monkeypatch.delenv('DEVFLOW_TRUSTED_HTTP_ORIGIN',raising=False)
+    subscription=url+'/agent-subscription'
+    with pytest.raises(m.SetupError,match='HTTPS_REQUIRED'):
+        m.validate_manifest(subscription,manifest)
+    for invalid in ('http://10.20.30.40:8001','http://10.20.30.41:8000',url+'/path','*'):
+        monkeypatch.setenv('DEVFLOW_TRUSTED_HTTP_ORIGIN',invalid)
+        with pytest.raises(m.SetupError,match='HTTPS_REQUIRED'):
+            m.validate_manifest(subscription,manifest)
+    monkeypatch.setenv('DEVFLOW_TRUSTED_HTTP_ORIGIN',url)
+    m.validate_manifest(subscription,manifest)
+    manifest['profile_url']='http://10.20.30.41:8000/profile'
+    with pytest.raises(m.SetupError,match='ORIGIN_MISMATCH'):
+        m.validate_manifest(subscription,manifest)
+
+
+def test_trusted_origin_never_allows_public_plaintext(tmp_path,monkeypatch):
+    m=module()
+    _,manifest,_=resources(tmp_path)
+    url='http://tasks.example.org'
+    monkeypatch.setenv('DEVFLOW_TRUSTED_HTTP_ORIGIN',url)
+    with pytest.raises(m.SetupError,match='HTTPS_REQUIRED'):
+        m.validate_manifest(url+'/agent-subscription',manifest)
 
 
 def test_personal_config_uses_verified_owner_and_stays_paused(tmp_path):
@@ -26,8 +57,8 @@ def test_personal_config_uses_verified_owner_and_stays_paused(tmp_path):
     config=m.personal_config(manifest,profile,'成员甲',key,tmp_path/'installed',{'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}})
     assert config['user_id']=='alice' and config['credential_id']=='key1'
     assert config['account_name']=='成员甲' and config['paused'] is True
-    assert config['mcp_url']=='http://192.168.1.105:8000/mcp'
-    assert config['insecure_http_hosts']==['192.168.1.105']
+    assert config['mcp_url']=='http://127.0.0.1:8000/mcp'
+    assert config['insecure_http_hosts']==['127.0.0.1']
     assert 'private-test-value' not in json.dumps(config)
 
 
@@ -43,7 +74,7 @@ def test_setup_rejects_identity_and_mapping_conflicts(tmp_path,change):
 @pytest.mark.parametrize('field',['mcp_url','profile_url','skill_url','bundle_url'])
 def test_manifest_rejects_cross_origin_credentials_or_downloads(tmp_path,field):
     m=module();_,manifest,_=resources(tmp_path);manifest[field]='https://evil.example/steal'
-    with pytest.raises(m.SetupError,match='ORIGIN_MISMATCH'):m.validate_manifest('http://192.168.1.105:8000/agent-subscription',manifest)
+    with pytest.raises(m.SetupError,match='ORIGIN_MISMATCH'):m.validate_manifest('http://127.0.0.1:8000/agent-subscription',manifest)
 
 
 def test_safe_extract_rejects_zip_traversal(tmp_path):
@@ -78,7 +109,7 @@ def test_install_is_personal_idempotent_and_preserves_pause_choice(tmp_path,mcp_
     from fastapi.testclient import TestClient
     from task_center.main import app
     from urllib.parse import urlsplit
-    m=module();c=TestClient(app);monkeypatch.setenv('TASK_CENTER_PUBLIC_URL','http://192.168.1.105:8000')
+    m=module();c=TestClient(app);monkeypatch.setenv('TASK_CENTER_PUBLIC_URL','http://127.0.0.1:8000')
     key=tmp_path/'key';key.write_text(mcp_db['token']);key.chmod(0o600)
     def fetch(url,headers=None,limit=4194304):
         response=c.get(urlsplit(url).path,headers=headers or {})
@@ -86,10 +117,10 @@ def test_install_is_personal_idempotent_and_preserves_pause_choice(tmp_path,mcp_
         return response.content
     monkeypatch.setattr(m,'fetch',fetch)
     mapping={'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}}
-    first=m.install('http://192.168.1.105:8000/agent-subscription','成员甲',key,tmp_path/'skills',mapping)
+    first=m.install('http://127.0.0.1:8000/agent-subscription','成员甲',key,tmp_path/'skills',mapping)
     config=Path(first['config']);data=json.loads(config.read_text());assert data['paused'] is True
     data['paused']=False;config.write_text(json.dumps(data))
-    again=m.install('http://192.168.1.105:8000/agent-subscription','成员甲',key,tmp_path/'skills',mapping)
+    again=m.install('http://127.0.0.1:8000/agent-subscription','成员甲',key,tmp_path/'skills',mapping)
     assert again['unchanged'] and json.loads(config.read_text())['paused'] is False
     assert key.read_text()==mcp_db['token']
     assert Path(first['installed'],'runtime/scripts/codex_runner.py').is_file()

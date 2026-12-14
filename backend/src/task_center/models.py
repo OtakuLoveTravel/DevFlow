@@ -124,6 +124,13 @@ class TaskCollaborator(Base):
     __table_args__ = (UniqueConstraint("task_id", "user_id"),)
     id = pk(); task_id = fk("tasks"); user_id = fk("users")
 
+class TaskLink(Base):
+    """每张关联草稿只有一个来源，一张来源单可以拆出多张草稿。"""
+    __tablename__ = "task_links"
+    task_id = Column(String, ForeignKey("tasks.id"), primary_key=True)
+    source_task_id = Column(String, ForeignKey("tasks.id"), nullable=False, index=True)
+
+
 class TaskDependency(Base):
     __tablename__ = "task_dependencies"
     __table_args__ = (UniqueConstraint("task_id", "depends_on_id"),)

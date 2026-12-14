@@ -44,8 +44,14 @@ describe('项目工作流真实组件交互',()=>{
  it('明细843条仅分页渲染20条，支持翻页、大小变更和新口径回第一页',async()=>{
   const {state,app}=mount(MetricDetails);const rows=Array.from({length:843},(_,i)=>({id:String(i),title:'任务'+i}));state.open('总任务',rows,'全部授权');expect(state.pageSize).toBe(20);expect(state.pagedRows).toHaveLength(20);state.page=2;expect(state.pagedRows[0].id).toBe('20');state.pageSize=100;await nextTick();expect(state.page).toBe(1);expect(state.pagedRows).toHaveLength(100);state.page=4;state.open('空口径',[],'没有数据');expect(state.page).toBe(1);expect(state.pagedRows).toEqual([]);state.open('总任务',rows,'全部授权');state.keyword='任务42';await nextTick();expect(state.page).toBe(1);expect(state.filteredRows).toHaveLength(11);state.keyword='不存在';expect(state.pagedRows).toEqual([]);app.unmount()
  })
- it('总览待办只展示最新10条，搜索先筛选再截取且排除完成和暂停项目',async()=>{
-  const {state,app,store}=mount(Dashboard);await flush();store.projects.push({id:'paused',status:'paused'});state.tasks=[...Array.from({length:21},(_,i)=>({id:'t'+i,title:'待办'+i,status:'todo',project_id:'p',updated_at:`2026-12-${String(i+1).padStart(2,'0')}`})),{id:'done',status:'accepted',updated_at:'2026-12-31'},{id:'paused',project_id:'paused',status:'todo',updated_at:'2026-12-31'}];expect(state.recentPending).toHaveLength(10);expect(state.recentPending[0].id).toBe('t20');state.pendingKeyword='待办0';expect(state.recentPending.map((t:any)=>t.id)).toEqual(['t0']);expect(state.counts.total).toBe(22);app.unmount()
+ it('总览统计按项目过滤，当前视角的工作清单独立排序与搜索',async()=>{
+  const {state,app,store}=mount(Dashboard);await flush()
+  store.projects.push({id:'paused',status:'paused'})
+  state.tasks=[...Array.from({length:21},(_,i)=>({id:'t'+i,title:'待办'+i,status:'todo',project_id:'p'})),
+    {id:'done',status:'accepted'},{id:'paused',project_id:'paused',status:'todo'}]
+  expect(state.counts.total).toBe(22);expect(state.counts.todo).toBe(21)
+  expect(state.authorizedTasks.some((t:any)=>t.id==='paused')).toBe(false)
+  app.unmount()
  })
  it('总览AI仅主动请求，重复点击不重复生成，切换范围丢弃旧结果',async()=>{
   const {state,app,store}=mount(Dashboard);await flush();expect(writes()).toHaveLength(0);await state.generateAnalysis();expect(writes()).toHaveLength(0);state.tasks=[{id:'t',project_id:'p',status:'todo'}];let finish!:(r:Response)=>void;vi.mocked(fetch).mockImplementation(async(path,options)=>options?.method==='POST'?new Promise(resolve=>finish=resolve):new Response('[]'));const running=state.generateAnalysis();state.generateAnalysis();expect(writes()).toHaveLength(1);store.customerId='changed';await flush();expect(state.aiLoading).toBe(false);finish(new Response(JSON.stringify({source:'llm',text:'旧结果'})));await running;expect(state.aiResult).toBeNull();app.unmount()
@@ -69,8 +75,16 @@ describe('项目工作流真实组件交互',()=>{
  it('总览0值和项目数字仍能下钻，趋势只列所选周真实完成',async()=>{
   const {state,app}=mount(Dashboard);await flush();const open=vi.fn();state.details={open};state.tasks=[{id:'done',project_id:'p',status:'accepted',completed_at:'2026-12-07'},{id:'other',project_id:'q',status:'todo'}];state.asOf=new Date('2026-12-11T12:00:00+08:00');state.showMetric('paused','已暂停');expect(open.mock.calls.at(-1)![1]).toEqual([]);state.showMetric('total','项目总计','p');expect(open.mock.calls.at(-1)![1].map((t:any)=>t.id)).toEqual(['done']);state.showTrend('2026-12-07','completed');expect(open.mock.calls.at(-1)![1].map((t:any)=>t.id)).toEqual(['done']);app.unmount()
  })
- it('团队和个人选择任意日归一到周一，周期分析日期保持独立',async()=>{
-  const personal=mount(PersonalReports);await flush();personal.state.week='2026-12-11';await flush();expect(personal.state.week).toBe('2026-12-07');expect(personal.state.params().week_start).toBe('2026-12-07');personal.app.unmount();const teamReport=mount(ReportsPanel);await flush();teamReport.state.range=['2026-10-01','2026-12-11'];teamReport.state.weekStart='2026-12-10';await flush();expect(teamReport.state.weekStart).toBe('2026-12-07');expect(teamReport.state.weekParams().week_start).toBe('2026-12-07');expect(teamReport.state.range).toEqual(['2026-10-01','2026-12-11']);teamReport.app.unmount()
+ it('团队和个人选择任意日归一到周一，月报日期保持独立',async()=>{
+  const {state,app,store}=mount(ReportsPanel,{},'admin')
+  await flush();state.date='2026-12-11';await flush()
+  expect(state.params()).toMatchObject({date:'2026-12-07',user_id:'u',report_type:'personal'})
+  state.tab='monthly';state.date='2026-10-24';await flush()
+  expect(state.params()).toMatchObject({date:'2026-10-01',cadence:'monthly'})
+  state.tab='weekly';state.scope='team';await flush()
+  expect(state.params()).toEqual({team_id:'t',date:'2026-12-07',report_type:'team',cadence:'weekly'})
+  state.date='2026-12-10';expect(state.date).toBe('2026-12-07')
+  expect(store.projectId).toBe('');app.unmount()
  })
  it('周报下钻按本周完成标记并读取成员嵌套指标，个人工时不含他人',async()=>{
   const source={subject_user_id:'u',totals:{total:843},tasks:[{id:'outside-week'}],weekly_totals:{total:2,completed:1,actual_minutes:30,completed_planned_minutes:60,completed_actual_minutes:30},task_details:[{id:'a',status:'accepted',completed_this_week:false},{id:'b',status:'accepted',completed_this_week:true}],worklogs:[{task_id:'b',user_id:'u',minutes:30},{task_id:'b',user_id:'v',minutes:60}],member_analysis:[]};const {state,app}=mount(WeeklyReportContent,{report:source,personal:true});const open=vi.fn();state.details={open};expect(state.tasks.map((t:any)=>t.id)).toEqual(['a','b']);expect(state.totals.total).toBe(2);state.drill('completed');expect(open.mock.calls.at(-1)![1].map((t:any)=>t.id)).toEqual(['b']);state.drill('actual_minutes');expect(open.mock.calls.at(-1)![1]).toEqual([{...source.worklogs[0],source:'manual'}]);expect(state.value('completed',{weekly_totals:{completed:3}})).toBe(3);expect(state.value('completion_efficiency',{actual_minutes:0,completion_efficiency:null})).toContain('无法计算');app.unmount()
@@ -82,9 +96,20 @@ describe('项目工作流真实组件交互',()=>{
  it('客户实施固定客户加载且新增仅允许该客户关联项目，维护人不能改人员授权',async()=>{
   const {state,store,app}=mount(DeploymentsPanel,{customerId:'customer'});await flush();expect(vi.mocked(fetch).mock.calls.some(([p])=>String(p).includes('customer_id=customer'))).toBe(true);store.projectCustomers=[{project_id:'p',customer_id:'customer'}];store.customerId='other';store.projectId='q';await state.open();expect(state.form.customer_id).toBe('customer');expect(state.form.project_id).toBe('p');Object.assign(state.form,{name:'客户生产',implementation_owner_ids:['u']});await state.save();expect(JSON.parse(String(writes().at(-1)![1]!.body))).toMatchObject({customer_id:'customer',project_id:'p',implementation_owner_ids:['u']});app.unmount()
  })
- it('周报历史按snapshot_id读取且禁止把最新导出误作历史导出',async()=>{
-  const personal=mount(PersonalReports);await flush();await flush();await flush();await personal.state.preview('old-personal');expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).toContain('snapshot_id=old-personal');expect(personal.state.canExport).toBe(false);personal.app.unmount()
-  const team=mount(ReportsPanel);await flush();await team.state.loadWeek('old-team');expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).toContain('snapshot_id=old-team');expect(team.state.canExportWeek).toBe(false);await team.state.loadWeek();expect(team.state.selectedWeekSnapshot).toBe('');team.app.unmount()
+ it('个人和团队读取指定历史周报，禁止将其他版本误作历史导出',async()=>{
+  const {state,app}=mount(ReportsPanel,{},'admin')
+  await flush()
+  for(const scope of ['personal','team']){
+   state.scope=scope
+   state.selectSnapshot({snapshot_id:'old-'+scope,start:'2026-12-07'})
+   await flush()
+   expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).toContain('snapshot_id=old-'+scope)
+   state.report={snapshot:true,snapshot_id:'latest',can_export:true}
+   expect(state.canExport).toBe(false)
+   state.selectedSnapshot='';await flush()
+   expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).not.toContain('snapshot_id')
+  }
+  app.unmount()
  })
  it('暂停任务和暂停项目不进入总览指标下钻；远程任务仍可人工认领并带版本切换模式',async()=>{
   const dashboard=mount(Dashboard);await flush();dashboard.store.projects.push({id:'paused-project',status:'paused'});dashboard.state.tasks=[{id:'t',status:'paused',project_id:'p'},{id:'p',status:'accepted',project_id:'paused-project'},{id:'ok',status:'todo',project_id:'p'}];expect(dashboard.state.counts.total).toBe(1);const open=vi.fn();dashboard.state.details={open};dashboard.state.showMetric('total','总量');expect(open.mock.calls.at(-1)![1].map((r:any)=>r.id)).toEqual(['ok']);dashboard.app.unmount()
@@ -101,12 +126,33 @@ describe('项目工作流真实组件交互',()=>{
   const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.rows=[...Array.from({length:25},(_,i)=>({id:'open'+i,status:'todo',assignee_id:null})),{id:'assigned',status:'todo',assignee_id:'u'}];state.selection=[state.rows[25]];state.unassigned=true;await nextTick();expect(state.selection).toEqual([])
   vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({message:'测试下载'}),{status:422}));await state.exportRows('xlsx');const request=vi.mocked(fetch).mock.calls.at(-1)!;const ids=new URL(String(request[0]),'http://local').searchParams.get('task_ids')!.split(',');expect(ids).toHaveLength(25);expect(ids).not.toContain('assigned');app.unmount()
  })
- it('生成期间切换成员和周次后旧结果不能覆盖，新生成忙碌和导出绑定当前主体',async()=>{
-  const {state,app}=mount(PersonalReports,{},'manager');await flush();let finishA!:(value:Response)=>void,finishB!:(value:Response)=>void
-  vi.mocked(fetch).mockImplementation(async(path,options)=>{if(options?.method==='POST')return new Promise(resolve=>{if(JSON.parse(String(options.body)).user_id==='u')finishA=resolve;else finishB=resolve});return new Response(JSON.stringify(String(path).includes('/history')?[]:{subject_user_id:'v',snapshot:false}))})
-  const pendingA=state.generate();state.subject='v';state.week='2026-10-12';await flush();expect(state.generating).toBe(false);const pendingB=state.generate();expect(state.generating).toBe(true)
-  finishA(new Response(JSON.stringify({subject_user_id:'u',snapshot:true})));await pendingA;expect(state.report?.subject_user_id).not.toBe('u');expect(state.generating).toBe(true);await state.exportReport('xlsx');expect(vi.mocked(fetch).mock.calls.some(([p])=>String(p).includes('/personal/export'))).toBe(false)
-  finishB(new Response(JSON.stringify({subject_user_id:'v',snapshot:true,week_start:'2026-10-12'})));await pendingB;expect(state.generating).toBe(false);expect(state.report.subject_user_id).toBe('v');vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({message:'测试下载'}),{status:422}));await state.exportReport('xlsx');const exportPath=String(vi.mocked(fetch).mock.calls.at(-1)![0]);expect(exportPath).toContain('/personal/export');expect(exportPath).toContain('user_id=v');expect(exportPath).toContain('week_start=2026-10-12');app.unmount()
+ it('生成期间切换成员和周次后旧结果不能覆盖，新生成和导出绑定当前主体',async()=>{
+  const {state,app,store}=mount(ReportsPanel,{},'admin')
+  store.teams=[{id:'t',manager_id:'u',members:[{user_id:'u'},{user_id:'v'}]}]
+  await flush()
+  state.report={subject_user_id:'u',snapshot:false,can_generate:true}
+  let finishA!:(value:Response)=>void,finishB!:(value:Response)=>void
+  vi.mocked(fetch).mockImplementation(async(path,options)=>{
+   if(options?.method==='POST')return new Promise(resolve=>{
+    if(JSON.parse(String(options.body)).user_id==='u')finishA=resolve
+    else finishB=resolve
+   })
+   return new Response(JSON.stringify({subject_user_id:'v',snapshot:false,can_generate:true}))
+  })
+  const pendingA=state.generate();state.subject='v';state.date='2026-10-12';await flush();await flush()
+  expect(state.generating).toBe(false)
+  const pendingB=state.generate();expect(state.generating).toBe(true)
+  finishA(new Response(JSON.stringify({subject_user_id:'u',snapshot:true})));await pendingA
+  expect(state.report?.subject_user_id).not.toBe('u');expect(state.generating).toBe(true)
+  await state.exportReport('xlsx')
+  expect(vi.mocked(fetch).mock.calls.some(([p])=>String(p).includes('/stage/export'))).toBe(false)
+  finishB(new Response(JSON.stringify({subject_user_id:'v',snapshot:true,can_export:true,snapshot_id:'b',start:'2026-10-12'})))
+  await pendingB;expect(state.generating).toBe(false);expect(state.report.subject_user_id).toBe('v')
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({message:'测试下载'}),{status:422}))
+  await state.exportReport('xlsx')
+  const exportPath=String(vi.mocked(fetch).mock.calls.at(-1)![0])
+  for(const text of ['/stage/export','user_id=v','date=2026-10-12','snapshot_id=b'])expect(exportPath).toContain(text)
+  app.unmount()
  })
  it('认领请求带当前版本，失败保留任务且可重试',async()=>{
   const {state,app}=mount(TaskDetail,{id:'task'});await flush();expect(state.actions).toContain('claim')
@@ -120,10 +166,20 @@ describe('项目工作流真实组件交互',()=>{
  it('目录全部项目缺失明确；批量只保存本人填入的目录',async()=>{
   const {state,app}=mount(WorkspaceSettings);await flush();expect(state.missing).toBe(2);state.editBatch();state.batch[0].local_directory='/my/project';await state.saveBatch();expect(writes()).toHaveLength(1);expect(JSON.parse(String(writes()[0]![1]!.body))).toEqual({items:[{project_id:'p',customer_id:null,local_directory:'/my/project'}]});app.unmount()
  })
- it('普通成员订阅强制本人，不传任意收件邮箱',async()=>{
-  const {state,app}=mount(PersonalReports);await flush();state.edit();Object.assign(state.form,{team_id:'t',subject_user_ids:['v']});await state.save();const body=JSON.parse(String(writes()[0]![1]!.body));expect(body).toMatchObject({report_type:'personal',team_id:'t',subject_user_ids:['u'],time:'17:30'});expect(body).not.toHaveProperty('recipients');app.unmount()
+ it('普通成员自助订阅由服务端只取本人，不传成员或收件邮箱',async()=>{
+  vi.mocked(fetch).mockImplementation(async path=>new Response(JSON.stringify(String(path).endsWith('/options')?{personal_team_ids:['t'],team_ids:[]}:[])))
+  const {state,app,store}=mount(PersonalReports)
+  Object.assign(store.user!,{email:'self@example.org',email_verified:true})
+  await flush();await flush();state.edit()
+  Object.assign(state.form,{team_id:'t',subject_user_ids:['v'],addresses:'other@example.org'})
+  await state.save()
+  const body=JSON.parse(String(writes()[0]![1]!.body))
+  expect(body).toMatchObject({self_service:true,report_type:'personal',team_id:'t',time:'17:30'})
+  expect(body).not.toHaveProperty('recipients')
+  expect(body).not.toHaveProperty('subject_user_ids')
+  app.unmount()
  })
- it('负责人代订多个成员逐人周报并可编辑原订阅',async()=>{
+ it('负责人仍可编辑已有的多人周报订阅',async()=>{
   const {state,app}=mount(PersonalReports,{},'manager');await flush();state.edit({id:'s',report_type:'personal',team_id:'t',subject_user_ids:['u','v'],weekday:3,time:'16:30',enabled:true});await state.save();expect(String(writes()[0]![0])).toBe('/api/v1/report-subscriptions/s');expect(JSON.parse(String(writes()[0]![1]!.body)).subject_user_ids).toEqual(['u','v']);app.unmount()
  })
  it('部署编辑不回写空密码，携带版本且关闭后清除显式查看值',async()=>{
@@ -214,4 +270,121 @@ it('助手发布后刷新建议区，混合选择不向接口提交已处理任�
  await state.publishDrafts();expect(JSON.parse(String(writes()[0]![1]!.body))).toEqual({task_ids:['draft'],versions:{draft:3}})
  expect(state.drafts).toEqual([]);expect(state.selectedDrafts).toEqual([])
  await state.publishDrafts();expect(writes()).toHaveLength(1);app.unmount()
+})
+
+it('建单附件接受20 MiB，拒绝超限文件与第21个附件',async()=>{
+ const {state,app}=mount(TaskForm)
+ const limit=20*1024*1024
+ state.addAttachments([new File([new Uint8Array(limit+1)],'too-big.csv'),new File([new Uint8Array(limit)],'ok.csv')])
+ expect(state.attachments.map((row:any)=>row.file.name)).toEqual(['ok.csv'])
+ state.addAttachments(Array.from({length:20},(_,index)=>new File(['a'],index+'.csv')))
+ expect(state.attachments).toHaveLength(20)
+ expect(state.attachments.at(-1).file.name).toBe('18.csv')
+ app.unmount()
+})
+
+it('切换类型时隔离新建材料，切回工单仍能继续填写',async()=>{
+ let saved:any
+ const {state,app}=mount(TaskForm,{onSave:(value:any)=>saved=value})
+ Object.assign(state.form,{type:'ticket',title:'导出字段缺失',acceptor_id:'v',require_file:true})
+ await flush()
+ state.form.fields.symptom='本月缺列'
+ state.form.type='bug'
+ await flush()
+ expect(state.form.fields).not.toHaveProperty('symptom')
+ state.form.type='ticket'
+ await flush()
+ state.submit()
+ expect(saved).toMatchObject({type:'ticket',acceptor_id:'v',require_file:true,fields:{symptom:'本月缺列'}})
+ app.unmount()
+})
+
+it('在送验窗口上传新成果，保留说明并选中本版文件，历史文件不自动复用',async()=>{
+ const {state,app}=mount(TaskDetail,{id:'task'})
+ await flush()
+ state.task={id:'task',version:3,status:'in_progress',require_file:true,allowed_actions:['submit']}
+ state.files=[{id:'old',kind:'output'}]
+ state.deliveries=[{version:1,file_ids:['old']}]
+ await state.beginAction('submit')
+ state.actionData.summary='补齐第二版记录'
+ expect(state.actionData.file_ids).toEqual([])
+ vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({id:'new',filename:'v2.csv',kind:'output',task_id:'task'})))
+ await state.upload({target:{files:[new File(['rows'],'v2.csv')]}},true)
+ expect(state.actionData.file_ids).toEqual(['new'])
+ expect(state.actionData.summary).toBe('补齐第二版记录')
+ expect(state.actionName).toBe('submit')
+ app.unmount()
+})
+
+describe('详情暂停、继续与终止',()=>{
+ function detail(status:string,allowed_actions:string[],initialAction='',events:any[]=[],dates:Record<string,string>={}){
+  const task={id:'task',version:12,status,allowed_actions,fields:{_paused_from:'pending_review'},...dates}
+  vi.mocked(fetch).mockImplementation(async path=>new Response(JSON.stringify(
+   String(path)==='/api/v1/tasks/task'?task:String(path).endsWith('/events')?events:[])))
+  return mount(TaskDetail,{id:'task',initialAction})
+ }
+ it('暂停状态可继续或终止，定位详情不会自动继续',async()=>{
+  vi.useFakeTimers({toFake:['Date']})
+  vi.setSystemTime(new Date('2026-12-31T16:05:00Z'))
+  const {state,app}=detail('paused',['resume','cancel'],'resume',[{action:'pause',details:{reason:'等待确认'}}],{start_date:'2026-12-05',due_date:'2026-12-09'})
+  await vi.waitFor(()=>expect(state.detailReady).toBe(true))
+  expect(state.next.action).toBe('resume')
+  expect(state.phaseReason).toBe('等待确认')
+  expect(state.secondaryActions).not.toContain('cancel')
+  expect(state.labels.resume).toBe('继续任务')
+  expect(writes()).toHaveLength(0)
+  expect(state.actionName).toBe('resume')
+  expect(state.actionData).toMatchObject({start_date:'2027-01-01',due_date:'2027-01-05'})
+  for(const [start_date,due_date] of [['','2027-01-05'],['2027-01-01',''],['2026-12-31','2027-01-05'],['2027-01-06','2027-01-05']]){
+   Object.assign(state.actionData,{start_date,due_date})
+   await state.execute('resume',state.actionData)
+   expect(state.actionName).toBe('resume')
+   expect(writes()).toHaveLength(0)
+  }
+  Object.assign(state.actionData,{start_date:'2027-01-02',due_date:'2027-01-07'})
+  await state.execute('resume',state.actionData)
+  expect(writes()).toHaveLength(1)
+  expect(writes()[0]![0]).toBe('/api/v1/tasks/task/resume')
+  expect(JSON.parse(String(writes()[0]![1]!.body))).toEqual({expected_version:12,start_date:'2027-01-02',due_date:'2027-01-07'})
+  app.unmount()
+ })
+ it.each([['2026-12-18','2026-12-18'],['2026-12-10','2026-12-14'],['','2026-12-14']])('无完整原排期，从详情继续任务时按原截止日 %s 带出有效日期',async (oldDue,newDue)=>{
+  vi.useFakeTimers({toFake:['Date']})
+  vi.setSystemTime(new Date('2026-12-14T04:00:00Z'))
+  const {state,app}=detail('paused',['resume'],'',[],{due_date:oldDue})
+  await vi.waitFor(()=>expect(state.detailReady).toBe(true))
+  await state.beginAction('resume')
+  expect(writes()).toHaveLength(0)
+  expect(state.actionName).toBe('resume')
+  expect(state.actionData).toMatchObject({start_date:'2026-12-14',due_date:newDue})
+  app.unmount()
+ })
+ it.each(['pause','cancel'])('%s 仅打开确认窗口，提交时拒绝空白原因并携带当前版本',async action=>{
+  const {state,app}=detail('in_progress',['pause','cancel'],action)
+  await vi.waitFor(()=>expect(state.detailReady).toBe(true))
+  expect(state.actionName).toBe(action)
+  expect(state.secondaryActions).not.toContain(action)
+  state.actionData.reason='   '
+  await state.execute(action,state.actionData)
+  expect(writes()).toHaveLength(0)
+  expect(state.actionName).toBe(action)
+  state.actionData.reason='  需求已变更  '
+  await state.execute(action,state.actionData)
+  expect(writes()).toHaveLength(1)
+  expect(writes()[0]![0]).toBe('/api/v1/tasks/task/'+action)
+  expect(JSON.parse(String(writes()[0]![1]!.body))).toEqual({expected_version:12,reason:'需求已变更'})
+  app.unmount()
+ })
+ it('终止后显示终止原因，不能再次终止、暂停或继续',async()=>{
+  const {state,app}=detail('cancelled',[],'cancel',[
+   {action:'pause',details:{reason:'等待回复'}},{action:'cancel',details:{reason:'客户已撤回'}}])
+  await vi.waitFor(()=>expect(state.detailReady).toBe(true))
+  expect(state.phaseReason).toBe('客户已撤回')
+  expect(state.next.label).toBe('已终止')
+  expect(state.actionName).toBe('')
+  for(const action of ['pause','cancel','resume'])await state.beginAction(action)
+  expect(state.actionName).toBe('')
+  expect(writes()).toHaveLength(0)
+  app.unmount()
+ })
 })

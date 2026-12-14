@@ -9,7 +9,7 @@ from task_center.core.database import get_db,DATA_DIR
 from task_center.core.security import get_principal,principal_for_user,hash_password,verify_password,require_manager
 from task_center.core.errors import AppError
 from task_center.models import *
-from task_center.services import TaskService,serialize,check_date
+from task_center.services import TYPES,TaskService,serialize,check_date,invalidate_task_leases
 from task_center.files import save_upload,public_file
 from task_center import identity
 
@@ -273,6 +273,7 @@ def protect_last_project_manager(db,project_id,user_id,new_role=None):
 def patch_project(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     TaskService(db,actor).write_lock()
     p=project_manage(db,actor,ident)
+    old_repository=p.git_url or ''
     if 'status' in data:
         if data['status'] not in ('active','paused'):raise AppError('VALIDATION_ERROR','项目状态无效')
         p.status=data['status']
@@ -281,6 +282,8 @@ def patch_project(ident:str,data:dict,actor=Depends(get_principal),db=Depends(ge
     if 'git_url' in data:
         from task_center.workspace import validate_git_url
         p.git_url=validate_git_url(data['git_url'])
+    if data.get('status')=='paused' or old_repository!=(p.git_url or ''):
+        invalidate_task_leases(db, select(Task.id).where(Task.project_id==ident))
     for k in ('name','description','mail_account_id'):
         if k in data:setattr(p,k,data[k])
     db.commit();return project_public(db,p)
@@ -340,7 +343,7 @@ def templates(actor=Depends(get_principal),db=Depends(get_db)):return [serialize
 @router.post('/templates')
 def create_template(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     require_manager(actor)
-    if not data.get('name') or data.get('type') not in ('requirement','bug','development','document'):raise AppError('VALIDATION_ERROR','模板名称和类型必填')
+    if not data.get('name') or data.get('type') not in TYPES:raise AppError('VALIDATION_ERROR','模板名称和类型必填')
     t=FieldTemplate(name=data['name'],type=data['type'],fields=data.get('fields',{}));db.add(t);db.commit();return serialize(t)
 
 @router.patch('/templates/{ident}')
@@ -385,7 +388,11 @@ def batch_publish_tasks(data:dict,actor=Depends(get_principal),db=Depends(get_db
     return TaskService(db,actor).batch_publish_drafts(data)
 
 @router.get('/tasks/{ident}')
-def task_detail(ident:str,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).get_task(ident)
+def task_detail(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
+    service = TaskService(db, actor)
+    task = service.get_task(ident)
+    task['related_tasks'] = service.related_tasks(ident)
+    return task
 
 @router.patch('/tasks/{ident}')
 def update_task(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).update_task(ident,data)
@@ -447,16 +454,24 @@ def file_text(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
 
 @router.patch('/files/{ident}')
 def patch_file(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    f=db.get(File,ident);service=TaskService(db,actor)
+    service=TaskService(db,actor)
+    service.write_lock()
+    f=db.get(File,ident)
     linked_task=data.get('task_id')
     link=db.scalar(select(TaskFile).where(TaskFile.task_id==linked_task,TaskFile.file_id==ident)) if linked_task else None
+    def update_permissions(target):
+        before=(target.shared,f.sensitive)
+        if 'shared' in data:target.shared=bool(data['shared'])
+        if 'sensitive' in data:f.sensitive=bool(data['sensitive'])
+        if f.kind!='output' and before!=(target.shared,f.sensitive):
+            # 同一材料可能经多个任务授权，撤销共享后不能沿用旧执行上下文。
+            attached=select(TaskFile.task_id).where(TaskFile.file_id==ident)
+            invalidate_task_leases(db,select(Task.id).where(or_(Task.id==f.task_id,Task.id.in_(attached))))
     if link:
         task=service._load(linked_task)
         if not service.manages(task):raise AppError('FORBIDDEN','无附件授权权限',403)
-        if 'shared' in data:link.shared=bool(data['shared'])
-        if 'sensitive' in data:f.sensitive=bool(data['sensitive'])
+        update_permissions(link)
         db.add(AuditEvent(actor_id=actor.id,action='file.permissions',details={'file_id':ident,'task_id':linked_task}));db.commit();return dict(public_file(f),shared=link.shared,task_id=linked_task)
     if not f or (f.task_id and not service.manages(db.get(Task,f.task_id))) or (not f.task_id and f.created_by!=actor.id):raise AppError('NOT_FOUND','附件不存在或无权访问',404)
-    for key in ('shared','sensitive'):
-        if key in data:setattr(f,key,bool(data[key]))
+    update_permissions(f)
     db.add(AuditEvent(actor_id=actor.id,action='file.permissions',details={'file_id':ident}));db.commit();return public_file(f)

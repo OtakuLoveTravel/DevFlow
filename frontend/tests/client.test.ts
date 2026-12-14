@@ -62,8 +62,8 @@ describe('固定周报快照呈现',()=>{
 describe('任务类型字段与人工草稿保护',()=>{
  it('输入一个缺陷字段后，其他标准字段仍然保留',async()=>{
   const {taskFieldDefinitions}=await import('../src/domain')
-  expect(taskFieldDefinitions('bug',{}).map(f=>f.key)).toEqual(['steps','expected','actual','impact','verification'])
-  expect(taskFieldDefinitions('bug',{steps:'点击保存时失败'}).map(f=>f.key)).toEqual(['steps','expected','actual','impact','verification'])
+  expect(taskFieldDefinitions('bug',{}).map(f=>f.key)).toEqual(['environment','steps','expected','actual','impact','verification'])
+  expect(taskFieldDefinitions('bug',{steps:'点击保存时失败'}).map(f=>f.key)).toEqual(['environment','steps','expected','actual','impact','verification'])
  })
  it('已有中文字段及自定义键都可见，兼容旧模板',async()=>{
   const {taskFieldDefinitions}=await import('../src/domain')

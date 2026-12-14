@@ -1,72 +1,301 @@
 <script setup lang="ts">
-import {useKeywordFilter} from '../composables/useKeywordFilter'
+import {computed,onMounted,reactive,ref} from 'vue'
+import {ElMessage} from 'element-plus'
+import {Message,Refresh} from '@element-plus/icons-vue'
+import {api} from '../api/client'
+import {useWorkspace} from '../stores/workspace'
+import {fmtDate,nameOf,type Row} from '../domain'
+import {cadenceNames,type Cadence,type ReportScope} from '../reportCenter'
 import {useQuickKeywordPagination} from '../composables/useQuickFilters'
 import QuickFilters from './QuickFilters.vue'
-import WeeklyReportContent from './WeeklyReportContent.vue'
-import {computed,onMounted,reactive,ref,watch} from 'vue'
-import {ElMessage} from 'element-plus'
-import {api,query,download} from '../api/client'
-import {useWorkspace} from '../stores/workspace'
-import {isManager,nameOf,today,fmtDate,weeklyReportData,weekStartDate,weekRangeLabel,type Row} from '../domain'
-function monday(){const d=new Date(today()+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));return d.toISOString().slice(0,10)}
-const store=useWorkspace(),manager=computed(()=>isManager(store.user!)),team=ref(store.teams[0]?.id||''),subject=ref(store.user?.id||''),week=ref(monday()),report=ref<Row|null>(null),rows=ref<Row[]>([]),loading=ref(false),saving=ref(false),dialog=ref(false),editing=ref(''),history=ref<Row[]>([]),generating=ref(false),exporting=ref(false),displayedReportKey=ref(''),selectedSnapshot=ref('')
-const {keyword:historyKeyword,filteredRows:filteredHistory}=useKeywordFilter(history,row=>[row.week_start,weekRangeLabel(row.week_start),row.subject_user_name||nameOf(store.users,row.subject_user_id||subject.value),row.title,fmtDate(row.cutoff)])
-const {quick:subscriptionQuick,quickOptions:subscriptionQuickOptions,keyword:subscriptionKeyword,filteredRows:filteredSubscriptions,page:subscriptionPage,pageSize:subscriptionSize,pagedRows:subscriptionRows}=useQuickKeywordPagination(rows,row=>[nameOf(store.teams,row.team_id),row.subject_user_names,(row.subject_user_ids||[]).map((id:string)=>nameOf(store.users,id)),row.report_type==='personal'?'逐人周报':'团队周报',row.enabled?'已启用':'已暂停',row.time,row.send_time],()=>[{value:'enabled',label:'已启用',matches:(row:Row)=>row.enabled===true},{value:'paused',label:'已暂停',matches:(row:Row)=>row.enabled===false},{value:'blocked',label:'需要处理',matches:(row:Row)=>!!(row.last_error||row.blocked_reason||row.delivery_blocked_reason)}])
-const form=reactive<Row>({report_type:'personal',team_id:team.value,subject_user_ids:[subject.value],weekday:4,time:'17:30',enabled:true})
-const members=computed(()=>{const selectedTeam=store.teams.find(t=>t.id===team.value),ids=selectedTeam?.members?[...selectedTeam.members.map((m:Row)=>m.user_id),selectedTeam.manager_id]:null;return store.users.filter(u=>u.active!==false&&(!ids||ids.includes(u.id)))})
-const recentWeeks=computed(()=>Array.from({length:9},(_,i)=>{const d=new Date(monday()+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-i*7);return d.toISOString().slice(0,10)}))
-const canExport=computed(()=>!!report.value?.snapshot&&displayedReportKey.value===JSON.stringify(params())&&!loading.value&&!generating.value&&!selectedSnapshot.value)
-const data=computed(()=>weeklyReportData(report.value))
-function selectQuickWeek(value:'current'|'previous'|'latest'){const d=new Date(monday()+'T12:00:00Z');if(value==='previous')d.setUTCDate(d.getUTCDate()-7);week.value=value==='latest'&&history.value.length?[...history.value].sort((a,b)=>String(b.week_start).localeCompare(String(a.week_start)))[0]!.week_start:d.toISOString().slice(0,10)}
-function params(){return {team_id:team.value,user_id:manager.value?subject.value:store.user?.id,week_start:weekStartDate(week.value||today())}}
-let previewRequest=0
-async function preview(snapshotId?:string){selectedSnapshot.value=typeof snapshotId==='string'?snapshotId:'';const request=++previewRequest,captured=params();generating.value=false;loading.value=true;try{const result=await api('/reports/personal'+query({...captured,snapshot_id:selectedSnapshot.value||undefined}));if(request===previewRequest){report.value=result;displayedReportKey.value=JSON.stringify(captured)}}catch(e){if(request===previewRequest)ElMessage.error((e as Error).message)}finally{if(request===previewRequest)loading.value=false}}
-let historyRequest=0
-async function loadHistory(){const request=++historyRequest,captured=params();try{const result=await api('/reports/personal/history'+query({team_id:captured.team_id,user_id:captured.user_id}));if(request===historyRequest&&captured.team_id===params().team_id&&captured.user_id===params().user_id)history.value=result}catch{if(request===historyRequest)history.value=[]}}
-async function generate(){if(generating.value)return;const request=++previewRequest,captured=params();generating.value=true;loading.value=false;try{const result=await api('/reports/personal/generate','POST',captured);if(request===previewRequest&&JSON.stringify(captured)===JSON.stringify(params())){report.value=result;displayedReportKey.value=JSON.stringify(captured);await loadHistory();if(request===previewRequest)ElMessage.success('个人周报快照已生成')}}catch(e){if(request===previewRequest)ElMessage.error((e as Error).message)}finally{if(request===previewRequest)generating.value=false}}
-async function exportReport(format:string){if(exporting.value)return;if(!canExport.value){ElMessage.warning('请先生成或读取当前成员和周次的固定快照');return}const captured=params(),subjectName=report.value?.subject_user_name||nameOf(store.users,captured.user_id);exporting.value=true;try{await download('/reports/personal/export'+query({...captured,format}),`${subjectName}个人周报.${format}`)}catch(e){ElMessage.error((e as Error).message)}finally{exporting.value=false}}
-async function load(){loading.value=true;try{rows.value=await api('/report-subscriptions')}catch(e){ElMessage.error((e as Error).message)}finally{loading.value=false}}
-function edit(row?:Row){editing.value=row?.id||'';Object.assign(form,{report_type:'personal',team_id:team.value,subject_user_ids:[store.user?.id],weekday:4,time:'17:30',enabled:true},row?JSON.parse(JSON.stringify(row)):{});form.time=row?.time||row?.send_time||'17:30';dialog.value=true}
-async function save(){if(saving.value)return;if(!form.team_id||!form.subject_user_ids?.length){ElMessage.warning('请选择团队和成员');return}if(!Number.isInteger(form.weekday)||form.weekday<0||form.weekday>6||!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(form.time||''))){ElMessage.warning('请选择有效发送日和发送时间');return}saving.value=true;try{await api('/report-subscriptions'+(editing.value?'/'+editing.value:''),editing.value?'PATCH':'POST',{report_type:form.report_type,team_id:form.team_id,subject_user_ids:manager.value?form.subject_user_ids:[store.user?.id],weekday:form.weekday,time:form.time,enabled:form.enabled});dialog.value=false;await load();ElMessage.success('周报订阅已保存')}catch(e){ElMessage.error((e as Error).message)}finally{saving.value=false}}
-async function toggle(row:Row){if(saving.value)return;saving.value=true;try{await api('/report-subscriptions/'+row.id,'PATCH',{enabled:!row.enabled});await load()}catch(e){ElMessage.error((e as Error).message)}finally{saving.value=false}}
-function blocked(row:Row){return row.last_error||row.blocked_reason||row.delivery_blocked_reason||(row.blocked_reasons||row.blocked_subjects||row.missing_recipients?JSON.stringify(row.blocked_reasons||row.blocked_subjects||row.missing_recipients):'')}
-watch(week,value=>{const normalized=weekStartDate(value||today());if(value!==normalized)week.value=normalized},{flush:'sync'})
-watch([team,subject],()=>{loadHistory();if(manager.value&&!members.value.some(u=>u.id===subject.value))subject.value=members.value[0]?.id||store.user?.id||''})
-watch([team,subject,week],()=>{report.value=null;displayedReportKey.value='';preview()},{flush:'sync'})
-onMounted(async()=>{if(manager.value&&!members.value.some(u=>u.id===subject.value))subject.value=members.value[0]?.id||store.user?.id||'';await load();await loadHistory();await preview()})
+
+const props=defineProps<{teamId?:string,cadence?:Cadence,scope?:ReportScope}>()
+const store=useWorkspace(),rows=ref<Row[]>([]),loading=ref(false),saving=ref(false)
+const loadError=ref(''),optionsError=ref(''),dialog=ref(false),editing=ref(''),saveError=ref('')
+const form=reactive<Row>({self_service:true,team_id:'',report_type:'personal',cadence:'weekly',enabled:true})
+const options=ref<{personal_team_ids:string[],team_ids:string[]}>({personal_team_ids:[],team_ids:[]})
+const email=computed(()=>store.user?.email||'')
+const verified=computed(()=>!!store.user?.email_verified&&!!email.value&&!/\.local$/i.test(email.value))
+const personalTeams=computed(()=>store.teams.filter(team=>options.value.personal_team_ids.includes(team.id)))
+const managedTeams=computed(()=>store.teams.filter(team=>options.value.team_ids.includes(team.id)))
+const canSubscribe=computed(()=>verified.value&&(personalTeams.value.length>0||managedTeams.value.length>0))
+function teamsFor(scope:ReportScope){return scope==='team'?managedTeams.value:personalTeams.value}
+const choices=computed(()=>form.self_service?teamsFor(form.report_type):store.teams)
+const available=computed(()=>{
+ const team=store.teams.find(t=>t.id===form.team_id)
+ const members=team?.members?[...team.members.map((m:Row)=>m.user_id),team.manager_id]:null
+ return store.users.filter(u=>u.active!==false&&(!members||members.includes(u.id)))
+})
+const days=['一','二','三','四','五','六','日']
+const deliveryNames:Record<string,string>={
+ pending:'已排队',sending:'发送中',retry:'等待重试',preview:'仅预览',sent:'已发送',uncertain:'待核对',
+ needs_attention:'需要处理',failed:'发送失败',blocked:'投递受阻'
+}
+function reportName(row:Row){
+ return (row.report_type==='team'?'团队':'个人')+cadenceNames[row.cadence as Cadence]
+}
+function schedule(row:Row){
+ if(row.cadence==='monthly')return row.month_day?'每月 '+row.month_day+' 日':'每月最后一天'
+ return row.cadence==='daily'?'周一至周五':'每周'+days[row.weekday]
+}
+function blocked(row:Row){
+ const errors=(row.deliveries||[]).filter((item:Row)=>['failed','uncertain','needs_attention','preview','blocked'].includes(item.status))
+ return [...new Set(errors.map((item:Row)=>item.error||deliveryNames[item.status]).concat(
+  row.last_error||row.blocked_reason||row.delivery_blocked_reason||'').filter(Boolean))].join('、')
+}
+function lastPeriod(row:Row){
+ if(row.last_month)return row.last_month.slice(0,7)+' 月报'
+ if(row.last_week)return row.last_week+' 当周'
+ return row.last_day
+}
+const {quick:subscriptionQuick,quickOptions:subscriptionQuickOptions,keyword:subscriptionKeyword,
+ filteredRows:filteredSubscriptions,page:subscriptionPage,pageSize:subscriptionSize,pagedRows:subscriptionRows}=
+ useQuickKeywordPagination(rows,row=>[
+  nameOf(store.teams,row.team_id),row.subject_user_names,(row.subject_user_ids||[]).map((id:string)=>nameOf(store.users,id)),
+  reportName(row),row.recipients,blocked(row),...(row.deliveries||[]).map((r:Row)=>deliveryNames[r.status]),
+  row.enabled?'已启用':'已暂停',row.time,schedule(row)
+ ],()=>[
+  {value:'enabled',label:'已启用',matches:row=>row.enabled===true},
+  {value:'paused',label:'已暂停',matches:row=>row.enabled===false},
+  {value:'blocked',label:'需要处理',matches:row=>!!blocked(row)}
+ ])
+
+async function load(){
+ if(loading.value)return
+ loading.value=true;loadError.value='';optionsError.value=''
+ try{
+  const [list,scopes]=await Promise.allSettled([api('/report-subscriptions'),api('/report-subscriptions/options')])
+  if(list.status==='fulfilled')rows.value=list.value
+  else{rows.value=[];loadError.value=list.reason.message}
+  if(scopes.status==='fulfilled')options.value={personal_team_ids:scopes.value.personal_team_ids||[],team_ids:scopes.value.team_ids||[]}
+  else{options.value={personal_team_ids:[],team_ids:[]};optionsError.value=scopes.reason.message}
+ }finally{loading.value=false}
+}
+function changeScope(){
+ form.team_id=choices.value.find(team=>team.id===form.team_id)?.id||choices.value[0]?.id||''
+ form.addresses='';form.subject_user_ids=[];saveError.value=''
+}
+function edit(row?:Row,cadence:Cadence=props.cadence||'weekly'){
+ if(saving.value)return
+ const defaultScope=props.scope==='team'&&managedTeams.value.length||!personalTeams.value.length?'team':'personal'
+ const teams=teamsFor(defaultScope)
+ const team=teams.find(t=>t.id===props.teamId)||teams[0]
+ // 只有从现有行点编辑才允许修改原订阅，新增时切换团队不能覆盖原记录。
+ const existing=row
+ editing.value=existing?.id||'';saveError.value=''
+ Object.assign(form,{
+  self_service:existing?!!existing.self_service:true,team_id:existing?.team_id||team?.id||'',
+  cadence:existing?.cadence||cadence,report_type:existing?.report_type||defaultScope,
+  weekday:existing?.weekday??4,month_day:existing?.month_day??0,time:existing?.time||'17:30',enabled:existing?.enabled??true,
+  subject_user_ids:[...existing?.subject_user_ids||[]],addresses:(existing?.recipients||[]).join(', ')
+ })
+ dialog.value=true
+}
+function canReceive(row:Row){
+ return !row.self_service||(verified.value&&teamsFor(row.report_type).some(team=>team.id===row.team_id))
+}
+const duplicate=computed(()=>!!form.self_service&&rows.value.some(item=>item.self_service&&
+ item.id!==editing.value&&item.team_id===form.team_id&&item.report_type===form.report_type&&
+ item.cadence===form.cadence&&(!item.owner_id||item.owner_id===store.user?.id)))
+const invalidScope=computed(()=>form.self_service&&!choices.value.some(team=>team.id===form.team_id))
+async function save(){
+ if(saving.value||duplicate.value)return
+ if(form.self_service&&!verified.value){saveError.value='请先绑定并验证本人邮箱。';return}
+ if(!form.team_id||invalidScope.value){saveError.value='请选择有权订阅的团队。';return}
+ if(!form.self_service&&(!editing.value||(form.report_type==='personal'&&!form.subject_user_ids.length))){
+  saveError.value='请选择报告成员。';return
+ }
+ if(!Number.isInteger(form.weekday)||form.weekday<0||form.weekday>6||!Number.isInteger(form.month_day)||
+  form.month_day<0||form.month_day>31||!/^([01]\d|2[0-3]):[0-5]\d$/.test(form.time||'')){
+  saveError.value='请选择有效发送日和发送时间。';return
+ }
+ const payload:Row={cadence:form.cadence,report_type:form.report_type,team_id:form.team_id,
+  weekday:form.weekday,time:form.time,enabled:form.enabled}
+ if(form.self_service)Object.assign(payload,{self_service:true,month_day:form.month_day})
+ else if(form.report_type==='personal')payload.subject_user_ids=form.subject_user_ids
+ else payload.recipients=String(form.addresses).split(/[,，\n]/).map(t=>t.trim()).filter(Boolean)
+ saving.value=true;saveError.value=''
+ try{
+  const result=await api('/report-subscriptions'+(editing.value?'/'+editing.value:''),editing.value?'PATCH':'POST',payload)
+  dialog.value=false;subscriptionQuick.value='all';subscriptionKeyword.value=''
+  await load()
+  if(result?.status==='blocked')ElMessage.warning('订阅已保存，'+(result.last_error||'请核对发信状态'))
+  else ElMessage.success('报告订阅已保存')
+ }catch(e){saveError.value=(e as Error).message}
+ finally{saving.value=false}
+}
+async function toggle(row:Row){
+ if(saving.value||(!row.enabled&&!canReceive(row)))return
+ saving.value=true
+ try{
+  const result=await api('/report-subscriptions/'+row.id,'PATCH',{enabled:!row.enabled})
+  await load()
+  if(result?.status==='blocked')ElMessage.warning(result.last_error||'请核对投递状态')
+  else ElMessage.success(row.enabled?'订阅已暂停':'订阅已恢复')
+ }catch(e){ElMessage.error((e as Error).message)}
+ finally{saving.value=false}
+}
+function canRetry(row:Row,item:Row){
+ return row.self_service&&row.enabled&&canReceive(row)&&item.can_retry!==false&&!item.sent_at&&!item.locked_until&&
+  ['needs_attention','preview','failed'].includes(item.status)
+}
+async function retry(row:Row,item:Row){
+ if(saving.value||!canRetry(row,item))return
+ saving.value=true
+ try{
+  await api('/notifications/'+item.id+'/retry','POST')
+  await load();ElMessage.success('已加入重试队列，请稍后刷新状态')
+ }catch(e){ElMessage.error((e as Error).message)}
+ finally{saving.value=false}
+}
+onMounted(load)
 </script>
 <template>
- <div class="personal-report-workspace report-workspace"> <el-alert title="每位成员一份独立周报，自动发送至本人已验证邮箱；缺少邮箱或发送配置时显示阻塞原因。" type="info" :closable="false"/>
- <p class="weekly-range"><b>个人周报：{{weekRangeLabel(week)}}</b></p>
- <div class="inline-controls" role="group" aria-label="个人周报快捷周期"><el-button size="small" @click="selectQuickWeek('current')">本周</el-button><el-button size="small" @click="selectQuickWeek('previous')">上周</el-button><el-button size="small" :disabled="!history.length" @click="selectQuickWeek('latest')">最近已生成</el-button></div><div class="toolbar report-toolbar personal-report-toolbar">
-  <el-select class="report-control-team" filterable v-model="team" placeholder="选择团队" aria-label="选择团队"><el-option v-for="t in store.teams" :key="t.id" :value="t.id" :label="t.name"/></el-select>
-  <el-select class="report-control-member" v-if="manager" v-model="subject" filterable placeholder="选择报告成员" aria-label="选择报告成员"><el-option v-for="u in members" :key="u.id" :value="u.id" :label="u.name"/></el-select>
-  <el-select class="report-control-week" filterable v-model="week" placeholder="最近两个月周报" aria-label="选择周报周次"><el-option v-for="w in recentWeeks" :key="w" :value="w" :label="weekRangeLabel(w)"/></el-select>
-  <el-date-picker class="report-control-date" v-model="week" :clearable="false" value-format="YYYY-MM-DD" placeholder="周起始日期" aria-label="周起始日期"/>
-  <div class="report-toolbar-actions"><el-button :loading="loading" @click="preview">预览个人周报</el-button><el-button type="primary" :loading="generating" @click="generate">生成个人快照</el-button><el-dropdown @command="exportReport"><el-button :disabled="!canExport||exporting" :loading="exporting">导出个人周报</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="docx">Word</el-dropdown-item><el-dropdown-item command="xlsx">Excel</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div>
- </div>
- <div v-if="history.length" class="report-inline-row personal-history-toolbar"><b>已生成历史</b><el-input class="history-keyword" v-model="historyKeyword" clearable placeholder="搜索历史周次、成员或标题" aria-label="搜索历史周次、成员或标题"/><el-select class="history-snapshot-select" filterable v-model="week" placeholder="选择已生成周报"><el-option v-for="item in filteredHistory" :key="item.snapshot_id" :value="item.week_start" :label="weekRangeLabel(item.week_start)+' · '+fmtDate(item.cutoff)"/></el-select></div>
- <div v-if="history.some(item=>item.week_start===weekStartDate(week))" class="report-inline-row personal-version-toolbar"><b>本周快照版本</b><el-select class="version-snapshot-select" filterable v-model="selectedSnapshot" clearable placeholder="默认最新版本" @change="preview"><el-option v-for="item in history.filter(item=>item.week_start===weekStartDate(week))" :key="item.snapshot_id" :value="item.snapshot_id" :label="'版本 '+(item.revision||fmtDate(item.cutoff))+' · '+item.snapshot_id.slice(0,8)"/></el-select><span class="muted small">历史版本保持原始内容；导出请回到默认最新版本。</span></div>
- <el-skeleton v-if="loading||generating" :rows="8" animated style="padding:24px"/><div v-else-if="report" class="weekly-preview"><div class="report-document-heading"><span class="eyebrow">PERSONAL WEEKLY</span><h2>{{report.subject_user_name||nameOf(store.users,subject)}} · 个人周报</h2><p>{{weekRangeLabel(week)}} · 截止 {{fmtDate(report.cutoff||report.generated_at)}}</p></div><p v-if="report.revision">快照版本 v{{report.revision}}<template v-if="report.supersedes_id"> · 依据当前工时口径重新计算，原快照保留可追溯</template></p><WeeklyReportContent :report="data" personal/></div>
- <section class="report-disclosure"><h3>我的周报订阅 <span>订阅与投递设置</span></h3><div class="section-toolbar personal-subscription-toolbar"><h3>订阅管理</h3><el-button type="primary" @click="edit()">添加个人周报订阅</el-button></div>
- <div class="list-search-toolbar"><el-input v-model="subscriptionKeyword" clearable placeholder="搜索订阅团队、成员或状态" aria-label="搜索订阅团队、成员或状态"/><span class="muted small">匹配 {{filteredSubscriptions.length}} 条</span></div><QuickFilters v-model="subscriptionQuick" :options="subscriptionQuickOptions" label="周报订阅快捷筛选"/><el-table :data="subscriptionRows" v-loading="loading" empty-text="暂无匹配订阅"><el-table-column label="类型"><template #default="{row}">{{row.report_type==='personal'?'逐人周报':'团队周报'}}</template></el-table-column><el-table-column label="团队"><template #default="{row}">{{nameOf(store.teams,row.team_id)}}</template></el-table-column><el-table-column label="报告成员"><template #default="{row}">{{(row.subject_user_names||row.subject_user_ids?.map((id:string)=>nameOf(store.users,id))||[]).join('、')||'本人 / 团队'}}</template></el-table-column><el-table-column label="时间"><template #default="{row}">周{{['一','二','三','四','五','六','日'][row.weekday]}} {{row.time||row.send_time}}</template></el-table-column><el-table-column label="投递与阻塞"><template #default="{row}"><span>{{row.enabled?'已启用':'已暂停'}} · {{row.status||'待调度'}}</span><p class="overdue">{{blocked(row)}}</p></template></el-table-column><el-table-column label="操作"><template #default="{row}"><el-button text :disabled="saving" @click="edit(row)">编辑</el-button><el-button text :disabled="saving" @click="toggle(row)">{{row.enabled?'暂停':'启用'}}</el-button></template></el-table-column></el-table><el-pagination class="list-footer" v-model:current-page="subscriptionPage" v-model:page-size="subscriptionSize" :total="filteredSubscriptions.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper"/><el-empty v-if="!rows.length&&!loading&&!subscriptionKeyword.trim()" description="尚无周报订阅，可订阅本人周报"/>
- </section></div><el-dialog class="compact-editor-dialog" align-center :close-on-press-escape="!saving" :show-close="!saving" v-model="dialog" :title="editing?'编辑周报订阅':'添加周报订阅'" width="min(620px,94vw)" :close-on-click-modal="false"><el-form :disabled="saving" label-position="top" @submit.prevent="save"><div class="form-grid"><el-form-item v-if="manager" label="订阅类型"><el-select filterable v-model="form.report_type"><el-option label="按成员逐人生成个人周报" value="personal"/><el-option label="团队周报" value="team"/></el-select></el-form-item><el-form-item label="团队"><el-select filterable v-model="form.team_id"><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item></div><el-form-item v-if="manager" label="报告成员（每人独立一份，发本人验证邮箱）"><el-select v-model="form.subject_user_ids" multiple filterable><el-option v-for="u in store.users.filter(u=>u.active!==false)" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item><div class="form-grid"><el-form-item label="发送日"><el-select filterable v-model="form.weekday"><el-option v-for="(d,i) in ['一','二','三','四','五','六','日']" :key="d" :label="'星期'+d" :value="i"/></el-select></el-form-item><el-form-item label="发送时间（北京时间）"><el-time-select v-model="form.time" start="00:00" step="00:15" end="23:45"/></el-form-item></div><el-checkbox v-model="form.enabled">启用订阅</el-checkbox><div class="dialog-actions"><el-button @click="dialog=false">取消</el-button><el-button native-type="submit" type="primary" :loading="saving">保存订阅</el-button></div></el-form></el-dialog>
+ <section class="panel subscriptions">
+  <header>
+   <div>
+    <h2>我的邮件订阅</h2>
+    <p v-if="verified" class="address"><el-icon><Message/></el-icon>{{email}} <span>已验证</span></p>
+    <p v-else>报告只发送到本人已验证的邮箱。<RouterLink class="text-link" to="/settings?tab=account">绑定并验证邮箱 →</RouterLink></p>
+   </div>
+   <el-button :icon="Refresh" :loading="loading" :disabled="saving" @click="load">刷新状态</el-button>
+  </header>
+  <div class="subscribe-actions">
+   <el-button v-for="(name,key) in cadenceNames" :key="key" :type="key==='weekly'?'primary':'default'"
+    :disabled="!canSubscribe||loading||saving||!!loadError" @click="edit(undefined,key)">订阅{{name}}</el-button>
+   <small>发送时间均为北京时间</small>
+  </div>
+  <p v-if="optionsError||loadError" class="issue" role="alert">{{optionsError||loadError}} <el-button text @click="load">重试</el-button></p>
+  <p v-else-if="!loading&&!personalTeams.length&&!managedTeams.length" class="issue">当前没有可订阅的团队。已有订阅仍可暂停。</p>
+  <el-skeleton v-if="loading" :rows="4" animated/>
+  <template v-else-if="rows.length">
+   <div class="search">
+    <QuickFilters v-model="subscriptionQuick" :options="subscriptionQuickOptions" label="报告订阅快捷筛选"/>
+    <el-input v-model="subscriptionKeyword" clearable placeholder="搜索报告、团队或投递状态" aria-label="搜索报告订阅"/>
+   </div>
+   <article v-for="row in subscriptionRows" :key="row.id" class="sub-row">
+    <div>
+     <h3>{{reportName(row)}} <small>{{nameOf(store.teams,row.team_id)}}</small></h3>
+     <p>{{schedule(row)}} {{row.time}}</p>
+     <small v-if="!row.self_service">{{row.report_type==='team'?((row.recipients||[]).join('、')||'仅生成快照'):(row.subject_user_ids||[]).map((id:string)=>nameOf(store.users,id)).join('、')}}</small>
+    </div>
+    <div>
+     <b :class="{paused:!row.enabled}">{{row.enabled?'已启用':'已暂停'}}</b>
+     <p>{{lastPeriod(row)?'已生成 '+lastPeriod(row):'尚未生成快照'}}</p>
+    </div>
+    <div class="deliveries">
+     <p v-for="item in row.deliveries" :key="item.id">
+      <span v-if="!row.self_service">{{nameOf(store.users,item.recipient_user_id)}} · </span>
+      {{deliveryNames[item.status]||'状态未知'}} {{item.sent_at?fmtDate(item.sent_at):''}}
+      <el-button v-if="canRetry(row,item)" text type="primary" :disabled="saving" @click="retry(row,item)">重试投递</el-button>
+     </p>
+     <p v-if="!row.deliveries?.length">暂无投递记录</p>
+     <p v-if="blocked(row)" class="issue">{{blocked(row)}}</p>
+     <p v-if="row.self_service&&verified&&!canReceive(row)" class="issue">当前无此报告权限，请修改订阅范围。</p>
+    </div>
+    <div class="actions">
+     <el-button text :disabled="saving" @click="edit(row)">编辑</el-button>
+     <el-button text type="primary" :disabled="saving||(!row.enabled&&!canReceive(row))" @click="toggle(row)">{{row.enabled?'暂停':'恢复'}}</el-button>
+    </div>
+   </article>
+   <el-empty v-if="!filteredSubscriptions.length" :image-size="60" description="暂无匹配的报告订阅">
+    <el-button @click="subscriptionQuick='all';subscriptionKeyword=''">重置筛选</el-button>
+   </el-empty>
+   <el-pagination v-if="filteredSubscriptions.length>subscriptionSize" v-model:current-page="subscriptionPage" :page-size="subscriptionSize" :total="filteredSubscriptions.length" :pager-count="5" layout="total, prev, pager, next"/>
+  </template>
+  <div v-else-if="!loadError&&!optionsError" class="empty">
+   <el-icon><Message/></el-icon>
+   <h3>还没有订阅报告</h3>
+   <p v-if="!verified">完成邮箱验证后即可选择周期和发送时间。</p>
+   <p v-else-if="canSubscribe">选择上方的周报、月报或日报，设置发送时间。</p>
+  </div>
+ </section>
+
+ <el-dialog v-model="dialog" align-center :close-on-press-escape="!saving" :show-close="!saving" :close-on-click-modal="false"
+  :title="editing?'编辑报告订阅':'订阅'+cadenceNames[form.cadence as Cadence]" width="min(500px,94vw)" destroy-on-close>
+  <el-form :disabled="saving" label-position="top" @submit.prevent="save">
+   <div v-if="form.self_service" class="recipient">
+    <p v-if="verified">收件邮箱　{{email}}</p>
+    <p v-else>请先<RouterLink class="text-link" to="/settings?tab=account">绑定并验证邮箱</RouterLink>。</p>
+   </div>
+   <el-form-item v-if="form.self_service&&managedTeams.length&&personalTeams.length" label="报告范围">
+    <el-radio-group v-model="form.report_type" @change="changeScope">
+     <el-radio-button value="personal">我的报告</el-radio-button><el-radio-button value="team">团队报告</el-radio-button>
+    </el-radio-group>
+   </el-form-item>
+   <el-form-item v-else label="报告范围">{{form.report_type==='team'?'团队报告':form.self_service?'我的报告':'成员个人报告'}}</el-form-item>
+   <el-form-item label="团队">
+    <el-select v-model="form.team_id" filterable aria-label="订阅团队" @change="form.addresses='';form.subject_user_ids=[]">
+     <el-option v-for="team in choices" :key="team.id" :value="team.id" :label="team.name"/>
+    </el-select>
+    <span v-if="invalidScope" class="issue">当前无此报告权限，请选择有权订阅的团队。</span>
+   </el-form-item>
+   <el-form-item v-if="!form.self_service&&form.report_type==='personal'" label="报告成员（各自接收本人报告）">
+    <el-select v-model="form.subject_user_ids" multiple filterable>
+     <el-option v-for="member in available" :key="member.id" :label="member.name" :value="member.id"/>
+    </el-select>
+   </el-form-item>
+   <el-form-item v-if="!form.self_service&&form.report_type==='team'" label="主管收件邮箱（逗号分隔，留空只生成快照）">
+    <el-input v-model="form.addresses" type="textarea" :rows="2"/>
+   </el-form-item>
+   <el-form-item label="报告周期">
+    <el-radio-group v-model="form.cadence">
+     <el-radio-button value="weekly">周报</el-radio-button><el-radio-button v-if="form.self_service" value="monthly">月报</el-radio-button>
+     <el-radio-button value="daily">日报</el-radio-button>
+    </el-radio-group>
+   </el-form-item>
+   <div class="schedule">
+    <el-form-item label="发送日">
+     <span v-if="form.cadence==='daily'">周一至周五</span>
+     <el-select v-else-if="form.cadence==='monthly'" v-model="form.month_day" aria-label="月报发送日">
+      <el-option label="每月最后一天" :value="0"/>
+      <el-option v-for="day in 31" :key="day" :label="'每月 '+day+' 日'" :value="day"/>
+     </el-select>
+     <el-select v-else v-model="form.weekday" aria-label="周报发送日">
+      <el-option v-for="(d,i) in days" :key="d" :label="'星期'+d" :value="i"/>
+     </el-select>
+    </el-form-item>
+    <el-form-item label="时间（北京时间）">
+     <el-time-picker v-model="form.time" aria-label="发送时间" :clearable="false" format="HH:mm" value-format="HH:mm"/>
+    </el-form-item>
+   </div>
+   <p v-if="form.cadence==='monthly'&&form.month_day>28" class="muted small">当月没有所选日期时，改在当月最后一天发送。</p>
+   <el-checkbox v-if="editing" v-model="form.enabled">启用订阅</el-checkbox>
+   <p v-if="duplicate" role="status" class="issue">这个团队已订阅同类报告。可切换团队或范围，也可返回列表编辑原订阅。</p>
+   <p v-else-if="saveError" role="alert" class="issue">{{saveError}}</p>
+   <div class="dialog-actions">
+    <el-button @click="dialog=false">取消</el-button>
+    <el-button native-type="submit" type="primary" :loading="saving" :disabled="form.self_service&&(!verified||invalidScope||duplicate)">保存订阅</el-button>
+   </div>
+  </el-form>
+ </el-dialog>
 </template>
-
 <style scoped>
-.personal-report-workspace{min-height:0;overflow:visible}.list-search-toolbar{display:flex;gap:12px;align-items:center;margin:12px 0}.list-search-toolbar .el-input{max-width:380px}.list-search-toolbar span{white-space:nowrap}.list-footer{margin-top:12px}
-
-.personal-report-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:8px;position:sticky;top:0;z-index:8;background:#fff;box-shadow:0 1px 0 #e7ece5}
-.personal-report-workspace .personal-report-toolbar :deep(.report-control-team){flex:1 1 112px;width:136px;min-width:112px;max-width:136px}
-.personal-report-workspace .personal-report-toolbar :deep(.report-control-member){flex:1 1 96px;width:116px;min-width:96px;max-width:116px}
-.personal-report-workspace .personal-report-toolbar :deep(.report-control-week){flex:1 1 200px;width:232px;min-width:200px;max-width:232px}
-.personal-report-workspace .personal-report-toolbar :deep(.report-control-date){flex:0 0 140px;width:140px;min-width:140px;max-width:140px}
-.personal-report-workspace .personal-report-toolbar>.report-toolbar-actions{display:flex;flex:0 0 auto;align-items:center;gap:8px;white-space:nowrap;max-width:100%;flex-wrap:wrap}
-.personal-report-workspace .personal-report-toolbar :deep(.el-button){margin-left:0;padding-left:10px;padding-right:10px}
-.report-inline-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:10px 0;min-width:0}.report-inline-row>b{flex:0 0 auto;font-size:12px}
-.personal-history-toolbar :deep(.history-keyword){flex:1 1 200px;width:260px;min-width:160px;max-width:280px}
-.personal-history-toolbar :deep(.history-snapshot-select){flex:1 1 240px;width:420px;min-width:220px;max-width:460px}
-.personal-version-toolbar :deep(.version-snapshot-select){flex:0 1 240px;width:240px;min-width:180px;max-width:280px}.personal-version-toolbar>span{flex:1 1 260px;min-width:0}
-.personal-subscription-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
-@media(max-width:640px){.personal-report-workspace .personal-report-toolbar :deep(.report-control-week){flex-basis:190px;min-width:190px}.personal-report-workspace .personal-report-toolbar>.report-toolbar-actions{gap:6px}.personal-history-toolbar :deep(.history-snapshot-select){min-width:190px}.personal-version-toolbar :deep(.version-snapshot-select){min-width:160px}}
+.subscriptions{background:#fff;color:#25463b;padding:22px 24px;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+header,.subscribe-actions,.search,.actions,.address{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.search{justify-content:space-between}
+h2,h3,p{margin:0}
+h2{font-size:18px;margin-bottom:5px}
+h3{font-size:14px}
+.address span,.sub-row b{color:#176955;border-radius:5px;font-weight:500;background:#ebf7f2;padding:3px 7px;font-size:12px}
+.sub-row .paused{color:#63736e;background:#eef1f0}
+.subscribe-actions{margin:17px 0 22px;padding-bottom:18px;border-bottom:1px solid #e4ebe7}
+small,.sub-row p{color:#64746c;font-size:12px;font-weight:400}
+small{margin-left:4px}.subscribe-actions .el-button,.actions .el-button{margin:0}
+.search{margin-bottom:8px}.search .el-input{width:min(100%,255px)}
+.sub-row{display:grid;grid-template-columns:minmax(135px,1.1fr) minmax(120px,.8fr) minmax(130px,1.3fr) auto;gap:12px;align-items:center;border-bottom:1px solid #e4ebe7;padding:18px 0}
+.sub-row p{margin-top:5px}.actions{gap:0}
+.empty{text-align:center;padding:38px 6px;color:#627970}
+.empty .el-icon{font-size:32px;color:#4d927f}
+.empty h3{margin:7px 0 3px}
+.issue,.sub-row .issue{color:#a04a21;font-size:13px}
+.schedule{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.schedule :deep(.el-date-editor){width:100%}
+.recipient{padding:12px 14px;border-radius:8px;color:#235746;background:#edf7f2;font-size:13px;margin-bottom:16px;overflow-wrap:anywhere}
+@media(max-width:760px){
+ .subscriptions{padding:16px}.sub-row{grid-template-columns:1fr 1fr;gap:8px}
+ .deliveries{grid-column:1/-1}.actions{grid-column:1/-1;justify-content:flex-end}
+ .search .el-input{width:100%}.subscribe-actions{gap:6px;margin:12px 0}
+ .subscribe-actions .el-button{padding-inline:9px}.subscribe-actions small{margin-left:0}
+}
 </style>

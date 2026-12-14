@@ -87,3 +87,51 @@ def analysis(db,actor,body):
 @router.post('/dashboard/analysis')
 def dashboard_analysis(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
     return analysis(db,actor,body)
+
+
+@router.get('/dashboard/organization-signals')
+def organization_signals(db=Depends(get_db), actor=Depends(get_principal)) -> dict[str, int]:
+    """组织级待处理计数，不返回邮件正文、地址或订阅成员。"""
+    from sqlalchemy import func, select
+    from task_center.integrations.records import Notification, ReportSubscription
+
+    if actor.agent_id or actor.role != "admin":
+        raise AppError("FORBIDDEN", "仅组织管理员可查看全组织投递情况", 403)
+    return {
+        "mail_attention": db.scalar(select(func.count(Notification.id)).where(
+            Notification.status.in_(("failed", "uncertain", "needs_attention")))),
+        "blocked_subscriptions": db.scalar(select(func.count(ReportSubscription.id)).where(
+            ReportSubscription.enabled.is_(True), ReportSubscription.status == "blocked")),
+    }
+
+
+@router.get('/dashboard/team-workload')
+def team_workload(team_id: str, start: str, end: str, project_id: str | None = None,
+                  customer_id: str | None = None, db=Depends(get_db), actor=Depends(get_principal)):
+    """仅提供当前主责团队的成员投入，不组装任务正文、附件或整份项目报告。"""
+    from sqlalchemy import select
+    from task_center.effort import effective_worklogs, planned_worklogs
+    from task_center.integrations.reporting import checked_period
+    from task_center.models import Team, TeamMember
+
+    checked_period(start, end)
+    team = db.get(Team, team_id)
+    if actor.agent_id or not team or (actor.role != 'admin' and team.manager_id != actor.id and not db.scalar(
+        select(TeamMember.id).where(TeamMember.team_id == team_id, TeamMember.user_id == actor.id,
+                                    TeamMember.role == 'manager')
+    )):
+        raise AppError('FORBIDDEN', '仅团队负责人可查看团队投入', 403)
+    tasks = _scope(db, actor, dict(team_id=team_id, project_id=project_id, customer_id=customer_id))
+    # 任务服务只有在当前身份有管理权限时才授权维护负责人。普通参与关系仅允许看自己的投入。
+    managed = {t['id'] for t in tasks if 'set_owners' in t['allowed_actions']}
+    ids = [t['id'] for t in tasks if t['status'] in ('todo','in_progress','pending_review','accepted')]
+    members = {}
+    for metric, entries in (('planned_minutes', planned_worklogs(db, ids)),
+                            ('actual_minutes', effective_worklogs(db, ids))):
+        for row in entries:
+            if row.user_id != actor.id and row.task_id not in managed:
+                continue
+            if in_period(row.work_date, start, end):
+                member = members.setdefault(row.user_id, dict(user_id=row.user_id, actual_minutes=0, planned_minutes=0))
+                member[metric] += row.minutes
+    return {'by_member': list(members.values())}

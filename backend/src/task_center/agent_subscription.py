@@ -24,7 +24,7 @@ SKILL = ROOT/'skills/devflow-subscription'
 
 
 def public_base():
-    value = os.getenv('TASK_CENTER_PUBLIC_URL', 'http://192.168.1.105:8000').rstrip('/')
+    value = (os.getenv('TASK_CENTER_PUBLIC_URL') or 'http://127.0.0.1:8000').rstrip('/')
     url = urlsplit(value)
     if url.scheme not in {'http','https'} or not url.hostname or url.username or url.password or url.query or url.fragment or url.path:
         raise AppError('SUBSCRIPTION_URL_INVALID','请配置不含路径或凭证的平台公开地址',503)

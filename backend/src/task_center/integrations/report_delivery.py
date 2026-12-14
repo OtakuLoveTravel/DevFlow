@@ -1,0 +1,419 @@
+"""日报、周报与月报共用投递链路。快照生成、邮件入队和 SMTP 结果分别记录。"""
+from calendar import monthrange
+from collections.abc import Iterator
+from datetime import date, datetime, timedelta
+import os
+import re
+from threading import Lock
+from urllib.parse import urlencode
+
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from task_center.core.errors import AppError
+from task_center.core.security import principal_for_user
+from task_center.integrations.daily_reporting import DailyScope, render_daily_email
+from task_center.integrations.mail import check_account_route, check_recipient_scope, route_account
+from task_center.integrations.personal_reporting import check_personal_snapshot, personal_scope
+from task_center.integrations.records import Notification, ReportSnapshot, ReportSubscription
+from task_center.integrations.reporting import SHANGHAI
+from task_center.models import Team, TeamMember, User
+from task_center.services import TaskService
+
+# 单实例下，周月报快照保存和通知入队是两次提交。串行核对同一期，避免并发首投生成多版。
+_first_delivery = Lock()
+
+
+def retryable_report(status: str, sent_at: str | None, locked_until: str | None) -> bool:
+    return status in ('needs_attention', 'preview', 'failed') and not sent_at and not locked_until
+
+
+def verified_address(user: User) -> bool:
+    return bool(user and user.active and user.email_verified and user.email
+                and re.fullmatch(r'[^@\s,;<>]+@[^@\s,;<>]+', user.email)
+                and not user.email.lower().endswith('.local'))
+
+
+def self_recipient(db: Session, owner_id: str, team_id: str, report_type: str) -> User:
+    """本人订阅不保存邮箱副本，订阅和调度都通过当前账号身份确定唯一收件人。"""
+    from task_center.extended import _manager_team, require_complete_team_scope
+
+    owner = db.get(User, owner_id, populate_existing=True)
+    if not owner or not owner.active:
+        raise AppError('FORBIDDEN', '订阅账号已停用', 403)
+    actor = principal_for_user(owner)
+    if report_type == 'personal':
+        personal_scope(db, actor, team_id, owner.id)
+    else:
+        _manager_team(db, actor, team_id)
+        require_complete_team_scope(db, actor, team_id)
+    if not verified_address(owner):
+        raise AppError('RECIPIENT_UNVERIFIED', '请先在系统设置中验证本人的收件邮箱，演示地址不能接收邮件')
+    return owner
+
+
+def sender_issue(db: Session, team_id: str) -> str:
+    try:
+        check_account_route(db, route_account(db, team_id=team_id), team_id)
+    except AppError as exc:
+        return f'团队发信邮箱不可用，{exc.message}'
+    return ''
+
+
+def team_recipient(db: Session, team: Team, address: str) -> User:
+    user = db.scalar(select(User).filter_by(email=address, active=True))
+    if not user:
+        raise AppError('RECIPIENT_UNVERIFIED', '团队报告收件人必须是已登记的成员')
+    if user.id != team.manager_id and not db.scalar(select(TeamMember.id).where(
+            TeamMember.team_id == team.id, TeamMember.user_id == user.id, TeamMember.role.in_(('manager', 'supervisor')))):
+        raise AppError('FORBIDDEN', '团队报告仅可发送给对应主管', 403)
+    return user
+
+
+def _next_period(period: date, cadence: str) -> date:
+    if cadence == 'monthly':
+        return period + timedelta(days=monthrange(period.year, period.month)[1])
+    return period + timedelta(days=1 if cadence == 'daily' else 7)
+
+
+def due_periods(sub: ReportSubscription, current: datetime) -> Iterator[str]:
+    """北京时间。月报按当月首日标识，短月取月末，停机补齐，跳过暂停期间。"""
+    cadence = sub.cadence
+    created = datetime.fromisoformat(sub.created_at)
+    start = created.astimezone(SHANGHAI).date() if created.tzinfo else created.date()
+    if sub.resumed_on:
+        start = max(start, date.fromisoformat(sub.resumed_on))
+    if cadence == 'monthly':
+        first, last = start.replace(day=1), sub.last_month
+    elif cadence == 'weekly':
+        first, last = start - timedelta(days=start.weekday()), sub.last_week
+    elif cadence == 'daily':
+        first, last = start, sub.last_day
+    else:
+        raise AppError('VALIDATION_ERROR', '报告周期不正确')
+    if last:
+        previous = date.fromisoformat(last)
+        first = max(first, previous if sub.status == 'blocked' else _next_period(previous, cadence))
+    clock = datetime.strptime(sub.time, '%H:%M').time()
+    period = first
+    for _ in range(53):
+        if cadence == 'monthly':
+            end = monthrange(period.year, period.month)[1]
+            run_date = period.replace(day=min(sub.month_day or end, end))
+        elif cadence == 'weekly':
+            run_date = period + timedelta(days=sub.weekday)
+        else:
+            run_date = period
+        if datetime.combine(run_date, clock, tzinfo=SHANGHAI) > current:
+            break
+        # 存量周报首次运行仍沿用“补齐本周”的规则。
+        initial_week = cadence == 'weekly' and not sub.self_service and not sub.resumed_on
+        if (run_date >= start or initial_week) and (cadence != 'daily' or run_date.weekday() < 5):
+            yield period.isoformat()
+        period = _next_period(period, cadence)
+
+
+def report_email(snapshot: ReportSnapshot) -> str:
+    """正文与登录后打开的报告均绑定到同一份获准快照。链接不包含登录凭证。"""
+    from task_center.agent_subscription import public_base
+    from task_center.integrations.stage_reporting import render_stage_email
+
+    params = dict(team_id=snapshot.team_id, report_type='personal' if snapshot.subject_user_id else 'team',
+                  cadence=snapshot.cadence, date=snapshot.week_start, snapshot_id=snapshot.id)
+    if snapshot.subject_user_id:
+        params['user_id'] = snapshot.subject_user_id
+    data = dict(snapshot.data, **params, week_start=snapshot.week_start, cutoff=snapshot.cutoff,
+                subject_user_id=snapshot.subject_user_id, snapshot=True)
+    body = render_daily_email(data) if snapshot.cadence == 'daily' else render_stage_email(data)
+    try:
+        base = public_base() if os.getenv('TASK_CENTER_PUBLIC_URL') else None
+    except (AppError, ValueError):
+        base = None
+    if not base:
+        return body + '\n\n请登录任务中心，在报告中心查看本期快照。'
+    query = urlencode(params)
+    body += f'\n\n登录后查看本期报告\n{base}/reports?{query}'
+    if snapshot.cadence != 'daily':
+        body += f'\n下载 Word 分析报告\n{base}/api/v1/reports/stage/export?{query}&format=docx'
+    return body
+
+
+def _period_notice(db: Session, sub: ReportSubscription, user: User, period: str) -> Notification | None:
+    """项目范围变化或手工重算可产生新版。同一人、团队、类型、周期以首次投递版本为准。"""
+    candidate = db.scalar(
+        select(Notification).join(ReportSnapshot, ReportSnapshot.id == Notification.snapshot_id)
+        .where(Notification.recipient_user_id == user.id, Notification.team_id == sub.team_id,
+               ReportSnapshot.team_id == sub.team_id, ReportSnapshot.cadence == sub.cadence,
+               ReportSnapshot.subject_user_id == (user.id if sub.report_type == 'personal' else None),
+               ReportSnapshot.week_start == period)
+        .order_by(Notification.created_at, Notification.id).limit(1))
+    if not candidate and sub.cadence == 'weekly' and sub.report_type == 'team':
+        # 最早的手工团队周报尚未保存 snapshot_id。
+        candidate = db.scalar(select(Notification).filter_by(
+            dedupe_key=f'weekly:{sub.team_id}:{period}:{user.email.lower()}', recipient_user_id=user.id))
+    if not candidate and period == (sub.last_month or sub.last_week or sub.last_day):
+        # 已有指针的通知丢失快照后不能退化成首投，否则可能重发结果未知的邮件。
+        detached = db.scalar(
+            select(Notification.id).outerjoin(ReportSnapshot, ReportSnapshot.id == Notification.snapshot_id)
+            .where(Notification.subscription_id == sub.id, Notification.recipient_user_id == user.id,
+                   Notification.team_id == sub.team_id, ReportSnapshot.id.is_(None)).limit(1))
+        if detached:
+            raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED', '原投递的报告快照不可用，请核对投递结果', 403)
+    return candidate
+
+
+def _queue(db: Session, sub: ReportSubscription, user: User, report: dict, period: str) -> str:
+    personal = sub.report_type == 'personal'
+    if sub.cadence != 'weekly' or personal:
+        prefix = 'personal' if sub.cadence == 'weekly' else sub.cadence
+        key = f'{prefix}:{report["snapshot_id"]}:{user.id}'
+    else:
+        key = f'weekly:{sub.team_id}:{period}:{user.email.lower()}'
+    note = db.scalar(select(Notification).filter_by(dedupe_key=key))
+    if not note and sub.cadence == 'weekly':
+        # 旧个人周报键含订阅 ID，旧团队周报键含邮箱。换绑邮箱不能导致重复投递。
+        note = db.scalar(select(Notification).filter_by(
+            snapshot_id=report['snapshot_id'], team_id=sub.team_id, recipient_user_id=user.id))
+    if not note and sub.self_service:
+        prior = _period_notice(db, sub, user, period)
+        if prior:
+            return '' if prior.status == 'sent' else '本期已有其他版本的投递记录，请先核对'
+    if note and (note.team_id != sub.team_id or note.recipient_user_id != user.id
+                 or (note.snapshot_id and note.snapshot_id != report['snapshot_id'])):
+        return '已有通知与当前报告范围不符，请核对'
+    if note and note.subscription_id and note.subscription_id != sub.id and not sub.self_service and note.status != 'sent':
+        previous = db.get(ReportSubscription, note.subscription_id)
+        if previous and previous.self_service:
+            return '本期已有本人投递记录，代设订阅不能接替'
+    if note and note.subscription_id != sub.id and not note.attempts and note.status in ('pending', 'sending'):
+        # 原订阅仍有效时保留本期复查，避免出箱前暂停原订阅导致所有副本都跳过本期。
+        if note.status == 'sending':
+            return '同一报告正在投递，等待核对结果'
+        try:
+            check_recipient_scope(db, note, user, check_route=False)
+        except AppError as exc:
+            if exc.code != 'MAIL_RECIPIENT_SCOPE_CHANGED':
+                raise
+        else:
+            return '同一报告已排队，等待核对结果'
+    elif note and (note.status not in ('needs_attention','preview') or note.attempts):
+        return note.error if note.status in ('needs_attention','failed','uncertain','preview') else ''
+    if note and sub.self_service and note.recipient and note.recipient.lower() != user.email.lower():
+        return '本期已入队的收件地址发生变化，请在报告中心查看快照，新地址从下期生效'
+    account = route_account(db, team_id=sub.team_id)
+    reason = ''
+    if not user.email:
+        reason = '报告成员尚未配置收件邮箱'
+    elif not verified_address(user):
+        reason = '报告成员收件邮箱未验证或为演示地址'
+    elif sub.self_service:
+        reason = sender_issue(db, sub.team_id)
+    elif not account or account.status != 'active' or not account.verified_at:
+        reason = '发信邮箱未配置或未验证'
+    if note and note.subscription_id != sub.id:
+        # 仅允许当前有效订阅接替同一授权快照、同一收件人的未尝试记录。
+        if reason:
+            return reason
+        if (note.team_id != sub.team_id or note.snapshot_id != report['snapshot_id']
+                or note.recipient_user_id != user.id):
+            return '已有通知与当前报告范围不符，请核对'
+        # 与出箱线程竞争同一行，只有未被领取、尚未尝试的原记录能移交。
+        moved = db.execute(update(Notification).where(
+            Notification.id == note.id, Notification.subscription_id == note.subscription_id,
+            Notification.team_id == sub.team_id, Notification.snapshot_id == report['snapshot_id'],
+            Notification.recipient_user_id == user.id, Notification.status == note.status,
+            Notification.attempts == 0, Notification.locked_until.is_(None), Notification.sent_at.is_(None),
+        ).values(subscription_id=sub.id))
+        if moved.rowcount != 1:
+            return '投递状态已变化，等待重新核对'
+        db.refresh(note)
+        check_recipient_scope(db, note, user, check_route=False)
+    if not note:
+        name = user.name if personal else report['team_name']
+        title = ('个人' if personal else '团队') + {'daily': '日报', 'weekly': '周报', 'monthly': '月报'}[sub.cadence]
+        name = ' '.join(name.splitlines())
+        note = Notification(dedupe_key=key, team_id=sub.team_id, subscription_id=sub.id,
+                            snapshot_id=report['snapshot_id'], recipient_user_id=user.id,
+                            subject=f'{name} {title} {period}',
+                            body=report_email(db.get(ReportSnapshot, report['snapshot_id'])))
+        db.add(note)
+    note.recipient = user.email or ''
+    note.account_id = account.id if account else None
+    note.error = reason
+    note.status = 'needs_attention' if reason else 'pending'
+    return reason
+
+
+def schedule_fingerprint(sub: ReportSubscription) -> tuple:
+    """仅包含影响周期和投递范围的配置，不包含调度过程中正常推进的状态。"""
+    return (sub.owner_id, sub.self_service, sub.enabled, sub.team_id, sub.report_type, sub.cadence,
+            sub.time, sub.weekday, sub.month_day, sub.created_at, sub.resumed_on,
+            tuple(sub.subject_user_ids or ()), tuple(sub.recipients or ()))
+
+
+def record_period_error(db: Session, sid: str, expected: tuple, period: str, exc: AppError) -> bool:
+    """只将失败记到原计划、原期次，后续月份按各自的授权快照继续处理。"""
+    db.rollback()
+    db.connection().exec_driver_sql('BEGIN IMMEDIATE')
+    sub = db.get(ReportSubscription, sid, populate_existing=True)
+    if not sub or not sub.enabled or schedule_fingerprint(sub) != expected:
+        db.rollback()
+        return False
+    sub.last_error, sub.status = exc.message, 'blocked'
+    if sub.self_service:
+        snapshots = select(ReportSnapshot.id).filter_by(
+            team_id=sub.team_id, cadence=sub.cadence, week_start=period,
+            subject_user_id=sub.owner_id if sub.report_type == 'personal' else None)
+        db.execute(update(Notification).where(
+            Notification.subscription_id == sid, Notification.snapshot_id.in_(snapshots),
+            Notification.recipient_user_id == sub.owner_id, Notification.attempts == 0,
+            Notification.locked_until.is_(None), Notification.sent_at.is_(None),
+            Notification.status.in_(('pending', 'preview', 'needs_attention')),
+        ).values(status='needs_attention', error=exc.message))
+    db.commit()
+    return True
+
+
+def deliver_period(db: Session, sub: ReportSubscription, period: str) -> None:
+    if sub.self_service and sub.cadence in ('weekly', 'monthly'):
+        with _first_delivery:
+            _deliver_period(db, sub, period)
+    else:
+        _deliver_period(db, sub, period)
+
+
+def _deliver_period(db: Session, sub: ReportSubscription, period: str) -> None:
+    from task_center.integrations.stage_reporting import stage_report
+
+    schedule = schedule_fingerprint(sub)
+    db.refresh(sub)
+    if schedule != schedule_fingerprint(sub):
+        return
+    owner = db.get(User, sub.owner_id, populate_existing=True)
+    if not sub.enabled or not owner or not owner.active:
+        raise AppError('FORBIDDEN', '订阅已停用或订阅人身份失效', 403)
+    personal = sub.report_type == 'personal'
+    if sub.self_service:
+        if sub.recipients or sub.subject_user_ids != ([owner.id] if personal else []):
+            raise AppError('FORBIDDEN', '本人订阅的报告主体或收件人已变化', 403)
+        owner = self_recipient(db, owner.id, sub.team_id, sub.report_type)
+    elif sub.cadence == 'monthly':
+        raise AppError('FORBIDDEN', '月报请由本人订阅', 403)
+    actor = principal_for_user(owner)
+    subjects = [personal_scope(db, actor, sub.team_id, uid)[0] for uid in sub.subject_user_ids] if personal else [None]
+    errors = []
+    for subject in subjects:
+        if sub.cadence == 'daily':
+            report = DailyScope(db, actor, sub.team_id, sub.report_type, subject.id if subject else None).report(period, generate=True)
+        elif sub.self_service:
+            # 手动提前保存的版本不锁定首投内容。一旦存在通知，包含待处理和结果未知的通知，
+            # 只复核其原始版本，不修改队列指向，也不重新计算本期。
+            prior = _period_notice(db, sub, owner, period)
+            snapshot_id = prior.snapshot_id if prior else None
+            if prior and not snapshot_id:
+                from task_center.integrations.weekly_mail import weekly_mail_snapshot
+                snapshot_id = weekly_mail_snapshot(db, prior).id
+            report = stage_report(db, actor, sub.team_id, sub.report_type, sub.cadence,
+                                  user_id=subject.id if subject else None, date=period, snapshot_id=snapshot_id,
+                                  generate=not prior, refresh=not prior)
+        else:
+            report = stage_report(db, actor, sub.team_id, sub.report_type, sub.cadence,
+                                  user_id=subject.id if subject else None, date=period, generate=True)
+        # 周、月快照可以独立提交。排队前重新读取订阅，避免覆盖同时发生的暂停或改期。
+        TaskService(db, actor).write_lock()
+        db.refresh(sub)
+        if schedule != schedule_fingerprint(sub):
+            db.rollback()
+            return
+        if sub.self_service:
+            recipients = [self_recipient(db, sub.owner_id, sub.team_id, sub.report_type)]
+        elif personal:
+            recipients = [subject]
+        else:
+            recipients = []
+            for address in dict.fromkeys(sub.recipients):
+                try:
+                    recipients.append(team_recipient(db, db.get(Team, sub.team_id), address))
+                except AppError as exc:
+                    errors.append(exc.message)
+        for user in recipients:
+            reason = _queue(db, sub, user, report, period)
+            if reason:
+                errors.append(f'{user.name}：{reason}')
+    sub.last_error = '；'.join(errors)
+    sub.status = 'blocked' if errors else 'active'
+    if sub.cadence == 'daily':
+        sub.last_day = period
+    elif sub.cadence == 'monthly':
+        sub.last_month = period
+    else:
+        sub.last_week = period
+    db.commit()
+
+
+def check_report_delivery(db: Session, note: Notification, user: User) -> None:
+    """投递前复核订阅、报告主体、收件人和订阅发起人的当前授权。"""
+    from task_center.extended import _manager_team, require_complete_team_scope
+    from task_center.integrations.reporting import check_weekly_authorization
+
+    sub = db.get(ReportSubscription, note.subscription_id) if note.subscription_id else None
+    snapshot = db.get(ReportSnapshot, note.snapshot_id) if note.snapshot_id else None
+    owner = db.get(User, sub.owner_id) if sub else None
+    error = AppError('MAIL_RECIPIENT_SCOPE_CHANGED', '报告订阅、收件人或项目授权已变化，请核对', 403)
+    if (not sub or not sub.enabled or not owner or not owner.active or not snapshot or snapshot.team_id != sub.team_id
+            or note.team_id != sub.team_id or sub.cadence != snapshot.cadence or user.id != note.recipient_user_id):
+        raise error
+    personal = sub.report_type == 'personal'
+    if sub.self_service:
+        if (owner.id != user.id or sub.recipients or sub.subject_user_ids != ([owner.id] if personal else [])
+                or not verified_address(user) or note.recipient.lower() != user.email.lower()):
+            raise error
+        if snapshot.cadence in ('daily', 'monthly'):
+            if note.dedupe_key != f'{snapshot.cadence}:{snapshot.id}:{user.id}':
+                raise error
+        elif personal:
+            # 已有的旧键按原订阅、收件人和报告周命名，保留未尝试通知的接替能力。
+            if note.dedupe_key != f'personal:{snapshot.id}:{user.id}' and not (
+                    note.dedupe_key.startswith('personal:') and note.dedupe_key.endswith(f':{user.id}:{snapshot.week_start}')):
+                raise error
+        elif not note.dedupe_key.startswith(f'weekly:{sub.team_id}:{snapshot.week_start}:'):
+            raise error
+    elif snapshot.cadence == 'monthly':
+        raise error
+    if personal:
+        if snapshot.subject_user_id != user.id or user.id not in sub.subject_user_ids:
+            raise error
+    elif snapshot.subject_user_id or (not sub.self_service and user.email not in sub.recipients):
+        raise error
+    try:
+        if not personal and not sub.self_service:
+            team_recipient(db, db.get(Team, sub.team_id), user.email)
+        for person in {owner, user}:
+            actor = principal_for_user(person)
+            if snapshot.cadence == 'daily':
+                scope = DailyScope(db, actor, sub.team_id, sub.report_type, snapshot.subject_user_id)
+                if not scope.allows(snapshot):
+                    raise error
+            elif personal:
+                check_personal_snapshot(db, actor, snapshot)
+            else:
+                _manager_team(db, actor, sub.team_id)
+                projects = require_complete_team_scope(db, actor, sub.team_id)
+                if not set(snapshot.data.get('_team_project_ids', [])).issubset(projects):
+                    raise error
+                check_weekly_authorization(db, actor, snapshot.data)
+    except AppError as exc:
+        raise error from exc
+
+
+def prepare_report_retry(db: Session, note: Notification) -> None:
+    user = db.get(User, note.recipient_user_id) if note.recipient_user_id else None
+    if not verified_address(user):
+        raise AppError('RECIPIENT_UNVERIFIED', '报告收件人尚未验证邮箱或已停用')
+    if note.recipient and user.email.lower() != note.recipient.lower():
+        raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED', '收件地址已变化，请先核对订阅', 403)
+    check_recipient_scope(db, note, user, check_route=False)
+    account = route_account(db, team_id=note.team_id)
+    check_account_route(db, account, note.team_id)
+    note.account_id = account.id
+    note.recipient = user.email

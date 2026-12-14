@@ -1,148 +1,125 @@
-# 105服务器个人智能体订阅
+# DevFlow 个人智能订阅
 
-日期：2026-12-11。状态：订阅接口、Skill与个人安装流程已实现并部署至105；真实网络、个人身份和只读MCP验证通过。首期暂停记录保留；后续个人订阅已由用户启用。本轮重新订阅保留其ACTIVE状态，客户端长期调度及真实开发闭环尚未验收。
+个人订阅让客户端定期领取本人获准执行的任务，在指定的本机项目中建立开发会话，并把交付证据送回 DevFlow 等待人工验收。平台提供任务、授权和 MCP 服务。扫描、开发和租约监督运行在能访问代码的客户端。部署平台容器不会启动客户端。
 
-## 1. 用户入口
+本文以 `https://tasks.example.org` 为示例。请替换成自己的平台公开地址。首次接入默认暂停，只有本人明确启用后才允许领取任务。自动调度和新建项目会话的示例适用于 Codex 桌面端，其他客户端需先核实相应能力。
 
-平台部署到105后，用户向自己的客户端说：
+## 1. 在平台准备个人授权
+
+进入「智能订阅」，按顶部项目、客户范围查看本人主执行或共同执行的在办任务。切换范围后页面重新查询，也可手动刷新。任务详情和系统设置都提供入口。
+
+1. 在「个人工作区」登记本机 Git 仓库根目录。客户没有单独配置目录时继承项目目录。核对项目 Git 地址、客户分支和本机 `origin`。
+2. 在「在线 MCP」准备一份覆盖目标项目、任务类型和所需操作的本人有效凭证。完整执行流程需要 `tasks:read`、`tasks:claim`、`tasks:write` 和 `results:submit`。读取输入材料另需 `files:read`，上传交付文件另需 `files:write`。权限以该凭证和成员当前权限的交集为准。
+3. 由有权管理任务的人员在任务详情确认允许 AI 自主执行，并填写 `ai_instructions`，说明目标、允许修改的范围和验收要求。历史未确认的任务须逐项核对，详见[任务 AI 自主执行确认](task-ai-confirmation.md)。
+4. 在「接入客户端」复制订阅说明。页面只显示由有效 `TASK_CENTER_PUBLIC_URL` 生成的地址。缺少地址时，请管理员核实部署配置。
+
+可以把以下说明交给自己的客户端。只告诉客户端本机密钥文件的位置，勿在对话、命令参数、URL、定时任务或日志里粘贴密钥值。
 
 ```text
-订阅 http://192.168.1.105:8000/agent-subscription，读取订阅内容并安装Skill。
-使用我自己的平台账户名称和Agent Key，在对应项目创建任务会话。
-先保持暂停，等我明确说启用后再开始。
+订阅 https://tasks.example.org/agent-subscription，检查来源和文件校验值后安装技能。
+使用我的平台账户、个人 Agent Key 安全文件和本机项目映射。
+首次安装保持暂停，等我明确启用后再开始扫描。
 ```
 
-每个人第一次都需要自己的账户名称、自己的Agent Key安全文件，以及本机项目目录和客户端项目ID。账户名称必须与Key代表成员一致；授权以服务端当前Key和成员权限交集为准，不能填写别人的名称切换身份。不能共用罗章成的Key。
+## 2. 校验平台与订阅资源
 
-Key仅存本人的安全文件，权限 `0600`，不放在订阅URL、提示词或定时任务正文中。安装脚本保存Key文件引用，输出及订阅下载包不含明文。
-
-平台可迁到105；有代码目录的客户端仍运行扫描和开发会话。只运行平台容器不会替客户端执行本地代码。无桌面服务器自动编码还需服务器CLI、认证、代码目录与独立会话适配，本轮没有将平台容器改造成编码执行器。
-
-## 2. 随平台发布的资源
-
-| 地址 | 内容 | 鉴权 |
+| 相对地址 | 用途 | 访问要求 |
 | --- | --- | --- |
-| `/agent-subscription` | JSON订阅说明、同源资源地址、SHA-256及默认暂停的调度约定 | 公开，无个人数据 |
-| `/agent-subscription/SKILL.md` | 可读Skill入口 | 公开 |
-| `/agent-subscription/subscribe.py` | 首次安装脚本，Python标准库实现 | 公开 |
-| `/agent-subscription/bundle.zip` | Skill、安装脚本、Runner、监督服务和依赖说明 | 公开，固定允许清单打包 |
-| `/api/v1/agent-subscription/profile` | 当前Key代表成员、当前获准项目和本人工作区 | Bearer + 本人账户名称 |
+| `/agent-subscription` | 订阅清单、同源资源地址、SHA-256、调度约定 | 公开 |
+| `/agent-subscription/SKILL.md` | 客户端操作说明 | 公开 |
+| `/agent-subscription/subscribe.py` | Python 标准库安装脚本 | 公开 |
+| `/agent-subscription/bundle.zip` | 订阅技能、开发技能、执行器、监督脚本和依赖清单 | 公开 |
+| `/api/v1/agent-subscription/profile` | 本人身份、凭证授权项目及本人工作区 | 本人凭证、`tasks:read` 和账户名称 |
+| `/mcp` | 任务读取、领取、续租、回报与送验 | 本人凭证及对应操作权限 |
 
-Profile使用 `Authorization: Bearer <本人Key>` 和 `X-Agent-Account`，中文名称在Header中按UTF-8百分号编码；脚本已处理该编码。缺少名称返回 `ACCOUNT_NAME_REQUIRED`，名称与Key不符返回 `ACCOUNT_KEY_MISMATCH`，失效或吊销Key拒绝访问。
+远程平台默认使用 HTTPS。先确认域名和证书可信，再核对清单中的 `base_url`、`skill_url`、`bootstrap_url`、`bundle_url`、`profile_url` 和 `mcp_url` 与用户指定地址的协议、主机和端口相同。遇到重定向、来源不同或校验失败就停止。SHA-256 能发现下载内容与清单不一致，仍需通过 HTTPS 确认清单来源。
 
-公开基址由 `TASK_CENTER_PUBLIC_URL` 决定，不采用浏览器传入的Host拼接。现有105配置为 `http://192.168.1.105:8000`；客户端明确允许该内网HTTP主机，其它远程主机默认要求HTTPS。以后改域名或HTTPS时统一修改公开基址，客户端重新核对订阅来源。SHA-256用于核对下载完整性，不替代HTTPS的传输真实性。
+受信内网确需 HTTP 时，操作人须在客户端安装或升级时显式设置 `DEVFLOW_TRUSTED_HTTP_ORIGIN`。值只包含 HTTP 协议、私有 IP 字面量和端口，不带路径或末尾斜杠。安装器只放行完全匹配的来源，不接受域名或公网 IP 作为例外。此设置不改变已安装的运行配置。HTTP 不加密凭证或任务内容，请优先使用 HTTPS。
 
-## 3. 首次客户端设置
+以下示例在一个新建的空目录执行，只下载公开资源。把 `base` 改为已确认的公开地址，保留末尾不带斜杠的形式。下载脚本和技能通过校验后再阅读并执行。安装脚本会在安装前再次核对安装包及包内技能的散列值。
 
-1. 读取用户指定订阅URL，验证Skill、bootstrap、profile、MCP、bundle地址全部同源，禁止把Key发往其他主机或查询参数。
-2. 下载bootstrap脚本，先核对其SHA-256再执行。脚本再次读取订阅，校验个人账户和Key，下载校验安装包。
-3. 客户端调用自己的项目列表，核对目录与真实项目ID，生成开发会话的个人映射JSON。缺映射时补齐，开发会话不使用最近项目、projectless或自动worktree。
-4. 调用脚本完成安装；默认目录为 `~/.agents/skills/devflow-subscription`。它保存个人配置和 `schedule.json`，初始 `paused:true`。
-5. 按Skill创建执行器虚拟环境、安装MCP依赖，读取生成的定时任务参数，通过客户端调度工具查重并创建/更新半小时heartbeat，固定targetThreadId指向本人唯一projectless调度会话；状态默认PAUSED，Runner用workdir指定个人控制目录，再回读核对。
-6. 只有本人明确启用后，才清除本人暂停标记、启动一分钟监督服务、启用每30分钟扫描；依次验证服务和调度状态。
+```bash
+set -eu
+umask 077
+base='https://tasks.example.org'
+curl --fail --silent --show-error "$base/agent-subscription" -o subscription.json
+curl --fail --silent --show-error "$base/agent-subscription/subscribe.py" -o subscribe.py
+curl --fail --silent --show-error "$base/agent-subscription/SKILL.md" -o SKILL.md
+python3 - "$base" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
 
-个人映射示例（占位值替换为真实值）：
+base = sys.argv[1]
+manifest = json.loads(Path("subscription.json").read_bytes())
+paths = {
+    "base_url": "", "mcp_url": "/mcp", "profile_url": "/api/v1/agent-subscription/profile",
+    "bootstrap_url": "/agent-subscription/subscribe.py", "skill_url": "/agent-subscription/SKILL.md",
+    "bundle_url": "/agent-subscription/bundle.zip",
+}
+if manifest.get("schema_version") != 1 or any(manifest.get(k) != base + v for k, v in paths.items()):
+    raise SystemExit("订阅版本或资源地址不匹配")
+for name, field in [("subscribe.py", "bootstrap_sha256"), ("SKILL.md", "skill_sha256")]:
+    if hashlib.sha256(Path(name).read_bytes()).hexdigest() != manifest.get(field):
+        raise SystemExit(f"{name} 校验失败")
+print("订阅清单、安装脚本和技能入口校验通过")
+PY
+```
+
+## 3. 绑定项目并安装
+
+将本人 Agent Key 存入仓库外的私有文件，文件权限设为 `0600`，父目录建议为 `0700`。安装脚本用 `Authorization: Bearer <本人凭证>` 和 `X-Agent-Account` 请求个人资料，并对账户名称做 UTF-8 百分号编码。缺少账户名称返回 `ACCOUNT_NAME_REQUIRED`，名称与凭证代表的成员不符返回 `ACCOUNT_KEY_MISMATCH`。换名字无法切换身份。
+
+向客户端查询已登记的项目列表，以仓库绝对路径匹配客户端项目 ID。在下载目录准备 `projects.json`，键为授权的平台项目 ID。以下内容需要换成个人配置。
 
 ```json
 {
   "<平台项目ID>": {
-    "directory": "/absolute/path/to/project",
-    "codex_project_id": "<客户端已登记项目ID>"
+    "directory": "/absolute/path/to/repository",
+    "codex_project_id": "<该目录对应的客户端项目ID>"
   }
 }
 ```
 
-安装命令在bootstrap脚本保存目录执行：
+在同一目录运行已校验的脚本。将账户名和文件路径换成本人的值。
 
 ```bash
-python3 subscribe.py --subscription http://192.168.1.105:8000/agent-subscription \
-  --account '<本人平台账户名称>' --key-file '<本人Key安全文件绝对路径>' \
-  --projects '<个人项目映射JSON绝对路径>'
+python3 subscribe.py --subscription "$base/agent-subscription" \
+  --account '<本人平台账户名称>' \
+  --key-file "$HOME/.config/devflow/agent.key" \
+  --projects "$PWD/projects.json"
 ```
 
-安装脚本本身不调用模型，不创建运行中的定时任务。Skill指导客户端调用实际调度工具创建个人任务；只有读取网页或下载Skill不会自动开始后台轮询。
+安装成功后，返回的 `installed`、`config` 和 `schedule` 分别指向安装目录、个人配置和调度描述。默认安装目录是 `~/.agents/skills/devflow-subscription`。配置只保存密钥文件引用。其他账户或平台请使用独立的 `--home` 技能父目录或独立系统账户，避免覆盖现有配置。
 
-重复安装相同来源、身份和版本时保留已有配置、Key引用、暂停选择和执行历史。不同账户使用独立安装目录（`--home`）或不同操作系统账户；同名Skill被其他身份占用时拒绝覆盖。用户说“重新订阅”时，下载并校验最新bootstrap，再执行 `python3 subscribe.py --subscription <原订阅URL> --update --max-parallel-tasks 6`。默认沿用原账户、Key文件引用和项目映射，不必再次粘贴Key。校验本人身份和下载包后，更新Skill/执行器，保留个人状态、虚拟环境和原启停选择，旧安装留作回退。
+按[执行器操作说明](codex-runner-operations.md)安装独立 Python 环境与 `devflow-task-worker`，注册一个固定调度会话和半小时扫描任务，回读确认 `PAUSED`。安装脚本只生成配置，客户端负责注册和启停。启用前用 `status`、`inspect` 核对身份、项目映射和可见任务，确认监督服务能持续运行。
 
-若有在途、待送验、隔离或未决写入则返回 `UPDATE_TASKS_ACTIVE`，处理原任务后再更新。更新与Runner共用文件锁，并通过系统原子目录交换切换；不支持原子交换时拒绝更新，避免安装目录短暂消失。生成的新 `schedule.json` 保留 `automation_id`，客户端必须用该ID更新原定时任务；旧记录无ID时按订阅地址、账户、项目查重，多条匹配先报告，不创建重复任务。仅下载新版包还不算重订阅完成。
+## 4. 领取、交付与人工验收
 
-订阅包内所有ZIP条目使用固定时间和权限元数据；源文件未改变时SHA-256应保持稳定，避免仅因下载时刻不同触发校验失败。
+1. **扫描本人获准执行的任务。** 本人为主执行人或在 `collaborator_ids` 中，且任务处于待开始或进行中、人工确认有效、说明非空、允许 `claim_task` 时，才可能领取。仅有管理权或负责人身份不能代替执行关系。草稿不自动发布，远程人工任务不启动开发。
+2. **核对本机环境再领取。** 客户端检查目录、仓库根、`origin`、指定分支、干净工作区和可用槽位。平台显示「可执行」只说明平台已知条件齐备。一个任务同时只有一个有效租约，领取不改变主执行人。默认最多 6 个任务，可设 1 至 6 个，同一仓库目录串行。
+3. **在指定项目开发并回报。** 固定调度会话每 30 分钟扫描，只有本次领取的任务才新建对应项目的开发会话。监督服务约每分钟复核授权与租约，每 30 分钟按实际观察回报进展。开发会话通过项目内任务单、授权检查点和成果文件交接。
+4. **提交证据，等待人工验收。** 开发会话完成分析、开发、至少两轮验证和中文 Git 本地提交。执行器核对当前需求、提交、工作区和验证记录，上传交付材料并通过 MCP 送验。`pending_review` 表示等待人员验收。订阅不自动验收、推送或部署。
 
-## 4. 扫描、会话与交付
+「执行中」需要有效租约和领取后该凭证的进度回报。历史回报、进度 100% 或会话退出均不能证明当前仍在运行或已通过验收。客户端启停状态需在客户端核对。
 
-流程为：本人每30分钟定时任务 → Runner完整扫描草稿与本人待办 → 校验授权、项目、目录、仓库和分支 → 原子领取 → 在指定客户端项目创建独立会话 → attach真实会话ID → 分析开发、测试审阅、修复复验 → 中文Git本地提交 → MCP上传证据并送验。
+暂停任务或项目、终止、人工送验、撤销授权、变更仓库或客户分支、变更有效工作区或关联输入材料共享范围，都可能使原租约失效。服务端拒绝失效租约回填。恢复任务或改回原设置后仍要重新核验和领取。发生失租、撤权或派发结果不确定时，保留原状态和未提交文件，按[隔离与恢复流程](codex-runner-operations.md#隔离与恢复)操作。
 
-扫描采用固定会话heartbeat，每半小时在本人同一projectless调度会话继续，后续不再逐轮新建扫描会话。仅首次没有调度会话时创建一次，并在重新订阅时保留targetThreadId。只有领取后开启的开发会话才放入任务映射的项目。开发会话标题使用功能说明，不显示任务编号；内部仍保留任务ID、run_id和threadId校验。重新订阅会迁移旧扫描项目配置至个人控制目录，保留任务状态、项目映射和启停选择。
+## 5. 页面接口与派发记录
 
-每个本地执行器默认最多6个任务槽位，可设1–6，超过6或非法值拒绝；同一仓库目录继续串行，未确认停止的隔离任务也占槽。旧配置较低限制保留，可重新订阅时显式指定6。
+`GET /api/v1/automation` 只查询登录人的候选任务、当前授权及回报，支持 `project_id`、`customer_id`、`team_id` 筛选。响应不含凭证值、租约 ID 或本机目录字段。网页不代理客户端领取、续租或送验。
 
-开发会话开场只展示任务信息，执行规范集中在伴随技能devflow-task-worker。安装器只追加有条件的本机AGENTS入口，保留和备份原规则；不修改业务项目AGENTS，首次注册不影响在途Runner。开发会话不再调用中央Runner、MCP或平台状态接口。它只在项目内读取任务单和最长120秒有效的本地授权检查点，完成需求、开发、多轮验证和中文Git本地提交，最后原子写入 `.agent-tmp/devflow/<run_id>/result.json`。获准材料由调度器预取并分别保存，任务单仅保存路径及SHA-256，不内联大材料。补丁格式、编译或测试等可修正失败由开发会话自行修复复验。
+`GET /api/v1/tasks/{task_id}/dispatch` 返回有权查看的任务投递摘要，包括动作、收件人姓名、状态、时间、次数和失败原因。地址、正文和主管操作留在通知队列。
 
-一分钟监督负责续租、授权复核、本地成果识别、工作区观察及每半小时回报；新会话绑定成功时立即清除旧阻塞说明。半小时scan负责核对成果身份、需求摘要、真实HEAD、干净工作区和两轮验证，上传artifact_paths并送验pending_review。网络不确定时复用原请求ID，不重复送验。已核对完成的成果不再受开发四小时时限阻断。旧finish协议仍兼容既有任务。
+- 草稿不发信。发布时没有主执行人则不群发。已指派时通知主执行人和共同执行人，改派通知新旧执行人，退回通知执行人，每次送验只通知验收人。
+- 邮件包含动作、下一步、项目、编号、标题、期限和任务链接。按动作、任务版本和收件成员去重。发送及人工重试前复核分工、任务阶段、交付版本、项目权限和发件路由。
+- 缺少可用配置、地址未验证或使用演示地址时仅预览。修复配置后由主管在队列核对并重试。发送结果不确定时先核对，避免重复发信。「已发送」表示邮件服务器接受发送或人工已核对，无法证明收件人已读。
 
-草稿不自行发布；本人作为主执行人或共同执行人均可在scope和当前授权范围领取，同任务只有一个有效租约。任务还须人员确认AI自主执行并填写ai_instructions。仅管理/负责人身份不表示可执行；未授权、未确认或远程人工任务不启动。送验不自动验收、推送或部署。
+## 6. 更新与发布检查
 
-暂停时不发起任何任务业务调用：每30分钟扫描返回 `paused:true`、空派发；监督不续租/回填；worker的check、写入、重放和recover均拒绝执行。保留所有状态，不因改为105地址而恢复。只读inspect仍可按需执行；人工恢复需先取得用户明确许可解除暂停，不能在暂停中重放待确认的领取或送验。
+重新订阅时，从原地址重新下载并校验最新版安装脚本。在同一下载目录执行 `python3 subscribe.py --subscription "$base/agent-subscription" --update`。自定义安装目录须传原 `--home`。更新沿用账户、密钥引用、项目映射、状态、虚拟环境、并发上限和原启停选择。只有确需调整容量时才传 `--max-parallel-tasks`。
 
-网络不确定写请求按相同工具、请求ID和参数重放。取消、撤权、失租、会话结果不确定时隔离仓库；确认旧命令停止后才能恢复，不直接删状态重新派发。平台变更只允许Runner/MCP；接口不支持则阻塞，禁止转用浏览器或人类会话绕过。
+遇到 `RUNNER_BUSY` 时等待当前操作结束。遇到 `UPDATE_TASKS_ACTIVE` 时先核对在途、待送验、隔离任务和未决请求。更新需要系统支持原子目录交换，旧安装保留供回退。更新后同步配套开发技能，按 `schedule.json` 更新原客户端调度并回读，避免重复扫描。
 
-首期自动创建会话使用Codex桌面工具。Claude Code、CodeBuddy可以阅读Skill，但各自定时/会话适配未联调，不宣称已有同等无人值守兼容性。
+平台维护者应显式配置无路径、无查询参数、无凭证的 `TASK_CENTER_PUBLIC_URL`。按[订阅资源打包实现](../backend/src/task_center/agent_subscription.py)检查构建上下文和最终镜像，至少应包含后端与 `agent_runner` 模块、`skills/devflow-subscription/`、`skills/devflow-task-worker/`、`scripts/codex_runner.py`、`scripts/codex_supervisor.py` 和 `scripts/devflow_worker.py`。预构建镜像另需 `frontend-dist/`。不要打包密钥、本机配置、业务数据或日志。
 
-## 5. 与105平台一起部署
-
-105已更新至 `devflow-task-center:20261211-subscription-164133`，以下资源随平台镜像发布。备份与验证见 [105部署记录](deploy-105.md)。
-
-- `backend/src/task_center/agent_subscription.py` 及路由注册。
-- `skills/devflow-subscription/` 完整目录。
-- `scripts/codex_runner.py`、`scripts/codex_supervisor.py` 和后端 `agent_runner` 模块。
-- `deploy/Dockerfile` 与 `deploy/Dockerfile.prebuilt` 均已复制上述资源，镜像不需要写入Skill目录。
-- `.dockerignore` 排除 `.keys`，不要将本机密钥、个人运行配置、数据库或日志打入镜像。
-
-采用预构建部署包时，构建上下文必须同时包括 `backend/`、`skills/devflow-subscription/`、两个 `scripts/` 文件及 `frontend-dist/`，不能沿用只复制后端和前端的旧精简目录。沿用现有 `config.env`、数据迁移、500MB限制和回退流程，不把示例空库覆盖到现有库。
-
-105部署完成后，可先只读验证（工作目录任意，需要能访问内网105）：
-
-```bash
-curl --fail http://192.168.1.105:8000/health/ready
-curl --fail http://192.168.1.105:8000/agent-subscription
-curl --fail http://192.168.1.105:8000/agent-subscription/SKILL.md
-```
-
-用本人的Key在客户端运行首次安装，再核对返回身份、授权范围、Skill校验、项目映射及PAUSED状态。不要通过URL或终端历史直接写Key。105未上线或接口不符时保持暂停，不回退成本机平台写入。
-
-## 6. 本次暂停和验证
-
-原本机五分钟任务 `55102e9a-f2e0-4dc3-a667-f149ae2eb733` 已设PAUSED；原用户监督服务 `com.devflow.codex-supervisor` 已卸载且禁用登录自启。原开发会话已处于idle，未新开开发会话。
-
-本机个人配置已改为105的MCP与订阅URL，并设置 `paused:true`；状态目录保留PAUSED标记。旧任务及隔离记录原样保留，没有自动认领、恢复或重新提交。
-
-自动验证覆盖公开资源与包校验、姓名/Key一致性、撤权、个人目录隔离、同源限制、Zip路径逃逸、重复安装保留暂停选择、个人监督服务名称、暂停时无平台调用及既有MCP回归。Skill已通过官方结构验证，并由独立代理离线检查订阅、暂停及身份场景。
-
-本轮全后端测试506项通过，订阅、安装、执行器及MCP专项117项通过。Skill官方结构校验和离线前向验证通过；发布包解包后的Runner与安装脚本均可运行帮助入口。后续已完成增量镜像构建及105更新，健康检查、资源哈希、个人profile与官方SDK只读MCP均通过；仍未验证客户端定时长期运行、跨客户端自动会话适配和真实开发送验闭环。
-
-
-## 7. 六任务、完成对账及授权错误更新
-
-2026-12-11后续实现：新配置默认6槽，scan自动对账finish记录，--update重新订阅更新原定时任务和Skill。新增专项及原MCP回归145项通过，全后端604项通过，Skill结构与独立行为审查通过。真实六任务同时开发、后台五分钟完成对账及跨系统重订阅仍需现场验收。
-
-本次实际ExceptionGroup根因为旧Key被105以401 UNAUTHENTICATED拒绝。用户提供有效且同一凭证ID的新Key后，已安全更新本人安装的Key文件，profile返回200，真实SDK读取任务恢复；原任务租约已过期，因此保留lost隔离与未提交文件，没有擅自完成、送验或重领。
-
-新版连接在初始化MCP前核对个人profile，401/403/428等返回稳定脱敏错误码；展开嵌套ExceptionGroup，不再只显示包装类型。Key不输出到日志或状态。本人已安装配置的并发上限调整为6，保留其当前启用状态。经用户报告及会话工具确认旧任务已停止后，归档了失租记录，原未提交项目文件与执行历史保留；随后真实执行--update更新本地Skill、执行器和原定时任务（ID不变），回读确认ACTIVE、并发6。没有把未完成任务冒报完成。
-
-新版已发布至105镜像 `devflow-task-center:20261211-runner-v2-173516`，在原 `20261211-180000` 镜像上增量叠加，不覆盖其他功能。备份位于 `/opt/devflow/backups/20261211-runner-v2-173516`；数据表哈希、健康、资源哈希及500MB限制通过。更新后的本地客户端实际inspect和scan均exit 0，不再返回ExceptionGroup；其中inspect读取9条可见任务，scan本轮无新派发或送验。
-
-本轮最后合并后再次全量604项通过；订阅/执行器/MCP专项145项通过，独立复核83项通过。六个真实任务并行开发与五分钟真实完成送验的长时现场流程尚未完整验收。
-
-
-## 8. 多人共同执行范围
-
-本人并非首位/主执行人，但在 `collaborator_ids` 中时，同样纳入MCP列表、详情及自动客户端扫描；可按scope领取并回填，不修改任务主执行人。移除执行关系立即停止访问和租约。同一任务仍串行领取，避免多人Agent重复开发、覆盖进度或重复送验。已有客户端需重新订阅更新配套Runner；运行中的任务不强行覆盖。
-
-本轮共同执行修复验证：后端619项、MCP/执行器/多执行人专项119项通过；独立审查74项通过。服务端与客户端均使用“主执行人或共同执行人包含本人”的判断，测试确认领取不改主执行人、工时归实际成员、同任务租约竞争和成员移除失权。
-
-
-本轮修复已随 `9deced3` 推送并部署至105最新版，真实MCP查到1张非本人主执行、但包含本人共同执行的任务，详情及可用操作校验通过。本人客户端与原定时任务已更新至配套版本，原ID不变、容量6；保留更新时实际PAUSED状态，没有擅自启用。完整版本、备份与验证见 [105部署记录](deploy-105.md)。
-
-## 任务AI自主执行确认
-
-订阅只下发本人执行或共同执行、且人工确认允许AI自主完成的任务；确认时须填写`ai_instructions`。历史任务默认未确认，须由任务管理者在任务中心核对，不自动回填授权。没有执行人、未确认、远程人工任务均不进入自动领取范围。服务端立即按此过滤，更新订阅后新版Runner也会检查确认标志和说明，并把详细说明纳入每次需求与成果核验。详见[任务AI确认](task-ai-confirmation.md)。
+发布后先检查 `/health/ready`，再按第 2 节校验订阅资源。固定文件清单、内容和 ZIP 元数据不变时，重复下载的散列值应一致。随后用隔离账户验证个人授权、安装后暂停、启用、派发、提交证据和人工验收。服务健康与订阅可安装需要分别核验。更多接口细节见 [MCP 接口契约](mcp-contract.md)。

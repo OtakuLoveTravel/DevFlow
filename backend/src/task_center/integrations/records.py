@@ -1,7 +1,7 @@
 """Persistent records owned by assistant, delivery notifications and reporting."""
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import Boolean, Integer, JSON, String, Text, UniqueConstraint, ForeignKey
+from sqlalchemy import Boolean, Index, Integer, JSON, String, Text, UniqueConstraint, ForeignKey, text
 from sqlalchemy.orm import Mapped, mapped_column
 from task_center.core.database import Base
 
@@ -76,6 +76,7 @@ class NotificationAttempt(Base):
 
 class ReportSnapshot(Base):
     __tablename__ = 'report_snapshots'
+    cadence: Mapped[str] = mapped_column(String, default='weekly', server_default='weekly')
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
     subject_user_id: Mapped[str | None] = mapped_column(String, nullable=True)
     snapshot_key: Mapped[str] = mapped_column(String, unique=True)
@@ -91,6 +92,14 @@ class ReportSnapshot(Base):
 
 class ReportSubscription(Base):
     __tablename__ = 'report_subscriptions'
+    __table_args__ = (
+        Index('uq_self_report_subscription', 'owner_id', 'team_id', 'report_type', 'cadence',
+              unique=True, sqlite_where=text('self_service = 1')),
+    )
+    cadence: Mapped[str] = mapped_column(String, default='weekly', server_default='weekly')
+    self_service: Mapped[bool] = mapped_column(Boolean, default=False, server_default='0')
+    month_day: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
+    last_month: Mapped[str | None] = mapped_column(String, nullable=True)
     id: Mapped[str] = mapped_column(String, primary_key=True, default=uid)
     owner_id: Mapped[str] = mapped_column(String)
     team_id: Mapped[str] = mapped_column(String, index=True)
@@ -102,6 +111,8 @@ class ReportSubscription(Base):
     weekday: Mapped[int] = mapped_column(Integer, default=4)
     time: Mapped[str] = mapped_column(String, default='17:30')
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_day: Mapped[str | None] = mapped_column(String, nullable=True)
+    resumed_on: Mapped[str | None] = mapped_column(String, nullable=True)
     last_week: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[str] = mapped_column(String, default=now)
 

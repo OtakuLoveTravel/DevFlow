@@ -17,11 +17,11 @@ def test_subscription_bundle_hash_does_not_change_with_wall_clock(monkeypatch):
 
 def test_public_manifest_and_bundle_deploy_without_personal_secrets(monkeypatch):
     from task_center.main import app
-    monkeypatch.setenv('TASK_CENTER_PUBLIC_URL','http://192.168.1.105:8000')
+    monkeypatch.setenv('TASK_CENTER_PUBLIC_URL','https://tasks.example.org')
     c=TestClient(app)
     response=c.get('/agent-subscription');assert response.status_code==200
     manifest=response.json()
-    assert manifest['mcp_url']=='http://192.168.1.105:8000/mcp'
+    assert manifest['mcp_url']=='https://tasks.example.org/mcp'
     assert manifest['schedule']['status']=='PAUSED'
     assert manifest['schedule']['scan_interval_seconds']==1800
     skill=c.get('/agent-subscription/SKILL.md');assert skill.status_code==200
@@ -31,9 +31,23 @@ def test_public_manifest_and_bundle_deploy_without_personal_secrets(monkeypatch)
     names=zipfile.ZipFile(io.BytesIO(bundle.content)).namelist()
     assert 'devflow-subscription/SKILL.md' in names
     assert 'devflow-subscription/runtime/scripts/codex_runner.py' in names
+    assert 'devflow-subscription/runtime/scripts/devflow_worker.py' in names
+    assert 'devflow-subscription/worker-skill/SKILL.md' in names
+    assert 'devflow-subscription/worker-skill/scripts/context.py' in names
     assert 'devflow-subscription/scripts/subscribe.py' in names
     assert all(not any(x in n for x in ['.env','.keys','state.json','config.json']) for n in names)
     assert b'tc_agent_' not in bundle.content
+
+
+def test_container_builds_copy_all_runtime_subscription_sources():
+    from pathlib import Path
+    deploy=Path(__file__).resolve().parents[2]/'deploy'
+    for recipe in ('Dockerfile','Dockerfile.prebuilt'):
+        sources={path for line in (deploy/recipe).read_text().splitlines()
+                 if line.startswith('COPY ') for path in line.split()[1:-1]}
+        for name in ('skills/devflow-subscription/','skills/devflow-task-worker/',
+                     'scripts/codex_runner.py','scripts/codex_supervisor.py','scripts/devflow_worker.py'):
+            assert name in sources, (recipe,name)
 
 
 def test_profile_uses_key_owner_and_enforces_account_name(mcp_db):
@@ -65,9 +79,9 @@ def test_profile_revoked_key_is_rejected(mcp_db):
 
 def test_bootstrap_script_has_same_origin_verified_entry(monkeypatch):
     from task_center.main import app
-    monkeypatch.setenv('TASK_CENTER_PUBLIC_URL','http://192.168.1.105:8000')
+    monkeypatch.setenv('TASK_CENTER_PUBLIC_URL','https://tasks.example.org')
     c=TestClient(app);m=c.get('/agent-subscription').json()
-    assert m['bootstrap_url']=='http://192.168.1.105:8000/agent-subscription/subscribe.py'
+    assert m['bootstrap_url']=='https://tasks.example.org/agent-subscription/subscribe.py'
     response=c.get('/agent-subscription/subscribe.py')
     assert response.status_code==200
     assert hashlib.sha256(response.content).hexdigest()==m['bootstrap_sha256']

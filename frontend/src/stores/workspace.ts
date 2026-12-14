@@ -1,13 +1,65 @@
 import { defineStore } from 'pinia'
 import { api, setCsrfToken } from '../api/client'
 import type { Row } from '../domain'
+
 export const useWorkspace=defineStore('workspace',{
- state:()=>({user:null as Row|null,workspaces:[] as Row[],teams:[] as Row[],projects:[] as Row[],users:[] as Row[],templates:[] as Row[],milestones:[] as Row[],customers:[] as Row[],projectCustomers:[] as Row[],projectId:'',customerId:'',teamId:'',ready:false}),
+ state:()=>({
+   user:null as Row|null,workspaces:[] as Row[],teams:[] as Row[],projects:[] as Row[],users:[] as Row[],
+   templates:[] as Row[],milestones:[] as Row[],customers:[] as Row[],projectCustomers:[] as Row[],
+   projectId:'',customerId:'',teamId:'',ready:false,requestId:0
+ }),
  actions:{
-  async refresh(){const data=await api('/bootstrap');this.user=data.user;this.teams=data.teams||[];this.projects=data.projects||[];try{const [projects,teams]=await Promise.all([api('/projects'),api('/teams')]);this.projects=projects;this.teams=teams}catch{};this.users=data.users||[];this.templates=data.templates||[];this.milestones=data.milestones||[];this.customers=data.customers||[];this.projectCustomers=data.project_customers||[];if(data.csrf_token)setCsrfToken(data.csrf_token);try{this.workspaces=await api('/workspaces')}catch{};this.ready=true},
-  async restore(){try{const me=await api('/auth/me');this.user=me.user||me;if(me.csrf_token)setCsrfToken(me.csrf_token);if(!this.user?.must_change_password)await this.refresh();this.ready=true}catch{this.user=null;this.ready=true}},
-  async login(identifier:string,password:string){const data=await api('/auth/login','POST',{identifier,password});setCsrfToken(data.csrf_token||'');this.user=data.user||data;if(!this.user?.must_change_password)await this.refresh();this.ready=true},
-  async changePassword(current_password:string,new_password:string){const data=await api('/auth/password/change','POST',{current_password,new_password});this.user=data.user||data;await this.refresh()},
-  async logout(){await api('/auth/logout','POST');this.user=null;setCsrfToken('')}
+  clearSession(){
+    const next=this.requestId+1
+    this.$reset()
+    this.requestId=next
+    setCsrfToken('')
+  },
+  async refresh(){
+    const request=++this.requestId
+    const data=await api('/bootstrap')
+    if(request!==this.requestId)return
+    const [projects,teams,workspaces]=await Promise.all([
+      api('/projects').catch(()=>data.projects||[]),
+      api('/teams').catch(()=>data.teams||[]),
+      api('/workspaces').catch(()=>[])
+    ])
+    // 完整的账号及授权范围一次更新，退出前发起的请求不能恢复旧会话。
+    if(request!==this.requestId)return
+    this.$patch({
+      user:data.user,teams,projects,workspaces,users:data.users||[],templates:data.templates||[],
+      milestones:data.milestones||[],customers:data.customers||[],projectCustomers:data.project_customers||[],
+      ready:true
+    })
+    if(data.csrf_token)setCsrfToken(data.csrf_token)
+  },
+  async enter(data:Row){
+    setCsrfToken(data.csrf_token||'')
+    const user=data.user||data
+    if(user.must_change_password){
+      this.user=user
+      this.ready=true
+    }else await this.refresh()
+  },
+  async restore(){
+    this.clearSession()
+    try{await this.enter(await api('/auth/me'))}
+    catch{this.clearSession();this.ready=true}
+  },
+  async login(identifier:string,password:string){
+    const data=await api('/auth/login','POST',{identifier,password})
+    this.clearSession()
+    try{await this.enter(data)}
+    catch(error){this.clearSession();this.ready=true;throw error}
+  },
+  async changePassword(current_password:string,new_password:string){
+    await api('/auth/password/change','POST',{current_password,new_password})
+    await this.refresh()
+  },
+  async logout(){
+    await api('/auth/logout','POST')
+    this.clearSession()
+    this.ready=true
+  }
  }
 })

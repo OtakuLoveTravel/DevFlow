@@ -10,6 +10,7 @@ import DeploymentsPanel from '../src/components/DeploymentsPanel.vue'
 import TimelinePanel from '../src/components/TimelinePanel.vue'
 import SettingsPanel from '../src/components/SettingsPanel.vue'
 import WorkspaceSettings from '../src/components/WorkspaceSettings.vue'
+import ReportsPanel from '../src/components/ReportsPanel.vue'
 import PersonalReports from '../src/components/PersonalReports.vue'
 import ImportsPanel from '../src/components/ImportsPanel.vue'
 import AccountPanel from '../src/components/AccountPanel.vue'
@@ -50,7 +51,12 @@ describe('各业务菜单快捷筛选真实组件',()=>{
   const {state,app}=mount(WorkspaceSettings);await flush();state.rows=[{id:'default',project_id:'p',customer_id:null,local_directory:'/work/Alpha'},{id:'customer',project_id:'p',customer_id:'c',local_directory:'/work/Client'}];state.projectQuick='missing';expect(state.projectRows.map((r:any)=>r.id)).toEqual(['q']);state.directoryQuick='customer';expect(state.directoryRows.map((r:any)=>r.id)).toEqual(['customer']);state.directoryKeyword='Alpha';expect(state.directoryRows).toHaveLength(1);state.directoryQuick='default';expect(state.directoryKeyword).toBe('Alpha');expect(state.directoryRows.map((r:any)=>r.id)).toEqual(['default']);app.unmount()
  })
  it('个人周报快捷周期保持一周维度，订阅状态独立筛选',async()=>{
-  const {state,app}=mount(PersonalReports);await flush();const current=state.week;state.selectQuickWeek('previous');expect(Date.parse(current)-Date.parse(state.week)).toBe(7*86400000);state.selectQuickWeek('current');expect(state.week).toBe(current);state.rows=[{id:'a',enabled:true,team_id:'t',subject_user_ids:['u']},{id:'b',enabled:false,team_id:'t',subject_user_ids:['v']}];state.subscriptionQuick='paused';expect(state.subscriptionRows.map((r:any)=>r.id)).toEqual(['b']);state.subscriptionKeyword='本人';expect(state.subscriptionRows).toEqual([]);app.unmount()
+  const panel=mount(ReportsPanel);await flush()
+  const current=panel.state.date
+  panel.state.shiftPeriod(-1)
+  expect(Date.parse(current)-Date.parse(panel.state.date)).toBe(7*86400000)
+  panel.state.shiftPeriod(1);expect(panel.state.date).toBe(current);panel.app.unmount()
+  const {state,app}=mount(PersonalReports);await flush();state.rows=[{id:'a',enabled:true,team_id:'t',subject_user_ids:['u']},{id:'b',enabled:false,team_id:'t',subject_user_ids:['v']}];state.subscriptionQuick='paused';expect(state.subscriptionRows.map((r:any)=>r.id)).toEqual(['b']);state.subscriptionKeyword='本人';expect(state.subscriptionRows).toEqual([]);app.unmount()
  })
  it('导入快捷状态与关键词组合，不触发确认导入',async()=>{
   const {state,app}=mount(ImportsPanel);await flush();state.batches=[{id:'p',status:'preview',source_name:'需求.xlsx'},{id:'a',status:'applied',source_name:'完成.xlsx'}];vi.mocked(fetch).mockClear();state.quick='pending';expect(state.batchRows.map((r:any)=>r.id)).toEqual(['p']);state.keyword='完成';expect(state.batchRows).toEqual([]);expect(fetch).not.toHaveBeenCalled();app.unmount()

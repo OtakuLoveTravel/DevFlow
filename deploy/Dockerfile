@@ -15,9 +15,12 @@ FROM python:3.13-slim
 RUN groupadd --gid 10001 taskcenter && useradd --uid 10001 --gid 10001 --create-home taskcenter && mkdir -p /data && chown taskcenter:taskcenter /data
 WORKDIR /app
 COPY --from=python-build /app/.venv /app/.venv
-COPY backend/ /app/backend/
+COPY backend/alembic.ini backend/requirements.lock backend/pyproject.toml /app/backend/
+COPY backend/src/ /app/backend/src/
+COPY backend/migrations/ /app/backend/migrations/
 COPY skills/devflow-subscription/ /app/skills/devflow-subscription/
-COPY scripts/codex_runner.py scripts/codex_supervisor.py /app/scripts/
+COPY skills/devflow-task-worker/ /app/skills/devflow-task-worker/
+COPY scripts/codex_runner.py scripts/codex_supervisor.py scripts/devflow_worker.py /app/scripts/
 COPY --from=web /build/frontend/dist /app/backend/src/task_center/static
 ENV PYTHONPATH=/app/backend/src PATH=/app/.venv/bin:$PATH TASK_CENTER_DATA_DIR=/data PYTHONUNBUFFERED=1
 USER 10001:10001

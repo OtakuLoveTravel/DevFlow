@@ -3,7 +3,7 @@ import {computed,onMounted,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api,query} from '../api/client'
 import {useWorkspace} from '../stores/workspace'
-import {type Row,nameOf,today,statusLabel,isManager,businessDate,statisticalTasks} from '../domain'
+import {type Row,nameOf,today,statusLabel,isManager,businessDate,statisticalTasks,isOverdue} from '../domain'
 import {matchesKeyword} from '../composables/useKeywordFilter'
 import TaskDetail from './TaskDetail.vue'
 import QuickFilters from './QuickFilters.vue'
@@ -18,7 +18,7 @@ const keywordRows=computed<Row[]>(()=>statisticalTasks(rows.value,store.projects
 const {quick,quickOptions,filteredRows}=useQuickFilter(keywordRows,()=>[
  {value:'pending',label:'未闭环',matches:(row:Row)=>['todo','in_progress','pending_review'].includes(row.status)},
  {value:'review',label:'待验收',matches:(row:Row)=>row.status==='pending_review'},
- {value:'overdue',label:'逾期未完成',matches:(row:Row)=>row.status!=='accepted'&&!!row.due_date&&row.due_date<today()},
+ {value:'overdue',label:'逾期未完成',matches:(row:Row)=>isOverdue(row,today())},
  {value:'mine',label:'本人执行',matches:(row:Row)=>row.assignee_id===store.user?.id||(row.collaborator_ids||[]).includes(store.user?.id)},
  {value:'unplanned',label:'缺少截止时间',matches:(row:Row)=>!row.due_date}
 ])

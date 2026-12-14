@@ -18,7 +18,7 @@ from task_center.core import database
 from task_center.core.errors import AppError
 from task_center.core.security import Principal
 from task_center.models import AuditEvent, File, Milestone, PlanVersion, Project, ProjectMember, ProjectTeam, Task, TaskCollaborator, TaskEvent, TaskFile, Team, User, Customer, ProjectCustomer
-from task_center.services import TaskService, serialize, agent_executable, ai_execution_ready
+from task_center.services import TYPES, TaskService, serialize, agent_executable, ai_execution_ready
 from .models import AgentCredential, AgentUpload, IdempotencyRecord, TaskLease, new_id, now
 from .tools import TOOL_SCHEMAS
 
@@ -186,7 +186,7 @@ def issue_credential(db, actor: Principal, data: dict) -> dict:
         raise AppError('FORBIDDEN', '代表成员没有所选项目权限', 403)
     expires_at=credential_expiry(data)
     types = data.get('task_types', [])
-    if not isinstance(types, list) or not set(types) <= {'requirement', 'bug', 'development', 'document'}:
+    if not isinstance(types, list) or not set(types) <= TYPES:
         raise AppError('VALIDATION_ERROR', '任务类型授权无效')
     source_file_ids = list(dict.fromkeys(data.get('source_file_ids', [])))
     if len(source_file_ids) > 100:

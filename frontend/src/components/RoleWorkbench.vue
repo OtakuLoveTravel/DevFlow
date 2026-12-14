@@ -1,0 +1,491 @@
+<script setup lang="ts">
+import {computed,ref,watch} from 'vue'
+import {ArrowRight,Refresh,Search,Warning,Clock,Finished,Calendar,Flag,Close} from '@element-plus/icons-vue'
+import {ElMessage} from 'element-plus'
+import {api,query} from '../api/client'
+import {businessDate,hours,isOverdue,nameOf,types,weekStartDate,type Row} from '../domain'
+import {scopeFor,viewTasks,focusQueue,teamLoad,nextStep,waitLabel,isOpen,deadlineWeek,deadlineLabel,orderTasks,type QueueOrder,type View} from '../workbench'
+import {taskClosure} from '../taskClosure'
+import {useWorkspace} from '../stores/workspace'
+import TaskDetail from './TaskDetail.vue'
+import StatusBadge from './StatusBadge.vue'
+import MetricDetails from './MetricDetails.vue'
+
+const props=defineProps<{tasks:Row[],asOf:Date,loading:boolean,organization?:boolean}>()
+const emit=defineEmits(['refresh'])
+const store=useWorkspace()
+const scope=computed(()=>scopeFor(store.user||{},store.projects,store.teams))
+const views=computed(()=>scope.value.views.filter(v=>!props.organization||['team','project','organization'].includes(v.id)))
+const view=ref<View>('mine')
+const initialized=ref(false)
+const day=computed(()=>businessDate(props.asOf.toISOString()))
+const chosenTeam=ref(''),chosenProject=ref(''),keyword=ref(''),filter=ref(''),page=ref(1)
+const selected=ref(''),action=ref(''),busy=ref('')
+const details=ref<InstanceType<typeof MetricDetails>>()
+const validTeams=computed(()=>store.teams.filter(t=>scope.value.groups.has(t.id)))
+const validProjects=computed(()=>store.projects.filter(p=>scope.value.managed.has(p.id)&&scope.value.visible.has(p.id)))
+watch(views,options=>{
+  const preferred:View=scope.value.admin&&!props.organization?'organization':scope.value.managed.size?'project':scope.value.groups.size?'team':'mine'
+  if(!options.some(v=>v.id===view.value)||!initialized.value) view.value=options.some(v=>v.id===preferred)?preferred:options[0]?.id||'mine'
+  initialized.value=true
+},{immediate:true})
+watch(validTeams,teams=>{if(!teams.some(t=>t.id===chosenTeam.value))chosenTeam.value=teams[0]?.id||''},{immediate:true})
+watch(validProjects,projects=>{
+  if(chosenProject.value&&!projects.some(p=>p.id===chosenProject.value))chosenProject.value=''
+})
+const allowed=computed(()=>views.value.some(v=>v.id===view.value))
+const projectId=computed(()=>props.organization?(view.value==='project'?chosenProject.value:''):store.projectId)
+const customerId=computed(()=>props.organization?'':store.customerId)
+const teamId=computed(()=>view.value==='team'?chosenTeam.value:'')
+const source=computed(()=>{
+  if(!allowed.value||(view.value==='team'&&!teamId.value))return []
+  return viewTasks(props.tasks,view.value,scope.value).filter(t=>
+    (!projectId.value||t.project_id===projectId.value)&&(!teamId.value||t.owner_team_id===teamId.value))
+})
+const queue=computed(()=>focusQueue(source.value,view.value,day.value))
+const closure=computed(()=>taskClosure(source.value,store.user?.id,props.asOf))
+const recentClosed=computed(()=>[...closure.value.rows.week_closed!].sort((a,b)=>
+  String(b.accepted_at||b.completed_at).localeCompare(String(a.accepted_at||a.completed_at))).slice(0,4))
+const order=ref<QueueOrder>('priority'),due=ref(''),allProjects=ref(false)
+const deadlines=computed(()=>deadlineWeek(queue.value.rows,day.value))
+const approaching=computed(()=>deadlines.value.flatMap(d=>d.rows))
+const missingOwners=computed(()=>queue.value.rows.filter(t=>isOpen(t)&&!t.owner_ids?.length))
+const unassigned=computed(()=>queue.value.rows.filter(t=>t.status==='todo'&&!t.assignee_id))
+const noDeadline=computed(()=>queue.value.rows.filter(t=>isOpen(t)&&!t.due_date))
+const coordination=computed(()=>[
+  {label:'待派发',rows:unassigned.value},
+  {label:'缺少负责人',rows:missingOwners.value},
+  {label:'未设期限',rows:noDeadline.value},
+].filter(g=>g.rows.length&&!queue.value.groups.some(f=>f.label===g.label||(f.label==='待认领'&&g.label==='待派发'))))
+const needsReview=computed(()=>viewTasks(props.tasks,'review',scope.value).filter(t=>t.status==='pending_review').length)
+const userNames=computed(()=>new Map(store.users.map(user=>[user.id,user.name])))
+function person(t:Row){return t.assignee_name||userNames.value.get(t.assignee_id)||'待认领'}
+function project(t:Row){return t.project_name||nameOf(store.projects,t.project_id)}
+function pickDeadline(date:string){
+  filter.value=''
+  due.value=due.value===date?'':date
+}
+function pickGroup(label:string){
+  due.value=''
+  filter.value=filter.value===label?'':label
+}
+function clearFilter(){filter.value='';due.value=''}
+watch(day,()=>{due.value=''})
+const currentFilter=computed(()=>due.value?due.value.slice(5)+' 到期':filter.value)
+const filtered=computed(()=>{
+  const group=queue.value.groups.find(g=>g.label===filter.value)||coordination.value.find(g=>g.label===filter.value)
+  const term=keyword.value.trim().toLocaleLowerCase()
+  const subset=due.value?(deadlines.value.find(d=>d.date===due.value)?.rows||[]):filter.value?(group?.rows||[]):queue.value.rows
+  const matches=term?subset.filter(t=>[t.number,t.title,project(t),person(t),...(t.collaborator_ids||[]).map((id:string)=>userNames.value.get(id)),t.blocked_reason].some(x=>x?.toLocaleLowerCase().includes(term))):subset
+  return orderTasks(matches,order.value)
+})
+const size=8
+const paged=computed(()=>filtered.value.slice((page.value-1)*size,page.value*size))
+watch([filter,due,keyword,order],()=>page.value=1)
+watch(filtered,rows=>page.value=Math.min(page.value,Math.max(1,Math.ceil(rows.length/size))))
+const selectionKey=computed(()=>JSON.stringify([scope.value.id,allowed.value,view.value,projectId.value,teamId.value,customerId.value]))
+watch(selectionKey,()=>{clearFilter();allProjects.value=false;keyword.value='';page.value=1;selected.value='';action.value=''})
+const portfolio=computed(()=>{
+  const tasks=new Map<string,Row[]>()
+  for(const t of source.value) if(t.status!=='draft'){
+    if(!tasks.has(t.project_id))tasks.set(t.project_id,[])
+    tasks.get(t.project_id)!.push(t)
+  }
+  return validProjects.value.filter(p=>!projectId.value||p.id===projectId.value).map(p=>{
+    const rows=tasks.get(p.id)||[], open=rows.filter(isOpen), complete=rows.length-open.length
+    const risk=open.filter(t=>isOverdue(t,day.value)||t.blocked_reason)
+    const milestone=store.milestones.filter(m=>m.project_id===p.id&&m.due_date>=day.value).sort((a,b)=>a.due_date.localeCompare(b.due_date))[0]
+    return {id:p.id,name:p.name,rows,risk,open,complete,milestone,percent:rows.length?Math.round(100*complete/rows.length):0}
+  }).filter(p=>p.rows.length||(!customerId.value && p.milestone)).sort((a,b)=>b.risk.length-a.risk.length||b.open.length-a.open.length)
+})
+const projectRows=computed(()=>allProjects.value?portfolio.value:portfolio.value.slice(0,4))
+const summary=ref<Row|null>(null),error=ref(''),fetching=ref(false)
+let revision=0
+async function analytics(){
+  const current=++revision
+  summary.value=null;error.value='';fetching.value=false
+  if(!allowed.value||props.loading||!['team','organization'].includes(view.value))return
+  if(view.value==='team'&&!scope.value.groups.has(teamId.value))return
+  const monday=weekStartDate(day.value)
+  const end=new Date(monday+'T00:00:00Z')
+  end.setUTCDate(end.getUTCDate()+7)
+  const url=view.value==='team'?'/dashboard/team-workload'+query({start:monday,end:end.toISOString().slice(0,10),team_id:teamId.value,project_id:projectId.value,customer_id:customerId.value}):'/dashboard/organization-signals'
+  fetching.value=true
+  try{const data=await api(url);if(current===revision)summary.value=data}
+  catch(e){if(current===revision)error.value=(e as Error).message}
+  finally{if(current===revision)fetching.value=false}
+}
+watch([selectionKey,()=>props.asOf,()=>props.loading],analytics,{immediate:true})
+const members=computed(()=>{
+  const team=validTeams.value.find(t=>t.id===teamId.value)
+  const ids=new Set([team?.manager_id,...(team?.members||[]).map((m:Row)=>m.user_id),...(summary.value?.by_member||[]).map((m:Row)=>m.user_id)])
+  for(const t of source.value){ids.add(t.assignee_id);for(const id of t.collaborator_ids||[])ids.add(id)}
+  return teamLoad(source.value,summary.value?.by_member||[],store.users.filter(u=>ids.has(u.id)))
+})
+const notices=computed(()=>view.value==='organization'?[
+ {label:'邮件失败或待核对',count:summary.value?.mail_attention,to:'/settings?tab=notifications'},
+ {label:'报告订阅受阻',count:summary.value?.blocked_subscriptions,to:'/reports?tab=subscriptions'}
+].filter(n=>n.count>0):[])
+const todayLabel=computed(()=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(props.asOf))
+function reason(t:Row){
+  if(t.returned_for_changes)return '退回待改'
+  if(t.blocked_reason)return '受阻 · '+t.blocked_reason
+  if(t.status==='pending_review')return waitLabel(t,props.asOf).replace(/^待验收 · /,'')
+  if(t.status==='draft')return '待发布'
+  if(!t.assignee_id)return '待认领'
+  return ''
+}
+function open(t:Row,name=''){
+  if(busy.value)return
+  action.value=name;selected.value=t.id
+}
+function rowStep(t:Row){
+  // 管理者从团队清单协调工作，不默认代替他人执行。
+  const step=nextStep(t)
+  const manager=['team','project','organization','owned'].includes(view.value)
+  const can=(action:string)=>t.allowed_actions?.includes(action)
+  const executor=t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)
+  if(manager&&filter.value==='缺少负责人'&&can('set_owners'))return {label:'设负责人',action:'set_owners'}
+  if(manager&&t.status==='todo'&&!t.assignee_id&&can('reassign'))return {label:'派发',action:'reassign'}
+  if(manager&&!executor&&step.action!=='accept'&&(isOverdue(t,day.value)||!t.due_date)&&can('reschedule'))return {label:'调整计划',action:'reschedule'}
+  if(!executor&&['start','submit','progress'].includes(step.action))return {label:'查看详情',action:''}
+  return step
+}
+async function handle(t:Row){
+  if(busy.value)return
+  const name=rowStep(t).action
+  if(!['claim','start'].includes(name))return open(t,name)
+  busy.value=t.id
+  try{
+    await api('/tasks/'+t.id+'/'+name,'POST',{expected_version:t.version})
+    ElMessage.success(name==='start'?'已开始执行':'认领成功')
+    emit('refresh')
+  }catch(e){ElMessage.error((e as Error).message)}
+  finally{busy.value=''}
+}
+function drill(title:string,rows:Row[],note='当前视角和所选范围内的任务'){
+  details.value?.open(title,rows,note)
+}
+
+const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Finished}
+</script>
+<template>
+ <el-empty v-if="!allowed" description="暂无可管理的项目或团队"/>
+ <section v-else class="role-board" aria-label="角色工作台">
+  <header class="perspectives">
+   <div class="role-switch" role="group" aria-label="工作视角">
+    <button v-for="v in views" :key="v.id" :aria-pressed="view===v.id" @click="view=v.id">
+     {{v.label}}<span v-if="v.id==='review'&&needsReview" aria-label="待我验收">{{needsReview}}</span>
+    </button>
+   </div>
+   <select v-model="view" class="mobile-view" aria-label="切换工作视角">
+    <option v-for="v in views" :key="v.id" :value="v.id">{{v.label}}{{v.id==='review'&&needsReview?' ('+needsReview+')':''}}</option>
+   </select>
+   <div class="board-tools">
+    <span class="refreshed">{{todayLabel}} 更新</span>
+    <el-button :loading="loading" :icon="Refresh" text circle aria-label="刷新总览" title="刷新总览" @click="emit('refresh')"/>
+    <slot name="tools"/>
+   </div>
+  </header>
+  <div v-if="view==='team'||(organization&&view==='project')" class="context-control">
+   <label v-if="view==='team'">主责团队
+    <el-select v-model="chosenTeam" filterable aria-label="主责团队" style="width:175px">
+     <el-option v-for="t in validTeams" :key="t.id" :label="t.name" :value="t.id"/>
+    </el-select>
+   </label>
+   <label v-else>项目
+    <el-select v-model="chosenProject" filterable clearable aria-label="选择分析项目" placeholder="全部项目" style="width:200px">
+     <el-option v-for="p in validProjects" :key="p.id" :label="p.name" :value="p.id"/>
+    </el-select>
+   </label>
+  </div>
+  <div v-if="notices.length" class="notices" aria-label="组织异常">
+   <el-icon><Warning/></el-icon>全组织
+   <RouterLink v-for="notice in notices" :key="notice.label" :to="notice.to">{{notice.label}} {{notice.count}} 项 <el-icon><ArrowRight/></el-icon></RouterLink>
+  </div>
+  <div class="focus-strip" role="group" aria-label="按重点筛选任务">
+   <button v-for="g in queue.groups" :key="g.label" :class="g.tone" :aria-pressed="filter===g.label" @click="pickGroup(g.label)">
+    <el-icon><component :is="symbols[g.tone]"/></el-icon>
+    <span>{{g.label}}</span>
+    <strong :class="{zero:!g.rows.length}">{{g.rows.length}}</strong>
+    <el-icon class="go"><ArrowRight/></el-icon>
+   </button>
+  </div>
+
+  <div class="board-layout">
+   <section class="board-card priority-card">
+    <div class="card-title">
+     <h3>{{view==='review'?'待我验收':'优先处理'}} <span aria-live="polite">{{filtered.length}}</span></h3>
+     <div class="list-controls">
+      <el-input v-model="keyword" clearable :prefix-icon="Search" placeholder="搜索任务、项目或成员" aria-label="搜索优先处理事项"/>
+      <select v-model="order" aria-label="任务排序">
+       <option value="priority">优先级与风险</option>
+       <option value="due">截止时间</option>
+       <option value="recent">最近更新</option>
+      </select>
+     </div>
+    </div>
+    <div v-if="currentFilter" class="current-filter">
+     <button @click="clearFilter" :aria-label="'取消筛选 '+currentFilter">{{currentFilter}} <el-icon><Close/></el-icon></button>
+     <button @click="clearFilter">查看全部</button>
+    </div>
+    <article v-for="t in paged" :key="t.id" class="work-item">
+     <button class="item-main" @click="open(t)" :title="[t.number,t.title].filter(Boolean).join(' ')">
+      <span class="type" :class="t.type">{{types[t.type]||'任务'}}</span>
+      <span class="item-copy">
+       <b>{{t.title}}</b>
+       <small>
+        <span v-if="['urgent','high'].includes(t.priority)" class="urgent">{{t.priority==='urgent'?'紧急':'高优先级'}}</span>
+        <span>{{project(t)}}</span>
+        <span v-if="t.assignee_id">{{person(t)}}</span>
+        <span v-if="reason(t)" :class="{warning:t.blocked_reason||t.returned_for_changes}" :title="reason(t)">{{reason(t)}}</span>
+       </small>
+      </span>
+     </button>
+     <div class="task-state">
+      <span v-if="t.status==='in_progress'" class="progress-label">
+       <progress aria-label="任务进度" :value="t.progress??0" max="100"/>{{t.progress??0}}%
+      </span>
+      <StatusBadge v-else :status="t.status"/>
+      <small :class="{late:isOverdue(t,day),today:t.due_date===day}" :title="t.due_date||'未设期限'">{{deadlineLabel(t,day)}}</small>
+     </div>
+     <el-button :loading="busy===t.id" :disabled="!!busy||loading" text type="primary" class="next-step" @click="handle(t)">
+      {{rowStep(t).label}}<el-icon><ArrowRight/></el-icon>
+     </el-button>
+    </article>
+    <div v-if="!paged.length&&!loading" class="board-empty">
+     <el-icon><Finished/></el-icon>
+     <b>{{keyword||currentFilter?'当前条件下没有任务':'当前没有待处理事项'}}</b>
+     <button v-if="keyword||currentFilter" class="text-link" @click="keyword='';clearFilter()">清除筛选</button>
+     <RouterLink v-else class="text-link" to="/tasks">前往任务中心</RouterLink>
+    </div>
+    <footer v-if="filtered.length>size" class="queue-footer">
+     <span>共 {{filtered.length}} 项</span>
+     <el-pagination v-model:current-page="page" :pager-count="5" :page-size="size" :total="filtered.length" size="small" layout="prev,pager,next"/>
+    </footer>
+   </section>
+
+   <aside class="insights">
+    <div v-if="error" class="board-card error" role="alert">{{error}} <el-button text @click="analytics">重试</el-button></div>
+    <section class="board-card agenda">
+     <div class="card-title">
+      <h3>未来 7 天</h3>
+      <button @click="drill('未来 7 天到期',approaching,'含今天，以北京时间的截止日期为准，只统计待开始、进行中和待验收任务。')">{{approaching.length}} 项到期 <el-icon><ArrowRight/></el-icon></button>
+     </div>
+     <div class="week" role="group" aria-label="选择到期日">
+      <button v-for="(d,index) in deadlines" :key="d.date" :class="{first:index===0,hasItems:d.rows.length}"
+       :title="d.date" :aria-label="d.date+' 到期 '+d.rows.length+' 项'" :aria-pressed="due===d.date" @click="pickDeadline(d.date)">
+       <span>{{index===0?'今':'周'+d.weekday}}</span>
+       <strong>{{Number(d.date.slice(-2))}}</strong>
+       <em>{{d.rows.length||'–'}}</em>
+      </button>
+     </div>
+     <div class="delivery">
+      <button @click="drill('本周完成',closure.rows.week_closed,'本周一至今有实际完成记录的已验收任务。')">
+       本周完成 <b>{{closure.totals.week_closed_count}}</b>
+      </button>
+      <button @click="drill('按期完成率',closure.rows.on_time_eligible,'仅统计已完成且有实际完成日期和截止日的任务。')">
+       按期完成率 <b>{{closure.totals.on_time_closure_rate==null?'—':closure.totals.on_time_closure_rate+'%'}}</b>
+      </button>
+     </div>
+    </section>
+    <section v-if="['organization','project','owned','team'].includes(view)&&coordination.length" class="board-card coordinate">
+     <div class="card-title"><h3>需要协调</h3></div>
+     <div class="chips">
+      <button v-for="g in coordination" :key="g.label" :aria-pressed="filter===g.label" @click="pickGroup(g.label)">{{g.label}} <b>{{g.rows.length}}</b></button>
+     </div>
+    </section>
+    <section v-if="view==='team'" v-loading="fetching" class="board-card workload">
+     <div class="card-title"><h3>本周成员投入</h3><small>计划 / 实际</small></div>
+     <button v-for="u in members" :key="u.id" class="member" @click="drill(u.name+' · 当前待办',u.tasks)">
+      <b>{{u.name}}</b><span v-if="summary">{{hours(u.planned)}} / {{hours(u.actual)}}</span>
+      <small v-else>投入待获取</small>
+      <small>待办 {{u.tasks.length}}<span v-if="u.blocked" class="late"> · 受阻 {{u.blocked}}</span></small>
+      <small>周容量 {{u.capacity==null?'未设置':hours(u.capacity)}}</small>
+     </button>
+     <p class="note">{{members.length?'协作任务计入个人待办，投入含按日期推算的工时。':'当前团队无可见成员。'}}</p>
+    </section>
+    <section v-else-if="['organization','project'].includes(view)&&projectRows.length" class="board-card portfolio">
+     <div class="card-title"><h3>项目进展</h3><small>已验收 / 有效任务</small></div>
+     <div v-for="p in projectRows" :key="p.id" class="portfolio-entry">
+      <button class="project-link" @click="drill(p.name,p.rows,'当前范围内的有效任务，不包含草稿、暂停和已终止任务。')">
+       <span>{{p.name}}</span><small>{{p.complete}} / {{p.rows.length}}</small>
+      </button>
+      <div v-if="p.rows.length" class="project-status">
+       <progress :aria-label="p.name+'完成率'" :value="p.percent" max="100"/>
+       <button v-if="p.risk.length" class="late" @click="drill(p.name+' · 风险',p.risk,'已逾期或受阻的任务，按任务去重。')">{{p.risk.length}} 项风险</button>
+       <small v-else>{{p.percent}}%</small>
+      </div>
+      <small v-if="p.milestone" class="milestone"><el-icon><Flag/></el-icon> {{p.milestone.due_date.slice(5)}} · {{p.milestone.name}}</small>
+     </div>
+     <button v-if="portfolio.length>4" class="more" @click="allProjects=!allProjects">{{allProjects?'收起项目':'查看全部 '+portfolio.length+' 个项目'}}</button>
+    </section>
+    <section v-else-if="closure.totals.effective_count" class="board-card delivery-log">
+     <div class="card-title">
+      <h3>{{view==='review'?'已验收记录':'交付进展'}}</h3>
+      <button @click="drill('交付进展',closure.rows.effective,'已验收数除以有效任务数，排除草稿、终止和暂停。')">已验收 {{closure.totals.closed_count}} / {{closure.totals.effective_count}} <el-icon><ArrowRight/></el-icon></button>
+     </div>
+     <progress aria-label="已验收进度" max="100" :value="closure.totals.closure_rate"/>
+     <button v-for="t in recentClosed" :key="t.id" class="recent" @click="open(t)">
+      <el-icon><Finished/></el-icon><span>{{t.title}}</span><small>{{businessDate(t.accepted_at||t.completed_at).slice(5)}}</small>
+     </button>
+     <p v-if="!recentClosed.length" class="note">本周暂无验收记录</p>
+    </section>
+   </aside>
+  </div>
+  <TaskDetail v-if="selected" :id="selected" :initial-action="action" @close="selected=''" @changed="emit('refresh')"/>
+  <MetricDetails :key="selectionKey" ref="details"/>
+ </section>
+</template>
+<style scoped>
+.role-board{--ink:#19382f;--sub:#60766d;--line:#e2ebe5;--main:#126852;--soft:#f2f7f4;color:var(--ink);min-width:0;font-size:13px;padding-bottom:18px;container-type:inline-size}
+.role-board :where(button:not(.el-button),select){font:inherit;cursor:pointer;color:inherit;border:0;background:none;text-align:left;padding:0}
+.role-board button:focus-visible,.role-board select:focus-visible{outline:2px solid #4d9683;outline-offset:2px}
+.role-board select{font-size:12px;background:white;border:1px solid #d9e4dd;border-radius:7px;padding:0 8px;height:32px;max-width:100%;color:#3f5a50;min-width:0}
+.role-board small{font-size:12px;color:var(--sub)}
+.role-board .late,.role-board .urgent{color:#b94333}
+.role-board .today{color:#a45e12}
+.role-board .el-icon{vertical-align:middle}
+.perspectives,.role-switch,.board-tools,.card-title,.list-controls,.task-state,.item-main,.progress-label,.item-copy small,.project-link,.project-status,.queue-footer,.current-filter,.notices,.chips,.context-control label,.recent,.member{display:flex;align-items:center}
+.perspectives,.queue-footer,.card-title,.project-link{justify-content:space-between}
+.perspectives{gap:8px;margin:0 0 14px;border-bottom:1px solid #dae5dd}
+.role-switch{gap:21px;min-width:0}
+.role-switch button{position:relative;white-space:nowrap;color:#53695f;font-size:14px;padding:11px 0 14px;line-height:1.4}
+.role-switch button:hover,.role-switch button[aria-pressed=true]{color:var(--main);font-weight:600}
+.role-switch button[aria-pressed=true]::after{position:absolute;content:"";bottom:-1px;background:var(--main);left:0;right:0;height:3px;border-radius:3px}
+.role-switch span{font-size:11px;padding:1px 5px;border-radius:6px;background:#e3f1e9;margin-left:4px;color:var(--main)}
+.mobile-view{display:none}
+.board-tools{flex:none;gap:6px;padding-bottom:5px}
+.board-tools :deep(.el-button){margin:0}
+.refreshed{font-size:12px;color:var(--sub)}
+.context-control{margin-bottom:12px}
+.context-control label{gap:10px}
+.notices{flex-wrap:wrap;font-size:12px;gap:5px 12px;border:1px solid #f2dfc0;color:#935319;background:#fff9e9;border-radius:9px;padding:10px 12px;margin-bottom:12px}
+.notices a{color:inherit;text-decoration:none}
+.focus-strip,.board-card{background:#fff;border:1px solid var(--line);border-radius:12px;min-width:0}
+.focus-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px;padding:6px;gap:5px}
+.focus-strip button{display:flex;position:relative;align-items:center;gap:11px;padding:12px 15px;border-radius:8px;white-space:nowrap;font-size:14px;color:#476157;min-width:0}
+.focus-strip button+button::before{position:absolute;content:"";height:28px;left:-3px;width:1px;background:var(--line)}
+.focus-strip button:hover,.focus-strip button[aria-pressed=true]{background:var(--tint)}
+.focus-strip button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--tone)}
+.focus-strip button>.el-icon:first-child{display:grid;place-items:center;font-size:18px;background:var(--tint);color:var(--tone);width:34px;height:34px;border-radius:10px}
+.focus-strip strong{margin-left:auto;font-size:24px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--tone)}
+.focus-strip strong.zero{color:#7a8e85}
+.focus-strip .go{font-size:12px;color:#95a89f}
+.green{--tone:#17745e;--tint:#e5f5ed}.red{--tone:#bf4c38;--tint:#fff0ec}.amber{--tone:#a9600f;--tint:#fff4df}.blue{--tone:#3c69a5;--tint:#ecf3ff}
+.board-layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(311px,31%,398px);gap:14px;align-items:start}
+.card-title{min-height:48px;padding:15px 17px 11px;gap:8px}
+.card-title h3{margin:0;font-size:15px;line-height:1.45;font-weight:650;white-space:nowrap}
+.card-title h3 span{font-size:12px;padding:2px 7px;background:#ecf4ef;border-radius:6px;color:#456659;vertical-align:middle;margin-left:4px}
+.card-title button,.more{font-size:12px;color:var(--main)}
+.priority-card .card-title{padding-bottom:14px}
+.list-controls{min-width:0;gap:9px;width:min(60%,342px)}
+.list-controls .el-input{min-width:0;flex:1}
+.current-filter{padding:0 17px 12px;gap:12px;font-size:12px;color:var(--main)}
+.current-filter button:first-child{padding:6px 9px;background:#e6f4ee;border-radius:7px}
+.current-filter .el-icon{margin-left:6px}
+.work-item{display:grid;grid-template-columns:minmax(0,1fr) 83px 85px;align-items:center;gap:10px;border-top:1px solid #edf2ee;padding:14px 12px 14px 17px}
+.work-item:hover,.member:hover,.recent:hover{background:#f8fbf9}
+.item-main{gap:10px;align-items:flex-start;min-width:0;width:100%;text-align:left}
+.item-main:hover b,.project-link:hover span,.recent:hover span{color:var(--main);text-decoration:underline;text-underline-offset:3px}
+.type{display:inline-block;text-align:center;min-width:56px;flex-shrink:0;margin-top:1px;font-size:11px;font-weight:550;border-radius:5px;line-height:1.75;white-space:nowrap;padding:0 6px;color:#50665b;background:#eef3f0}
+.type.requirement{background:#e5f4ef;color:#1b735a}.type.ticket{background:#fff3de;color:#915512}.type.bug{background:#ffede7;color:#ae4930}.type.development{background:#eaf2ff;color:#3a67a2}.type.document{background:#f0edf9;color:#705196}
+.item-copy{display:block;min-width:0;flex:1}
+.item-copy b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;font-weight:600;line-height:1.5;font-size:14px;overflow:hidden;overflow-wrap:anywhere}
+.item-copy small{gap:3px 7px;margin-top:5px;line-height:1.55;flex-wrap:wrap}
+.item-copy small span{white-space:nowrap;max-width:100%;text-overflow:ellipsis;overflow:hidden}
+.item-copy small span+span:before{content:"·";color:#8b9f94;margin-right:7px}
+.item-copy small .warning{color:#a25b16}
+.task-state{flex-direction:column;gap:5px;white-space:nowrap}
+.task-state small{font-variant-numeric:tabular-nums}
+.progress-label{color:var(--main);gap:6px;font-size:12px;padding:3px 0}
+progress{appearance:none;height:5px;min-width:0;border:0;border-radius:6px;background:#e8f0eb;overflow:hidden}
+progress::-webkit-progress-bar{background:#e8f0eb}
+progress::-webkit-progress-value{background:#43a187;border-radius:6px}
+progress::-moz-progress-bar{background:#43a187}
+.progress-label progress{width:40px}
+.role-board .next-step{padding:5px 4px;box-shadow:none;color:var(--main);font-size:12px;justify-content:flex-end}
+.next-step .el-icon{margin-left:3px}
+.board-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding:60px 12px;color:var(--sub);border-top:1px solid var(--line)}
+.board-empty .el-icon{font-size:27px;color:#41947e}
+.queue-footer{border-top:1px solid var(--line);padding:10px 17px;color:var(--sub);font-size:12px;flex-wrap:wrap;gap:6px}
+.insights{display:grid;min-width:0;gap:13px}
+.week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;padding:3px 13px 15px}
+.week button{display:grid;justify-items:center;border-radius:8px;padding:8px 0 6px;gap:6px;font-size:11px;color:var(--sub)}
+.week strong{font-weight:600;font-size:15px;color:var(--ink)}
+.week em{font-size:11px;font-style:normal;min-width:20px;text-align:center;color:#92a69d;border-radius:5px;line-height:18px}
+.week .first,.week button:hover{background:#edf6f1}
+.week .first span{font-weight:600;color:var(--main)}
+.week .hasItems em{background:#dff0e7;color:var(--main);font-weight:600}
+.week button[aria-pressed=true],.week button[aria-pressed=true] strong{background:var(--main);color:white}
+.delivery{display:grid;grid-template-columns:1fr 1fr;gap:16px;border-top:1px solid var(--line);padding:13px 17px}
+.delivery button{display:flex;align-items:baseline;gap:5px;justify-content:space-between;font-size:12px;color:var(--sub)}
+.delivery button+button{padding-left:12px;border-left:1px solid var(--line)}
+.delivery b{color:var(--ink);font-size:17px}
+.delivery button:hover b,.card-title button:hover,.more:hover{text-decoration:underline}
+.chips{gap:7px;flex-wrap:wrap;padding:0 16px 15px}
+.chips button{padding:6px 9px;font-size:12px;background:#f3f7f4;border-radius:6px;color:#425e52}
+.chips button:hover,.chips button[aria-pressed=true]{color:#126852;background:#e1f1e9}
+.chips b{margin-left:3px}
+.portfolio-entry{padding:10px 0 12px;margin:0 17px}
+.portfolio-entry+.portfolio-entry{border-top:1px solid #eff3f0}
+.project-link{width:100%;gap:8px;line-height:1.4}
+.project-link span,.recent span{font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project-link small,.recent small{white-space:nowrap}
+.project-status{display:flex;align-items:center;gap:14px;margin-top:7px;font-size:12px}
+.project-status progress{flex:1}
+.project-status button{font-weight:550}
+.project-status button:hover{text-decoration:underline}
+.milestone{display:block;line-height:1.4;margin-top:7px;overflow-wrap:anywhere}
+.more{padding:10px 0 13px;width:100%;text-align:center;border-top:1px solid var(--line)}
+.workload .member{display:grid;grid-template-columns:minmax(0,1fr) auto;padding:10px 17px;width:100%;gap:4px;border-top:1px solid #f0f3f0;overflow-wrap:anywhere}
+.member span,.member small:last-child{text-align:right}
+.note{font-size:12px;line-height:1.6;color:var(--sub);margin:6px 17px 14px}
+.delivery-log progress{display:block;margin:2px 17px 12px;width:calc(100% - 34px)}
+.recent{display:flex;gap:9px;width:100%;padding:10px 17px;border-top:1px solid #eff3f0}
+.recent small{margin-left:auto}
+.recent .el-icon{color:var(--main)}
+.error{padding:12px;color:#ad4934}
+@container (max-width:1050px){
+ .role-switch{gap:15px}.role-switch button{font-size:13px}
+ .board-layout{gap:12px}.focus-strip button{padding:11px 12px;gap:8px}
+ .work-item{grid-template-columns:minmax(0,1fr) 77px 75px;gap:5px;padding-left:14px}
+ .type{padding:0 5px}.item-main{gap:7px}.refreshed{display:none}
+}
+@container (max-width:893px){
+ .board-layout{grid-template-columns:minmax(0,1fr)}
+ .insights{grid-template-columns:repeat(auto-fit,minmax(min(299px,100%),1fr));align-items:start}
+ .focus-strip .go{display:none}.role-switch{gap:12px}
+}
+@container (max-width:730px){
+ .role-switch{display:none}
+ .role-board .mobile-view{display:block;font-size:13px;max-width:135px;color:var(--main);font-weight:600}
+ .perspectives{padding-bottom:9px;gap:4px;flex-wrap:wrap;margin-bottom:10px}
+ .board-tools{padding-bottom:0;gap:2px}
+ .board-tools :deep(.el-button){font-size:12px}
+ .board-tools :deep(.analysis-trigger){padding:0 9px}
+ .focus-strip{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:10px;gap:2px;padding:5px}
+ .focus-strip button{padding:8px 10px;font-size:13px;gap:7px}
+ .focus-strip button:nth-child(odd)::before{display:none}
+ .focus-strip button>.el-icon:first-child{width:24px;height:24px;font-size:15px;border-radius:7px}
+ .focus-strip strong{font-size:20px}
+ .priority-card .card-title{padding:13px;flex-wrap:wrap;gap:10px}
+ .list-controls{width:100%}
+ .card-title{padding:12px 14px}
+ .role-board .list-controls select{max-width:114px}
+ .work-item{grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:12px 13px 9px}
+ .item-main{grid-column:1/-1}
+ .task-state{flex-direction:row;gap:10px}
+ .item-copy small{gap:3px 6px}
+ .queue-footer{padding:10px}
+ .queue-footer>span{display:none}
+ .queue-footer :deep(.el-pagination){margin:auto;max-width:100%;overflow-x:auto}
+}
+@container (max-width:340px){
+ .focus-strip button{font-size:12px;padding:8px 5px}
+ .board-tools :deep(.analysis-trigger .el-icon){display:none}
+ .role-board .mobile-view{max-width:116px}
+ .delivery{padding:12px;gap:10px}
+ .delivery b{font-size:15px}
+}
+</style>

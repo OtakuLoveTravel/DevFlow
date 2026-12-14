@@ -1,0 +1,310 @@
+"""日报与周报独立调度、范围授权、事实及不可变历史。"""
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, select
+
+from test_api import api_ctx, make_task
+from test_extended import ext_ctx
+from task_center import extended
+from task_center.core import database
+from task_center.core.errors import AppError
+from task_center.core.security import principal_for_user
+from task_center.integrations import mail
+from task_center.integrations.records import MailAccount, Notification, ReportSnapshot, ReportSubscription
+from task_center.models import ProjectMember, Task, TaskEvent, Team, WorkLog
+from task_center.report_subscriptions import add_subscription, change_subscription, list_subscriptions
+
+DAILY = '/api/v1/reports/daily'
+PARAMS = {'team_id': 'team', 'date': '2026-12-11'}
+
+
+def test_beijing_day_facts_scope_and_frozen_history(api_ctx):
+    client, login, factory, _ = api_ctx
+    login('admin')
+    review, done, planned = [make_task(client)['id'] for _ in range(3)]
+    with factory() as db:
+        task = db.get(Task, review)
+        task.status, task.created_at, task.blocked_reason = 'pending_review', '2026-12-10T15:59:59Z', '待确认'
+        task = db.get(Task, done)
+        task.created_at, task.status, task.accepted_at = '2026-12-10T16:00:00Z', 'accepted', '2026-12-11T15:59:59Z'
+        task = db.get(Task, planned)
+        task.status, task.start_date, task.created_at = 'todo', '2026-12-12', '2026-12-11T02:00:00Z'
+        db.add_all([
+            TaskEvent(task_id=review, actor_id='alice', action='submit', created_at='2026-12-11T00:01:00Z'),
+            TaskEvent(task_id=planned, actor_id='alice', action='progress', created_at='2026-12-11T16:00:00Z'),
+            WorkLog(task_id=review, user_id='alice', work_date='2026-12-11', minutes=25, note='本人记录'),
+            WorkLog(task_id=review, user_id='bob', work_date='2026-12-11', minutes=16, note='其他成员'),
+        ])
+        db.commit()
+    team = dict(PARAMS, report_type='team')
+    result = client.post(DAILY+'/generate', json=team)
+    assert result.status_code == 200, result.text
+    assert result.json()['totals']['actual_minutes'] == 41
+    assert client.get('/api/v1/reports/weekly/history', params={'team_id':'team'}).json() == []
+    login('alice')
+    assert client.get(DAILY, params=team).status_code == 403
+    assert client.get(DAILY, params=dict(PARAMS, user_id='bob')).status_code == 403
+    preview = client.get(DAILY, params=PARAMS).json()
+    assert not preview['snapshot'] and preview['totals']['actual_minutes'] == 25
+    assert '其他成员' not in str(preview)
+    assert set(preview['sections']['added']) == {done, planned}
+    assert preview['sections']['completed'] == [done]
+    for category in ('pending_review', 'blocked', 'carryover', 'progressed'):
+        assert preview['sections'][category] == [review]
+    assert preview['sections']['next_day'] == [planned]
+    saved = client.post(DAILY+'/generate', json=PARAMS).json()
+    assert saved['snapshot'] and saved['snapshot_id'] != result.json()['snapshot_id']
+    with factory() as db:
+        db.get(Task, done).title = '新标题'
+        assert not db.scalar(select(Notification))
+        db.commit()
+    assert client.post(DAILY+'/generate', json=PARAMS).json() == saved
+    assert client.get(DAILY, params=dict(PARAMS, snapshot_id=saved['snapshot_id'])).json() == saved
+    assert client.get(DAILY, params=dict(PARAMS, snapshot_id=result.json()['snapshot_id'])).status_code == 404
+    assert client.get('/api/v1/reports/personal/history', params={'team_id':'team'}).json() == []
+    with factory() as db:
+        db.delete(db.scalar(select(ProjectMember).filter_by(user_id='alice')))
+        db.commit()
+    assert client.get(DAILY+'/history', params={'team_id':'team'}).json() == []
+    assert client.get(DAILY, params=dict(PARAMS, snapshot_id=saved['snapshot_id'])).status_code in (403, 404)
+
+
+def test_empty_day_and_invalid_inputs(api_ctx):
+    client, login, _, _ = api_ctx
+    login('alice')
+    result = client.get(DAILY, params=PARAMS)
+    assert result.status_code == 200
+    assert not any(result.json()['sections'].values())
+    for params in ({'date':'2026-02-30'}, {'date':'20261211'}, {'report_type':'invalid'}, {'date':123}):
+        assert client.post(DAILY+'/generate', json={**PARAMS, **params}).status_code == 400
+    assert client.post('/api/v1/report-subscriptions', json={'team_id':'team','cadence':'hourly'}).status_code == 400
+
+
+def set_clock(monkeypatch, day, minute=30):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, day, 17, minute, tzinfo=extended.SHANGHAI)
+    monkeypatch.setattr(extended, 'datetime', Clock)
+
+
+def subscribe(db, user, cadence='daily', **values):
+    data = add_subscription({'team_id':'team','cadence':cadence, **values}, db, principal_for_user(user))
+    row = db.get(ReportSubscription, data['id'])
+    row.created_at = '2026-12-11T00:00:00+00:00'
+    db.commit()
+    return row
+
+
+def test_schedule_friday_weekend_monday_pause_and_delivery_status(ext_ctx, monkeypatch):
+    db, admin, alice, _, _, _ = ext_ctx
+    actor = principal_for_user(alice)
+    day = subscribe(db, alice)
+    week = subscribe(db, alice, 'weekly')
+    set_clock(monkeypatch, 11, 29)
+    extended._process_subscriptions()
+    assert not db.scalar(select(Notification))
+    set_clock(monkeypatch, 11)
+    extended._process_subscriptions()
+    extended._process_subscriptions()
+    db.expire_all()
+    assert len(list(db.scalars(select(Notification)))) == 2
+    assert day.last_day == '2026-12-11' and week.last_week == '2026-12-07'
+    data = next(row for row in list_subscriptions(db, actor) if row['id']==day.id)
+    assert data['deliveries'][0]['status'] == 'needs_attention'
+    assert '发信' in data['deliveries'][0]['error']
+    change_subscription(day.id, {'enabled':False}, db, actor)
+    set_clock(monkeypatch, 14)
+    extended._process_subscriptions()
+    assert len(list(db.scalars(select(Notification)))) == 2
+    change_subscription(day.id, {'enabled':True}, db, actor)
+    extended._process_subscriptions()
+    extended._process_subscriptions()
+    assert len(list(db.scalars(select(Notification)))) == 3
+    assert sorted(db.scalars(select(ReportSnapshot.week_start))) == ['2026-12-07','2026-12-11','2026-12-14']
+
+
+def sender(db):
+    account = MailAccount(owner_id='admin', email='sender@test', smtp_host='smtp.qq.com', status='active', verified_at='2026-12-11', team_ids=['team'])
+    db.add(account)
+    db.flush()
+    db.get(Team,'team').default_mail_account_id = account.id
+    db.commit()
+
+
+@pytest.mark.parametrize('team, cadence', [(False, 'daily'), (True, 'daily'), (True, 'weekly')])
+def test_outbox_rechecks_report_authority_and_pause(ext_ctx, monkeypatch, team, cadence):
+    db, admin, alice, _, factory, _ = ext_ctx
+    sender(db)
+    set_clock(monkeypatch, 11)
+    sub = subscribe(db, admin, cadence, **({'report_type':'team','recipients':['admin@test']} if team else {'subject_user_ids':['alice']}))
+    extended._process_subscriptions()
+    db.expire_all()
+    note = db.scalar(select(Notification))
+    assert note and note.status == 'pending' and note.subscription_id == sub.id
+    if team:
+        change_subscription(sub.id, {'enabled':False}, db, principal_for_user(admin))
+    else:
+        db.delete(db.scalar(select(ProjectMember).filter_by(user_id='alice')))
+        db.commit()
+    monkeypatch.setattr(database, 'SessionLocal', factory)
+    monkeypatch.setattr(mail, 'send_message', lambda *args: pytest.fail('失效授权不可发信'))
+    mail.process_outbox()
+    db.expire_all()
+    assert note.status == 'needs_attention'
+
+
+def test_uncertain_daily_not_requeued_after_repeat_or_resume(ext_ctx, monkeypatch):
+    db, _, alice, _, factory, _ = ext_ctx
+    sender(db)
+    set_clock(monkeypatch, 11)
+    sub = subscribe(db, alice)
+    extended._process_subscriptions()
+    sent = []
+    def uncertain(*args):
+        sent.append(args[-1])
+        raise AppError('MAIL_UNCERTAIN', '需核对', 503)
+    monkeypatch.setattr(database, 'SessionLocal', factory)
+    monkeypatch.setattr(mail, 'send_message', uncertain)
+    mail.process_outbox()
+    for enabled in (False, True):
+        change_subscription(sub.id, {'enabled':enabled}, db, principal_for_user(alice))
+        extended._process_subscriptions()
+        mail.process_outbox()
+    assert len(sent)==1 and '个人日报' in sent[0] and '次日计划' in sent[0]
+    assert db.scalar(select(Notification)).status == 'uncertain'
+
+
+def test_migration_0019_preserves_existing_weeklies(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    cfg = Config(str(root/'alembic.ini'))
+    cfg.set_main_option('script_location', str(root/'migrations'))
+    cfg.set_main_option('sqlalchemy.url', f'sqlite:///{tmp_path}/old.sqlite3')
+    command.upgrade(cfg, '0018')
+    engine = create_engine(cfg.get_main_option('sqlalchemy.url'))
+    with engine.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO report_subscriptions(id,owner_id,team_id,recipients,weekday,time,enabled,last_week,created_at) VALUES ('s','u','t','[]',2,'10:16',0,'2026-12-07','2026-12-11')")
+        conn.exec_driver_sql("INSERT INTO report_snapshots(id,snapshot_key,team_id,week_start,cutoff,data,created_by,created_at) VALUES ('snap','key','t','2026-12-07','2026-12-11','{}','u','2026-12-11')")
+    command.upgrade(cfg, 'head')
+    with engine.connect() as conn:
+        assert 'cadence' in conn.exec_driver_sql('SELECT * FROM report_snapshots').keys()
+        assert conn.exec_driver_sql('SELECT cadence,weekday,time,enabled,last_week,last_day FROM report_subscriptions').one() == ('weekly',2,'10:16',0,'2026-12-07',None)
+        assert conn.exec_driver_sql('SELECT cadence,data FROM report_snapshots').one() == ('weekly','{}')
+    engine.dispose()
+
+
+def test_queue_does_not_disclose_snapshot_body_and_retry_rechecks_route(ext_ctx, monkeypatch):
+    db, admin, alice, _, _, _ = ext_ctx
+    set_clock(monkeypatch, 11)
+    sub = subscribe(db, alice)
+    extended._process_subscriptions()
+    db.expire_all()
+    note = db.scalar(select(Notification))
+    assert note.status == 'needs_attention'
+    assert not extended.list_notifications(db, principal_for_user(alice))[0].get('body')
+    sender(db)
+    result = extended.retry_notification(note.id, db, principal_for_user(admin))
+    assert result['account_id'] == db.get(Team, 'team').default_mail_account_id
+    assert not result.get('body')
+    db.delete(db.scalar(select(ProjectMember).filter_by(user_id='alice')))
+    note.status = 'needs_attention'
+    db.commit()
+    with pytest.raises(AppError) as exc:
+        extended.retry_notification(note.id, db, principal_for_user(admin))
+    assert exc.value.code == 'MAIL_RECIPIENT_SCOPE_CHANGED'
+    assert note.status == 'needs_attention'
+
+
+def test_unauthorized_team_address_cannot_prevent_pausing_and_changing_scope(ext_ctx, monkeypatch):
+    db, admin, _, _, _, _ = ext_ctx
+    actor = principal_for_user(admin)
+    row = subscribe(db, admin, report_type='team', recipients=['admin@test'])
+    admin.email = 'other@test'
+    db.commit()
+    result = change_subscription(row.id, {'enabled':False}, db, actor)
+    assert not result['enabled']
+    result = change_subscription(row.id, {'report_type':'personal', 'subject_user_ids':['alice']}, db, actor)
+    assert not result['recipients']
+
+
+def test_backfill_skips_weekend_and_ignores_tasks_without_explicit_next_day_plan(ext_ctx, monkeypatch):
+    from test_extended import ext_draft
+    db, admin, alice, _, _, _ = ext_ctx
+    task = db.get(Task, ext_draft(db, admin)['id'])
+    task.status, task.created_at, task.start_date, task.due_date = 'todo','2026-12-09',None,'2026-12-30'
+    db.commit()
+    set_clock(monkeypatch, 14)
+    subscribe(db, alice)
+    subscribe(db, alice)
+    extended._process_subscriptions()
+    extended._process_subscriptions()
+    snapshots = list(db.scalars(select(ReportSnapshot).order_by(ReportSnapshot.week_start)))
+    assert [s.week_start for s in snapshots] == ['2026-12-11','2026-12-14']
+    assert len(list(db.scalars(select(Notification)))) == 2
+    assert not any(s.data['sections']['next_day'] for s in snapshots)
+
+
+def test_team_daily_preserves_delivery_version_and_role_attribution(api_ctx):
+    client, login, factory, _ = api_ctx
+    login('admin')
+    tid = make_task(client)['id']
+    with factory() as db:
+        task = db.get(Task, tid)
+        task.status, task.created_at, task.progress = 'pending_review','2026-12-09',100
+        db.add(TaskEvent(task_id=tid, actor_id='alice', action='submit', details={'delivery_version':2,'secret':'隐藏字段'}, created_at='2026-12-11'))
+        db.add(WorkLog(task_id=tid, user_id='bob', minutes=30, work_date='2026-12-11'))
+        db.commit()
+    result = client.get(DAILY, params=dict(PARAMS,report_type='team')).json()
+    assert result['totals']['completed']==0
+    task = result['tasks'][0]
+    assert task['events'][0]['delivery_version']==2 and task['events'][0]['actor_name']=='alice'
+    assert task['effort'][0]['user_name']=='bob' and '隐藏字段' not in str(task)
+
+
+def test_team_subscription_rechecks_unverified_recipient_and_never_sends_demo(ext_ctx,monkeypatch):
+    db, admin, _, _, factory, _ = ext_ctx
+    sender(db)
+    set_clock(monkeypatch, 11)
+    subscribe(db, admin, report_type='team', recipients=['admin@test'])
+    extended._process_subscriptions()
+    db.expire_all()
+    note = db.scalar(select(Notification))
+    assert note.status == 'pending'
+    admin.email = note.recipient = 'admin@example.local'
+    sub = db.get(ReportSubscription,note.subscription_id)
+    sub.recipients = [admin.email]
+    db.commit()
+    monkeypatch.setattr(database,'SessionLocal',factory)
+    monkeypatch.setattr(mail,'send_message',lambda *args:pytest.fail('演示邮箱不发真实邮件'))
+    mail.process_outbox()
+    db.expire_all()
+    assert note.status == 'needs_attention'
+
+
+@pytest.mark.parametrize('removed',[False,True])
+def test_daily_sender_rechecks_route_and_uses_the_authorized_snapshot(ext_ctx, monkeypatch, removed):
+    db, admin, alice, _, factory, _ = ext_ctx
+    sender(db)
+    set_clock(monkeypatch, 11)
+    subscribe(db, alice)
+    extended._process_subscriptions()
+    note = db.scalar(select(Notification))
+    note.body = '不能投递旧正文'
+    if removed:
+        db.get(Team,'team').default_mail_account_id = None
+    db.commit()
+    captured = []
+    monkeypatch.setattr(database,'SessionLocal',factory)
+    monkeypatch.setattr(mail,'send_message',lambda *args:captured.append(args[-1]))
+    mail.process_outbox()
+    mail.process_outbox()
+    db.expire_all()
+    if removed:
+        assert captured == [] and note.status == 'needs_attention'
+    else:
+        assert len(captured) == 1 and '个人日报' in captured[0] and '不能投递旧正文' not in captured[0]
+        assert note.status == 'sent'

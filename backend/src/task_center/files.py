@@ -11,7 +11,7 @@ from sqlalchemy import select, func
 from task_center.core.database import DATA_DIR
 from task_center.core.errors import AppError
 from task_center.models import File, Task, AuditEvent, uid
-from task_center.services import TaskService, serialize
+from task_center.services import TaskService, serialize, invalidate_task_leases
 
 MAX_FILE = int(os.getenv('TASK_CENTER_MAX_FILE_BYTES',20*1024*1024))
 MAX_STORAGE = int(os.getenv('TASK_CENTER_MAX_STORAGE_BYTES',10*1024**3))
@@ -104,6 +104,8 @@ async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',sha
     try:
         with open(path,'xb') as f:f.write(raw)
         record=File(id=uid(),task_id=task_id,kind=kind,filename=filename,storage_key=storage_key,sha256=hashlib.sha256(raw).hexdigest(),size=len(raw),content_type=content_type,shared=bool(shared) if kind=='source' else True,sensitive=bool(sensitive),created_by=actor.id,text=text,parse_status=status,evidence=evidence,ready=True)
+        if task_id and kind=='source' and shared:
+            invalidate_task_leases(db,[task_id])
         db.add(record);db.add(AuditEvent(actor_id=actor.agent_id or actor.id,action='file.upload',details={'file_id':record.id,'task_id':task_id,'kind':kind}));service.finish()
         return public_file(record)
     except Exception:

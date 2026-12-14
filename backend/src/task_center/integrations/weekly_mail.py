@@ -46,6 +46,13 @@ def task_name(task):
     return text(task.get('title')) or text(task.get('number')) or '未命名任务'
 
 
+def efficiency_line(counts: dict) -> str:
+    efficiency = counts.get('completion_efficiency')
+    if efficiency is None:
+        return '完成效率暂不计算，当前没有可完整对比的已完成任务投入记录。'
+    return f'完成效率为 {efficiency:g}%（仅比较有计划和实际投入的同一批已完成任务）。'
+
+
 def summary_lines(tasks, counts):
     done = [task for task in tasks if task.get('completed_this_week')]
     active = [task for task in tasks if task.get('status') not in ('accepted', 'cancelled', 'draft')]
@@ -57,19 +64,30 @@ def summary_lines(tasks, counts):
     if not lines:
         lines.append('本周暂无已完成或进行中的工作记录。草稿仅表示待确认的安排，不作为实际成果。')
     lines.append(f"本周涉及 {counts['total']} 项任务，完成 {counts['completed']} 项，完成率 {counts['completion_rate']}%。预计投入 {hours(counts['planned_minutes'])}，实际投入 {hours(counts['actual_minutes'])}。")
-    efficiency = counts.get('completion_efficiency')
-    lines.append('完成效率：' + (f'{efficiency:g}%（仅比较有计划和实际投入的同一批已完成任务）。' if efficiency is not None else '暂不计算，当前没有可完整对比的已完成任务投入记录。'))
+    lines.append(efficiency_line(counts))
     return lines
 
 
 def render_weekly_email(report):
-    data = enrich_weekly_report(report)
+    from task_center.integrations.stage_content import compose_stage, stage_text
+    from task_center.integrations.stage_reporting import period_bounds
+
+    data = dict(report)
+    data['start'], data['end'], data['next_end'] = period_bounds('weekly', data['week_start'])
+    if 'stage' not in data:
+        data['stage'] = compose_stage(data)
+    # 正文明细、成员汇总和阶段完成率使用相同任务范围。下周新排期不计入本周分母。
+    current = {row['id'] for key in ('completed', 'unfinished') for row in data['stage'][key]}
+    data['tasks'] = [row for row in data.get('tasks', []) if row['id'] in current]
+    data['worklogs'] = [row for row in data.get('worklogs', []) if row.get('task_id') in current
+                        and within_week(row.get('work_date'), data)]
+    data = enrich_weekly_report(data)
     personal = data.get('report_type') == 'personal'
-    name = text(data.get('subject_user_name') if personal else data.get('team_name')) or ('成员' if personal else '团队')
-    end = (date.fromisoformat(data['week_start']) + timedelta(days=6)).isoformat()
     tasks = data['task_details']
     counts = data['weekly_totals']
-    lines = [f"{name} · {'个人' if personal else '团队'}周报", f"{data['week_start']} ～ {end}（周一至周日）", f"快照截止：{display_time(data.get('cutoff'))}", '', '本周工作小结', *summary_lines(tasks, counts), '', '工作明细与进度']
+    lines = [stage_text(data), '', '本周投入与工作明细',
+             f"预计投入 {hours(counts['planned_minutes'])}，实际投入 {hours(counts['actual_minutes'])}。",
+             efficiency_line(counts), '', '工作明细与进度']
     if not tasks:
         lines.append('本周暂无符合时间范围的任务记录。')
     for index, task in enumerate(tasks, 1):
@@ -101,8 +119,6 @@ def render_weekly_email(report):
         lines.append(f"本周实际投入：{hours(task.get('period_actual_minutes'))}")
         if task.get('blocked_reason'):
             lines.append('当前卡点：' + text(task['blocked_reason']))
-        if task.get('status') == 'draft':
-            lines.append('这项还在草稿阶段，尚未发布，不计作已完成成果。')
     if not personal:
         lines.extend(['', '项目进展（本周涉及任务）'])
         projects = defaultdict(list)
@@ -114,20 +130,8 @@ def render_weekly_email(report):
         lines.extend(['', '成员工作情况'])
         for member in data.get('member_analysis', []):
             lines.extend(['', text(member.get('name')) or '未命名成员', *summary_lines(member['task_details'], member['weekly_totals'])])
-    lines.extend(['', '个人总结（根据工作记录整理）' if personal else '团队总结'])
-    lines.extend(summary_lines(tasks, counts)[:2])
-    blocked = [task for task in tasks if task.get('blocked_reason') and task.get('status') not in ('accepted', 'cancelled')]
-    if blocked:
-        lines.append('当前需要协调：' + '；'.join(f"{task_name(t)}：{text(t['blocked_reason'])}" for t in blocked) + '。')
-    lines.extend(['', '下周安排与改进建议'])
-    unfinished = [task for task in tasks if task.get('status') not in ('accepted', 'cancelled', 'draft')]
-    if unfinished:
-        for task in sorted(unfinished, key=lambda t: (not bool(t.get('blocked_reason')), t.get('due_date') or '9999', t.get('number') or '')):
-            suggestion = '先协调解除阻塞，再确认继续推进的时间。' if task.get('blocked_reason') else ('先核对验收反馈，把待验收事项收尾。' if task.get('status') == 'pending_review' else '继续推进，并补充本周进展和下一步安排。')
-            lines.append(f"- {task_name(task)}（{progress(task)}）：{suggestion}")
-    else:
-        lines.append('暂无需要结转的进行中任务，下一步安排以新确认的任务为准。')
-    lines.extend('- ' + text(item['action']) for item in data.get('improvements', []) if item.get('code') in ('missing_worklogs', 'efficiency_unavailable', 'unassigned'))
+    lines.extend(['', '改进建议'])
+    lines.extend('- ' + text(item['action']) for item in data.get('improvements', []))
     lines.extend(['', '说明：内容来自固定快照，进度为快照截止时的记录；当前状态不代表历史周末状态。实际投入沿用系统去重口径，日期推算不等同于考勤；缺少记录时不推测已做成果。'])
     return '\n'.join(lines)
 

@@ -424,7 +424,7 @@ def test_paused_runner_never_calls_platform(setup_runner):
 def test_explicit_private_http_allowlist_does_not_allow_other_hosts(tmp_path):
     from task_center.agent_runner.runner import validate_config,RunnerError
     key=tmp_path/'key';key.write_text('test');key.chmod(0o600)
-    c={'mcp_url':'http://192.168.1.105:8000/mcp','token_file':str(key),'projects':{},'insecure_http_hosts':['192.168.1.105']}
+    c={'mcp_url':'http://10.20.30.40:8000/mcp','token_file':str(key),'projects':{},'insecure_http_hosts':['10.20.30.40']}
     validate_config(c)
     c['mcp_url']='http://other.example/mcp'
     with pytest.raises(RunnerError,match='HTTPS_REQUIRED'):validate_config(c)
@@ -578,11 +578,11 @@ async def test_connection_identity_preflight_exposes_401_without_key_leak():
     calls=[]
     def reject(request):
         calls.append(request.url.path)
-        assert request.headers['x-agent-account']=='%E7%BD%97%E7%AB%A0%E6%88%90'
+        assert request.headers['x-agent-account']=='%E6%88%90%E5%91%98%E7%94%B2'
         return httpx2.Response(401,json={'code':'UNAUTHENTICATED','message':'invalid private-secret'})
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(reject)) as http:
         with pytest.raises(PlatformError,match='^UNAUTHENTICATED$') as error:
-            async with connect('http://testserver/mcp','private-secret',http_client=http,account_name='罗章成'):pass
+            async with connect('http://testserver/mcp','private-secret',http_client=http,account_name='成员甲'):pass
         assert 'private-secret' not in str(error.value)
     assert calls==['/api/v1/agent-subscription/profile']
 

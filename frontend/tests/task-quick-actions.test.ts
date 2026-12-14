@@ -54,3 +54,81 @@ describe('验收快捷入口材料读取边界',()=>{
  it('交付请求尚未返回时不能打开验收，返回后使用本任务材料',async()=>{let deliver!:(r:Response)=>void;vi.mocked(fetch).mockImplementation(async path=>String(path)==='/api/v1/tasks/review/deliveries'?new Promise(resolve=>deliver=resolve):new Response(JSON.stringify(String(path)==='/api/v1/tasks/review'?review:[])));const {state,app}=mount(TaskDetail,{id:'review',initialAction:'accept'});await flush();expect(state.actionName).toBe('');await state.beginAction('accept');expect(state.actionName).toBe('');deliver(new Response(JSON.stringify([{id:'d',version:4,summary:'真实交付'}])));await flush();expect(state.actionName).toBe('accept');expect(state.latestDelivery.summary).toBe('真实交付');expect(writes()).toHaveLength(0);app.unmount()})
  it('交付索引失败不冒充没有交付记录，也不开放验收表单',async()=>{vi.mocked(fetch).mockImplementation(async path=>String(path)==='/api/v1/tasks/review/deliveries'?new Response(JSON.stringify({message:'读取交付失败'}),{status:503}):new Response(JSON.stringify(String(path)==='/api/v1/tasks/review'?review:[])));const {state,app}=mount(TaskDetail,{id:'review',initialAction:'accept'});await flush();expect(state.actionName).toBe('');expect(ElMessage.error).toHaveBeenCalled();await state.beginAction('accept');expect(state.actionName).toBe('');expect(writes()).toHaveLength(0);app.unmount()})
 })
+
+describe('工作列表默认呈现顺序与筛选',()=>{
+ it('有风险的工作在首屏，显式按日期排序可覆盖，关键词变化回首页',async()=>{
+   const {state,app}=mount(TasksPanel,{createKey:0})
+   await flush()
+   state.rows=[{id:'future',title:'后续',status:'todo',assignee_id:'u',due_date:'2099-01-01'},
+     {id:'past',title:'追踪问题',status:'todo',assignee_id:'u',due_date:'2000-01-01'}]
+   expect(state.pagedRows[0].id).toBe('past')
+   state.sortField='due_date'
+   await flush()
+   expect(state.pagedRows[0].id).toBe('future')
+   state.page=3
+   state.filters.q='追踪'
+   await flush()
+   expect(state.pagedRows[0].id).toBe('past')
+   app.unmount()
+ })
+ it('列表详情返回保留当前分页和过滤条件，刷新不清空',async()=>{
+   const {state,app}=mount(TasksPanel,{mine:true,createKey:0})
+   await flush()
+   state.rows=Array.from({length:24},(_,index)=>({id:String(index),status:'in_progress',assignee_id:'u'}))
+   state.setQuickFilter('execution')
+   state.page=2
+   state.open(state.rows[22])
+   state.close()
+   expect(state.page).toBe(2)
+   expect(state.quickFilter).toBe('execution')
+   app.unmount()
+ })
+})
+
+describe('暂停、重新排期与终止任务',()=>{
+ const paused={id:'paused',status:'paused',due_date:'2000-01-01',allowed_actions:['resume','cancel','edit']}
+ it('暂停期间不会逾期，已暂停的项目也不触发逾期提示',async()=>{
+   const {isOverdue,allowedActions,statusLabel}=await import('../src/domain')
+   expect(isOverdue(paused)).toBe(false)
+   expect(isOverdue({...paused,status:'todo',project_status:'paused'})).toBe(false)
+   expect(allowedActions({status:'paused'},{id:'admin',role:'admin'})).toEqual(expect.arrayContaining(['resume','cancel']))
+   expect(statusLabel('cancelled')).toBe('已终止')
+ })
+ it('继续和终止均须二次确认，不提前提交，无权限不显示',async()=>{
+   const {state,app}=mount(TasksPanel,{createKey:0})
+   await flush()
+   expect(state.primaryRowAction(paused)).toBe('resume')
+   expect(state.rowActionLabels.cancel).toBe('终止任务')
+   expect(state.moreRowActions({...paused,status:'todo',allowed_actions:['pause','cancel']})).toEqual(expect.arrayContaining(['pause','cancel']))
+   for(const action of ['resume','cancel']){
+     state.rowAction(paused,action)
+     expect(state.selectedAction).toBe(action)
+     state.close()
+     state.rowAction({...paused,allowed_actions:[]},action)
+     expect(state.selected).toBe('')
+   }
+   expect(writes()).toHaveLength(0)
+   app.unmount()
+ })
+ it('我的任务查看暂停或终止时切换到全部记录，切回待办能清除历史状态',async()=>{
+   const {state,app}=mount(TasksPanel,{mine:true,createKey:0})
+   for(const value of ['paused','cancelled']){
+     state.filters.status=value
+     await flush()
+     expect(state.mineView).toBe('all')
+     expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).toContain('mine_history=true')
+     state.setMineView('pending')
+     await flush()
+     expect(state.filters.status).toBe('')
+   }
+   app.unmount()
+ })
+ it('登出时清除上个账号的范围和工作区',async()=>{
+   const {store,app}=mount(TasksPanel,{createKey:0})
+   store.projectId='p';store.customerId='c';store.workspaces=[{id:'private'}]
+   await store.logout()
+   expect([store.projectId,store.customerId,store.workspaces.length,store.projects.length]).toEqual(['','',0,0])
+   expect(store.ready).toBe(true)
+   app.unmount()
+ })
+})

@@ -1,5 +1,6 @@
 """Public, intentionally narrow MCP tool contracts."""
 from __future__ import annotations
+from task_center.task_types import TASK_TYPES
 
 STRING = {'type': 'string'}
 POSITIVE_INT = {'type': 'integer', 'minimum': 1}
@@ -24,7 +25,7 @@ LEASE_SECONDS = {'type': 'integer', 'minimum': 60, 'maximum': 1800, 'default': 9
 TASK_FIELDS = {
     'title': {'type': 'string', 'minLength': 1, 'maxLength': 300},
     'project_id': TASK_ID, 'owner_team_id': TASK_ID, 'customer_id': {'type':['string','null']},
-    'type': {'type': 'string', 'enum': ['requirement', 'bug', 'development', 'document']},
+    'type': {'type': 'string', 'enum': list(TASK_TYPES)},
     'execution_mode': {'type':'string','enum':['standard','remote']},
     'priority': {'type': 'string', 'enum': ['low', 'normal', 'high', 'urgent']},
     'description': STRING, 'acceptance_criteria': {'type':'string','description':'可选完成要求，不影响草稿确认或发布'}, 'deliverable': {'type':'string','description':'可选交付说明，不影响草稿确认或发布'},

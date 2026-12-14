@@ -10,9 +10,11 @@ import ssl
 from urllib.parse import urlparse
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from task_center.core.errors import AppError
 from task_center.integrations.records import MailAccount, Notification, NotificationAttempt, Setting, ReportSnapshot, now, uid
+
+REPORT_PREFIXES = ('weekly:', 'personal:', 'daily:', 'monthly:')
 
 
 def encryption_key():
@@ -81,23 +83,136 @@ def route_account(db, task=None, team_id=None):
     return db.get(MailAccount,account_id) if account_id else None
 
 
-def enqueue_notification(db, task, action, recipients=None):
-    """Only flush: caller owns the surrounding task transaction."""
-    from task_center.models import User,TaskCollaborator
-    account=route_account(db,task)
-    targets=recipients if recipients is not None else list(dict.fromkeys(([task.assignee_id] if task.assignee_id else [])+list(db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id==task.id)))))
-    if isinstance(targets,(str,bytes)): targets=[targets]
-    for target in targets:
-        user=target if isinstance(target,User) else db.get(User,str(target))
-        email=user.email if user else str(target)
-        if not email or '@' not in email: continue
-        key=f'task:{task.id}:{action}:v{task.version}:{email.lower()}'
-        if db.scalar(select(Notification).where(Notification.dedupe_key==key)): continue
-        eligible=bool(account and account.status=='active' and account.verified_at and user and user.email_verified)
-        link=os.getenv('TASK_CENTER_PUBLIC_URL','http://localhost:8000').rstrip('/')+'/tasks/'+task.id
-        note=Notification(dedupe_key=key,task_id=task.id,team_id=task.owner_team_id,account_id=account.id if account else None,recipient=email,recipient_user_id=user.id if user else None,subject=f'[{action}] {task.number} {task.title}',body=f'工单：{task.number} {task.title}\n状态：{task.status}\n请在任务中心查看标准并处理：{link}\n本邮件不附原附件或交付文件。',status='pending' if eligible else 'preview',error='' if eligible else '发件账号或收件地址未验证，仅预览')
-        db.add(note)
+TASK_MAIL_ACTIONS = {
+    'publish': ('任务发布', '请查看完成要求并安排执行。'),
+    'reject': ('验收退回', '请查看退回原因，修改后重新送验。'),
+    'submit': ('任务送验', '请核对最新交付和验证证据，决定通过或退回。'),
+    'reassign': ('任务改派', '你是本次改派后的执行人，请查看任务并接手。'),
+}
+_PAUSED_REVIEW = '任务已暂停，送验通知暂时失效，恢复待验收后重新核对'
+
+
+def task_mail_issue(db, account, team_id, user) -> str:
+    if not user or not user.active:
+        return '收件账号已停用'
+    if not user.email or '@' not in user.email:
+        return '收件地址未配置'
+    if not user.email_verified or user.email.lower().endswith('.local'):
+        return '收件地址未验证或为演示地址'
+    if not account:
+        return '项目和团队未配置发件账号'
+    try:
+        check_account_route(db, account, team_id)
+    except AppError as exc:
+        return exc.message
+    return ''
+
+
+def _task_link(task_id: str) -> str:
+    from task_center.agent_subscription import public_base
+    try:
+        base = public_base() if os.getenv('TASK_CENTER_PUBLIC_URL') else 'http://localhost:8000'
+    except (AppError, ValueError):
+        return ''
+    return f'{base}/tasks/{task_id}'
+
+
+def _task_message(task, project, label: str, instruction: str, link: str) -> str:
+    title = ' '.join(task.title.splitlines())
+    return (f'{label} · {instruction}\n项目：{project.name}\n任务：{task.number} {title}\n'
+            f'截止日期：{task.due_date or "未设置"}\n查看任务：{link}')
+
+
+def enqueue_notification(db, task, action: str, recipients=None) -> None:
+    """按事件版本和收件人去重，与业务动作一起提交。"""
+    from task_center.models import Project, User, TaskCollaborator
+    if task.status == 'draft' or (action == 'publish' and not task.assignee_id):
+        return
+    executors = [task.assignee_id, *db.scalars(select(TaskCollaborator.user_id).where(
+        TaskCollaborator.task_id == task.id))]
+    targets = [task.acceptor_id] if action == 'submit' else (executors if recipients is None else recipients)
+    if isinstance(targets, str):
+        targets = [targets]
+    account = route_account(db, task)
+    project = db.get(Project, task.project_id)
+    link = _task_link(task.id)
+    label, instruction = TASK_MAIL_ACTIONS[action]
+    title = ' '.join(task.title.splitlines())
+    for target in dict.fromkeys(targets):
+        if not target:
+            continue
+        user = target if isinstance(target, User) else db.get(User, target)
+        if not user:
+            continue
+        email = user.email or ''
+        prefix = f'task:{task.id}:{action}:v{task.version}:'
+        key = prefix + user.id
+        # 旧版键尾为邮箱，补填或修改地址不能让同一成员收到第二封。
+        if db.scalar(select(Notification.id).where(Notification.task_id == task.id,
+                     Notification.recipient_user_id == user.id, Notification.dedupe_key.startswith(prefix))):
+            continue
+        issue = task_mail_issue(db, account, task.owner_team_id, user) if link else '平台公开地址配置无效'
+        message = instruction
+        if action == 'reassign' and user.id not in executors:
+            key += ':former'
+            message = '任务已改派给其他成员，你无需继续执行。'
+        body = _task_message(task, project, label, message, link)
+        db.add(Notification(
+            dedupe_key=key, task_id=task.id, team_id=task.owner_team_id,
+            account_id=account.id if account else None, recipient=email, recipient_user_id=user.id,
+            subject=f'【{label}】{task.number} {title}', body=body,
+            status='preview' if issue else 'pending', error=issue))
     db.flush()
+
+
+def resume_review_notification(db, task) -> None:
+    """恢复待验收时只复用本次送验未尝试的队列行，保持原收件人、发件路由和去重键。"""
+    from task_center.models import Project, User
+
+    if not task or task.status != 'pending_review' or not task.acceptor_id:
+        return
+    note = db.scalar(select(Notification).where(
+        Notification.task_id == task.id, Notification.recipient_user_id == task.acceptor_id,
+        Notification.dedupe_key.startswith(f'task:{task.id}:submit:'),
+        Notification.attempts == 0, Notification.sent_at.is_(None), Notification.locked_until.is_(None),
+        (Notification.status == 'pending') |
+        ((Notification.status == 'preview') & (Notification.error == _PAUSED_REVIEW)),
+    ).order_by(Notification.created_at.desc()).limit(1).execution_options(populate_existing=True))
+    if not note:
+        return
+    user = db.get(User, task.acceptor_id, populate_existing=True)
+    account = route_account(db, task)
+    link = _task_link(task.id)
+    if (not link or task_mail_issue(db, account, task.owner_team_id, user)
+            or account.id != note.account_id or user.email.lower() != note.recipient.lower()):
+        return
+    try:
+        check_recipient_scope(db, note, user)
+    except AppError:
+        return
+    label, instruction = TASK_MAIL_ACTIONS['submit']
+    note.body = _task_message(task, db.get(Project, task.project_id), label, instruction, link)
+    note.status, note.error, note.next_attempt_at = 'pending', '', None
+
+
+def prepare_task_retry(db, note: Notification) -> None:
+    """人工重试前重新绑定当前项目的发件账号和原成员的已验证地址。"""
+    from task_center.models import Task, User
+    task = db.get(Task, note.task_id)
+    account = route_account(db, task)
+    user = db.get(User, note.recipient_user_id) if note.recipient_user_id else None
+    issue = task_mail_issue(db, account, task.owner_team_id, user)
+    if issue:
+        raise AppError('MAIL_TASK_NOT_READY', issue, 409)
+    link = _task_link(task.id)
+    if not link:
+        raise AppError('MAIL_TASK_NOT_READY', '平台公开地址配置无效', 409)
+    check_recipient_scope(db, note, user, check_route=False)
+    body, marker, _ = note.body.rpartition('\n查看任务：')
+    if marker:
+        note.body = body + marker + link
+    note.account_id = account.id
+    note.recipient = user.email
 
 
 def send_message(account,recipient,subject,body):
@@ -140,11 +255,95 @@ def send_message(account,recipient,subject,body):
             except Exception: smtp.close()
 
 
-def check_recipient_scope(db,note,user):
+def _check_task_notice(db, note, task, user, action: str) -> None:
+    """发送与人工重试均须确认通知对应的动作仍有意义。"""
+    from task_center.models import Delivery, Project, TaskCollaborator, TaskEvent
+
+    phases = {'publish': ('todo',), 'reassign': ('todo', 'in_progress'),
+              'reject': ('in_progress',), 'submit': ('pending_review',)}
+    if action not in phases:
+        return
+    stale = AppError('MAIL_TASK_STALE', '任务阶段、分工或交付版本已变化，通知已失效', 409)
+    paused_review = (action == 'submit' and task.status == 'paused'
+                     and (task.fields or {}).get('_paused_from') == 'pending_review')
+    if (task.status not in phases[action] and not paused_review) or db.get(Project, task.project_id).status == 'paused':
+        raise stale
+    # 同一人可能被改派回来，同一阶段也可能在下一轮交付中重现。
+    # 进展、工时和登记测试不会替代送验，不能简单按任务总版本作废。
+    replaced_by = ['cancel', 'accept', 'submit', 'reject']
+    pause_at = None
+    if action != 'submit':
+        replaced_by.extend(('pause', 'reassign'))
+    else:
+        pause_at = db.scalar(select(TaskEvent.created_at).where(
+            TaskEvent.task_id == task.id, TaskEvent.action == 'pause', TaskEvent.created_at > note.created_at,
+        ).order_by(TaskEvent.created_at.desc()).limit(1))
+        if pause_at:
+            replaced_by.append('reassign')
+    if db.scalar(select(TaskEvent.id).where(TaskEvent.task_id == task.id,
+                 TaskEvent.action.in_(replaced_by), TaskEvent.created_at > note.created_at).limit(1)):
+        raise stale
+    if action in ('submit', 'reject'):
+        delivery = db.scalar(select(Delivery).where(Delivery.task_id == task.id)
+                             .order_by(Delivery.version.desc()).limit(1))
+        if (delivery and delivery.created_at > note.created_at) or (not delivery and action == 'submit'):
+            raise stale
+    if action == 'submit':
+        if task.acceptor_id != user.id:
+            raise stale
+        if pause_at:
+            # 任务总版本在暂停、恢复和登记测试时都会递增。送验事件记录了真正要核对的交付版本。
+            submitted = db.scalar(select(TaskEvent).where(
+                TaskEvent.task_id == task.id, TaskEvent.action == 'submit', TaskEvent.created_at <= note.created_at,
+            ).order_by(TaskEvent.created_at.desc()).limit(1))
+            if (not submitted or (submitted.details or {}).get('delivery_id') != delivery.id
+                    or (submitted.details or {}).get('delivery_version') != delivery.version):
+                raise stale
+            if paused_review:
+                if note.attempts:
+                    raise stale
+                raise AppError('MAIL_TASK_STALE', _PAUSED_REVIEW, 409, {'paused_review': True})
+            resumed = db.scalar(select(TaskEvent).where(
+                TaskEvent.task_id == task.id, TaskEvent.action == 'resume', TaskEvent.created_at > pause_at,
+            ).order_by(TaskEvent.created_at.desc()).limit(1))
+            if not resumed or (resumed.details or {}).get('resumed_to') != 'pending_review':
+                raise stale
+            if note.attempts:
+                # 暂停期的预检记录不消耗尝试次数。只有全部尝试都在这次恢复后开始，
+                # 才能沿用正常的连接失败重试。缺少可核对记录时仍按旧通知处理。
+                since_resume = db.scalar(select(func.count(NotificationAttempt.id)).where(
+                    NotificationAttempt.notification_id == note.id,
+                    NotificationAttempt.created_at > resumed.created_at,
+                    NotificationAttempt.status.in_(('retry', 'failed', 'needs_attention', 'uncertain'))))
+                if since_resume != note.attempts:
+                    raise stale
+        elif paused_review:
+            raise stale
+        return
+    executor = task.assignee_id == user.id or bool(db.scalar(select(TaskCollaborator.id).where(
+        TaskCollaborator.task_id == task.id, TaskCollaborator.user_id == user.id)))
+    former = action == 'reassign' and note.dedupe_key.endswith(':former')
+    if action == 'reassign' and not executor and not former:
+        # 存量键以邮箱或用户 ID 结尾，按本轮改派的原执行人核对。
+        event = db.scalar(select(TaskEvent).where(TaskEvent.task_id == task.id, TaskEvent.action == 'reassign')
+                          .order_by(TaskEvent.created_at.desc()).limit(1))
+        former = bool(event and event.details.get('old_assignee_id') == user.id)
+    if executor == former:
+        raise stale
+
+
+def check_recipient_scope(db,note,user, *, check_route=True):
     from task_center.models import Team,TeamMember,Task
-    if note.dedupe_key.startswith('personal:'):
-        from task_center.integrations.personal_reporting import check_personal_delivery
-        check_personal_delivery(db,note,user)
+    if note.dedupe_key.startswith(REPORT_PREFIXES):
+        if (user.email or '').lower().endswith('.local'):
+            raise AppError('RECIPIENT_UNVERIFIED','演示邮箱不能接收报告邮件')
+        if check_route and note.account_id:
+            route = route_account(db, team_id=note.team_id)
+            if not route or route.id != note.account_id:
+                raise AppError('MAIL_ROUTE_FORBIDDEN', '报告发件账号路由已变更，请核实后重试', 403)
+    if note.dedupe_key.startswith(('daily:', 'personal:', 'monthly:')) or (note.dedupe_key.startswith('weekly:') and note.subscription_id):
+        from task_center.integrations.report_delivery import check_report_delivery
+        check_report_delivery(db,note,user)
         return
     if not note.dedupe_key.startswith('weekly:'):
         if note.task_id:
@@ -153,7 +352,15 @@ def check_recipient_scope(db,note,user):
             task=db.get(Task,note.task_id); service=TaskService(db,principal_for_user(user))
             if not task or not service.project_access(task.project_id): raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','收件人的项目权限已失效',403)
             action=note.dedupe_key.split(':')[2] if note.dedupe_key.startswith('task:') else ''
-            if action!='reassign' and not service.can_access(task): raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED','收件人已不再参与当前任务',403)
+            if check_route and note.account_id:
+                route = route_account(db, task)
+                if not route or route.id != note.account_id:
+                    raise AppError('MAIL_ROUTE_FORBIDDEN', '发件账号路由已变更，请核实后重试', 403)
+            if user.email and user.email.lower().endswith('.local'):
+                raise AppError('RECIPIENT_UNVERIFIED', '演示地址不发送业务邮件', 403)
+            _check_task_notice(db, note, task, user, action)
+            if action != 'reassign' and not service.can_access(task):
+                raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED', '收件人已不再参与当前任务', 403)
         return
     from task_center.services import TaskService
     from task_center.core.security import principal_for_user
@@ -183,8 +390,9 @@ def process_outbox():
     current=now()
     with SessionLocal() as db:
         # A crash after SMTP acceptance is ambiguous. Never automatically resend.
-        abandoned=db.scalars(select(Notification).where(Notification.status=='sending',Notification.locked_until<current)).all()
-        for note in abandoned: note.status='uncertain'; note.error='发送期间服务中断，请核对后人工处理'
+        db.execute(update(Notification).where(
+            Notification.status == 'sending', Notification.locked_until < current,
+        ).values(status='uncertain', locked_until=None, error='发送期间服务中断，请核对后人工处理'))
         db.commit()
         ids=list(db.scalars(select(Notification.id).where(Notification.status.in_(['pending','retry']), (Notification.next_attempt_at.is_(None)) | (Notification.next_attempt_at<=current)).limit(10)))
     for note_id in ids:
@@ -194,28 +402,59 @@ def process_outbox():
             db.commit()
             if result.rowcount!=1: continue
             note=db.get(Notification,note_id); account=db.get(MailAccount,note.account_id) if note.account_id else None
+            smtp_started = False
+            attempt_started_at = now()
+            count_attempt = True
+            paused_review = False
             try:
                 check_account_route(db,account,note.team_id)
                 user=db.get(User,note.recipient_user_id) if note.recipient_user_id else db.scalar(select(User).where(User.email==note.recipient))
                 if not user or not user.active or not user.email_verified or not user.email or user.email.lower()!=note.recipient.lower(): raise AppError('RECIPIENT_UNVERIFIED','收件人邮箱已变更、未验证或账号已停用')
                 check_recipient_scope(db,note,user)
-                from task_center.integrations.weekly_mail import queued_weekly_email
-                note.body=queued_weekly_email(db,note)
+                if note.dedupe_key.startswith(REPORT_PREFIXES):
+                    from task_center.integrations.report_delivery import report_email
+                    from task_center.integrations.weekly_mail import weekly_mail_snapshot
+                    # 最早的团队周报可能没有 snapshot_id，仅为这些旧记录按完整键定位。
+                    snapshot = (weekly_mail_snapshot(db, note) if note.dedupe_key.startswith('weekly:')
+                                else db.get(ReportSnapshot, note.snapshot_id))
+                    note.body = report_email(snapshot)
                 # Per-account bounded rate: at most 30 emails in a rolling minute.
                 cutoff=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat()
                 recent=db.scalars(select(Notification.id).where(Notification.account_id==account.id,Notification.sent_at>=cutoff)).all()
                 if len(recent)>=30: raise AppError('MAIL_RATE_LIMIT','当前邮箱达到发信频率上限',429)
                 db.commit()
+                # 网络调用可能跨过又一次暂停与恢复，核对时按实际尝试开始时间判断。
+                attempt_started_at = now()
+                smtp_started = True
                 send_message(account,note.recipient,note.subject,note.body)
                 status='sent'; error=''
             except AppError as exc:
                 error=exc.message
+                # 订阅授权在出箱前失效时留下核验历史，不消耗尚未发生的 SMTP 尝试。
+                if (not smtp_started and exc.code == 'MAIL_RECIPIENT_SCOPE_CHANGED'
+                        and note.dedupe_key.startswith(REPORT_PREFIXES)):
+                    count_attempt = False
+                if not smtp_started and exc.code == 'MAIL_TASK_STALE' and (exc.details or {}).get('paused_review'):
+                    count_attempt = False
+                    paused_review = True
                 if exc.code=='MAIL_UNCERTAIN': status='uncertain'
+                elif exc.code=='MAIL_TASK_STALE': status='preview'
                 elif exc.code in ('MAIL_AUTH_FAILED','MAIL_ACCOUNT_UNAVAILABLE','RECIPIENT_UNVERIFIED','MAIL_ROUTE_FORBIDDEN','MAIL_HOST_FORBIDDEN','MAIL_SECRET_MISSING','MAIL_SECRET_INVALID','MAIL_RECIPIENT_SCOPE_CHANGED'): status='needs_attention'
                 else: status='retry' if note.attempts<4 else 'failed'
             except Exception:
                 status='failed'; error='通知处理失败，请管理员检查日志'
-            note=db.get(Notification,note_id); note.status=status; note.error=error; note.attempts+=1; note.locked_until=None
-            note.next_attempt_at=(datetime.now(timezone.utc)+timedelta(minutes=min(60,2**note.attempts))).isoformat() if status=='retry' else None
-            if status=='sent': note.sent_at=now()
-            db.add(NotificationAttempt(notification_id=note.id,status=status,detail=error)); db.commit()
+            attempts = note.attempts + int(count_attempt)
+            retry_at = (datetime.now(timezone.utc) + timedelta(minutes=min(60, 2**attempts))).isoformat() if status == 'retry' else None
+            # 只允许仍持有本次领取锁的线程提交结果，迟到的 SMTP 返回不能覆盖人工核对或新尝试。
+            completed = db.execute(update(Notification).where(
+                Notification.id == note_id, Notification.status == 'sending', Notification.locked_until == locked,
+            ).values(status=status, error=error, locked_until=None, attempts=attempts,
+                     next_attempt_at=retry_at, sent_at=now() if status == 'sent' else None))
+            detail = error if completed.rowcount else '本次领取已过期，迟到的结果未覆盖当前状态'
+            db.add(NotificationAttempt(notification_id=note_id, status=status, detail=detail,
+                                       created_at=attempt_started_at))
+            if completed.rowcount and paused_review:
+                # 恢复操作可能恰在本线程完成暂停核对、写回队列之前提交。
+                from task_center.models import Task
+                resume_review_notification(db, db.get(Task, note.task_id, populate_existing=True))
+            db.commit()

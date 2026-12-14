@@ -1,0 +1,64 @@
+import {describe,expect,it} from 'vitest'
+import {createSSRApp} from 'vue'
+import {renderToString} from 'vue/server-renderer'
+import {createPinia} from 'pinia'
+import ElementPlus,{ID_INJECTION_KEY,ZINDEX_INJECTION_KEY} from 'element-plus'
+import DeliveryEvidence from '../src/components/DeliveryEvidence.vue'
+import TaskForm from '../src/components/TaskForm.vue'
+import {useWorkspace} from '../src/stores/workspace'
+import {types,taskFieldDefinitions,taskNextStep,deliveryFiles,relatedDraft,publicationRecipients} from '../src/domain'
+
+describe('五类工作单',()=>{
+ it('工单表单补充来源、现象、影响及期望回复，可指定验收人和必交文件',async()=>{
+  const pinia=createPinia(),store=useWorkspace(pinia)
+  store.user={id:'u'};store.projects=[{id:'p',team_ids:['a','b']}];store.teams=[{id:'a'},{id:'b'}]
+  const app=createSSRApp(TaskForm,{initial:{type:'ticket'}})
+  app.use(pinia);app.use(ElementPlus);app.provide(ID_INJECTION_KEY,{prefix:1024,current:0});app.provide(ZINDEX_INJECTION_KEY,{current:0})
+  const html=await renderToString(app)
+  for(const label of ['主责团队','验收人','必须上传','问题来源','问题现象','影响范围','期望回复']) expect(html).toContain(label)
+  expect(html).not.toContain('复现步骤')
+  expect(types.ticket).toBe('工单')
+  expect(taskFieldDefinitions('bug').map(f=>f.key)).toContain('environment')
+ })
+ it('关联草稿只带上下文，绝不沿用材料、AI授权和执行人',()=>{
+  const source={id:'src',project_id:'p',customer_id:'c',owner_team_id:'b',type:'ticket',title:'私有内容',source_file_ids:['secret'],fields:{source:'secret'},ai_execution_confirmed:true,assignee_id:'u'}
+  expect(relatedDraft(source)).toEqual({related_task_id:'src',project_id:'p',customer_id:'c',owner_team_id:'b',type:'bug'})
+ })
+ it('发布时列出实际通知对象，待认领时不群发',()=>{
+  expect(publicationRecipients({assignee_id:'u',collaborator_ids:['v','u'],acceptor_id:'a'})).toEqual(['u','v'])
+  expect(publicationRecipients({collaborator_ids:['v']})).toEqual([])
+ })
+})
+describe('任务详情的下一步与逐版验收',()=>{
+ const running={status:'in_progress',allowed_actions:['submit','progress'],assignee_id:'u'}
+ const returned={version:2,reviews:[{result:'reject',reason:'需补充对照'}]}
+ it('受阻优先更新进展，退回后显示原因与补交入口',()=>{
+  expect(taskNextStep({...running,blocked_reason:'待联调'},null)).toMatchObject({action:'progress',responsible:'u',reason:'待联调'})
+  expect(taskNextStep(running,returned)).toMatchObject({action:'submit',responsible:'u',reason:'需补充对照'})
+ })
+ it('送验后先查看本版结果，审批仍需单独操作',()=>{
+  expect(taskNextStep({...running,status:'pending_review',acceptor_id:'a',allowed_actions:['accept','reject']},{version:3})).toMatchObject({action:'deliveries',responsible:'a'})
+ })
+ it('只读者不能执行状态操作，已完成时不再提示退回',()=>{
+  expect(taskNextStep({...running,allowed_actions:[]},returned).action).toBe('')
+  expect(taskNextStep({...running,status:'accepted',allowed_actions:[]},returned).reason).toBe('')
+ })
+ it('验收只展示本次提交的可见产出，排除未选择的历史文件',()=>{
+  const latest={id:'new',kind:'output'}
+  expect(deliveryFiles({file_ids:['new','hidden','src']},[latest,{id:'old',kind:'output'},{id:'src',kind:'source'}])).toEqual([latest])
+ })
+})
+
+it('按版本展示提交、验证、验收人与退回理由，排除历史产出和无效链接',async()=>{
+ const pinia=createPinia(),store=useWorkspace(pinia)
+ store.users=[{id:'executor',name:'张三'},{id:'reviewer',name:'李四'}]
+ const app=createSSRApp(DeliveryEvidence,{
+  delivery:{version:1,created_by:'executor',summary:'已解决',test_evidence:'样例通过',links:['https://example.local','javascript:alert(1)'],file_ids:['a'],reviews:[{result:'reject',reason:'漏列',reviewer_id:'reviewer'}]},
+  files:[{id:'a',kind:'output',filename:'第一版.csv'},{id:'b',kind:'output',filename:'其他版.csv'}]
+ })
+ app.use(pinia);app.use(ElementPlus);app.provide(ID_INJECTION_KEY,{prefix:1024,current:0});app.provide(ZINDEX_INJECTION_KEY,{current:0})
+ const html=await renderToString(app)
+ for(const label of ['张三','李四','退回','漏列','样例通过','第一版.csv','https://example.local'])expect(html).toContain(label)
+ expect(html).not.toContain('其他版.csv')
+ expect(html).not.toContain('href="javascript:')
+})

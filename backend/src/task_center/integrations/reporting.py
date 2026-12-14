@@ -4,14 +4,16 @@ from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 import re
 from zoneinfo import ZoneInfo
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 from task_center.core.errors import AppError
+from task_center.task_types import TASK_TYPES, material_text
 from task_center.integrations.records import ReportSnapshot, Notification, uid, now
 
 SHANGHAI = ZoneInfo('Asia/Shanghai')
-STATUS_NAMES = {'draft':'草稿','todo':'待开始','in_progress':'进行中','pending_review':'待验收','accepted':'已完成','cancelled':'已取消','paused':'暂不开发'}
+STATUS_NAMES = {'draft':'草稿','todo':'待开始','in_progress':'进行中','pending_review':'待验收','accepted':'已完成','cancelled':'已终止','paused':'已暂停'}
 CLOSURE_METRICS=[('closure_rate','任务闭环率（%）'),('open_count','未闭环任务'),('pending_acceptance_count','待验收（报告身份）'),('overdue_open_count','逾期未闭环'),('week_closed_count','本周闭环'),('on_time_closure_rate','按期闭环率（%）')]
-TYPE_NAMES = {'requirement':'需求','bug':'缺陷','development':'开发任务','document':'文件任务','file':'文件任务','task':'开发任务'}
+TYPE_NAMES = {**TASK_TYPES,'file':'文件任务','task':'开发任务'}
 
 
 def in_period(value, start=None, end=None):
@@ -44,6 +46,31 @@ def display_time(value):
 def effective_completion_time(task):
     """实际验收优先；来源历史完成日期单独保留，不伪造验收事实。"""
     return task.get('accepted_at') or task.get('completed_at')
+
+
+def same_report_facts(captured: dict, current: dict) -> bool:
+    """订阅到点后仅在授权范围、主体或报告事实改变时留存新版本。"""
+    return all(captured.get(key) == current.get(key) for key in (
+        'team_name', 'subject_user_name', '_project_ids', '_team_project_ids', 'member_roster',
+        'tasks', 'worklogs', 'planned_entries', 'stage',
+    ))
+
+
+def capture_return_reasons(db: Session, visible_tasks: list[dict]) -> None:
+    """仅从已授权且处于退回状态的任务，抽取最新交付版本的验收意见。"""
+    from task_center.models import Delivery, TaskReview
+
+    returned = {task['id']: task for task in visible_tasks if task.get('returned_for_changes')}
+    if not returned:
+        return
+    latest = (select(Delivery.task_id, func.max(Delivery.version).label('version'))
+              .where(Delivery.task_id.in_(returned)).group_by(Delivery.task_id).subquery())
+    query = (select(Delivery.task_id, TaskReview.reason)
+             .join(latest, (latest.c.task_id == Delivery.task_id) & (latest.c.version == Delivery.version))
+             .join(TaskReview, (TaskReview.task_id == Delivery.task_id) & (TaskReview.delivery_id == Delivery.id))
+             .where(TaskReview.result == 'reject').order_by(TaskReview.created_at))
+    for task_id, reason in db.execute(query):
+        returned[task_id]['return_reason'] = reason
 
 
 def checked_period(start, end):
@@ -94,6 +121,8 @@ def summary(db, actor, filters=None):
         if filters.get('personal_project_ids') is not None:
             tasks=[t for t in tasks if t['project_id'] in filters['personal_project_ids']]
     tasks=[t for t in tasks if t.get('status')!='paused' and t.get('project_status')!='paused']
+    if personal_id:
+        capture_return_reasons(db, tasks)
     task_ids = [t['id'] for t in tasks]
     users = {u.id: u.name for u in db.scalars(select(User)).all()}
     projects = {p.id:p.name for p in db.scalars(select(Project)).all()}
@@ -380,8 +409,8 @@ def build_excel(report):
     labels={'total':'工单总数','effective':'有效工单','accepted':'当前已完成','accepted_in_period':'区间完成数','manual_minutes':'手工填报（分钟）','date_derived_minutes':'日期推算（分钟）','planned_minutes':'计划工时（分钟）','actual_minutes':'区间实际工时（分钟）','progress':'项目进度（%）','blocked':'受阻数','overdue':'逾期数','pending_review':'待验收数','on_time_rate':'按期率（%）','on_time_denominator':'按期率分母'}
     if 'closure_rate' in report.get('totals',{}):labels.update(CLOSURE_METRICS)
     for key,label in labels.items(): overview.append([label,report.get('totals',{}).get(key)])
-    task_sheet=wb.create_sheet('任务明细'); task_sheet.append(['编号','标题','类型','状态','项目','负责人','计划开始','承诺完成','计划工时（分钟）','进度（%）','完成确认时间','阻塞原因','验收标准','任务说明','交付要求','预计测试','预计验收','预计上线','客户','来源完成时间'])
-    for t in report.get('task_details',report.get('tasks',[])): task_sheet.append([t.get('number'),t.get('title'),TYPE_NAMES.get(t.get('type'),t.get('type')),STATUS_NAMES.get(t.get('status'),t.get('status')),t.get('project_name'),t.get('assignee_name'),t.get('start_date'),t.get('due_date'),report_task_planned_minutes(t,report),t.get('progress'),display_time(t.get('accepted_at')),t.get('blocked_reason'),t.get('acceptance_criteria'),t.get('description'),t.get('deliverable'),t.get('test_date'),t.get('review_date'),t.get('release_date'),t.get('customer_name'),display_time(t.get('completed_at'))])
+    task_sheet=wb.create_sheet('任务明细'); task_sheet.append(['编号','标题','类型','状态','项目','负责人','计划开始','承诺完成','计划工时（分钟）','进度（%）','完成确认时间','阻塞原因','验收标准','任务说明','交付要求','预计测试','预计验收','预计上线','客户','来源完成时间','类型材料'])
+    for t in report.get('task_details',report.get('tasks',[])): task_sheet.append([t.get('number'),t.get('title'),TYPE_NAMES.get(t.get('type'),t.get('type')),STATUS_NAMES.get(t.get('status'),t.get('status')),t.get('project_name'),t.get('assignee_name'),t.get('start_date'),t.get('due_date'),report_task_planned_minutes(t,report),t.get('progress'),display_time(t.get('accepted_at')),t.get('blocked_reason'),t.get('acceptance_criteria'),t.get('description'),t.get('deliverable'),t.get('test_date'),t.get('review_date'),t.get('release_date'),t.get('customer_name'),display_time(t.get('completed_at')),material_text(t)])
     ws=wb.create_sheet('工时'); ws.append(['工单ID','执行人','发生日期','分钟','说明','来源','计算依据'])
     for w in report.get('worklogs',[]): ws.append([w.get('task_id'),w.get('user_name'),w.get('work_date'),w.get('minutes'),w.get('note'),'日期推算' if w.get('source')=='date_derived' else '手工填报',w.get('basis','manual')])
     ws=wb.create_sheet('附件索引'); ws.append(['工单','文件ID','文件名','用途','字节','SHA256'])
@@ -503,6 +532,9 @@ def build_word(report):
     if 'task_details' in report:doc.add_heading('本周任务明细',1)
     for t in report.get('task_details',report.get('tasks',[])):
         doc.add_heading(f"{t.get('number','')} {t.get('title','')}",1)
+        doc.add_paragraph('类型：' + TYPE_NAMES.get(t.get('type'), '未设置'))
+        if materials := material_text(t):
+            doc.add_paragraph(materials)
         doc.add_paragraph(f"项目：{t.get('project_name','')}；客户：{t.get('customer_name') or '未关联客户'}；负责人：{t.get('assignee_name','')}；状态：{STATUS_NAMES.get(t.get('status'),t.get('status',''))}")
         doc.add_paragraph(f"计划：{t.get('start_date') or '未定'} 至 {t.get('due_date') or '未定'}；计划工时：{report_task_planned_minutes(t,report)} 分钟")
         doc.add_paragraph('完成确认：'+display_time(t.get('accepted_at'))+'；来源完成：'+display_time(t.get('completed_at')))
@@ -557,4 +589,4 @@ def check_weekly_authorization(db,actor,report):
     # different creator. Current access to every captured field is authoritative;
     # requiring management prevents a narrower reader seeing private report data.
     if any(not fields.get('manages') for fields in current['tasks'].values()):
-        raise AppError('EXPORT_SCOPE_CHANGED','历史周报需要完整任务管理权限',403,{'scope_kind':'task_management'})
+        raise AppError('EXPORT_SCOPE_CHANGED','查看历史团队报告需要完整任务管理权限',403,{'scope_kind':'task_management'})

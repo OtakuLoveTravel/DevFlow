@@ -5,6 +5,7 @@ import ctypes
 import fcntl
 import hashlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -31,10 +32,23 @@ def origin(url):
     return p.scheme,p.hostname.lower(),p.port or (443 if p.scheme=='https' else 80)
 
 
+def trusted_private_origin(expected):
+    """Only the local operator can opt in to one private HTTP origin."""
+    allowed=os.getenv('DEVFLOW_TRUSTED_HTTP_ORIGIN','').strip()
+    try:
+        if not allowed or urlsplit(allowed).path or origin(allowed)!=expected:
+            return False
+        address=ipaddress.ip_address(expected[1])
+        return any(address in ipaddress.ip_network(cidr)
+                   for cidr in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','fc00::/7'))
+    except (ValueError,SetupError):
+        return False
+
+
 def validate_manifest(subscription,manifest):
     if manifest.get('schema_version')!=1:raise SetupError('SCHEMA_UNSUPPORTED')
     expected=origin(subscription)
-    if expected[0]=='http' and expected[1] not in {'192.168.1.105','localhost','127.0.0.1','::1'}:
+    if expected[0]=='http' and expected[1] not in {'localhost','127.0.0.1','::1'} and not trusted_private_origin(expected):
         raise SetupError('HTTPS_REQUIRED')
     for key in ('base_url','mcp_url','profile_url','skill_url','bundle_url'):
         if origin(manifest[key])!=expected:raise SetupError('ORIGIN_MISMATCH')

@@ -21,7 +21,7 @@ async function render(component:any,user:Record<string,any>){
 }
 describe('导入用户界面',()=>{
  it('新建任务精简常用字段全部展开，无标签页或更多设置',async()=>{const html=await render(TaskForm,{id:'u',name:'成员',role:'manager'});for(const label of ['任务标题','所属项目','所属客户','执行人','任务负责人','截止时间','工作说明','完成要求'])expect(html).toContain(label);for(const unused of ['role="tablist"','更多设置','预计开始','预计完成','预计工时','里程碑','应用字段模板','推荐执行人','依赖任务'])expect(html).not.toContain(unused);expect(html).toContain('任务附件');expect(html).toContain('选择附件');expect(html).toContain('粘贴截图或文件');expect(html).toContain('multiple');expect(html).toContain('simple-task-form');expect(html).toContain('compact-form-footer')})
- it('已登录仅提供右下智能助手入口，不再显示侧栏Agent菜单',async()=>{const html=await render(App,{id:'u',name:'测试成员',role:'member'});expect(html).toContain('打开智能助手');expect(html).toContain('assistant-launcher');expect(html).toMatch(/aria-label="智能助手"[^>]*style="display:flex;/);expect(html).not.toContain('el-drawer');expect(html).not.toContain('to="/assistant"');expect(html).not.toContain('Agent 助手</span>')})
+ it('已登录通过顶部助手入口打开对话，不遮挡分页或显示重复菜单',async()=>{const html=await render(App,{id:'u',name:'测试成员',role:'member'});expect(html).toContain('打开智能助手');expect(html).toMatch(/<header[^>]*>(?:(?!<\/header>)[\s\S])*aria-label="打开智能助手"/);expect(html).not.toContain('assistant-launcher');expect(html).toMatch(/aria-label="智能助手"[^>]*style="display:flex;/);expect(html).not.toContain('el-drawer');expect(html).not.toContain('to="/assistant"');expect(html).not.toContain('Agent 助手</span>')})
  it('周期分析首屏加载显示骨架，不将初始空对象当成0统计',async()=>{const html=await render(ReportsPanel,{id:'u',name:'测试成员',role:'member'});expect(html).toContain('el-skeleton');expect(html).not.toContain('任务总计（含草稿取消）');expect(html).not.toContain('0 h')})
  it('首次改密阻挡导航和任务组件，仅提供密码修改和退出',async()=>{
   const html=await render(App,{id:'u',name:'测试成员',username:'测试成员',email:null,must_change_password:true})
@@ -29,7 +29,7 @@ describe('导入用户界面',()=>{
  })
  it('无邮箱账号展示未绑定和本人绑定操作，不造邮箱',async()=>{
   const html=await render(AccountPanel,{id:'u',name:'测试成员',username:'测试成员',email:null})
-  expect(html).toContain('未绑定');expect(html).toContain('申请绑定验证码');expect(html).toContain('确认绑定');expect(html).not.toContain('example.local')
+  expect(html.match(/class="binding-row"/g)).toHaveLength(2);expect(html).toContain('未绑定');expect(html).toContain('申请绑定验证码');expect(html).toContain('确认绑定');expect(html).not.toContain('example.local')
  })
  it('导入入口明确先预览，不提供清空数据按钮',async()=>{
   const html=await render(ImportsPanel,{id:'admin',role:'admin'})

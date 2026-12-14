@@ -6,6 +6,7 @@ from sqlalchemy import select
 from task_center.core.database import SessionLocal
 from task_center.core.security import hash_password
 from task_center.models import *
+from task_center.task_types import MATERIAL_FIELDS
 
 def initialize_admin():
     import os
@@ -28,14 +29,84 @@ def seed_demo():
         for pid,tid in [('project-platform','team-dev'),('project-product','team-product'),('project-shared','team-dev'),('project-shared','team-product')]:db.add(ProjectTeam(project_id=pid,team_id=tid))
         for pid,members in [('project-platform',['admin','alice','bob']),('project-product',['manager','bob']),('project-shared',['admin','manager','alice','bob'])]:
             for ident in members:db.add(ProjectMember(project_id=pid,user_id=ident,role='manager' if ident in ('admin','manager') else 'member'))
-        template_fields={'requirement':{'问题':'','受影响的人':'','功能范围':'','验收例子':''},'bug':{'复现步骤':'','预期结果':'','实际结果':'','影响范围':'','验证方式':''},'development':{'工作范围':'','依赖':'','产出':''},'document':{'模板版本':'','交付格式':'DOCX'}}
-        for kind,fields in template_fields.items():db.add(FieldTemplate(name={'requirement':'需求模板','bug':'缺陷模板','development':'开发任务模板','document':'文件交付模板'}[kind],type=kind,fields=fields))
+        template_fields={'ticket':dict.fromkeys(MATERIAL_FIELDS['ticket'],''),'requirement':{'问题':'','受影响的人':'','功能范围':'','验收例子':''},'bug':{'复现步骤':'','预期结果':'','实际结果':'','影响范围':'','验证方式':''},'development':{'工作范围':'','依赖':'','产出':''},'document':{'模板版本':'','交付格式':'DOCX'}}
+        for kind,fields in template_fields.items():db.add(FieldTemplate(name={'ticket':'服务工单模板','requirement':'需求模板','bug':'缺陷模板','development':'开发任务模板','document':'文件交付模板'}[kind],type=kind,fields=fields))
         today=datetime.now(ZoneInfo('Asia/Shanghai')).date();db.add(Milestone(id='milestone-pilot',project_id='project-platform',name='首轮试点交付',due_date=(today+timedelta(days=14)).isoformat()));db.flush()
-        samples=[('统一工单字段与验收标准','requirement','todo','alice','project-platform','team-dev',480),('修复任务列表日期筛选','bug','in_progress','alice','project-platform','team-dev',180),('完善任务详情交互','development','pending_review','bob','project-platform','team-dev',360),('编写项目上线检查表','document','draft','bob','project-shared','team-dev',120),('整理产品反馈与改进建议','requirement','todo','bob','project-product','team-product',240),('跨团队接口对齐与测试','development','in_progress','alice','project-shared','team-dev',300),('修复导出字段排序','bug','accepted','bob','project-platform','team-dev',90),('合并重复的历史计划','development','cancelled','alice','project-platform','team-dev',60)]
-        for i,(title,kind,status,owner,pid,tid,estimate) in enumerate(samples):
-            ident=f'demo-task-{i+1}';start=(today+timedelta(days=i-3)).isoformat();due=(today+timedelta(days=i-1)).isoformat();acceptor='manager' if tid=='team-product' else 'admin'
-            t=Task(id=ident,number=f'TC-DEMO-{i+1:03}',title=title,type=kind,priority='high' if kind=='bug' else 'normal',project_id=pid,owner_team_id=tid,assignee_id=owner,acceptor_id=acceptor,status=status,version=1,description='合成演示任务，用于本地验证工作流；可自行创建真实任务。',acceptance_criteria='完成说明中的工作并提供可复现的验证证据。',deliverable='工作结果说明及可验证的成果或测试记录',estimated_minutes=estimate,start_date=start,due_date=due,fields=template_fields[kind],created_by=acceptor,progress={'draft':0,'todo':0,'in_progress':45,'pending_review':100,'accepted':100,'cancelled':0}[status],blocked_reason='等待接口联调窗口' if i==5 else '',milestone_id='milestone-pilot' if pid=='project-platform' else None,accepted_at=now() if status=='accepted' else None)
-            db.add(t);db.flush();db.add(TaskEvent(task_id=ident,actor_id=acceptor,action='demo_seed',details={'synthetic':True}));db.add(PlanVersion(task_id=ident,version=1,start_date=start,due_date=due,reason='演示初始计划'))
-            if status in ('in_progress','pending_review','accepted'):db.add(WorkLog(task_id=ident,user_id=owner,work_date=today.isoformat(),minutes=min(estimate,120),note='合成演示工时'))
-            if status in ('pending_review','accepted'):db.add(Delivery(task_id=ident,version=1,summary='已完成合成演示产出，等待复核' if status=='pending_review' else '演示验收通过',file_ids=[],links=[],test_evidence='合成示例验证记录',worklog_ids=[],created_by=owner))
+        # 偏移量相对首次体验当天，避免固定日期导致新版演示任务全部逾期。
+        samples = [
+            # 标题、类型、状态、执行人、项目、起止偏移、进度、分钟、工作记录、阻塞
+            ('统一工单字段与验收标准', 'requirement', 'todo', 'alice', 'platform',
+             -3, -1, 0, 480, '', ''),
+            ('修复任务列表日期筛选', 'bug', 'in_progress', 'alice', 'platform',
+             -1, 0, 75, 180, '已修正跨月筛选，正在补充时区测试', ''),
+            ('完善任务详情交互', 'development', 'pending_review', 'bob', 'platform',
+             -2, 1, 100, 360, '交付材料与验收记录已合并到同一页面，可逐版查看', ''),
+            ('编写项目上线检查表', 'document', 'draft', 'bob', 'shared',
+             1, 2, 0, 120, '', ''),
+            ('整理产品反馈与改进建议', 'requirement', 'todo', 'bob', 'product',
+             1, 3, 0, 240, '', ''),
+            ('跨团队接口对齐与测试', 'development', 'in_progress', 'alice', 'shared',
+             -2, 4, 40, 300, '任务状态和成员字段已对齐', '等待接口联调窗口'),
+            ('修复导出字段排序', 'bug', 'accepted', 'bob', 'platform',
+             -2, 0, 100, 90, '导出的表头顺序与列表一致，已验证自定义列与空列', ''),
+            ('合并重复的历史计划', 'development', 'cancelled', 'alice', 'platform',
+             -3, -2, 0, 60, '', ''),
+            ('排查项目成员收不到周报的问题', 'ticket', 'in_progress', 'bob', 'shared',
+             0, 0, 60, 90, '已核对订阅时间，正在确认收件地址', ''),
+            ('整理新成员操作指南', 'document', 'todo', None, 'shared',
+             1, 5, 0, 180, '', ''),
+            ('补充工单处理记录', 'development', 'accepted', 'alice', 'platform',
+             -3, 0, 100, 180, '现在可以按时间查看处理人、回复和验收结论', ''),
+            ('核对移动端验收入口', 'ticket', 'accepted', 'alice', 'shared',
+             -1, 1, 100, 60, '已在两种手机尺寸下完成复测，并向反馈人说明操作步骤', ''),
+            ('调整客户自助查询范围', 'requirement', 'paused', 'alice', 'platform',
+             -6, -2, 30, 300, '等待确认可见范围', ''),
+            ('补齐项目上线后的回访流程', 'requirement', 'todo', 'alice', 'shared',
+             7, 9, 0, 240, '', ''),
+        ]
+        for index, (title, kind, status, assignee, project, start_day, due_day, progress,
+                    minutes, note, blocked) in enumerate(samples, 1):
+            task_id = f'demo-task-{index}'
+            team_id, acceptor = ('team-product', 'manager') if project == 'product' else ('team-dev', 'admin')
+            start = (today + timedelta(days=start_day)).isoformat()
+            due = (today + timedelta(days=due_day)).isoformat()
+            fields = dict(template_fields[kind])
+            if kind == 'ticket':
+                fields.update(channel='产品反馈', symptom=title, impact='项目组成员', expected_reply='回复检查结果与操作步骤')
+            if status == 'paused':
+                fields['_paused_from'] = 'in_progress'
+            task = Task(
+                id=task_id, number=f'TC-DEMO-{index:03}', title=title, type=kind,
+                priority='high' if kind in ('bug', 'ticket') else 'normal',
+                project_id=f'project-{project}', owner_team_id=team_id,
+                assignee_id=assignee, acceptor_id=acceptor, status=status, version=1,
+                description=title+'。这是仅供本地体验的合成任务。',
+                acceptance_criteria='完成约定范围，记录检查步骤和结果，由验收人复核。',
+                deliverable='工作结果说明及可验证的成果或测试记录', estimated_minutes=minutes,
+                start_date=start, due_date=due, fields=fields, created_by=acceptor,
+                progress=progress, blocked_reason=blocked,
+                milestone_id='milestone-pilot' if project=='platform' else None,
+                accepted_at=now() if status=='accepted' else None,
+            )
+            db.add(task)
+            db.flush()
+            db.add(TaskOwner(task_id=task_id, user_id=acceptor))
+            db.add(TaskEvent(task_id=task_id, actor_id=acceptor, action='demo_seed', details={'synthetic': True}))
+            db.add(PlanVersion(task_id=task_id, version=1, start_date=start, due_date=due, reason='演示初始计划'))
+            if status == 'paused':
+                db.add(TaskEvent(task_id=task_id, actor_id=acceptor, action='pause', details={'reason': note}))
+            if status not in ('in_progress', 'pending_review', 'accepted'):
+                continue
+            log = WorkLog(task_id=task_id, user_id=assignee, work_date=today.isoformat(),
+                          minutes=min(minutes,120), note=note)
+            db.add(log)
+            db.flush()
+            if status in ('pending_review', 'accepted'):
+                delivery = Delivery(task_id=task_id, version=1, summary=note, file_ids=[], links=[],
+                                    test_evidence=note, worklog_ids=[log.id], created_by=assignee)
+                db.add(delivery)
+                db.flush()
+                if status == 'accepted':
+                    db.add(TaskReview(task_id=task_id, delivery_id=delivery.id, reviewer_id=acceptor,
+                                      result='accept', reason='已按验收条件复核'))
         db.commit()

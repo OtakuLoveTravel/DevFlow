@@ -193,7 +193,7 @@ def revise_reports(db, actor):
     from task_center.integrations.personal_reporting import personal_snapshot
     from task_center.extended import weekly_snapshot
     if actor.role!='admin' or actor.agent_id:raise AppError('FORBIDDEN','报告批量修订仅限管理员',403)
-    originals=list(db.scalars(select(ReportSnapshot).order_by(ReportSnapshot.revision.desc())))
+    originals=list(db.scalars(select(ReportSnapshot).where(ReportSnapshot.cadence=='weekly').order_by(ReportSnapshot.revision.desc())))
     seen=set();created=[]
     for old in originals:
         base=old.snapshot_key.split(':revision:')[0]

@@ -3,11 +3,12 @@ import re
 from pathlib import PurePosixPath,PureWindowsPath
 from urllib.parse import urlparse
 from fastapi import APIRouter,Depends
-from sqlalchemy import select,or_
+from sqlalchemy import select
 from task_center.core.database import get_db
 from task_center.core.security import get_principal
 from task_center.core.errors import AppError
-from task_center.models import Customer,ProjectCustomer,UserWorkspace,Project,ProjectMember,AuditEvent,uid
+from task_center.entrypoints.mcp.models import TaskLease
+from task_center.models import Task,Customer,ProjectCustomer,UserWorkspace,Project,ProjectMember,AuditEvent,uid
 from task_center.services import TaskService,serialize
 
 router=APIRouter(prefix='/api/v1',tags=['项目客户与个人工作区'])
@@ -51,6 +52,26 @@ def visible_customers(db,actor):
     linked=select(ProjectCustomer.customer_id).where(ProjectCustomer.project_id.in_(ids))
     return list(db.scalars(select(Customer).where(Customer.id.in_(linked)).order_by(Customer.name)))
 
+def _set_customer_branch(db, link, branch):
+    if (link.git_branch or '') == branch:
+        return
+    link.git_branch = branch
+    leases = select(TaskLease).join(Task, Task.id == TaskLease.task_id).where(
+        TaskLease.active.is_(True), Task.project_id == link.project_id, Task.customer_id == link.customer_id)
+    for lease in db.scalars(leases):
+        lease.active = False
+
+
+def _effective_directory(directories, project_id, customer_id):
+    path = directories.get((project_id, customer_id or ''), directories.get((project_id, '')))
+    if path is None:
+        return None
+    # 仅折叠冗余分隔符和 "."。服务端不访问客户端磁盘，也不能推断符号链接和 ".."。
+    if path.startswith(('/', '~/')):
+        return str(PurePosixPath(path))
+    return str(PureWindowsPath(path))
+
+
 class WorkspaceService:
     def __init__(self,db,actor):self.db,self.actor=db,actor
 
@@ -69,39 +90,85 @@ class WorkspaceService:
         items=[{**self.context(p['id']),'project_name':p['name'],'configuration_required':True} for p in projects]
         return {'projects':items,'missing_count':sum(not p['workspace_configured'] for p in items)}
 
-    def save_batch(self,data):
-        items=data.get('items')
-        if not isinstance(items,list) or not items or len(items)>100:raise AppError('VALIDATION_ERROR','批量配置须包含1至100项')
-        seen=set()
+    def _rows(self, projects):
+        query = select(UserWorkspace).where(UserWorkspace.user_id == self.actor.id,
+                                            UserWorkspace.project_id.in_(projects))
+        return {(row.project_id, row.customer_key): row
+                for row in self.db.scalars(query.execution_options(populate_existing=True))}
+
+    def _revoke_changed_directories(self, projects, before, rows):
+        after = {key: row.local_directory for key, row in rows.items()}
+        if before == after:
+            return
+        # 共同执行人也能领取。只按领取人匹配，不能用任务的主执行人替代。
+        leases = (select(TaskLease, Task.project_id, Task.customer_id)
+                  .join(Task, Task.id == TaskLease.task_id)
+                  .where(TaskLease.active.is_(True), TaskLease.assignee_id == self.actor.id,
+                         Task.project_id.in_(projects)))
+        for lease, project, customer in self.db.execute(leases):
+            if _effective_directory(before, project, customer) != _effective_directory(after, project, customer):
+                lease.active = False
+
+    def _save_items(self, items):
+        changes = {}
         for item in items:
-            if not isinstance(item,dict):raise AppError('VALIDATION_ERROR','每项配置须为对象')
-            self._project(item.get('project_id'),item.get('customer_id') or None)
-            validate_directory(item.get('local_directory'))
-            key=(item.get('project_id'),item.get('customer_id') or '')
-            if key in seen:raise AppError('VALIDATION_ERROR','批量配置不能重复项目及客户')
-            seen.add(key)
-        rows=[self.save(item,commit=False) for item in items]
-        self.db.commit();return {'items':rows,**self.status()}
+            if not isinstance(item, dict):
+                raise AppError('VALIDATION_ERROR', '每项配置须为对象')
+            project, customer = item.get('project_id'), item.get('customer_id') or ''
+            if not isinstance(project, str) or not isinstance(customer, str):
+                raise AppError('VALIDATION_ERROR', '项目或客户格式无效')
+            if (project, customer) in changes:
+                raise AppError('VALIDATION_ERROR', '批量配置不能重复项目及客户')
+            changes[project, customer] = validate_directory(item.get('local_directory'))
 
-    def save(self,data,commit=True):
-        project_id=data.get('project_id');customer_id=data.get('customer_id') or None
-        self._project(project_id,customer_id)
-        directory=validate_directory(data.get('local_directory'))
-        key=customer_id or ''
-        # SQLite single-writer short transaction also protects the upsert uniqueness.
-        TaskService(self.db,self.actor).write_lock()
-        row=self.db.scalar(select(UserWorkspace).where(UserWorkspace.user_id==self.actor.id,UserWorkspace.project_id==project_id,UserWorkspace.customer_key==key))
-        if not row:row=UserWorkspace(id=uid(),user_id=self.actor.id,project_id=project_id,customer_id=customer_id,customer_key=key,local_directory=directory);self.db.add(row)
-        else:row.local_directory=directory
-        self.db.add(AuditEvent(actor_id=self.actor.id,action='workspace.configure',details={'project_id':project_id,'customer_id':customer_id}))
+        TaskService(self.db, self.actor).write_lock()
+        for project, customer in changes:
+            self._project(project, customer or None)
+        projects = {project for project, _ in changes}
+        rows = self._rows(projects)
+        before = {key: row.local_directory for key, row in rows.items()}
+        for (project, customer), directory in changes.items():
+            row = rows.get((project, customer))
+            if not row:
+                row = UserWorkspace(id=uid(), user_id=self.actor.id, project_id=project,
+                                    customer_id=customer or None, customer_key=customer)
+                self.db.add(row)
+                rows[project, customer] = row
+            row.local_directory = directory
+            self.db.add(AuditEvent(actor_id=self.actor.id, action='workspace.configure',
+                                   details={'project_id': project, 'customer_id': customer or None}))
+        # 同批可同时修改项目默认值和客户覆盖值，只比较事务前后的最终生效目录。
+        self._revoke_changed_directories(projects, before, rows)
         self.db.flush()
-        if commit:self.db.commit()
-        return serialize(row)
+        return [serialize(rows[key]) for key in changes]
 
-    def delete(self,ident):
-        row=self.db.get(UserWorkspace,ident)
-        if not row or row.user_id!=self.actor.id:raise AppError('NOT_FOUND','工作区不存在',404)
-        self.db.delete(row);self.db.commit();return {'ok':True}
+    def save_batch(self, data):
+        items = data.get('items')
+        if not isinstance(items, list) or not items or len(items) > 100:
+            raise AppError('VALIDATION_ERROR', '批量配置须包含1至100项')
+        rows = self._save_items(items)
+        self.db.commit()
+        return {'items': rows, **self.status()}
+
+    def save(self, data, commit=True):
+        row = self._save_items([data])[0]
+        if commit:
+            self.db.commit()
+        return row
+
+    def delete(self, ident):
+        TaskService(self.db, self.actor).write_lock()
+        row = self.db.get(UserWorkspace, ident, populate_existing=True)
+        if not row or row.user_id != self.actor.id:
+            raise AppError('NOT_FOUND', '工作区不存在', 404)
+        projects = {row.project_id}
+        rows = self._rows(projects)
+        before = {key: item.local_directory for key, item in rows.items()}
+        del rows[row.project_id, row.customer_key]
+        self.db.delete(row)
+        self._revoke_changed_directories(projects, before, rows)
+        self.db.commit()
+        return {'ok': True}
 
     def context(self,project_id,customer_id=None):
         # 任务客户可独立选择；没有分支关联时仍可读任务并继承本人项目目录。
@@ -146,21 +213,27 @@ def project_customers(project_id:str,actor=Depends(get_principal),db=Depends(get
 
 @router.post('/projects/{project_id}/customers')
 def link_customer(project_id:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
+    TaskService(db,actor).write_lock()
     require_project_manager(db,actor,project_id)
     customer_id=data.get('customer_id')
     if not db.get(Customer,customer_id):raise AppError('VALIDATION_ERROR','请选择有效客户')
     branch=validate_branch(data.get('git_branch',''))
-    row=db.scalar(select(ProjectCustomer).where(ProjectCustomer.project_id==project_id,ProjectCustomer.customer_id==customer_id))
-    if not row:row=ProjectCustomer(project_id=project_id,customer_id=customer_id,git_branch=branch);db.add(row)
-    elif 'git_branch' in data:row.git_branch=branch
+    row=db.scalar(select(ProjectCustomer).where(ProjectCustomer.project_id==project_id,ProjectCustomer.customer_id==customer_id).execution_options(populate_existing=True))
+    if not row:
+        row=ProjectCustomer(project_id=project_id,customer_id=customer_id,git_branch='')
+        db.add(row)
+    if 'git_branch' in data:
+        _set_customer_branch(db, row, branch)
     db.add(AuditEvent(actor_id=actor.id,action='project.customer.configure',details={'project_id':project_id,'customer_id':customer_id,'git_branch':row.git_branch}));db.commit();return serialize(row)
 
 @router.patch('/projects/{project_id}/customers/{customer_id}')
 def patch_branch(project_id:str,customer_id:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
+    TaskService(db,actor).write_lock()
     require_project_manager(db,actor,project_id)
-    row=db.scalar(select(ProjectCustomer).where(ProjectCustomer.project_id==project_id,ProjectCustomer.customer_id==customer_id))
+    row=db.scalar(select(ProjectCustomer).where(ProjectCustomer.project_id==project_id,ProjectCustomer.customer_id==customer_id).execution_options(populate_existing=True))
     if not row:raise AppError('NOT_FOUND','项目客户关系不存在',404)
-    row.git_branch=validate_branch(data.get('git_branch',''))
+    if 'git_branch' in data:
+        _set_customer_branch(db, row, validate_branch(data['git_branch']))
     db.add(AuditEvent(actor_id=actor.id,action='project.customer.branch',details={'project_id':project_id,'customer_id':customer_id,'git_branch':row.git_branch}));db.commit();return serialize(row)
 
 @router.get('/workspaces')

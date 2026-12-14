@@ -1,60 +1,173 @@
 <script setup lang="ts">
 import {computed,onMounted,onUnmounted,ref,watch} from 'vue'
-import {ElMessage} from 'element-plus'
-import {ArrowRight,Clock,Select,TrendCharts} from '@element-plus/icons-vue'
+import {TrendCharts} from '@element-plus/icons-vue'
 import {api,query} from '../api/client'
 import {useWorkspace} from '../stores/workspace'
-import {type Row,isOverdue,nameOf,taskStatusSummary,weeklyTaskTrend,periodComparison,selectMetricTasks,businessDate,today,statisticalTasks} from '../domain'
-import StatusBadge from './StatusBadge.vue'
+import {type Row,isOverdue,nameOf,taskStatusSummary,weeklyTaskTrend,periodComparison,selectMetricTasks,businessDate,statisticalTasks} from '../domain'
+import RoleWorkbench from './RoleWorkbench.vue'
+import {scopeFor} from '../workbench'
 import MetricDetails from './MetricDetails.vue'
 import TaskClosureStats from './TaskClosureStats.vue'
 import QuickFilters from './QuickFilters.vue'
 import {taskClosure} from '../taskClosure'
-import {useKeywordFilter} from '../composables/useKeywordFilter'
-const emit=defineEmits(['open-task']),store=useWorkspace(),tasks=ref<Row[]>([]),loading=ref(false),details=ref<InstanceType<typeof MetricDetails>>(),asOf=ref(new Date())
+const props=defineProps<{organization?:boolean}>()
+const analysisOpen=ref(false)
+const store=useWorkspace(),tasks=ref<Row[]>([]),loading=ref(true),loadError=ref(''),details=ref<InstanceType<typeof MetricDetails>>(),asOf=ref(new Date())
 const overviewScope=ref('all')
 const authorizedTasks=computed(()=>statisticalTasks(tasks.value,store.projects))
 const overviewClosure=computed(()=>taskClosure(authorizedTasks.value,store.user?.id,asOf.value))
 const overviewOptions=computed(()=>[{value:'all',label:'全部',count:authorizedTasks.value.length},{value:'execution',label:'我执行',count:authorizedTasks.value.filter(t=>t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)).length},{value:'acceptance',label:'待我验收',count:overviewClosure.value.rows.pending_acceptance!.length},{value:'overdue',label:'逾期未闭环',count:overviewClosure.value.rows.overdue_open!.length}])
 const businessTasks=computed(()=>overviewScope.value==='acceptance'?overviewClosure.value.rows.pending_acceptance!:overviewScope.value==='overdue'?overviewClosure.value.rows.overdue_open!:overviewScope.value==='execution'?authorizedTasks.value.filter(t=>t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)):authorizedTasks.value)
-let queued=false,alive=true
-async function load(){if(loading.value){queued=true;return}loading.value=true;const filters={customer_id:store.customerId,project_id:store.projectId};try{const result=await api('/tasks'+query(filters));if(alive&&filters.customer_id===store.customerId&&filters.project_id===store.projectId){tasks.value=result;asOf.value=new Date()}}catch(e){if(alive)ElMessage.error((e as Error).message)}finally{loading.value=false;if(queued&&alive){queued=false;await load()}}}
+// 首页沿用顶部条件。组织页一次读取当前账户可见任务，由工作台按所选管理视角过滤。
+const taskQuery=computed(()=>props.organization?'':query({customer_id:store.customerId,project_id:store.projectId}))
+const actorScope=computed(()=>{
+ const user=store.user
+ if(!user?.id)return ''
+ const scope=scopeFor(user,store.projects,store.teams)
+ if(!props.organization)return JSON.stringify([user.id,user.role,[...scope.visible],[...scope.managed],[...scope.groups]])
+ if(!scope.admin&&!scope.managed.size&&!scope.groups.size)return ''
+ return JSON.stringify([scope.id,scope.admin,[...scope.visible],[...scope.managed],[...scope.groups]])
+})
+let alive=true,requestId=0,taskController:AbortController|undefined
+async function load(){
+ const request=++requestId
+ taskController?.abort()
+ cancelAnalysis();aiResult.value=null;aiError.value='';loadError.value=''
+ tasks.value=[]
+ if(!actorScope.value){loading.value=false;return}
+ taskController=new AbortController()
+ loading.value=true
+ try{
+  const result=await api('/tasks'+taskQuery.value,'GET',undefined,{signal:taskController.signal})
+  if(alive&&request===requestId){tasks.value=result;asOf.value=new Date()}
+ }catch(e){
+  if(alive&&request===requestId&&(e as Error).name!=='AbortError')loadError.value=(e as Error).message
+ }finally{
+  if(request===requestId){loading.value=false;taskController=undefined}
+ }
+}
 const counts=computed(()=>taskStatusSummary(businessTasks.value)),trend=computed(()=>weeklyTaskTrend(businessTasks.value,asOf.value)),currentWeek=computed(()=>trend.value.at(-1)!),previousWeek=computed(()=>trend.value.at(-2)!),maxTrend=computed(()=>Math.max(1,...trend.value.flatMap(w=>[w.created,w.completed])))
 const activeTasks=computed(()=>businessTasks.value.filter(t=>['todo','in_progress','pending_review'].includes(t.status)))
-const pending=computed(()=>activeTasks.value.filter(t=>t.status==='pending_review')),overdue=computed(()=>activeTasks.value.filter(t=>isOverdue(t))),blocked=computed(()=>activeTasks.value.filter(t=>t.blocked_reason))
+const pending=computed(()=>activeTasks.value.filter(t=>t.status==='pending_review')),overdue=computed(()=>activeTasks.value.filter(t=>isOverdue(t,businessDate(asOf.value.toISOString())))),blocked=computed(()=>activeTasks.value.filter(t=>t.blocked_reason))
 const dueSoon=computed(()=>{const d=new Date(asOf.value);d.setDate(d.getDate()+3);const end=businessDate(d.toISOString()),start=businessDate(asOf.value.toISOString());return activeTasks.value.filter(t=>t.due_date&&t.due_date>=start&&t.due_date<=end)})
 const attention=computed(()=>{const ids=new Set([...pending.value,...overdue.value,...blocked.value,...dueSoon.value].map(t=>t.id));return activeTasks.value.filter(t=>ids.has(t.id)).sort((a,b)=>Number(isOverdue(b))-Number(isOverdue(a))||Number(!!b.blocked_reason)-Number(!!a.blocked_reason)||(a.due_date||'9999').localeCompare(b.due_date||'9999'))})
-const {keyword:pendingKeyword,filteredRows:matchingPending}=useKeywordFilter(activeTasks,t=>[t.number,t.title,nameOf(store.users,t.assignee_id),nameOf(store.projects,t.project_id)])
-const recentPending=computed(()=>[...matchingPending.value].sort((a,b)=>(Date.parse(b.updated_at||b.created_at||'')||0)-(Date.parse(a.updated_at||a.created_at||'')||0)||String(a.id).localeCompare(String(b.id))).slice(0,10))
-const focusGroups=computed(()=>[{label:'等待验收',rows:pending.value,tone:'green'},{label:'已经逾期',rows:overdue.value,tone:'red'},{label:'遇到阻塞',rows:blocked.value,tone:'amber'},{label:'三天内截止',rows:dueSoon.value,tone:'blue'}])
-function showGroup(group:{label:string,rows:Row[]}){details.value?.open(group.label,group.rows,'当前筛选内仍需处理的任务，暂停项目和已完成任务不参与。')}
-const facts=computed(()=>{if(!businessTasks.value.length)return '当前范围还没有任务，可以先新建或认领任务。';const w=currentWeek.value;return `这周新增了 ${w.created} 项任务，已经完成 ${w.completed} 项。目前还有 ${activeTasks.value.length} 项在推进，${pending.value.length} 项等着验收。`})
-const nextAction=computed(()=>overdue.value.length?`先看看 ${overdue.value.length} 项逾期任务，和执行人确认下一步及新的截止时间。`:blocked.value.length?`有 ${blocked.value.length} 项任务遇到阻塞，先把需要的支持对齐。`:pending.value.length?`先验收这 ${pending.value.length} 项交付，让已经做完的工作及时闭环。`:dueSoon.value.length?`${dueSoon.value.length} 项任务将在三天内截止，提前确认一下进展。`:'目前没有逾期或待验收事项，按截止时间继续推进就好。')
 const aiLoading=ref(false),aiResult=ref<Row|null>(null),aiError=ref('')
 let analysisGeneration=0,analysisController:AbortController|undefined
 function cancelAnalysis(){analysisGeneration++;analysisController?.abort();analysisController=undefined;aiLoading.value=false}
-watch(()=>[store.projectId,store.customerId],()=>{cancelAnalysis();aiResult.value=null;aiError.value=''},{flush:'sync'})
-async function generateAnalysis(){if(aiLoading.value||!businessTasks.value.length)return;const generation=++analysisGeneration,controller=new AbortController();analysisController=controller;aiLoading.value=true;aiError.value='';try{const result=await api('/dashboard/analysis','POST',{project_id:store.projectId||undefined,customer_id:store.customerId||undefined},{signal:controller.signal});if(alive&&generation===analysisGeneration)aiResult.value=result}catch(e){if(alive&&generation===analysisGeneration&&(e as Error).name!=='AbortError')aiError.value=(e as Error).message}finally{if(generation===analysisGeneration){aiLoading.value=false;analysisController=undefined}}}
-const definitions:Record<string,string>={total:'当前项目、客户筛选及本人权限范围内全部任务，包含草稿与取消。',effective:'全部任务排除草稿、取消、暂停任务和暂停项目；完成率分母。',todo:'状态为待开始（待进行）的任务，包含已分配和未分配执行人。',in_progress:'状态为进行中的任务。',pending_review:'状态为待验收的任务。',accepted:'状态为已完成的任务，包含来源历史完成。',paused:'状态为已暂停的任务。',draft:'尚未发布的草稿任务。',cancelled:'已取消任务，计入总数，不计入有效任务。',unassigned:'待开始且执行人为空，可由有权限的成员认领。'}
-const stats=computed(()=>[{key:'total',label:'总任务',caption:'包含草稿、取消，排除暂停',color:'blue',icon:TrendCharts},{key:'effective',label:'有效任务',caption:'排除草稿、取消',color:'green',icon:TrendCharts},{key:'todo',label:'待进行',caption:'状态为待开始',color:'amber',icon:Clock},{key:'in_progress',label:'进行中',caption:'正在推进',color:'blue',icon:Clock},{key:'pending_review',label:'待验收',caption:'等待交付复核',color:'amber',icon:Select},{key:'accepted',label:'已完成',caption:'含来源历史完成',color:'green',icon:Select},{key:'draft',label:'草稿',caption:'尚未发布',color:'blue',icon:TrendCharts},{key:'cancelled',label:'已取消',caption:'保留历史',color:'blue',icon:TrendCharts},{key:'unassigned',label:'未分配 · 待认领',caption:'待开始且无执行人',color:'amber',icon:Clock}])
+async function generateAnalysis(){if(aiLoading.value||overviewScope.value!=='all'||!authorizedTasks.value.length)return;const generation=++analysisGeneration,controller=new AbortController();analysisController=controller;aiLoading.value=true;aiError.value='';try{const result=await api('/dashboard/analysis','POST',{project_id:store.projectId||undefined,customer_id:store.customerId||undefined},{signal:controller.signal});if(alive&&generation===analysisGeneration)aiResult.value=result}catch(e){if(alive&&generation===analysisGeneration&&(e as Error).name!=='AbortError')aiError.value=(e as Error).message}finally{if(generation===analysisGeneration){aiLoading.value=false;analysisController=undefined}}}
+const definitions:Record<string,string>={total:'当前项目、客户筛选及本人权限范围内所有任务，含草稿和已终止任务，排除暂停任务及暂停项目。',effective:'全部任务排除草稿、终止、暂停任务和暂停项目；完成率分母。',todo:'状态为待开始（待进行）的任务，包含已分配和未分配执行人。',in_progress:'状态为进行中的任务。',pending_review:'状态为待验收的任务。',accepted:'状态为已完成的任务，包含来源历史完成。',paused:'状态为已暂停的任务。',draft:'尚未发布的草稿任务。',cancelled:'已终止任务，计入总数，不计入有效任务。',unassigned:'待开始且执行人为空，可由有权限的成员认领。'}
+const stats=[
+ ['total','总数'],['todo','待开始'],['in_progress','进行中'],['pending_review','待验收'],
+ ['accepted','已完成'],['draft','草稿'],['cancelled','已终止'],['unassigned','待认领']
+] as const
+const analysisScope=computed(()=>[
+ store.projectId?nameOf(store.projects,store.projectId):'全部项目',
+ store.customerId?nameOf(store.customers,store.customerId):'全部客户',
+].join(' · '))
+function openAnalysis(){
+ overviewScope.value='all'
+ analysisOpen.value=true
+}
+watch(overviewScope,()=>{cancelAnalysis();aiResult.value=null;aiError.value=''})
+watch(analysisOpen,open=>{if(!open)cancelAnalysis()})
+watch([actorScope,taskQuery],()=>{analysisOpen.value=false;overviewScope.value='all'})
 function showMetric(metric:string,label:string,projectId?:string){details.value?.open(label,selectMetricTasks(businessTasks.value,metric,{project_id:projectId}),definitions[metric]||'当前授权任务明细。')}
-function showProgress(projectId?:string){const scope=businessTasks.value.filter(t=>!projectId||t.project_id===projectId),done=selectMetricTasks(scope,'accepted'),effective=selectMetricTasks(scope,'effective');details.value?.open('完成率',effective,`分子：已完成 ${done.length} 项；分母：有效任务 ${effective.length} 项。草稿、取消不计入分母。`)}
 function showTrend(week:string,metric:'created'|'completed'){const d=new Date(week+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+7);const end=d.toISOString().slice(0,10),isEligible=(t:Row)=>{const value=metric==='created'?t.created_at:t.accepted_at||t.completed_at;return !value||value.length===10||new Date(value).getTime()<=asOf.value.getTime()};details.value?.open(`${week} 起 · ${metric==='created'?'新增':'实际完成'}`,selectMetricTasks(businessTasks.value,metric,{start:week,end,as_of:businessDate(asOf.value.toISOString())}).filter(isEligible),'北京时间周一至周日，当前周截至当前时点；完成优先采用实际验收时间，其次来源实际完成时间。未来完成日期不计入。')}
 function showAttention(){details.value?.open('今日关注',attention.value,'待验收、受阻、逾期或三天内截止的授权任务，按任务去重。')}
-watch(()=>[store.projectId,store.customerId],load);onMounted(load);onUnmounted(()=>{alive=false;cancelAnalysis()})
+watch([actorScope,taskQuery],load)
+onMounted(load)
+onUnmounted(()=>{alive=false;taskController?.abort();cancelAnalysis()})
 </script>
-<template><div v-loading="loading"><div class="toolbar"><QuickFilters v-model="overviewScope" :options="overviewOptions" label="总览快捷筛选"/><el-button :loading="loading" @click="load">刷新总览</el-button></div><TaskClosureStats :tasks="businessTasks" :projects="store.projects" :user-id="store.user?.id" :as-of="asOf.toISOString()" scope-label="当前筛选任务闭环"/>
- <div class="stats-grid dashboard-stats"><div v-for="s in stats" :key="s.key" class="stat-card"><div><span>{{s.label}}</span><button class="metric-number" @click="showMetric(s.key,s.label)">{{counts[s.key]}}<small>项</small></button><p>{{s.caption}}</p></div><div class="stat-icon" :class="s.color"><el-icon><component :is="s.icon"/></el-icon></div></div></div>
- <div class="panel trend-panel"><div class="panel-heading"><h3>这周进展</h3><span class="muted small">近八周 · 新增与完成</span></div><div class="overview-summary"><div class="facts-copy"><span class="summary-label">事实概览</span><p>{{facts}}</p><p class="muted">{{nextAction}}</p></div><div class="ai-copy"><div class="ai-heading"><b>AI 分析总结</b><div><el-button v-if="aiLoading" text @click="cancelAnalysis">取消</el-button><el-button size="small" :loading="aiLoading" :disabled="!businessTasks.length" @click="generateAnalysis">{{aiResult?'重新分析':'AI分析'}}</el-button></div></div><p v-if="aiError" class="analysis-error" role="alert">{{aiError}}</p><div v-if="aiResult" class="ai-result"><p v-for="(paragraph,index) in aiResult.text.split(/\n+/).filter(Boolean)" :key="index">{{paragraph}}</p><span class="muted small">{{aiResult.source==='llm'?'由配置的模型生成':'事实提示'}}</span></div><p v-else class="muted">点击后，让智能助手结合当前筛选的进展、风险和待办，给出下一步建议。</p></div></div><div class="trend-summary"><div>本周新增 <button class="metric-number compact" @click="showTrend(currentWeek.week_start,'created')">{{currentWeek.created}}</button> 项 <button class="metric-link" @click="showTrend(previousWeek.week_start,'created')">较上周 {{periodComparison(currentWeek.created,previousWeek.created)}}</button></div><div>本周完成 <button class="metric-number compact" @click="showTrend(currentWeek.week_start,'completed')">{{currentWeek.completed}}</button> 项 <button class="metric-link" @click="showTrend(previousWeek.week_start,'completed')">较上周 {{periodComparison(currentWeek.completed,previousWeek.completed)}}</button></div></div>
- <div class="trend-legend"><span><i style="background:#337da2"></i>新增</span><span><i style="background:#277763"></i>实际完成</span></div><div class="trend-chart" role="img" aria-label="近八周任务新增与实际完成柱状图，下方提供可操作明细表"><div v-for="week in trend" :key="week.week_start" class="trend-week"><div class="trend-bars"><button class="trend-bar created" :style="{height:(week.created/maxTrend*100+2)+'px'}" :aria-label="week.week_start+'起新增'+week.created+'项，查看明细'" @click="showTrend(week.week_start,'created')"><span class="trend-count">{{week.created}}</span><span class="sr-only">新增 {{week.created}}</span></button><button class="trend-bar completed" :style="{height:(week.completed/maxTrend*100+2)+'px'}" :aria-label="week.week_start+'起完成'+week.completed+'项，查看明细'" @click="showTrend(week.week_start,'completed')"><span class="trend-count">{{week.completed}}</span><span class="sr-only">完成 {{week.completed}}</span></button></div><span>{{week.week_start.slice(5)}}</span></div></div>
- <details class="trend-table"><summary>查看每周数据与任务明细 · 本周截至现在，暂停任务和项目不计入</summary><table><thead><tr><th>周起始日期</th><th>新增任务</th><th>实际完成</th></tr></thead><tbody><tr v-for="week in trend" :key="week.week_start"><td>{{week.week_start}}</td><td><button class="metric-link" @click="showTrend(week.week_start,'created')">{{week.created}}</button></td><td><button class="metric-link" @click="showTrend(week.week_start,'completed')">{{week.completed}}</button></td></tr></tbody></table></details></div>
- <div class="dashboard-columns overview-columns"><div class="panel pending-panel"><div class="panel-heading"><h3>最近待办 <small class="muted">最近更新的 10 项</small></h3><RouterLink to="/tasks" class="text-link">全部任务 <el-icon><ArrowRight/></el-icon></RouterLink></div>
- <el-input v-model="pendingKeyword" clearable placeholder="搜索任务编号、标题、执行人或项目" aria-label="搜索最近待办" class="pending-search"/>
- <el-table :data="recentPending" @row-click="(row:Row)=>emit('open-task',row.id)" class="clickable-table" max-height="430" empty-text="当前没有匹配的待办任务"><el-table-column label="任务" min-width="240"><template #default="{row}"><div class="task-title-cell"><span class="task-number">{{row.number}}</span><b>{{row.title}}</b></div></template></el-table-column><el-table-column label="执行人" width="95"><template #default="{row}">{{nameOf(store.users,row.assignee_id)}}</template></el-table-column><el-table-column label="截止时间" width="112"><template #default="{row}"><span :class="{'deadline-late':isOverdue(row)}">{{row.due_date||'未设置'}}</span></template></el-table-column><el-table-column label="状态" width="100"><template #default="{row}"><StatusBadge :status="row.status"/></template></el-table-column></el-table>
- </div><div class="panel focus-panel"><div class="panel-heading"><h3>今天先看这些</h3><button class="metric-link" @click="showAttention">{{attention.length}} 项需关注</button></div><div class="focus-categories"><button v-for="g in focusGroups" :key="g.label" class="focus-category" :class="g.tone" @click="showGroup(g)"><b>{{g.rows.length}}</b><span>{{g.label}}</span></button></div><p class="action-note">{{nextAction}}</p><div class="focus-task-list"><button v-for="t in attention.slice(0,5)" :key="t.id" class="focus-task" @click="emit('open-task',t.id)"><span class="focus-task-title">{{t.title||t.number||'查看任务'}}</span><span class="muted small">{{nameOf(store.users,t.assignee_id)}} · {{t.due_date?'截止 '+t.due_date:'尚未设置截止时间'}}</span><span class="focus-reason">{{isOverdue(t)?'已逾期':t.blocked_reason?'需要协助':t.status==='pending_review'?'等待验收':'即将截止'}}</span></button></div><div class="focus-note">已完成 <button class="metric-link" @click="showMetric('accepted','已完成')">{{counts.accepted}}</button> 项 · 完成率 <button class="metric-link" @click="showProgress()">{{Math.round(counts.accepted!/Math.max(counts.effective!,1)*100)}}%</button></div></div></div>
- <MetricDetails ref="details"/></div></template>
+<template>
+ <div v-loading="loading" class="dashboard">
+  <el-alert v-if="loadError" type="error" :closable="false" :title="loadError">
+   <el-button text @click="load">重新加载</el-button>
+  </el-alert>
+  <RoleWorkbench v-else :key="actorScope" :tasks="authorizedTasks" :as-of="asOf" :loading="loading" :organization="organization" @refresh="load">
+   <template v-if="!organization" #tools>
+    <el-button class="analysis-trigger" :icon="TrendCharts" :disabled="loading" @click="openAnalysis">趋势与 AI 分析</el-button>
+   </template>
+  </RoleWorkbench>
+  <el-drawer v-if="!organization" v-model="analysisOpen" title="趋势与 AI 分析" size="min(850px, 100vw)" destroy-on-close append-to-body>
+   <div class="analysis-sheet">
+    <p class="range">{{analysisScope}} · 当前账号可见的全部任务，排除暂停任务和暂停项目。</p>
+    <QuickFilters v-model="overviewScope" :options="overviewOptions" label="分析范围"/>
+    <section class="trend-panel">
+     <div class="analysis-title">
+      <h3>近八周进展</h3>
+      <span><i class="created"/>新增 <i class="completed"/>完成</span>
+     </div>
+     <div class="trend-summary">
+      <div>本周新增 <button @click="showTrend(currentWeek.week_start,'created')">{{currentWeek.created}}</button> 项
+       <button class="comparison" @click="showTrend(previousWeek.week_start,'created')">较上周 {{periodComparison(currentWeek.created,previousWeek.created)}}</button>
+      </div>
+      <div>本周完成 <button @click="showTrend(currentWeek.week_start,'completed')">{{currentWeek.completed}}</button> 项
+       <button class="comparison" @click="showTrend(previousWeek.week_start,'completed')">较上周 {{periodComparison(currentWeek.completed,previousWeek.completed)}}</button>
+      </div>
+     </div>
+     <div class="trend-chart" role="group" aria-label="近八周新增与完成任务，点击查看明细">
+      <div v-for="week in trend" :key="week.week_start" class="trend-week">
+       <div class="trend-bars">
+        <button v-for="key in (['created','completed'] as const)" :key="key" :class="key"
+         :style="{height:(week[key]/maxTrend*86+2)+'px'}"
+         :aria-label="week.week_start+'起'+(key==='created'?'新增':'完成')+week[key]+'项，查看明细'"
+         @click="showTrend(week.week_start,key)"><span>{{week[key]}}</span></button>
+       </div>
+       {{week.week_start.slice(5)}}
+      </div>
+     </div>
+     <small>按北京时间统计。本周截至当前，点柱形可核对任务。</small>
+    </section>
+    <section class="analysis-note">
+     <div class="analysis-title"><h3>AI 总结</h3>
+      <div v-if="overviewScope==='all'">
+       <el-button v-if="aiLoading" text @click="cancelAnalysis">取消</el-button>
+       <el-button size="small" :loading="aiLoading" :disabled="!authorizedTasks.length" @click="generateAnalysis">{{aiResult?'重新分析':'生成分析'}}</el-button>
+      </div>
+      <el-button v-else text type="primary" @click="overviewScope='all'">切换至全部</el-button>
+     </div>
+     <p v-if="overviewScope!=='all'">AI 总结只分析当前项目和客户范围下的全部可见任务。</p>
+     <p v-else-if="aiError" class="error" role="alert">{{aiError}}</p>
+     <div v-else-if="aiResult" aria-live="polite">
+      <p v-for="(text,i) in aiResult.text.split(/\n+/).filter(Boolean)" :key="i">{{text}}</p>
+      <small>{{aiResult.source==='llm'?'由已配置的模型生成':'根据任务数据汇总'}}</small>
+     </div>
+     <p v-else>按需分析交付进展和风险。只向已配置的模型发送汇总数字。</p>
+    </section>
+    <TaskClosureStats :tasks="businessTasks" :projects="store.projects" :user-id="store.user?.id" :as-of="asOf.toISOString()" scope-label="当前筛选任务闭环"/>
+    <div class="stat-row" aria-label="按状态查看明细">
+     <button v-for="[key,label] in stats" :key="key" @click="showMetric(key,label)">{{label}} <b>{{counts[key]}}</b></button>
+     <button @click="showAttention">需关注 <b>{{attention.length}}</b></button>
+    </div>
+   </div>
+   <MetricDetails :key="actorScope+taskQuery+overviewScope" ref="details"/>
+  </el-drawer>
+ </div>
+</template>
 <style scoped>
-.dashboard-stats{grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:12px}.dashboard-stats .stat-card{padding:12px}.trend-panel{margin-bottom:12px}.trend-summary{display:flex;gap:22px;flex-wrap:wrap;margin:12px 0}.trend-legend{display:flex;gap:18px;font-size:12px}.trend-legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}.trend-chart{display:flex;gap:8px;align-items:flex-end;overflow-x:auto;padding:22px 4px 6px}.trend-week{flex:1;min-width:50px;text-align:center;font-size:11px;color:#667a75}.trend-bars{height:118px;display:flex;align-items:flex-end;justify-content:center;gap:5px;margin-bottom:7px}.trend-bar{width:20px;border:0;position:relative;cursor:pointer;min-height:2px;border-radius:3px 3px 0 0}.trend-bar.created{background:#337da2}.trend-bar.completed{background:#277763}.trend-count{position:absolute;top:-19px;left:0;width:100%;color:#344b43}.trend-table{font-size:12px;margin-top:8px}.trend-table table{width:100%;border-collapse:collapse;text-align:left}.trend-table th,.trend-table td{padding:6px;border-bottom:1px solid #e5ece8}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)}
-.panel{margin-bottom:12px}.overview-summary{margin:0 12px;display:grid;grid-template-columns:1fr 1fr;gap:16px}.facts-copy,.ai-copy{padding:12px;background:#f5f8f6;border-radius:8px;min-width:0}.overview-summary p{margin:7px 0;line-height:1.65;font-size:13px;overflow-wrap:anywhere}.summary-label{font-size:12px;font-weight:600;color:#277763}.ai-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.ai-heading b{font-size:13px}.analysis-error,.deadline-late{color:#b74e3c}.overview-columns{grid-template-columns:minmax(0,1.65fr) minmax(290px,1fr);align-items:start;gap:12px}.pending-search{margin:0 12px 9px;width:calc(100% - 24px)}.focus-panel{padding:12px}.focus-panel .panel-heading{padding:0 0 12px}.focus-panel .focus-note{margin-top:8px}.pending-panel .el-table{border-top:1px solid #edf1ee}.pending-panel,.focus-panel{min-width:0}.panel-heading h3 small{font-weight:400;margin-left:6px;font-size:11px}.focus-categories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.focus-category{padding:9px 3px;border:1px solid #e7ece8;border-radius:7px;background:#f7f9f8;cursor:pointer;color:#345a4d}.focus-category b{display:block;font-size:21px;line-height:1.3}.focus-category span{font-size:11px}.focus-category.red{color:#b64c3e;background:#fff7f5}.focus-category.amber{color:#9b7025;background:#fffbf0}.focus-category.blue{color:#337da2}.action-note{font-size:12px;line-height:1.6;margin:12px 0;color:#50665d}.focus-task{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;text-align:left;cursor:pointer;background:none;border:0;border-top:1px solid #edf1ee;padding:10px 0;color:inherit}.focus-task-title{font-weight:600;font-size:13px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.focus-reason{font-size:11px;color:#8b6930}.focus-note{margin:6px -12px -12px;padding:10px 12px;font-size:11px}.task-title-cell b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.pending-panel :deep(.el-table .cell){line-height:1.5}
-@media(max-width:1300px){.dashboard-stats{grid-template-columns:repeat(3,minmax(0,1fr))}.overview-columns{grid-template-columns:1fr}}@media(max-width:720px){.dashboard-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.overview-summary{grid-template-columns:1fr}}
+.dashboard{min-width:0}
+.analysis-sheet{color:#28483c;display:grid;gap:16px;font-size:13px;grid-template-columns:minmax(0,1fr)}
+.analysis-sheet p{margin:5px 0 0;line-height:1.65;overflow-wrap:anywhere}
+.analysis-sheet .range{margin:0}
+.analysis-sheet .range,.analysis-sheet small,.trend-summary .comparison,.analysis-title span{color:#65776f;font-size:12px}
+.analysis-title,.trend-summary,.trend-chart,.trend-bars,.stat-row{display:flex;align-items:center}
+.analysis-title{justify-content:space-between;gap:6px}
+.analysis-title h3{margin:0;font-size:15px}
+.analysis-title i{display:inline-block;width:9px;height:9px;border-radius:2px;margin:0 4px 0 10px}
+.trend-summary,.stat-row{gap:5px 20px;flex-wrap:wrap}
+.trend-summary{margin:10px 0}
+.trend-summary button,.stat-row button,.trend-bars button{padding:0;border:0;background:transparent;cursor:pointer;color:#176955;font:inherit}
+.trend-summary button:not(.comparison){font-size:20px;font-weight:600}
+.trend-chart{margin:8px 0;gap:8px;overflow-x:auto}
+.trend-week{flex:1;min-width:47px;text-align:center;font-size:11px;color:#596d63}
+.trend-bars{height:116px;justify-content:center;align-items:flex-end;gap:4px;margin-bottom:6px}
+.trend-bars button{width:40%;max-width:24px;position:relative;border-radius:4px 4px 0 0}
+.trend-bars span{position:absolute;inset:-17px -3px auto;font-size:10px;color:#375449}
+.trend-panel .created{background:#7ca5c6}
+.trend-panel .completed{background:#22836c}
+.analysis-note{padding:14px;background:#f0f7f3;border-radius:10px}
+.analysis-note .error{color:#aa4936}
+.stat-row button{padding:5px 3px}
+.stat-row b{margin-left:5px}
+.stat-row button:hover,.trend-summary button:hover{text-decoration:underline}
 </style>

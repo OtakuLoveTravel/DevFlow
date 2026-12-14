@@ -1,66 +1,139 @@
-"""Local end-to-end acceptance. Requires running service; uses synthetic data only."""
+"""在独立的本地演示库运行。会创建并验收合成任务，不使用真实账号和投递服务。"""
 import json
 import os
 import time
 from pathlib import Path
-from playwright.sync_api import sync_playwright, expect
+from urllib.parse import urlsplit
 
-BASE=os.getenv('TASK_CENTER_TEST_URL','http://127.0.0.1:8000')
-OUT=Path('.agent-tmp/implementation/browser');OUT.mkdir(parents=True,exist_ok=True)
+from playwright.sync_api import expect, sync_playwright
+
+BASE = os.getenv('TASK_CENTER_TEST_URL', 'http://127.0.0.1:8000').rstrip('/')
+OUT = Path('.agent-tmp/e2e/browser')
+
+
+def button(scope, label):
+    return scope.get_by_role('button', name=label, exact=True).first
+
+
+def login(browser, name, password, errors):
+    context = browser.new_context(viewport={'width': 1440, 'height': 970},
+                                  locale='zh-CN', timezone_id='Asia/Shanghai')
+    context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(
+        (BASE+'/', 'data:', 'blob:')) else route.abort())
+    page = context.new_page()
+    page.set_default_timeout(8000)
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(BASE)
+    page.get_by_placeholder('请输入用户名或已绑定邮箱').fill(name+'@example.local')
+    page.get_by_placeholder('请输入登录密码').fill(password)
+    button(page, '登录').click()
+    expect(page.locator('.role-board')).to_be_visible()
+    return page
+
+
+def act(page, label, fill=None):
+    button(page.locator('.task-drawer'), label).click()
+    dialog = page.get_by_role('dialog', name=label, exact=True)
+    expect(dialog).to_be_visible()
+    if fill:
+        fill(dialog)
+    button(dialog, label).click()
+    expect(dialog).to_be_hidden()
+    page.wait_for_load_state('networkidle')
+
 
 def run():
- errors=[];steps=[]
- with sync_playwright() as p:
-  browser=p.chromium.launch(channel='chrome',headless=True)
-  context=browser.new_context(viewport={'width':1440,'height':1040},locale='zh-CN')
-  page=context.new_page();page.on('pageerror',lambda error:errors.append(str(error)))
-  page.goto(BASE);page.get_by_placeholder('请输入登录密码').fill('Admin123!');page.get_by_role('button',name='登录',exact=True).click()
-  expect(page.get_by_role('heading',name='工作总览',exact=True)).to_be_visible();steps.append('admin login')
-  for route,heading in [('/tasks','任务中心'),('/mine','我的任务'),('/timeline','计划与甘特'),('/reports','报表与周报'),('/assistant','Agent 助手'),('/organization','团队与项目'),('/settings','系统设置')]:
-   page.goto(BASE+route);expect(page.get_by_role('heading',name=heading,exact=True)).to_be_visible();page.wait_for_timeout(250)
-   page.screenshot(path=str(OUT/(route[1:]+'.png')),full_page=True);steps.append('page '+route)
-  page.goto(BASE+'/tasks');page.get_by_role('button',name='新建任务',exact=True).click();dlg=page.get_by_role('dialog',name='新建任务',exact=True)
-  title='端到端验收 '+str(int(time.time()))
-  dlg.get_by_placeholder('用一句话描述要交付的结果').fill(title)
-  dlg.locator('.el-form-item').filter(has=page.locator('label',has_text='任务类型')).locator('.el-select').click()
-  page.locator('.el-select-dropdown:visible').get_by_text('缺陷',exact=True).click()
-  for label,value in [('复现步骤','选择中国日期查询合成记录'),('预期结果','筛选结果符合北京时间'),('实际结果','旧实现存在日期偏移'),('影响范围','合成测试数据'),('验证方式','运行浏览器与接口验证')]:
-   dlg.get_by_label(label,exact=True).fill(value)
-  select=dlg.locator('.el-form-item').filter(has=page.locator('label',has_text='主负责人')).locator('.el-select').first
-  select.click();page.locator('.el-select-dropdown:visible').get_by_text('陈晨',exact=True).click()
-  dlg.get_by_label('交付物 / 产出要求').fill('修复代码、结果说明和测试证据')
-  dlg.get_by_placeholder('描述如何判断任务完成，发布前必填').fill('以浏览器完成创建、发布、工时、送验、退回、再验收，并保留历史')
-  dlg.get_by_role('button',name='保存草稿',exact=True).click()
-  expect(page.get_by_role('heading',name=title,exact=True)).to_be_visible()
-  task_url=page.url;steps.append('create task through UI')
-  page.get_by_role('button',name='确认发布',exact=True).click()
-  action=page.get_by_role('dialog',name='确认发布',exact=True);action.get_by_role('button',name='确认发布',exact=True).click()
-  expect(page.get_by_role('button',name='开始执行',exact=True)).to_be_visible();steps.append('publish through UI')
-  # Log out of the admin session and operate as the assigned member.
-  page.get_by_role('button',name='关闭 ✕',exact=True).click();page.get_by_role('button',name='退出登录').click()
-  page.get_by_placeholder('name@company.com').fill('alice@example.local');page.get_by_placeholder('请输入登录密码').fill('Member123!');page.get_by_role('button',name='登录',exact=True).click()
-  expect(page.get_by_role('heading',name='任务中心',exact=True)).to_be_visible();page.goto(task_url)
-  expect(page.get_by_role('heading',name=title,exact=True)).to_be_visible();page.get_by_role('button',name='开始执行',exact=True).click()
-  expect(page.get_by_role('button',name='提交验收',exact=True)).to_be_visible();steps.append('member start through UI')
-  page.get_by_role('tab',name='工时 0',exact=True).click();page.get_by_role('button',name='登记工时',exact=True).click()
-  work=page.get_by_role('dialog',name='登记实际工时',exact=True);work.get_by_role('button',name='保存工时',exact=True).click();expect(page.get_by_role('tab',name='工时 1',exact=True)).to_be_visible();steps.append('worklog through UI')
-  page.get_by_role('button',name='提交验收',exact=True).click();submit=page.get_by_role('dialog',name='提交验收',exact=True)
-  submit.get_by_placeholder('描述交付结果，以及如何满足验收标准').fill('完成真实浏览器操作验收，自动化流程正常。')
-  submit.get_by_role('button',name='提交验收',exact=True).click();expect(page.get_by_role('tab',name='交付历史 1',exact=True)).to_be_visible();steps.append('submit through UI')
-  page.screenshot(path=str(OUT/'member-delivery.png'),full_page=True)
-  page.get_by_role('button',name='关闭 ✕',exact=True).click();page.get_by_role('button',name='退出登录').click()
-  page.get_by_placeholder('name@company.com').fill('admin@example.local');page.get_by_placeholder('请输入登录密码').fill('Admin123!');page.get_by_role('button',name='登录',exact=True).click();expect(page.get_by_role('heading',name='任务中心',exact=True)).to_be_visible();page.goto(task_url)
-  page.get_by_role('button',name='退回修改',exact=True).click();rejection=page.get_by_role('dialog',name='退回修改',exact=True)
-  rejection.get_by_label('操作原因 *').fill('补充第二轮验证证据');rejection.get_by_role('button',name='退回修改',exact=True).click();expect(page.get_by_role('button',name='提交验收',exact=True)).to_be_visible();steps.append('reject through UI')
-  page.get_by_role('button',name='关闭 ✕',exact=True).click();page.get_by_role('button',name='退出登录').click()
-  page.get_by_placeholder('name@company.com').fill('alice@example.local');page.get_by_placeholder('请输入登录密码').fill('Member123!');page.get_by_role('button',name='登录',exact=True).click();expect(page.get_by_role('heading',name='任务中心',exact=True)).to_be_visible();page.goto(task_url)
-  page.get_by_role('button',name='提交验收',exact=True).click();resubmission=page.get_by_role('dialog',name='提交验收',exact=True);resubmission.get_by_placeholder('描述交付结果，以及如何满足验收标准').fill('已补充第二轮验证，原交付版本仍保留。');resubmission.get_by_role('button',name='提交验收',exact=True).click();expect(page.get_by_role('tab',name='交付历史 2',exact=True)).to_be_visible();steps.append('resubmit version 2 through UI')
-  page.get_by_role('button',name='关闭 ✕',exact=True).click();page.get_by_role('button',name='退出登录').click()
-  page.get_by_placeholder('name@company.com').fill('admin@example.local');page.get_by_placeholder('请输入登录密码').fill('Admin123!');page.get_by_role('button',name='登录',exact=True).click();expect(page.get_by_role('heading',name='任务中心',exact=True)).to_be_visible();page.goto(task_url)
-  page.get_by_role('button',name='验收通过',exact=True).click();accept=page.get_by_role('dialog',name='验收通过',exact=True);accept.get_by_role('button',name='验收通过',exact=True).click();expect(page.get_by_role('button',name='登记上线',exact=True)).to_be_visible();steps.append('accept through UI')
-  page.screenshot(path=str(OUT/'accepted.png'),full_page=True)
-  browser.close()
- assert not errors,errors
- print(json.dumps({'steps':steps,'page_errors':errors,'task_url':task_url},ensure_ascii=False,indent=2))
+    if urlsplit(BASE).hostname not in {'localhost','127.0.0.1','::1'}:
+        raise ValueError('演示验收仅允许本机实例')
+    OUT.mkdir(parents=True, exist_ok=True)
+    errors = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel='chrome', headless=True)
+        admin = login(browser,'admin','Admin123!',errors)
+        worker = login(browser,'alice','Member123!',errors)
+        for route, heading in [('/tasks','任务中心'),('/mine','我的任务'),('/timeline','计划与甘特'),
+                               ('/reports','报告中心'),('/automation','智能订阅'),
+                               ('/organization','团队与项目'),('/settings','系统设置')]:
+            admin.goto(BASE+route,wait_until='networkidle')
+            expect(admin.locator('.breadcrumb b')).to_have_text(heading)
+            if route=='/reports':
+                expect(admin.get_by_text('本周总结',exact=True)).to_be_visible()
+                button(admin,'团队报告').click()
+                tabs = admin.get_by_role('navigation', name='报告范围').get_by_role('button')
+                expect(tabs).to_have_count(4)
+                for width in (1440, 1303, 1024, 768, 390, 360):
+                    admin.set_viewport_size({'width': width, 'height': 940})
+                    boxes = [tab.bounding_box() for tab in tabs.all()]
+                    assert max(b['y'] for b in boxes)-min(b['y'] for b in boxes) <= 1
+                    assert boxes[-1]['x']+boxes[-1]['width'] <= width
+                    assert all(a['x']+a['width'] <= b['x'] for a,b in zip(boxes, boxes[1:]))
+                    if width >= 1024:
+                        assert admin.locator('.report-controls').bounding_box()['height'] <= 96
+                admin.set_viewport_size({'width': 1440, 'height': 970})
+                button(admin,'月报').click()
+                expect(admin.get_by_text('本月总结',exact=True)).to_be_visible()
+                expect(admin.get_by_text('下月工作计划',exact=True)).to_be_visible()
+            if route=='/settings':
+                for width in (1303,390):
+                    admin.set_viewport_size({'width':width,'height':955})
+                    rows = admin.locator('.binding-row')
+                    expect(rows).to_have_count(2)
+                    for row in rows.all():
+                        field = row.locator('.el-input').bounding_box()
+                        action = row.locator('button').bounding_box()
+                        assert abs(field['y']-action['y']) <= 1
+                        assert action['x']+action['width'] <= width
+                admin.set_viewport_size({'width':1440,'height':970})
+            print('已检查', heading)
+        admin.goto(BASE+'/tasks',wait_until='networkidle')
+        button(admin,'新建任务').click()
+        dlg = admin.get_by_role('dialog', name='新建任务', exact=True)
+        title = '演示工单 · 核对导出顺序 '+str(time.time_ns())
+        dlg.get_by_placeholder('用一句话描述要交付的结果').fill(title)
+        for field, option in [('任务类型','工单'), ('所属项目','研发效能平台'), ('执行人（可多选）','陈晨')]:
+            dlg.locator('.el-form-item').filter(has=admin.locator('label',has_text=field)).locator('.el-select').first.click()
+            admin.locator('.el-select-dropdown:visible').get_by_text(option,exact=True).click()
+            if field=='执行人（可多选）':
+                admin.keyboard.press('Escape')
+        dlg.get_by_label('工作说明',exact=True).fill('用演示数据核对导出的表头顺序')
+        dlg.get_by_label('完成要求',exact=True).fill('与列表列名一致，附复核步骤和回复记录')
+        button(dlg,'保存草稿').click()
+        admin.wait_for_url('**/tasks/*')
+        task_url = admin.url
+        expect(admin.locator('.task-drawer')).to_contain_text(title)
+        act(admin,'确认发布')
+        print('已创建并派发演示工单')
+        worker.goto(task_url,wait_until='networkidle')
+        drawer = worker.locator('.task-drawer')
+        button(drawer,'开始执行').click()
+        expect(button(drawer,'提交验收')).to_be_visible()
+        drawer.get_by_role('tab',name='工时 0',exact=True).click()
+        button(drawer,'登记工时').click()
+        work = worker.get_by_role('dialog',name='登记实际工时',exact=True)
+        work.get_by_text('按分钟补录',exact=True).click()
+        work.get_by_role('spinbutton').fill('30')
+        work.get_by_label('工作说明',exact=True).fill('检查导出文件')
+        button(work,'保存工时').click()
+        expect(work).to_be_hidden()
+        expect(drawer.get_by_role('tab',name='工时 1',exact=True)).to_be_visible()
+        print('已登记工时')
+        for version in (1,2):
+            worker.goto(task_url,wait_until='networkidle')
+            act(worker,'提交验收',lambda form: form.get_by_placeholder('请写明处理结论、实际回复和反馈记录').fill(
+                f'第{version}版。表头与列表顺序一致，已回复并补充复核结果。'))
+            admin.goto(task_url,wait_until='networkidle')
+            if version==1:
+                act(admin,'退回修改',lambda form: form.get_by_placeholder('请说明未满足的标准及需要修改的内容').fill('请补充第二轮复核记录'))
+            else:
+                act(admin,'验收通过')
+            print('已检查交付版本',version)
+        expect(admin.locator('.task-drawer')).to_contain_text('已完成')
+        expect(admin.locator('.task-drawer').get_by_role('tab',name='交付历史 2',exact=True)).to_be_visible()
+        admin.screenshot(path=str(OUT/'accepted.png'))
+        browser.close()
+    assert not errors, errors
+    print(json.dumps({'accepted':True,'versions':2,'page_errors':errors},ensure_ascii=False))
 
-if __name__=='__main__':run()
+
+if __name__=='__main__':
+    run()

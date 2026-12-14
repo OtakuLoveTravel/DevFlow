@@ -1,6 +1,6 @@
 export type Row = Record<string, any>
-export const statuses: Record<string,string> = {paused:'已暂停',draft:'草稿',todo:'待开始',in_progress:'进行中',pending_review:'待验收',accepted:'已完成',cancelled:'已取消'}
-export const types: Record<string,string> = {requirement:'需求',bug:'缺陷',development:'开发任务',document:'文件任务'}
+export const statuses: Record<string,string> = {paused:'已暂停',draft:'草稿',todo:'待开始',in_progress:'进行中',pending_review:'待验收',accepted:'已完成',cancelled:'已终止'}
+export const types: Record<string,string> = {requirement:'需求',ticket:'工单',bug:'缺陷',development:'开发任务',document:'文件任务'}
 export const priorities:Record<string,string> = {urgent:'紧急',high:'高',normal:'中',low:'低'}
 export const statusLabel=(status:string)=>statuses[status]||status||'—'
 export const isManager=(user:Row)=>['admin','manager','project_manager','team_manager','supervisor'].includes(user?.role)||!!user?.managed_project_ids?.length||!!user?.managed_team_ids?.length
@@ -14,11 +14,11 @@ export function allowedActions(task:Row,user:Row):string[]{
  if(task.status==='pending_review'&&(manager||task.acceptor_id===user.id))result.push('accept','reject')
  if(manager&&['draft','todo','in_progress','pending_review'].includes(task.status))result.push('reassign','reschedule','cancel')
  if(manager&&['todo','in_progress','pending_review'].includes(task.status))result.push('pause')
- if(manager&&task.status==='paused')result.push('resume')
+ if(manager&&task.status==='paused')result.push('resume','cancel')
  if(manager&&task.status==='accepted')result.push('release')
  return result
 }
-export function isOverdue(task:Row,today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})){return !!task.due_date&&!['accepted','cancelled','draft'].includes(task.status)&&task.due_date<today}
+export function isOverdue(task:Row,today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})){return !!task.due_date&&task.project_status!=='paused'&&['todo','in_progress','pending_review'].includes(task.status)&&task.due_date<today}
 export const parseSkills=(value:string)=>[...new Set(value.split(/[,，\n]/).map(t=>t.trim()).filter(Boolean))]
 export function fmtDate(value?:string){
  if(!value)return '—'
@@ -30,7 +30,54 @@ export function fmtDate(value?:string){
 export const hours=(minutes:number=0)=>`${(minutes/60).toFixed(minutes%60?1:0)} h`
 export const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})
 export function nameOf(rows:Row[],id?:string){return rows.find(r=>r.id===id)?.name||'未分配'}
-export const typeFields:Record<string,{key:string;label:string}[]>={requirement:[{key:'problem',label:'需要解决的问题'},{key:'affected_users',label:'受影响的人'},{key:'scope',label:'功能范围'},{key:'examples',label:'验收例子'}],bug:[{key:'steps',label:'复现步骤'},{key:'expected',label:'预期结果'},{key:'actual',label:'实际结果'},{key:'impact',label:'影响范围'},{key:'verification',label:'验证方式'}],development:[{key:'scope',label:'工作范围'},{key:'dependencies',label:'依赖任务/条件'},{key:'output',label:'预期产出'}],document:[{key:'template_version',label:'模板版本'},{key:'format',label:'交付格式'}]}
+export const typeFields:Record<string,{key:string;label:string}[]>={
+ requirement:[{key:'problem',label:'需要解决的问题'},{key:'affected_users',label:'受影响的人'},{key:'scope',label:'功能范围'},{key:'examples',label:'验收例子'}],
+ ticket:[{key:'channel',label:'问题来源'},{key:'symptom',label:'问题现象'},{key:'impact',label:'影响范围'},{key:'expected_reply',label:'期望回复'}],
+ bug:[{key:'environment',label:'复现环境'},{key:'steps',label:'复现步骤'},{key:'expected',label:'预期结果'},{key:'actual',label:'实际结果'},{key:'impact',label:'影响范围'},{key:'verification',label:'验证方式'}],
+ development:[{key:'scope',label:'工作范围'},{key:'dependencies',label:'依赖条件'},{key:'output',label:'预期产出'}],
+ document:[{key:'template_version',label:'模板版本'},{key:'format',label:'交付格式'},{key:'sample',label:'样例说明'}],
+}
+export const taskGuides:Record<string,{input:string;output:string}>={
+ requirement:{input:'谁在什么场景遇到问题？可附原型或样例。',output:'用验收例子核对业务场景和结果'},
+ ticket:{input:'客户或同事遇到了什么问题？可粘贴现场截图。',output:'记录处理结论、回复内容和反馈情况'},
+ bug:{input:'如何复现这个问题？可附截图和脱敏日志。',output:'说明修复内容、复现前后结果和回归证据'},
+ development:{input:'明确工作范围、前置条件，可附接口或设计资料。',output:'说明变更链接、验证结果和预期产出'},
+ document:{input:'明确交付格式，可附模板和成品样例。',output:'核对模板版本、产出文件和检查结果'},
+}
+export function relatedDraft(task:Row):Row{
+ return {related_task_id:task.id,project_id:task.project_id,customer_id:task.customer_id??null,owner_team_id:task.owner_team_id,type:task.type==='ticket'?'bug':'development'}
+}
+export function publicationRecipients(task:Row):string[]{
+ return task.assignee_id?[...new Set<string>([task.assignee_id,...(task.collaborator_ids||[])].filter(Boolean))]:[]
+}
+export function deliveryFiles(delivery:Row,files:Row[]):Row[]{
+ return files.filter(file=>file.kind==='output'&&delivery.file_ids?.includes(file.id))
+}
+export function taskNextStep(task:Row,latest:Row|null){
+ const allowed:string[]=task.allowed_actions||[]
+ const owner=task.owner_ids?.[0]||task.created_by
+ const step=(action:string,responsible:string,label:string,reason='')=>({
+  action:action==='deliveries'||allowed.includes(action)?action:'',responsible,label,reason
+ })
+ switch(task.status){
+  case 'draft':return step('publish',owner,'核对并发布')
+  case 'paused':return step('resume',owner,'等待恢复')
+  case 'todo':
+   if(!task.assignee_id)return step('claim','','待项目成员认领')
+   if(task.blocked_reason)return step('progress',task.assignee_id,'协调解除阻塞',task.blocked_reason)
+   return step('start',task.assignee_id,'开始执行')
+  case 'in_progress':{
+   if(task.blocked_reason)return step('progress',task.assignee_id,'协调解除阻塞',task.blocked_reason)
+   const rejection=latest?.reviews?.find((review:Row)=>review.result==='reject')
+   if(rejection||task.returned_for_changes)return step('submit',task.assignee_id,'修改后重新送验',rejection?.reason||'')
+   return step('submit',task.assignee_id,'完成工作并送验')
+  }
+  case 'pending_review':return step('deliveries',task.acceptor_id||owner,'核对交付并验收')
+  case 'accepted':return step(latest?'deliveries':'','','已完成')
+  case 'cancelled':return step('','','已终止')
+  default:return step('','','状态待确认')
+ }
+}
 
 export function endExclusive(value:string){const date=new Date(value+'T00:00:00Z');date.setUTCDate(date.getUTCDate()+1);return date.toISOString().slice(0,10)}
 export function weeklyReportData(report:Row|null|undefined):Row{
@@ -42,7 +89,7 @@ export function weeklyReportData(report:Row|null|undefined):Row{
  return report
 }
 export function taskFieldDefinitions(type:string,fields:Row={}):{key:string;label:string}[]{
- const aliases:Record<string,string[]>={problem:['问题'],dependencies:['依赖'],steps:['复现步骤'],expected:['预期结果'],actual:['实际结果']}
+ const aliases:Record<string,string[]>={problem:['问题'],dependencies:['依赖','依赖任务/条件'],output:['产出'],steps:['复现步骤'],expected:['预期结果'],actual:['实际结果']}
  const result=(typeFields[type]||[]).map(field=>{
   const candidates=[field.key,field.label,...(aliases[field.key]||[])]
   const key=candidates.find(key=>Object.hasOwn(fields,key))||field.key
@@ -64,7 +111,7 @@ export function applyRecommendationBatch(form:Row,response:Row[]|Row):Row[]{
  return candidates
 }
 
-export const systemTaskFieldKeys=['_discarded_draft','source','_paused_from','testers','signers']
+export const systemTaskFieldKeys=['_discarded_draft','source','_paused_from','testers','signers','agent_execution_allowed']
 export function applyTaskTemplate(current:Row,template:Row[]|Row):Row{
  const fields:Row={}
  const apply=(key:string,value:unknown)=>{if(key&&!systemTaskFieldKeys.includes(key))fields[key]=current[key]??value??''}

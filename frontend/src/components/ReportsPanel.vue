@@ -1,62 +1,433 @@
 <script setup lang="ts">
-import WeeklyReportContent from './WeeklyReportContent.vue'
-import TaskClosureStats from './TaskClosureStats.vue'
-import MetricDetails from './MetricDetails.vue'
-import PersonalReports from './PersonalReports.vue'
+import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue'
+import {ElMessage} from 'element-plus'
+import {ArrowLeft,ArrowRight,Clock,Download,Message,MoreFilled,User,OfficeBuilding,DataAnalysis} from '@element-plus/icons-vue'
+import {api,query,download} from '../api/client'
 import {useKeywordPagination} from '../composables/useKeywordFilter'
-import {computed,onMounted,reactive,ref,watch} from 'vue';import {ElMessage} from 'element-plus';import {Download,Refresh,Plus} from '@element-plus/icons-vue';import {api,query,download} from '../api/client';import {useWorkspace} from '../stores/workspace';import {type Row,today,hours,nameOf,fmtDate,isManager,endExclusive,weeklyReportData,selectMetricTasks,completionDate,weekStartDate,weekRangeLabel,effortEntries,effortRule,effortBreakdown} from '../domain'
-const store=useWorkspace(),loading=ref(true),analysisReady=ref(false),analysisError=ref(''),tab=ref('analysis'),summary=ref<Row>({totals:{},by_member:[],by_project:[],tasks:[]}),period=ref('month'),range=ref<string[]>([]),team=ref(''),weekly=ref<Row|null>(null),weekStart=ref(monday()),subscriptions=ref<Row[]>([]),subDialog=ref(false),sub=reactive<Row>({team_id:store.teams[0]?.id||'',weekday:4,send_time:'17:30',recipients:'',enabled:true}),saving=ref(false),recipients=ref('')
-function monday(){const d=new Date(today()+'T12:00:00Z');const day=d.getUTCDay();d.setUTCDate(d.getUTCDate()-((day+6)%7));return d.toISOString().slice(0,10)}
-function setPeriod(){const t=today(),monday=weekStartDate(t);if(period.value==='week')range.value=[monday,t];else if(period.value==='previous_week'){const start=new Date(monday+'T12:00:00Z'),end=new Date(start);start.setUTCDate(start.getUTCDate()-7);end.setUTCDate(end.getUTCDate()-1);range.value=[start.toISOString().slice(0,10),end.toISOString().slice(0,10)]}else range.value=period.value==='year'?[t.slice(0,4)+'-01-01',t]:period.value==='month'?[t.slice(0,7)+'-01',t]:range.value}
-let analysisRequest=0
-async function load(){if(range.value.length!==2)return;const request=++analysisRequest;loading.value=true;try{const result=await api('/reports/summary'+query({start:range.value[0],end:endExclusive(range.value[1]!),team_id:team.value,customer_id:store.customerId,project_id:store.projectId}));if(request===analysisRequest){summary.value=result;analysisReady.value=true;analysisError.value=''}}catch(e){if(request===analysisRequest){analysisError.value=(e as Error).message;ElMessage.error(analysisError.value)}}finally{if(request===analysisRequest)loading.value=false}}
-async function exportReport(format:string){try{await download('/exports'+query({format,start:range.value[0],end:endExclusive(range.value[1]!),team_id:team.value,customer_id:store.customerId,project_id:store.projectId}),`工作分析.${format}`)}catch(e){ElMessage.error((e as Error).message)}}
-let weekRequest=0
-const weekGenerating=ref(false),weekLoading=ref(false),weeklyKey=ref(''),selectedWeekSnapshot=ref('')
-function weekParams(){return {team_id:team.value||store.teams[0]?.id,week_start:weekStartDate(weekStart.value||today())}}
-const canExportWeek=computed(()=>!!weekly.value?.snapshot&&weeklyKey.value===JSON.stringify(weekParams())&&!weekLoading.value&&!weekGenerating.value&&!selectedWeekSnapshot.value)
-async function loadWeek(snapshotId?:string){selectedWeekSnapshot.value=typeof snapshotId==='string'?snapshotId:'';const request=++weekRequest,params=weekParams();weekLoading.value=true;weekGenerating.value=false;weekly.value=null;try{const result=await api('/reports/weekly'+query({...params,snapshot_id:selectedWeekSnapshot.value||undefined}));if(request===weekRequest){weekly.value=result;weeklyKey.value=JSON.stringify(params)}}catch(e){if(request===weekRequest)ElMessage.error((e as Error).message)}finally{if(request===weekRequest)weekLoading.value=false}}
-async function exportWeek(format:string){if(!canExportWeek.value){ElMessage.warning('请先读取或生成当前团队和周次的固定快照');return}const params=weekParams();try{await download('/reports/weekly/export'+query({...params,format}),`团队周报.${format}`)}catch(e){ElMessage.error((e as Error).message)}}
-async function generateWeek(){if(weekGenerating.value)return;const request=++weekRequest,params=weekParams();weekGenerating.value=true;weekLoading.value=false;try{const result=await api('/reports/weekly/generate','POST',{...params,recipients:recipients.value.split(/[,，\n]/).map(t=>t.trim()).filter(Boolean)});if(request===weekRequest){weekly.value=result;weeklyKey.value=JSON.stringify(params);ElMessage.success('周报快照已生成，通知状态可在设置中查看')}}catch(e){if(request===weekRequest)ElMessage.error((e as Error).message)}finally{if(request===weekRequest)weekGenerating.value=false}}
-async function loadSubs(){try{subscriptions.value=await api('/report-subscriptions')}catch(e){if(isManager(store.user!))ElMessage.error((e as Error).message)}}
-async function saveSub(){saving.value=true;try{await api('/report-subscriptions','POST',{...sub,time:sub.send_time,recipients:String(sub.recipients).split(/[,，\n]/).map(t=>t.trim()).filter(Boolean)});subDialog.value=false;await loadSubs();ElMessage.success('订阅已保存')}catch(e){ElMessage.error((e as Error).message)}finally{saving.value=false}}
-async function toggleSub(row:Row){try{await api('/report-subscriptions/'+row.id,'PATCH',{enabled:!row.enabled});await loadSubs()}catch(e){ElMessage.error((e as Error).message)}}
-const totals=computed(()=>summary.value.totals||{}),members=computed(()=>Array.isArray(summary.value.by_member)?summary.value.by_member:Object.entries(summary.value.by_member||{}).map(([id,v])=>({user_id:id,...v as Row}))),projects=computed(()=>Array.isArray(summary.value.by_project)?summary.value.by_project:Object.entries(summary.value.by_project||{}).map(([id,v])=>({project_id:id,...v as Row}))),weeklyData=computed(()=>weeklyReportData(weekly.value))
-const {keyword:memberKeyword,filteredRows:filteredMembers,page:memberPage,pageSize:memberSize,pagedRows:memberRows}=useKeywordPagination(members,row=>[memberName(row)])
-const {keyword:projectKeyword,filteredRows:filteredProjects,page:projectPage,pageSize:projectSize,pagedRows:projectRows}=useKeywordPagination(projects,row=>[row.name||row.project_name||nameOf(store.projects,row.project_id||row.id)])
-const {keyword:subscriptionKeyword,filteredRows:filteredSubscriptions,page:subscriptionPage,pageSize:subscriptionSize,pagedRows:subscriptionRows}=useKeywordPagination(subscriptions,row=>[nameOf(store.teams,row.team_id),row.subject_user_names,(row.subject_user_ids||[]).map((id:string)=>nameOf(store.users,id)),row.recipients,row.enabled?'已启用':'已暂停',row.send_time,row.time])
-const details=ref<InstanceType<typeof MetricDetails>>()
-function drill(metric:string,label:string,row?:Row,kind?:string,source?:string){
- let tasks:Row[]=summary.value.tasks||[],logs:Row[]=effortEntries(summary.value),plans:Row[]=(summary.value.planned_entries||[]).map((entry:Row)=>{const task=(summary.value.tasks||[]).find((task:Row)=>task.id===entry.task_id);return {...entry,source:'plan_derived',task_title:task?.title||entry.task_title||entry.task_id,number:task?.number||entry.number}})
- if(kind==='member'){const id=row?.user_id||row?.id;tasks=tasks.filter(task=>task.assignee_id===id);logs=logs.filter(work=>work.user_id===id);plans=plans.filter(work=>work.user_id===id)}
- if(kind==='project'){tasks=tasks.filter(task=>task.project_id===(row?.project_id||row?.id));const ids=new Set(tasks.map(task=>task.id));logs=logs.filter(work=>ids.has(work.task_id));plans=plans.filter(work=>ids.has(work.task_id))}
- if(source)logs=logs.filter(log=>log.source===source)
- if(metric==='planned'&&summary.value.totals?.planning_basis==='person_planned_date_union_v1'){details.value?.open(label,plans,'按当前报告周期内的授权计划日期推算，同一成员的重叠计划时段合并后分摊，再按成员或项目筛选。不会直接累加任务原始估时。','planned');return}
- const options={start:range.value[0],end:range.value[1]?endExclusive(range.value[1]):undefined},denominator=selectMetricTasks(tasks,'on_time_denominator',options),numerator=selectMetricTasks(tasks,'on_time',options)
- const rule=metric==='on_time'?`分子：按期完成 ${numerator.length} 项；分母：区间已完成且计划完成、实际完成日期均已知 ${denominator.length} 项。未知日期不计分母。`:metric==='actual'?'按发生日期统计报告返回的授权投入，来源包括手工登记及日期推算。':metric==='planned'?'历史预计口径保留原始估时；请读取最新重算报告，按计划日期区间去重核对预计投入。':'当前周期、项目和客户筛选内报告返回的授权任务明细。'
- details.value?.open(label,metric==='actual'?logs:selectMetricTasks(tasks,metric==='on_time'?'on_time_denominator':metric,options),rule,metric==='actual'?'worklogs':'tasks')
+import {useWorkspace} from '../stores/workspace'
+import {type Row,today,fmtDate,weekRangeLabel} from '../domain'
+import {cadenceNames,mayViewTeam,offsetPeriod,periodStart,reportSubjects,validDate,type Cadence,type ReportScope} from '../reportCenter'
+import ReportAnalysis from './ReportAnalysis.vue'
+import ReportPaper from './ReportPaper.vue'
+import ReportWeekDetails from './ReportWeekDetails.vue'
+import DailyReportContent from './DailyReportContent.vue'
+import PersonalReports from './PersonalReports.vue'
+
+const props=defineProps<{query?:Row}>()
+const store=useWorkspace(),user=computed<Row>(()=>store.user||{})
+const mounted=ref(false),linkError=ref(''),content=ref<HTMLElement>()
+const mode=ref<'report'|'analysis'|'subscriptions'>('report'),scope=ref<ReportScope>('personal')
+const cadence=ref<Cadence>('weekly')
+const narrowScreen=typeof window==='undefined'?undefined:window.matchMedia?.('(max-width: 640px)')
+const narrow=ref(!!narrowScreen?.matches)
+const compact=computed(()=>narrow.value&&cadence.value!=='daily')
+function resizeTools(){narrow.value=!!narrowScreen?.matches}
+const tab=computed({
+ get:()=>mode.value==='report'?cadence.value:mode.value,
+ set:(value:Cadence|'analysis'|'subscriptions')=>{
+  if(value==='analysis'||value==='subscriptions')mode.value=value
+  else{mode.value='report';cadence.value=value}
+ }
+})
+const prefix:Record<Cadence,string>={daily:'日',weekly:'周',monthly:'月'}
+const dates=reactive({weekly:periodStart('weekly'),monthly:periodStart('monthly'),daily:today()})
+const date=computed({
+ get:()=>dates[cadence.value],
+ set:(value:string)=>{if(validDate(value))dates[cadence.value]=periodStart(cadence.value,value)}
+})
+const current=computed(()=>periodStart(cadence.value))
+const dateFormat=computed(()=>{
+ if(cadence.value==='monthly')return 'YYYY 年 M 月'
+ if(cadence.value==='daily')return 'YYYY.MM.DD'
+ const end=offsetPeriod('daily',date.value,6)
+ return 'YYYY.MM.DD[ – '+end.slice(end.slice(0,4)===date.value.slice(0,4)?5:0).replaceAll('-','.')+']'
+})
+function shiftPeriod(by:number){date.value=offsetPeriod(cadence.value,date.value,by)}
+
+const teamOptions=computed(()=>store.teams.filter(team=>mayViewTeam(user.value,team)))
+const subjectsByTeam=computed(()=>new Map(store.teams.map(team=>[
+ team.id,reportSubjects(user.value,team,store.users,store.projects)
+])))
+const personalOptions=computed(()=>store.teams.filter(t=>subjectsByTeam.value.get(t.id)?.length))
+const availableTeams=computed(()=>scope.value==='team'?teamOptions.value:personalOptions.value)
+function defaultTeam(){
+ return personalOptions.value.find(t=>subjectsByTeam.value.get(t.id)?.some(m=>m.id===user.value.id))?.id||
+  personalOptions.value[0]?.id||teamOptions.value[0]?.id||''
+}
+const reportTeam=ref(defaultTeam()),subject=ref(user.value.id||'')
+const reportMembers=computed(()=>subjectsByTeam.value.get(reportTeam.value)||[])
+const activeTeam=computed(()=>availableTeams.value.find(t=>t.id===reportTeam.value))
+const eligible=computed(()=>!!activeTeam.value&&(scope.value==='team'||reportMembers.value.some(m=>m.id===subject.value)))
+function normalizeScope(){
+ if(!activeTeam.value)reportTeam.value=availableTeams.value[0]?.id||''
+ if(!reportMembers.value.some(m=>m.id===subject.value)){
+  subject.value=reportMembers.value.find(m=>m.id===user.value.id)?.id||reportMembers.value[0]?.id||''
+ }
+}
+watch([scope,availableTeams,reportTeam],normalizeScope,{immediate:true,flush:'sync'})
+function showReports(value:ReportScope){
+ linkError.value='';scope.value=value;mode.value='report'
 }
 
-function weeklyTasks(member:Row,key:string){return Array.isArray(member[key])?member[key]:[]}
-function memberName(row:Row){return row.name||row.user_name||row.member_name||nameOf(store.users,row.user_id||row.id)}
-watch(weekStart,value=>{const normalized=weekStartDate(value||today());if(value!==normalized)weekStart.value=normalized},{flush:'sync'})
-watch(()=>[team.value,weekStart.value],()=>{weekRequest++;weekGenerating.value=false;weekly.value=null;weeklyKey.value='';if(tab.value==='weekly')loadWeek()},{flush:'sync'});watch(tab,value=>{if(value==='weekly')loadWeek()})
-watch(()=>period.value,()=>{setPeriod();load()});watch(()=>[team.value,store.projectId,store.customerId],load);onMounted(()=>{setPeriod();load();loadSubs()})
+const report=ref<Row|null>(null),error=ref(''),busy=ref(false),generating=ref(false),exporting=ref(false)
+const selectedSnapshot=ref(''),historyDialog=ref(false),historyBusy=ref(false),historyError=ref('')
+const history=ref<Row[]>([]),detailsOpen=ref(false),sendDialog=ref(false),recipients=ref(''),sending=ref(false)
+const endpoint=computed(()=>cadence.value==='daily'?'/reports/daily':'/reports/stage')
+function scopeParams(){
+ return {team_id:reportTeam.value,report_type:scope.value,
+  ...(scope.value==='personal'?{user_id:subject.value}:{}),
+  ...(cadence.value==='daily'?{}:{cadence:cadence.value})}
+}
+function params(){return {...scopeParams(),date:date.value}}
+const requestKey=computed(()=>JSON.stringify([user.value.id,mode.value,eligible.value,params()]))
+const mayGenerate=computed(()=>eligible.value&&!!report.value&&!report.value.snapshot&&
+ !selectedSnapshot.value&&(cadence.value==='daily'||report.value.can_generate===true))
+const canExport=computed(()=>!!report.value?.can_export&&!!report.value?.snapshot_id&&
+ (!selectedSnapshot.value||report.value.snapshot_id===selectedSnapshot.value))
+const maySend=computed(()=>scope.value==='team'&&cadence.value==='weekly'&&
+ !selectedSnapshot.value&&!!report.value?.can_generate)
+const running=computed(()=>busy.value||generating.value||exporting.value||sending.value)
+let request=0,historyRequest=0
+function invalidate(){
+ request++;historyRequest++;report.value=null;error.value='';busy.value=false
+ generating.value=false;exporting.value=false;sending.value=false
+ history.value=[];historyDialog.value=false;historyBusy.value=false;historyError.value=''
+ detailsOpen.value=false;sendDialog.value=false;recipients.value=''
+}
+watch(requestKey,()=>{selectedSnapshot.value='';invalidate()},{flush:'sync'})
+watch(selectedSnapshot,invalidate,{flush:'sync'})
+watch([mounted,requestKey,selectedSnapshot,linkError],()=>{
+ if(!mounted.value||mode.value!=='report')return
+ if(content.value)content.value.scrollTop=0
+ if(eligible.value&&!linkError.value)loadReport()
+})
+watch(mode,()=>{if(content.value)content.value.scrollTop=0})
+async function loadReport(){
+ if(!eligible.value||running.value||linkError.value)return
+ const id=++request
+ busy.value=true;error.value='';report.value=null
+ try{
+  const data=await api(endpoint.value+query({...params(),snapshot_id:selectedSnapshot.value}))
+  if(id===request)report.value=data
+ }catch(e){if(id===request)error.value=(e as Error).message}
+ finally{if(id===request)busy.value=false}
+}
+async function generate(){
+ if(!mayGenerate.value||running.value)return
+ const id=++request
+ generating.value=true
+ try{
+  const result=await api(endpoint.value+'/generate','POST',params())
+  if(id===request){report.value=result;ElMessage.success(cadenceNames[cadence.value]+'快照已保存')}
+ }catch(e){if(id===request)ElMessage.error((e as Error).message)}
+ finally{if(id===request)generating.value=false}
+}
+async function exportReport(format:'docx'|'xlsx'){
+ if(running.value||cadence.value==='daily'||(!mayGenerate.value&&!canExport.value))return
+ const key=requestKey.value
+ if(!canExport.value)await generate()
+ if(key!==requestKey.value||!canExport.value||running.value)return
+ const id=request
+ exporting.value=true
+ try{
+  await download('/reports/stage/export'+query({...params(),snapshot_id:report.value?.snapshot_id,format}),
+   (report.value?.subject_user_name||report.value?.team_name||'')+cadenceNames[cadence.value]+'.'+format)
+ }catch(e){if(id===request)ElMessage.error((e as Error).message)}
+ finally{if(id===request)exporting.value=false}
+}
+function historyLabel(row:Row){
+ const start=row.date||row.start||row.week_start
+ if(!validDate(start))return '—'
+ return cadence.value==='weekly'?weekRangeLabel(start).split('（')[0]:cadence.value==='monthly'?start.slice(0,7):start
+}
+const {keyword:historyKeyword,filteredRows:filteredHistory,pagedRows:historyRows,page:historyPage,pageSize:historySize}=
+ useKeywordPagination(history,row=>[historyLabel(row),row.subject_user_name,row.title,fmtDate(row.cutoff),'v'+row.revision])
+async function openHistory(){
+ if(historyBusy.value||!eligible.value)return
+ const id=++historyRequest
+ historyDialog.value=true;historyBusy.value=true;historyError.value='';historyKeyword.value='';historyPage.value=1
+ try{
+  const result=await api(endpoint.value+'/history'+query(scopeParams()))
+  if(id===historyRequest)history.value=result
+ }catch(e){if(id===historyRequest)historyError.value=(e as Error).message}
+ finally{if(id===historyRequest)historyBusy.value=false}
+}
+function selectSnapshot(item:Row){
+ historyDialog.value=false
+ date.value=item.date||item.start||item.week_start
+ if(item.snapshot_id===selectedSnapshot.value)loadReport()
+ else selectedSnapshot.value=item.snapshot_id
+}
+async function sendWeek(){
+ const addresses=recipients.value.split(/[,，\n]/).map(s=>s.trim()).filter(Boolean)
+ if(!maySend.value||running.value||!addresses.length)return
+ const id=++request
+ sending.value=true
+ try{
+  const result=await api('/reports/weekly/generate','POST',{team_id:reportTeam.value,week_start:date.value,recipients:addresses})
+  if(id!==request)return
+  sendDialog.value=false;recipients.value=''
+  ElMessage.success(result.delivery_warning||'周报快照已保存，请在通知队列核对投递状态')
+  sending.value=false
+  await loadReport()
+ }catch(e){if(id===request)ElMessage.error((e as Error).message)}
+ finally{if(id===request)sending.value=false}
+}
+function more(command:string){
+ if(command==='history')openHistory()
+ if(command==='latest')selectedSnapshot.value=''
+ if(command==='save')generate()
+ if(command==='current')date.value=current.value
+ if(command==='print')window.print()
+ if(command==='xlsx')exportReport('xlsx')
+ if(command==='details')detailsOpen.value=true
+ if(command==='send'){recipients.value='';sendDialog.value=true}
+}
+
+const filterKey=()=> 'devflow.reports.'+user.value.id
+function restore(){
+ try{
+  const cached=JSON.parse(sessionStorage.getItem(filterKey())||'null')
+  if(!cached)return
+  if(cached.scope==='team'&&teamOptions.value.some(t=>t.id===cached.reportTeam))scope.value='team'
+  if(availableTeams.value.some(t=>t.id===cached.reportTeam))reportTeam.value=cached.reportTeam
+  if(reportMembers.value.some(m=>m.id===cached.subject))subject.value=cached.subject
+  for(const key of Object.keys(cadenceNames) as Cadence[]){
+   const value=cached.dates?.[key]||(key==='daily'?cached.day:key==='weekly'?cached.week:'')
+   if(validDate(value))dates[key]=periodStart(key,value)
+  }
+  if(['weekly','monthly','daily','subscriptions','analysis'].includes(cached.tab))tab.value=cached.tab
+ }catch{/* 浏览器禁用存储时使用默认范围 */}
+}
+function applyQuery(){
+ const q=props.query
+ if(q?.tab==='subscriptions'){linkError.value='';tab.value='subscriptions';return true}
+ if(!q||!['cadence','report_type','team_id','date','user_id','snapshot_id'].some(key=>key in q))return false
+ const teams=q.report_type==='team'?teamOptions.value:personalOptions.value
+ const validSubject=q.report_type==='team'?!q.user_id:subjectsByTeam.value.get(q.team_id)?.some(m=>m.id===(q.user_id||user.value.id))
+ mode.value='report'
+ if(!['personal','team'].includes(q.report_type)||!['weekly','monthly','daily'].includes(q.cadence)||
+  !teams.some(t=>t.id===q.team_id)||!validSubject||!validDate(q.date)||(q.snapshot_id&&typeof q.snapshot_id!=='string')){
+  linkError.value='报告链接无效或当前账号无权查看，请核对登录账号和报告范围。'
+  return true
+ }
+ linkError.value=''
+ scope.value=q.report_type;reportTeam.value=q.team_id
+ if(scope.value==='personal')subject.value=q.user_id||user.value.id
+ tab.value=q.cadence;date.value=q.date;selectedSnapshot.value=q.snapshot_id||''
+ return true
+}
+onMounted(()=>{
+ narrowScreen?.addEventListener('change',resizeTools)
+ if(!applyQuery())restore()
+ mounted.value=true
+})
+watch(()=>props.query,()=>{if(!applyQuery())showReports('personal')})
+watch(()=>user.value.id,()=>{
+ invalidate();linkError.value='';mode.value='report';scope.value='personal'
+ reportTeam.value=defaultTeam();subject.value=user.value.id||'';normalizeScope()
+ if(!applyQuery())restore()
+})
+onBeforeUnmount(()=>{
+ narrowScreen?.removeEventListener('change',resizeTools)
+ invalidate()
+ if(!user.value.id||linkError.value)return
+ try{
+  sessionStorage.setItem(filterKey(),JSON.stringify({tab:tab.value,scope:scope.value,
+   reportTeam:reportTeam.value,subject:subject.value,dates}))
+ }catch{/* 只保留筛选项，禁用本地存储时不影响报告读取 */}
+})
 </script>
-<template><div class="panel report-panel report-workspace"><el-tabs v-model="tab"><el-tab-pane label="周期分析" name="analysis"/><el-tab-pane label="个人周报与订阅" name="personal"/><el-tab-pane label="团队周报" name="weekly"/><el-tab-pane v-if="isManager(store.user!)" label="周报订阅" name="subscriptions"/></el-tabs><div class="report-content"><PersonalReports v-if="tab==='personal'"/><template v-else-if="tab==='analysis'"><div class="toolbar report-toolbar analysis-report-toolbar"><div class="inline-controls report-toolbar-filters"><el-radio-group class="report-control-period" v-model="period"><el-radio-button value="week">本周</el-radio-button><el-radio-button value="previous_week">上周</el-radio-button><el-radio-button value="month">本月</el-radio-button><el-radio-button value="year">本年</el-radio-button><el-radio-button value="custom">自定义</el-radio-button></el-radio-group><el-date-picker class="report-control-range" v-model="range" type="daterange" value-format="YYYY-MM-DD" range-separator="至" :clearable="false" @change="load"/><el-select class="report-control-team" filterable v-model="team" clearable placeholder="全部团队"><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select></div><el-dropdown class="report-toolbar-actions" @command="exportReport"><el-button :icon="Download">导出分析</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="docx">Word 汇报</el-dropdown-item><el-dropdown-item command="xlsx">Excel 明细</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div><div v-loading="loading"><el-skeleton v-if="loading" :rows="8" animated style="padding:24px"/><template v-else-if="analysisReady"><TaskClosureStats :tasks="summary.tasks||[]" :projects="store.projects" :user-id="store.user?.id" :as-of="summary.generated_at" scope-label="当前授权台账闭环（区间完成量见下方）"/><div class="report-stats"><div><span>任务总计（含草稿取消）</span><button class="metric-number" @click="drill('total','任务总计')">{{totals.total??summary.tasks?.length??0}}</button></div><div><span>有效任务</span><button class="metric-number" @click="drill('effective','有效任务')">{{totals.effective??0}}</button></div><div><span>当前逾期</span><button class="metric-number" @click="drill('overdue','当前逾期')">{{totals.overdue??0}}</button></div><div><span>当前阻塞</span><button class="metric-number" @click="drill('blocked','当前阻塞')">{{totals.blocked??0}}</button></div><div><span>区间完成数</span><button class="metric-number" @click="drill('accepted_period','区间完成数')">{{totals.accepted_in_period??totals.accepted_count??totals.accepted??0}}<small>项</small></button></div><div><span>实际投入工时</span><button class="metric-number" @click="drill('actual','实际投入工时')">{{hours(totals.actual_minutes??totals.work_minutes??totals.logged_minutes??0)}}</button></div><div><span>预计投入工时</span><button class="metric-number" @click="drill('planned','预计投入工时')">{{hours(totals.planned_minutes??totals.estimated_minutes??0)}}</button></div><div><span>按期完成率</span><button class="metric-number" @click="drill('on_time','按期完成率')">{{totals.on_time_rate!==undefined&&totals.on_time_rate!==null?`${Number(totals.on_time_rate).toFixed(1)}%`:'—'}}</button></div></div><el-alert title="完成数按实际验收或来源完成日期；投入按发生日期及归属成员，分别保留手工登记与日期推算来源。取消不计完成，日期异常待核对；预计工时与实际工时分开统计。系统不自动进行个人排名。" type="info" :closable="false" show-icon/><p class="muted small">{{effortRule}}</p><div class="inline-controls"><button class="metric-link" @click="drill('actual','手工登记',undefined,undefined,'manual')">手工登记 {{hours(effortBreakdown({...summary,...totals}).manual)}}</button><button class="metric-link" @click="drill('actual','日期推算',undefined,undefined,'date_derived')">日期推算 {{hours(effortBreakdown({...summary,...totals}).derived)}}</button></div><section class="report-disclosure" open><h3>成员工作量 <span>按成员核对任务与投入</span></h3><div class="list-search-toolbar"><el-input v-model="memberKeyword" clearable placeholder="筛选明细：搜索成员名称" aria-label="筛选明细：搜索成员名称"/><span class="muted small">仅筛选成员明细，不改变完整报告指标</span></div><el-table :data="memberRows" ><el-table-column label="成员"><template #default="{row}">{{memberName(row)}}</template></el-table-column><el-table-column label="完成任务"><template #default="{row}"><button class="metric-link" @click="drill('accepted_period','区间完成',row,row.project_id?'project':'member')">{{row.accepted_count??row.accepted??0}}</button></template></el-table-column><el-table-column label="计划工时"><template #default="{row}"><button class="metric-link" @click="drill('planned','预计工时',row,row.project_id?'project':'member')">{{hours(row.planned_minutes??row.estimated_minutes??0)}}</button></template></el-table-column><el-table-column label="实际工时"><template #default="{row}"><button class="metric-link" @click="drill('actual','实际工时',row,row.project_id?'project':'member')">{{hours(row.actual_minutes??row.work_minutes??row.minutes??0)}}</button></template></el-table-column><el-table-column label="当前阻塞"><template #default="{row}"><button class="metric-link" @click="drill('blocked','当前阻塞',row,row.project_id?'project':'member')">{{row.blocked_count??row.blocked??0}}</button></template></el-table-column><el-table-column label="有效任务"><template #default="{row}"><button class="metric-link" @click="drill('effective','有效任务',row,'member')">{{row.tasks??0}}</button></template></el-table-column></el-table><el-pagination v-model:current-page="memberPage" v-model:page-size="memberSize" :total="filteredMembers.length" :page-sizes="[10,20,50]" layout="total, sizes, prev, pager, next"/></section><section class="report-disclosure"><h3>项目统计 <span>按项目核对当前任务与投入</span></h3><div class="list-search-toolbar"><el-input v-model="projectKeyword" clearable placeholder="筛选明细：搜索项目名称" aria-label="筛选明细：搜索项目名称"/><span class="muted small">仅筛选项目明细，不改变完整报告指标</span></div><el-table :data="projectRows" ><el-table-column label="项目"><template #default="{row}">{{row.name||row.project_name||nameOf(store.projects,row.project_id||row.id)}}</template></el-table-column><el-table-column label="有效任务"><template #default="{row}"><button class="metric-link" @click="drill('effective','有效任务',row,'project')">{{row.tasks??row.total_count??row.total??row.task_count??0}}</button></template></el-table-column><el-table-column label="已完成"><template #default="{row}"><button class="metric-link" @click="drill('accepted','当前已完成',row,'project')">{{row.accepted_count??row.accepted??0}}</button></template></el-table-column><el-table-column label="实际工时"><template #default="{row}"><button class="metric-link" @click="drill('actual','实际工时',row,row.project_id?'project':'member')">{{hours(row.actual_minutes??row.work_minutes??row.minutes??0)}}</button></template></el-table-column></el-table><el-pagination v-model:current-page="projectPage" v-model:page-size="projectSize" :total="filteredProjects.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next"/></section></template><el-alert v-else :title="analysisError||'尚未读取统计数据'" type="error" :closable="false"/></div></template><template v-else-if="tab==='weekly'"><p class="weekly-range"><b>团队周报：{{weekRangeLabel(weekStart)}}</b></p><el-alert title="团队周报按完整团队生成，不使用顶部项目或客户筛选。" type="info" :closable="false"/><div class="toolbar report-toolbar team-report-toolbar"><div class="inline-controls report-toolbar-filters"><el-select class="report-control-team" filterable v-model="team" placeholder="选择团队"><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select><el-date-picker class="report-control-date" v-model="weekStart" :clearable="false" value-format="YYYY-MM-DD" placeholder="周起始日期"/><el-button :loading="weekLoading" @click="loadWeek">预览周报</el-button></div><div class="inline-controls report-toolbar-actions"><el-dropdown @command="exportWeek"><el-button :icon="Download" :disabled="!canExportWeek">导出周报</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="docx">Word 周报</el-dropdown-item><el-dropdown-item command="xlsx">Excel 周报</el-dropdown-item></el-dropdown-menu></template></el-dropdown><el-button v-if="isManager(store.user!)" type="primary" :loading="weekGenerating" @click="generateWeek">生成快照并加入通知</el-button></div></div><section v-if="isManager(store.user!)" class="report-delivery-options"><h3>生成与通知选项</h3><el-input v-model="recipients" placeholder="收件人邮箱，逗号分隔；留空使用团队配置" class="spaced-input"/></section><el-alert title="周报使用北京时间。快照固定截至生成时的数据，同一团队、周次及收件人不会自动重复发送。" type="info" :closable="false"/><el-skeleton v-if="weekLoading||weekGenerating" :rows="8" animated style="padding:24px"/><div v-else-if="weekly" class="weekly-preview"><div class="report-document-heading"><span class="eyebrow">WEEKLY UPDATE</span><h2>{{nameOf(store.teams,team||store.teams[0]?.id)}} · 团队周报</h2><p>{{weekRangeLabel(weekStart)}} · {{weekly.snapshot===true?'固定快照':'实时预览'}} · 截止 {{fmtDate(weekly.cutoff||weekly.generated_at)}}</p></div><div class="inline-controls"><el-button v-if="weekly.supersedes_id" text @click="loadWeek(weekly.supersedes_id)">查看上一版本</el-button><el-button v-if="selectedWeekSnapshot" text @click="loadWeek()">返回最新版本</el-button><span v-if="selectedWeekSnapshot" class="muted small">正在查看历史快照；导出请回到最新版本。</span></div><p v-if="weekly.revision">快照版本 v{{weekly.revision}}<template v-if="weekly.supersedes_id"> · 依据当前工时口径重新计算，原快照保留可追溯</template></p><WeeklyReportContent :report="weeklyData"/></div><el-empty v-else description="选择团队和周起始日期，预览完整周报" :image-size="80"/></template><template v-else><div class="section-toolbar report-subscription-toolbar"><div><h3>固定节奏，自动汇总</h3><p class="muted">默认每周五 17:30（北京时间）；发送前复核账号和权限。</p></div><el-button type="primary" :icon="Plus" @click="subDialog=true">添加订阅</el-button></div><div class="list-search-toolbar"><el-input v-model="subscriptionKeyword" clearable placeholder="搜索订阅团队、成员、收件人或状态" aria-label="搜索订阅团队、成员、收件人或状态"/></div><el-table :data="subscriptionRows" ><el-table-column label="团队"><template #default="{row}">{{nameOf(store.teams,row.team_id)}}</template></el-table-column><el-table-column label="发送时间"><template #default="{row}">周{{['一','二','三','四','五','六','日'][row.weekday??4]}} {{row.send_time||row.time||'17:30'}}</template></el-table-column><el-table-column label="收件人"><template #default="{row}">{{(row.recipients||[]).join(', ')}}</template></el-table-column><el-table-column label="状态"><template #default="{row}"><el-tag :type="row.enabled?'success':'info'">{{row.enabled?'已启用':'已暂停'}}</el-tag></template></el-table-column><el-table-column label="操作"><template #default="{row}"><el-button text type="primary" @click="toggleSub(row)">{{row.enabled?'暂停':'启用'}}</el-button></template></el-table-column></el-table><el-pagination class="list-footer" v-model:current-page="subscriptionPage" v-model:page-size="subscriptionSize" :total="filteredSubscriptions.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper"/></template></div></div><el-dialog v-model="subDialog" title="添加周报订阅" width="520px"><el-form label-position="top" @submit.prevent="saveSub"><el-form-item label="团队"><el-select filterable v-model="sub.team_id"><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item><div class="form-grid"><el-form-item label="发送日"><el-select filterable v-model="sub.weekday"><el-option v-for="(d,i) in ['一','二','三','四','五','六','日']" :key="d" :label="'星期'+d" :value="i"/></el-select></el-form-item><el-form-item label="发送时间（北京时间）"><el-time-select v-model="sub.send_time" start="00:00" step="00:15" end="23:45"/></el-form-item></div><el-form-item label="收件人邮箱（逗号分隔）"><el-input v-model="sub.recipients" type="textarea" :rows="2"/></el-form-item><el-checkbox v-model="sub.enabled">立即启用</el-checkbox><div class="dialog-actions"><el-button @click="subDialog=false">取消</el-button><el-button native-type="submit" type="primary" :loading="saving">保存订阅</el-button></div></el-form></el-dialog><MetricDetails ref="details"/></template>
-
+<template>
+ <div class="report-workspace">
+  <div class="report-controls screen-only" :class="{'is-compact':compact&&mode==='report'&&activeTeam&&!linkError}">
+   <div class="scope-line">
+    <nav class="report-tabs" aria-label="报告范围">
+     <button type="button" :aria-pressed="mode==='report'&&scope==='personal'" @click="showReports('personal')"><el-icon><User/></el-icon>个人报告</button>
+     <button v-if="teamOptions.length" type="button" :aria-pressed="mode==='report'&&scope==='team'" @click="showReports('team')"><el-icon><OfficeBuilding/></el-icon>团队报告</button>
+     <button type="button" :aria-pressed="tab==='analysis'" @click="tab='analysis'"><el-icon><DataAnalysis/></el-icon>周期分析</button>
+     <button type="button" :aria-pressed="tab==='subscriptions'" @click="tab='subscriptions'"><el-icon><Message/></el-icon>邮件订阅</button>
+    </nav>
+    <div class="subjects" v-if="mode==='report'&&activeTeam&&!linkError">
+     <el-select v-if="availableTeams.length>1" v-model="reportTeam" filterable aria-label="选择团队" placeholder="选择团队">
+      <el-option v-for="team in availableTeams" :key="team.id" :value="team.id" :label="team.name"/>
+     </el-select>
+     <span v-else class="team-name">{{activeTeam.name}}</span>
+     <el-select v-if="scope==='personal'&&reportMembers.length>1" v-model="subject" filterable aria-label="报告成员" placeholder="选择成员">
+      <el-option v-for="member in reportMembers" :key="member.id" :value="member.id" :label="member.name+(member.id===user.id?'（我）':'')"/>
+     </el-select>
+    </div>
+   </div>
+   <div class="period-line" v-if="mode==='report'&&!linkError&&activeTeam">
+    <div class="period" role="group" aria-label="报告周期">
+     <button v-for="(name,key) in cadenceNames" :key="key" type="button" :aria-pressed="cadence===key" @click="tab=key">{{name}}</button>
+    </div>
+    <div class="navigator">
+     <button type="button" :aria-label="'上一'+prefix[cadence]" @click="shiftPeriod(-1)"><el-icon><ArrowLeft/></el-icon></button>
+     <el-date-picker :key="cadence" v-model="date" :type="cadence==='monthly'?'month':'date'" :clearable="false" :editable="false"
+      :format="dateFormat" value-format="YYYY-MM-DD" :aria-label="cadenceNames[cadence]+'日期'" :class="{weekly:cadence==='weekly'}"/>
+     <button type="button" :aria-label="'下一'+prefix[cadence]" @click="shiftPeriod(1)"><el-icon><ArrowRight/></el-icon></button>
+    </div>
+    <div class="report-actions">
+     <template v-if="!compact">
+      <button v-if="current!==date" type="button" class="period-reset" @click="date=current">{{cadence==='daily'?'今天':'本'+prefix[cadence]}}</button>
+      <el-button class="history" text :icon="Clock" :disabled="running" @click="openHistory">历史快照</el-button>
+      <el-button v-if="selectedSnapshot" text type="primary" :disabled="running" @click="selectedSnapshot=''">返回最新</el-button>
+      <el-button v-else-if="!report?.snapshot" :loading="generating" :disabled="!mayGenerate||running" @click="generate">保存快照</el-button>
+     </template>
+     <template v-if="cadence!=='daily'">
+      <el-button type="primary" :icon="Download" :loading="exporting" :disabled="running||(!mayGenerate&&!canExport)"
+       @click="exportReport('docx')">{{mayGenerate?(compact?'保存并导出':'保存并导出 Word'):'导出 Word'}}</el-button>
+      <el-dropdown trigger="click" @command="more">
+       <el-button class="more" aria-label="更多报告操作" :disabled="running||!report" :icon="MoreFilled"/>
+       <template #dropdown>
+        <el-dropdown-menu>
+         <template v-if="compact">
+          <el-dropdown-item command="history">历史快照</el-dropdown-item>
+          <el-dropdown-item v-if="selectedSnapshot" command="latest">返回最新</el-dropdown-item>
+          <el-dropdown-item v-else-if="mayGenerate" command="save">保存快照</el-dropdown-item>
+          <el-dropdown-item v-if="current!==date" command="current">回到本{{prefix[cadence]}}</el-dropdown-item>
+         </template>
+         <el-dropdown-item v-if="cadence==='weekly'" command="details">查看周报明细</el-dropdown-item>
+         <el-dropdown-item command="xlsx" :disabled="!mayGenerate&&!canExport">{{mayGenerate?'保存并导出 Excel 明细':'导出 Excel 明细'}}</el-dropdown-item>
+         <el-dropdown-item command="print">打印报告</el-dropdown-item>
+         <el-dropdown-item v-if="maySend" divided command="send">发送团队周报</el-dropdown-item>
+        </el-dropdown-menu>
+       </template>
+      </el-dropdown>
+     </template>
+    </div>
+   </div>
+  </div>
+  <div class="report-content" ref="content">
+   <ReportAnalysis v-if="tab==='analysis'" :key="user.id"/>
+   <PersonalReports v-else-if="tab==='subscriptions'" :key="user.id" :team-id="reportTeam" :cadence="cadence" :scope="scope"/>
+   <div v-else-if="linkError" class="notice" role="alert">{{linkError}} <el-button @click="showReports('personal')">查看个人报告</el-button></div>
+   <el-skeleton v-else-if="!mounted||busy" class="preview-placeholder" :rows="9" animated/>
+   <el-empty v-else-if="!eligible" description="当前账号暂无可选的报告团队" :image-size="72">
+    <el-button @click="tab='analysis'">查看周期分析</el-button>
+   </el-empty>
+   <div v-else-if="error" class="notice" role="alert">{{error}} <el-button @click="loadReport">重试</el-button></div>
+   <DailyReportContent v-else-if="cadence==='daily'&&report" :report="report"/>
+   <template v-else-if="report?.stage">
+    <div v-if="!report.can_generate&&!report.snapshot" class="notice screen-only">当前仅可预览获授权的项目，保存和导出全队报告需要完整的团队项目权限。</div>
+    <ReportPaper :key="requestKey+selectedSnapshot" :report="report"/>
+    <div class="paper-links screen-only">
+     <el-button v-if="cadence==='weekly'" text @click="detailsOpen=true">查看周报明细</el-button>
+     <el-button v-if="!report.snapshot" text @click="loadReport">刷新预览</el-button>
+     <el-button text type="primary" :icon="Message" @click="tab='subscriptions'">管理邮件订阅</el-button>
+    </div>
+   </template>
+  </div>
+  <el-dialog v-model="historyDialog" :title="cadenceNames[cadence]+'历史快照'" align-center destroy-on-close width="min(560px,94vw)">
+   <el-skeleton v-if="historyBusy" :rows="4" animated/>
+   <p v-else-if="historyError" role="alert">{{historyError}} <el-button @click="openHistory">重试</el-button></p>
+   <template v-else-if="history.length">
+    <el-input v-model="historyKeyword" aria-label="搜索历史快照" placeholder="搜索周期、版本、成员或保存日期" clearable/>
+    <button class="version" v-for="item in historyRows" :key="item.snapshot_id" type="button" @click="selectSnapshot(item)">
+     <b>{{historyLabel(item)}} · v{{item.revision||1}}</b>
+     <small>{{fmtDate(item.cutoff)}}</small>
+    </button>
+    <el-empty v-if="!historyRows.length" description="暂无匹配版本" :image-size="56"/>
+    <el-pagination v-if="filteredHistory.length>historySize" v-model:current-page="historyPage" :page-size="historySize" :total="filteredHistory.length" :pager-count="5" layout="total, prev, pager, next"/>
+   </template>
+   <el-empty v-else description="该范围暂无历史快照" :image-size="56">
+    <el-button v-if="mayGenerate" type="primary" @click="historyDialog=false;generate()">保存当前快照</el-button>
+   </el-empty>
+  </el-dialog>
+  <ReportWeekDetails v-if="detailsOpen&&report" :team-id="reportTeam" :week="date" :user-id="scope==='personal'?subject:''"
+   :snapshot-id="report.snapshot_id" @close="detailsOpen=false"/>
+  <el-dialog v-model="sendDialog" title="发送团队周报" width="min(490px,94vw)" :close-on-click-modal="false" align-center>
+   <p>{{activeTeam?.name}} · {{weekRangeLabel(date)}}</p>
+   <p>保存本周快照并加入通知队列。仅可发送给本团队有权限的主管。</p>
+   <el-input v-model="recipients" aria-label="主管邮箱" placeholder="填写主管邮箱，多个用逗号分隔" :disabled="sending"/>
+   <template #footer>
+    <el-button :disabled="sending" @click="sendDialog=false">取消</el-button>
+    <el-button :loading="sending" :disabled="!recipients.trim()" type="primary" @click="sendWeek">确认加入通知队列</el-button>
+   </template>
+  </el-dialog>
+ </div>
+</template>
 <style scoped>
-.report-panel{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden}.report-panel>.el-tabs{flex-shrink:0}.report-content{flex:1;min-height:0;overflow:auto}
-.list-search-toolbar{display:flex;align-items:center;gap:12px;margin:12px 0;flex-wrap:wrap}.list-search-toolbar .el-input{max-width:380px}.list-footer{margin-top:12px;flex-shrink:0}
-
-.report-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;position:sticky;top:0;z-index:8;background:#fff;box-shadow:0 1px 0 #e7ece5}
-.report-panel .report-toolbar>.report-toolbar-filters{display:flex;flex:1 1 auto;align-items:center;flex-wrap:wrap;width:auto;gap:8px;min-width:0}
-.report-panel .report-toolbar>.report-toolbar-actions{display:flex;flex:0 0 auto;align-items:center;flex-wrap:wrap;width:auto;gap:8px;max-width:100%}
-.report-panel .report-toolbar :deep(.report-control-team){flex:0 1 144px;width:144px;min-width:128px;max-width:164px}
-.report-panel .report-toolbar :deep(.report-control-date){flex:0 0 140px;width:140px;min-width:140px;max-width:140px}
-.report-panel .report-toolbar :deep(.report-control-range){flex:0 1 280px;width:280px;min-width:250px;max-width:300px}
-.report-panel .report-toolbar :deep(.report-control-period){flex:0 0 auto;white-space:nowrap}
-.report-panel .report-toolbar :deep(.el-button){margin-left:0;white-space:nowrap}
-.report-subscription-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
-@media(max-width:640px){.report-panel .report-toolbar>.report-toolbar-filters{flex-basis:100%}.report-panel .report-toolbar :deep(.report-control-range){min-width:220px;max-width:100%}.report-panel .report-toolbar>.report-toolbar-actions{justify-content:flex-start}}
+.report-workspace{height:100%;min-height:0;display:flex;flex-direction:column;gap:10px}
+.report-controls{border:1px solid #dee8e2;background:white;border-radius:11px;padding:0 18px;flex:none}
+.scope-line,.report-tabs,.subjects,.period-line,.navigator,.report-actions,.period,.paper-links{display:flex;align-items:center;gap:10px}
+.scope-line,.period-line{flex-wrap:wrap}
+.scope-line{justify-content:space-between}
+.report-tabs{flex-flow:row nowrap;gap:22px;max-width:100%}
+button{font-family:inherit}
+nav button,.period button,.navigator button,.period-reset,.version{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:none;border:0;color:#4d635a;font-size:13px;cursor:pointer;padding:0;white-space:nowrap}
+nav button{position:relative;height:44px;font-size:14px}
+nav button[aria-pressed=true]{color:#176955;font-weight:650}
+nav button[aria-pressed=true]::after{content:"";position:absolute;bottom:-1px;left:0;right:0;height:2px;background:#176955;border-radius:3px}
+nav button:hover,.navigator button:hover,.period button:hover,.version:hover,.period-reset:hover{color:#176955}
+nav .el-icon{font-size:16px}
+.subjects{justify-content:flex-end;max-width:100%;min-width:0}
+.subjects .el-select{width:168px;min-width:0}.team-name{font-size:13px;color:#536c62;max-width:205px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.period-line{border-top:1px solid #e8eeeb;padding:7px 0}
+.period{background:#edf3f0;border-radius:8px;padding:3px;gap:1px}
+.period button{height:27px;width:54px;border-radius:6px}
+.period button[aria-pressed=true]{color:#fff;background:#176955;font-weight:550}
+.navigator{gap:0}
+.navigator button{width:28px;height:32px;border-radius:6px}
+.navigator button:hover{background:#edf5f1}
+.navigator :deep(.el-date-editor){width:130px}
+.navigator :deep(.el-date-editor.weekly){width:183px}
+.navigator :deep(.el-input__wrapper){box-shadow:none;padding:0 4px}
+.navigator :deep(.el-input__inner){text-align:center;font-size:13px;color:#2e433c;font-weight:500}
+.period-reset{color:#176955;margin-right:auto;height:32px}
+.report-actions{justify-content:flex-end;flex:auto;gap:7px}
+.report-actions .el-button,.paper-links .el-button{padding-inline:11px;margin-left:0}
+.report-actions .more{padding:7px 9px}
+.report-content{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.preview-placeholder{background:#fff;max-width:940px;margin:0 auto;padding:44px}
+.paper-links{justify-content:center;padding:12px 0}
+.notice{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;background:#fff8ec;color:#86501f;padding:13px;font-size:13px;border-radius:7px;margin-bottom:10px}
+.version{width:100%;padding:14px 3px;border-bottom:1px solid #e1ebe6;justify-content:space-between;flex-wrap:wrap}
+.version small{font-size:12px}
+@media(max-width:1090px){
+ .report-controls{padding:0 13px}.report-tabs{gap:17px}.period-line{gap:6px}.period button{width:46px}
+ .report-actions{gap:5px}.report-actions .el-button{padding-inline:8px}.subjects .el-select{width:130px}
+}
+@media(max-width:800px){
+ .scope-line{gap:0 12px}.subjects{justify-content:flex-start;flex-wrap:wrap;gap:7px}
+ .subjects:has(.el-select){margin:6px 0}
+ .report-actions{margin-left:0}
+}
+@media(max-width:640px){
+ .report-workspace{gap:9px}.report-controls{padding:0 10px}.report-tabs{width:100%;justify-content:space-between;gap:2px}
+ nav button{font-size:13px;height:41px}nav .el-icon{display:none}
+ .subjects{width:100%}.subjects .el-select{flex:1 1 110px}
+ .subjects:not(:has(.el-select)){display:none}
+ .period-line{gap:6px 0}
+ .period button{width:42px;height:30px}
+ .navigator{margin-left:auto}.navigator button{width:23px;height:34px}
+ .navigator :deep(.el-input__prefix){display:none}.navigator :deep(.el-input__wrapper){padding:0}
+ .navigator :deep(.el-date-editor.weekly){width:146px}.navigator :deep(.el-date-editor){width:96px}
+ .navigator :deep(.el-input__inner){font-size:12px}
+ .period-reset{margin-right:0}
+ .report-actions{flex:1 1 100%;justify-content:flex-end;gap:5px}
+ .report-actions .el-button{padding-inline:7px;font-size:12px}
+ .report-actions :deep(.el-button:not(.more) .el-icon){display:none}
+ .report-actions :deep(.el-button .el-icon+span){margin-left:0}
+ .report-actions .history{margin-right:auto}
+ .preview-placeholder{padding:24px}
+ .paper-links{gap:3px;flex-wrap:wrap}.paper-links .el-button{padding:4px}
+ .report-controls.is-compact{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;padding-bottom:7px}
+ .is-compact .scope-line,.is-compact .period-line{display:contents}
+ .is-compact .report-tabs{grid-column:1/-1;border-bottom:1px solid #e8eeeb}
+ .is-compact .subjects{display:flex;flex-wrap:nowrap;gap:4px;margin:0}
+ .is-compact .subjects:has(.el-select) .team-name{display:none}
+ .is-compact .subjects .el-select{width:0;flex:1 1 0}
+ .is-compact .subjects :deep(.el-select__wrapper){padding-inline:7px;gap:2px;font-size:12px}
+ .is-compact .period,.is-compact .report-actions{justify-self:end}
+ .is-compact .navigator{margin:0;justify-content:space-between;min-width:0;max-width:200px}
+ .is-compact .navigator :deep(.el-date-editor){min-width:0}
+ .is-compact .navigator button{flex:none}
+}
+@media(max-width:385px){.period button{width:36px}.navigator :deep(.el-date-editor.weekly){width:138px}.report-actions{flex-wrap:wrap}
+ .is-compact .navigator button{width:18px}
+ .is-compact .navigator :deep(.el-input__inner){font-size:11px}
+ .is-compact .report-actions .el-button{padding-inline:5px}
+}
 </style>

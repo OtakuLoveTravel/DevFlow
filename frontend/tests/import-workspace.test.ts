@@ -38,3 +38,35 @@ describe('导入草稿应用模板',()=>{
   expect(applyTaskTemplate({},[{key:'source',default:{raw:'伪造'}},{key:'scope',default:'默认'}])).toEqual({scope:'默认'})
  })
 })
+
+describe('登录和退出时的请求隔离',()=>{
+ beforeEach(()=>{setActivePinia(createPinia());vi.restoreAllMocks()})
+ it('上一个账号的迟到刷新不会恢复旧身份及项目',async()=>{
+  let finish!:(r:Response)=>void
+  vi.spyOn(globalThis,'fetch').mockImplementation(async path=>String(path).endsWith('/bootstrap')?
+   new Promise(resolve=>finish=resolve):new Response('[]'))
+  const store=useWorkspace()
+  store.user={id:'old'};store.ready=true
+  const late=store.refresh()
+  await store.logout()
+  finish(new Response(JSON.stringify({user:{id:'old'},users:[{id:'old'}]})))
+  await late
+  expect(store.user).toBeNull()
+  expect(store.users).toEqual([])
+ })
+ it('新账号的范围加载完成前不挂载业务页，失败时不沿用原工作区',async()=>{
+  const store=useWorkspace()
+  store.ready=true;store.workspaces=[{id:'private'}];store.projectId='old'
+  let mounted=false
+  vi.spyOn(globalThis,'fetch').mockImplementation(async path=>{
+    if(String(path).endsWith('/bootstrap'))mounted=!!store.user&&store.ready
+    if(String(path).endsWith('/workspaces'))return new Response('',{status:503})
+    return new Response(JSON.stringify(String(path).endsWith('/login')||String(path).endsWith('/bootstrap')?{user:{id:'new'}}:[]))
+  })
+  await store.login('new','temporary')
+  expect(mounted).toBe(false)
+  expect(store.user?.id).toBe('new')
+  expect(store.workspaces).toEqual([])
+  expect(store.projectId).toBe('')
+ })
+})

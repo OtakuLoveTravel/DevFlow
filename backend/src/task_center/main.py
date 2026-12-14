@@ -26,6 +26,7 @@ from task_center.file_preview import router as file_preview_router
 from task_center.entrypoints.mcp.api import router as mcp_router
 from task_center.entrypoints.mcp.server import create_mcp_app
 from task_center.agent_subscription import router as subscription_router
+from task_center.automation import router as automation_router
 
 logger=logging.getLogger('task_center')
 mcp_app=create_mcp_app()
@@ -92,6 +93,7 @@ async def storage_error(request,exc):
 
 app.include_router(router);app.include_router(extended_router);app.include_router(mcp_router)
 app.include_router(subscription_router)
+app.include_router(automation_router)
 app.include_router(file_preview_router);app.include_router(dashboard_router);app.include_router(deployment_router);app.include_router(workspace_router);app.include_router(imports_router)
 app.mount('/mcp',mcp_app)
 

@@ -21,7 +21,7 @@ from task_center.models import User, Team, TeamMember, Project, ProjectTeam, Pro
 from task_center.services import TaskService, serialize
 from task_center.integrations.records import (Setting, MailAccount, Notification, NotificationAttempt, ReportSnapshot, ReportSubscription, Conversation, Message, GenerationRun, GenerationEvent, DraftMeta, DraftRevision, ExportJob, BackupManifest, now, uid)
 from task_center.integrations.reporting import summary, build_excel, build_word, SHANGHAI, export_authorization, check_export_authorization, check_weekly_authorization, in_period, effective_completion_time, display_time, enrich_weekly_report
-from task_center.integrations.mail import enqueue_notification, account_view, encrypt_secret, allowed_mail_hosts, send_message, process_outbox, route_account
+from task_center.integrations.mail import REPORT_PREFIXES, enqueue_notification, account_view, encrypt_secret, allowed_mail_hosts, send_message, process_outbox, route_account
 from task_center.integrations.providers import model_config, public_config, config_defaults, resolve_provider, stream_provider
 from task_center.integrations.assistant import conversation_for, run_for, start_run, recover_generation_runs, cancel_generation
 from task_center.integrations.operations import create_backup, operation_status
@@ -88,7 +88,7 @@ def require_complete_team_scope(db,actor,team_id):
     if actor.role=='admin': return sorted(projects)
     service=TaskService(db,actor)
     if any(not service.project_access(pid) or not service.manages(Task(project_id=pid,owner_team_id=team_id)) for pid in projects):
-        raise AppError('SNAPSHOT_SCOPE_INCOMPLETE','生成全队周报需要全部团队项目的管理权限；当前可预览已授权范围',403)
+        raise AppError('SNAPSHOT_SCOPE_INCOMPLETE','生成团队报告需要管理该团队全部项目。当前可预览已授权范围。',403)
     return sorted(projects)
 
 
@@ -112,7 +112,7 @@ def weekly_members(data,start,next_start):
 _DEFAULT_WEEKLY_RECIPIENTS=object()
 
 
-def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_RECIPIENTS,generate=False,recalculate=False,snapshot_id=None):
+def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_RECIPIENTS,generate=False,recalculate=False,snapshot_id=None,refresh=False):
     team=_manager_team(db,actor,team_id)
     delivery_warning=''
     manager=db.get(User,team.manager_id)
@@ -133,6 +133,7 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_
     key=f'{team_id}:{start.isoformat()}'
     from task_center.effort import latest_snapshot
     previous=latest_snapshot(db,key)
+    recalculate = recalculate or refresh
     snapshot=db.get(ReportSnapshot,snapshot_id) if snapshot_id else (None if recalculate else previous)
     if snapshot_id and (not snapshot or snapshot.snapshot_key.split(":revision:")[0]!=key):raise AppError("NOT_FOUND","报告版本不存在",404)
     revision=(previous.revision+1) if recalculate and previous else 1
@@ -169,6 +170,11 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_
         if generate:
             data['_authorization']=export_authorization(db,actor,data)
             data['_team_project_ids']=complete_projects
+            if refresh and previous:
+                from task_center.integrations.reporting import same_report_facts
+                if same_report_facts(previous.data, data):
+                    return weekly_snapshot(db, actor, team_id, week_start, snapshot_id=previous.id)
+                data['recalculation_reason'] = '订阅到期，按最新工作记录生成'
             snapshot=ReportSnapshot(revision=revision,supersedes_id=previous.id if recalculate and previous else None,snapshot_key=key,team_id=team_id,week_start=start.isoformat(),cutoff=data['cutoff'],data=data,created_by=actor.id)
             db.add(snapshot); db.flush(); data=dict(data,snapshot_id=snapshot.id,snapshot=True)
     if generate:
@@ -185,7 +191,7 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_
                 body=render_weekly_email(data)
                 db.add(Notification(dedupe_key=dedupe,team_id=team_id,snapshot_id=snapshot.id,account_id=account.id if account else None,recipient=address,recipient_user_id=user.id,subject=f'{team.name} 周报 {start.isoformat()}',body=body,status='pending' if ready else 'preview',error='' if ready else '发件人或收件人未验证，仅预览'))
         db.commit()
-    if snapshot:data.update(revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,recalculation_reason="日期推算投入显式重算" if snapshot.supersedes_id else "")
+    if snapshot:data.update(revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,recalculation_reason=data.get('recalculation_reason', "日期推算投入显式重算" if snapshot.supersedes_id else ""))
     weekly_members(data,start.isoformat(),next_start)
     data=enrich_weekly_report(data)
     if delivery_warning:data['delivery_warning']=delivery_warning
@@ -201,7 +207,7 @@ def get_weekly(team_id:str,week_start:str|None=None,snapshot_id:str|None=None,db
 def weekly_history(team_id:str,db=Depends(get_db),actor=Depends(get_principal)):
     _manager_team(db,actor,team_id)
     rows=[]
-    for snapshot in db.execute(select(ReportSnapshot.id,ReportSnapshot.week_start,ReportSnapshot.cutoff,ReportSnapshot.revision,ReportSnapshot.supersedes_id).where(ReportSnapshot.team_id==team_id,ReportSnapshot.subject_user_id.is_(None)).order_by(ReportSnapshot.week_start.desc(),ReportSnapshot.revision.desc())):
+    for snapshot in db.execute(select(ReportSnapshot.id,ReportSnapshot.week_start,ReportSnapshot.cutoff,ReportSnapshot.revision,ReportSnapshot.supersedes_id).where(ReportSnapshot.cadence=='weekly',ReportSnapshot.team_id==team_id,ReportSnapshot.subject_user_id.is_(None)).order_by(ReportSnapshot.week_start.desc(),ReportSnapshot.revision.desc())):
         try:weekly_snapshot(db,actor,team_id,snapshot.week_start,snapshot_id=snapshot.id)
         except AppError:continue
         rows.append(dict(snapshot_id=snapshot.id,week_start=snapshot.week_start,cutoff=snapshot.cutoff,revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,report_type='team'))
@@ -214,9 +220,10 @@ def generate_weekly(body:dict,db=Depends(get_db),actor=Depends(get_principal)):
 
 
 @router.get('/reports/weekly/export')
-def export_weekly(team_id:str,week_start:str|None=None,format:str='xlsx',db=Depends(get_db),actor=Depends(get_principal)):
+def export_weekly(team_id:str,week_start:str|None=None,format:str='xlsx',db=Depends(get_db),
+                  actor=Depends(get_principal),snapshot_id:str|None=None) -> Response:
     if format not in ('xlsx','docx'): raise AppError('VALIDATION_ERROR','周报只支持 Word 或 Excel 导出')
-    report=weekly_snapshot(db,actor,team_id,week_start)
+    report=weekly_snapshot(db,actor,team_id,week_start,snapshot_id=snapshot_id)
     if not report.get('snapshot'): raise AppError('SNAPSHOT_NOT_FOUND','该周尚未生成固定快照，请先生成周报',404)
     _audit(db,actor,'weekly_export',{'team_id':team_id,'week_start':report['week_start'],'snapshot_id':report['snapshot_id'],'format':format}); db.commit()
     content=build_excel(report) if format=='xlsx' else build_word(report)
@@ -270,6 +277,8 @@ def _validate_subscription(body):
 
 from task_center.report_subscriptions import router as personal_reports_router
 router.include_router(personal_reports_router)
+from task_center.stage_reports import router as stage_reports_router
+router.include_router(stage_reports_router)
 
 
 @router.get('/mail-accounts')
@@ -338,40 +347,85 @@ def test_mail_account(account_id:str,db=Depends(get_db),actor=Depends(get_princi
     _audit(db,actor,'mail_test',{'account_id':row.id,'recipient':row.email}); db.commit(); return dict(account_view(row),sent=True)
 
 
+def _notification_view(row):
+    data = serialize(row)
+    if row.dedupe_key.startswith(REPORT_PREFIXES):
+        # 通知权限只用于核对投递，正文一律从报告接口按现时权限读取。
+        data.pop('body', None)
+    return data
+
+
 @router.get('/notifications')
 def list_notifications(db=Depends(get_db),actor=Depends(get_principal)):
     svc=TaskService(db,actor); rows=[]
-    for row in db.scalars(select(Notification).order_by(Notification.created_at.desc()).limit(500)):
+    query=select(Notification)
+    if actor.role!='admin':
+        projects=select(ProjectMember.project_id).where(ProjectMember.user_id==actor.id)
+        query=query.where(Notification.task_id.is_(None) | Notification.task_id.in_(
+            select(Task.id).where(Task.project_id.in_(projects))))
+    for row in db.scalars(query.order_by(Notification.created_at.desc()).limit(500)):
         allowed=row.recipient_user_id==actor.id
         if actor.role=='admin': allowed=True
         elif actor.role=='manager' and row.team_id:
             try: _manager_team(db,actor,row.team_id); allowed=True
             except AppError: pass
         if allowed:
-            data=serialize(row); data['attempts_history']=[serialize(a) for a in db.scalars(select(NotificationAttempt).where(NotificationAttempt.notification_id==row.id).order_by(NotificationAttempt.created_at))]; rows.append(data)
+            data=_notification_view(row); data['attempts_history']=[serialize(a) for a in db.scalars(select(NotificationAttempt).where(NotificationAttempt.notification_id==row.id).order_by(NotificationAttempt.created_at))]; rows.append(data)
     return rows
 
 
 def _manage_notification(db,actor,notification_id):
-    row=db.get(Notification,notification_id)
+    row=db.get(Notification,notification_id,populate_existing=True)
     if not row: raise AppError('NOT_FOUND','未找到通知',404)
     _manager_team(db,actor,row.team_id)
+    if row.task_id:
+        TaskService(db,actor)._load(row.task_id)
     return row
 
 
 @router.post('/notifications/{notification_id}/retry')
 def retry_notification(notification_id:str,db=Depends(get_db),actor=Depends(get_principal)):
-    row=_manage_notification(db,actor,notification_id)
+    from task_center.integrations.report_delivery import prepare_report_retry, retryable_report
+
+    TaskService(db,actor).write_lock()
+    row = db.get(Notification, notification_id, populate_existing=True)
+    sub = db.get(ReportSubscription, row.subscription_id, populate_existing=True) if row and row.subscription_id else None
+    if sub and sub.self_service:
+        if sub.owner_id != actor.id or row.recipient_user_id != actor.id or row.task_id:
+            raise AppError('NOT_FOUND', '未找到可重试的通知', 404)
+        if not retryable_report(row.status, row.sent_at, row.locked_until):
+            raise AppError('INVALID_TRANSITION', '本次报告投递不能直接重发', 409)
+    else:
+        row=_manage_notification(db,actor,notification_id)
     if row.status in ('sent','sending','uncertain'): raise AppError('INVALID_TRANSITION','已发送或结果不确定的通知不能直接重发',409)
-    row.status='pending'; row.next_attempt_at=None; row.error=''; db.commit(); return serialize(row)
+    if row.task_id:
+        from task_center.integrations.mail import prepare_task_retry
+        prepare_task_retry(db,row)
+    elif row.dedupe_key.startswith(REPORT_PREFIXES):
+        prepare_report_retry(db, row)
+        if sub and sub.self_service:
+            snapshot = db.get(ReportSnapshot, row.snapshot_id)
+            if snapshot.week_start == (sub.last_month or sub.last_week or sub.last_day):
+                sub.status, sub.last_error = 'active', ''
+    row.status='pending'; row.next_attempt_at=None; row.error=''; db.commit(); return _notification_view(row)
 
 
 @router.post('/notifications/{notification_id}/resolve')
 def resolve_notification(notification_id:str,body:dict,db=Depends(get_db),actor=Depends(get_principal)):
+    TaskService(db,actor).write_lock()
     row=_manage_notification(db,actor,notification_id)
-    if row.status!='uncertain': raise AppError('INVALID_TRANSITION','只有结果不确定通知需要人工核对',409)
-    row.status='sent' if body.get('sent') else 'failed'; row.sent_at=now() if body.get('sent') else None
-    row.error='主管已核对发送结果'; _audit(db,actor,'notification_resolve',{'notification_id':row.id,'sent':bool(body.get('sent'))}); db.commit(); return serialize(row)
+    if row.status != 'uncertain' or (row.locked_until and row.locked_until > now()):
+        raise AppError('INVALID_TRANSITION', '只有投递结束且结果不确定的通知才能人工核对', 409)
+    sent = body.get('sent')
+    if type(sent) is not bool:
+        raise AppError('VALIDATION_ERROR', '请明确确认邮件是否已发送')
+    row.status = 'sent' if sent else 'failed'
+    row.sent_at = now() if sent else None
+    row.locked_until = None
+    row.error = '主管已核对发送结果'
+    _audit(db, actor, 'notification_resolve', {'notification_id': row.id, 'sent': sent})
+    db.commit()
+    return _notification_view(row)
 
 
 @router.get('/model-config')
@@ -685,38 +739,29 @@ def _process_export_jobs():
 
 
 def _process_subscriptions():
-    current=datetime.now(SHANGHAI)
+    from task_center.integrations.report_delivery import deliver_period, due_periods, record_period_error, schedule_fingerprint
+    current = datetime.now(SHANGHAI)
     with SessionLocal() as db:
-        subscriptions=list(db.scalars(select(ReportSubscription).where(ReportSubscription.enabled==True)))
-        ids=[s.id for s in subscriptions]
+        ids = list(db.scalars(select(ReportSubscription.id).filter_by(enabled=True)))
     for sid in ids:
         with SessionLocal() as db:
-            sub=db.get(ReportSubscription,sid); user=db.get(User,sub.owner_id)
-            if not user or not user.active:
-                sub.last_error='订阅人已停用或不存在'; sub.status='blocked'; db.commit(); continue
-            monday=current.date()-timedelta(days=current.weekday())
-            scheduled=datetime.combine(monday+timedelta(days=sub.weekday),datetime.strptime(sub.time,'%H:%M').time(),tzinfo=SHANGHAI)
-            # After downtime generate each missing scheduled week since the subscription existed.
-            earliest=datetime.fromisoformat(sub.created_at).astimezone(SHANGHAI).date()
-            first=monday if not sub.last_week else date.fromisoformat(sub.last_week)+timedelta(days=0 if sub.status=='blocked' else 7)
-            if not sub.last_week:
-                created_monday=earliest-timedelta(days=earliest.weekday()); first=min(first,created_monday)
-            for offset in range(0,53):
-                week=first+timedelta(days=offset*7)
-                if week>monday: break
-                cutoff=datetime.combine(week+timedelta(days=sub.weekday),datetime.strptime(sub.time,'%H:%M').time(),tzinfo=SHANGHAI)
-                if cutoff>current: break
+            sub = db.get(ReportSubscription, sid)
+            if not sub or not sub.enabled:
+                continue
+            schedule = schedule_fingerprint(sub)
+            for period in due_periods(sub, current):
+                db.refresh(sub)
+                if schedule != schedule_fingerprint(sub):
+                    break
                 try:
-                    if sub.report_type=='personal':
-                        from task_center.integrations.personal_reporting import deliver_subscription
-                        deliver_subscription(db,sub,week.isoformat())
-                    else:
-                        weekly_snapshot(db,principal_for_user(user),sub.team_id,week.isoformat(),sub.recipients,True)
-                        sub.last_error=''; sub.status='active'
-                    sub=db.get(ReportSubscription,sid); sub.last_week=week.isoformat(); db.commit()
+                    deliver_period(db, sub, period)
                 except AppError as exc:
-                    db.rollback(); sub=db.get(ReportSubscription,sid); sub.last_error=exc.message; sub.status='blocked'; db.commit()
-                    logger.warning('Weekly subscription failed subscription_id=%s code=%s',sid,exc.code); break
+                    if not record_period_error(db, sid, schedule, period, exc):
+                        break
+                    logger.warning('Report subscription failed subscription_id=%s period=%s code=%s', sid, period, exc.code)
+                db.refresh(sub)
+                if schedule != schedule_fingerprint(sub):
+                    break
 
 
 def scheduler_tick():

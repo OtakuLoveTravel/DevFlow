@@ -1,203 +1,173 @@
 # Codex 本机任务调度操作说明
 
-日期：2026-12-11。状态：本机已启用扫描定时任务和租约监督服务；已通过真实 MCP 领取任务并在指定 Codex 项目创建会话，完整开发至送验闭环尚未验收。
+先按[个人智能订阅](agent-subscription.md)校验并安装本人订阅。以下以 macOS 或 Linux、Python 3.12 及以上、Git 和默认技能目录为例。接入协议见[第三方智能体对接方案](external-agent-integration.md)和 [MCP 接口契约](mcp-contract.md)。
 
-设计背景见 [第三方智能体对接方案](external-agent-integration.md)，实施范围见 [实施计划](superpowers/plans/2026-12-11-codex-runner.md)。
+## 三个执行角色
 
-迁移更新：原本机调度现已暂停，平台目标改为105；以后通过 [个人订阅与Skill](agent-subscription.md) 按各自账户和Key接入。下文保留原本机接入与恢复记录，不代表当前仍在执行。
+| 角色 | 运行位置 | 职责 |
+| --- | --- | --- |
+| 固定调度会话 | 本人唯一的无项目会话，Runner 在 `controller_directory` 执行 | 每 30 分钟扫描，核对成果并送验，领取任务，创建和绑定开发会话 |
+| 租约监督服务 | 能访问个人配置和本机代码的用户进程 | 约每分钟复核授权、续租、检查本地成果和更新授权检查点，每 30 分钟按实际情况回报进度，无需调用模型 |
+| 开发会话 | 映射到目标仓库的本地 Codex 项目 | 读取已授权的本地任务单，开发、验证、中文 Git 本地提交并写成果文件 |
 
-## 1. 当前运行方式
+客户端需要保持运行并能访问平台。电脑休眠或离线可能导致检查点或租约过期。恢复连接后先复核任务状态。监督脚本不会创建开发会话，纯服务器部署还需适配相应的调度器和项目会话工具。
 
-- 平台用户：罗章成。独立凭证名称为“Codex 本机任务执行器（罗章成）”，凭证 ID 为 `47ece122-d255-4ef6-9b21-61135cb04301`。
-- 凭证为永久有效模式，可在平台「系统设置 → 在线 MCP」立即吊销或轮换；当前仅授权已配置本机工作区的“数据治理平台”，并不扩大到组织所有项目。
-- Key 明文保存在仓库根 `.keys/codex-runner.agent-key`，权限 `0600`；目录权限 `0700` 且被 Git 忽略。不要把该文件作为附件上传或复制进提示词、日志。
-- 当前平台 MCP 为 `http://192.168.1.105:8000/mcp`，105为本人已确认的内网例外；其他远程地址要求HTTPS。
-- 每30分钟扫描不归属业务项目，采用heartbeat固定绑定本人唯一projectless调度会话，每次唤醒复用同一会话，Runner命令以workdir指定个人订阅控制目录。当前定时任务 ID 为 `25ad769d-d50b-416e-880f-4488f995c10c`，固定会话为 `01a26449-6b5e-7092-aaee-7ec51db404b8`；重新订阅保留这两个ID，不重复创建。旧cron在客户端已不可访问，本次按现有订阅意图重新注册并核验唯一heartbeat。
-- 真正开发任务的会话由 `create_thread` 创建，必须显式传入任务映射的 `projectId` 和 `environment:{type:"local"}`；当前对应 Codex 项目 `data-governance-platform`，ID 为 `d7d4b423-5eb3-4e2b-8d09-52be726914f3`。
-- 开发会话标题只显示任务功能说明，不拼接任务编号；任务ID、run_id和真实threadId仍用于内部绑定和回填。
-- 轻量 Python 监督服务每分钟执行 `supervise`；续租不调用模型，状态回报按距离上次回报的时间计算，每 30 分钟一次。平台状态同步由监督和扫描负责，开发会话不调用progress。
+## 安装执行环境
 
-本机必须开机且平台可达；每30分钟扫描需要 Codex 桌面运行，监督服务作为用户 LaunchAgent 在用户登录后运行。电脑休眠时不能保证每30分钟扫描或半小时回报；恢复后重新核对租约，不使用过期租约执行。
+安装脚本返回 `installed`、`config` 和 `schedule`。以下命令在客户端同一终端依次运行。若安装时传了 `--home`，把 `skills_home` 改成那个技能父目录。保留 `.subscription.json` 和个人配置，避免在终端打印密钥。
 
-## 2. 文件与配置
+```bash
+umask 077
+skills_home="$HOME/.agents/skills"
+root="$skills_home/devflow-subscription"
+config=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["config"])' "$root/.subscription.json")
+controller=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["controller_directory"])' "$config")
+python3 -m venv "$root/runtime/.venv"
+runner_python="$root/runtime/.venv/bin/python"
+"$runner_python" -m pip install -r "$root/runtime/requirements.txt"
+"$runner_python" -c 'import mcp'
+python3 "$root/scripts/install_worker_skill.py" \
+  --source "$root/worker-skill" --skills-home "$skills_home"
+```
 
-| 路径 | 用途 |
+开发技能安装器注册 `devflow-task-worker`，在 `CODEX_HOME` 下的 `AGENTS.md` 中维护仅对「任务来源：DevFlow」开场生效的入口。默认使用 `~/.codex`，也可传 `--codex-home`。修改前会备份已有规则，业务项目的 `AGENTS.md` 不受影响。更换已有开发技能版本时须保证所属订阅空闲，并核对其他安装没有共用正在运行的技能。
+
+## 个人文件
+
+以下路径均从实际安装记录或个人配置读取。配置、状态、运行日志和任务材料只保存在受控的个人目录中，不提交 Git。备份时将密钥与普通配置分开保管。
+
+| 位置 | 内容 |
 | --- | --- |
-| `scripts/codex_runner.py` | 可复用命令入口，所有业务操作通过 MCP |
-| `backend/src/task_center/agent_runner/` | 调度、目录核对、持久化、租约和成果提交 |
-| `scripts/codex_supervisor.py` | 不调用模型的监督循环及 macOS plist 生成 |
-| `.agent-tmp/codex-runner/config.json` | 本机 URL、凭证文件引用、用户、项目映射和状态目录；权限 `0600` |
-| `.agent-tmp/codex-runner/state/state.json` | 活动任务、租约、请求意图、防重、仓库隔离及恢复历史 |
-| `.agent-tmp/codex-runner/state/last-scan.json` | 最近一次扫描响应，用于审计；不得据此自动重复派发 |
-| `.agent-tmp/codex-runner/supervisor-health.json` | 最近监督时间、PID、是否成功及异常数 |
-| `.agent-tmp/codex-runner/supervisor.*.log` | 用户监督服务 stdout/stderr |
-| `~/Library/LaunchAgents/com.devflow.codex-supervisor.plist` | 本机监督服务配置，无 Key 明文 |
+| `$root/.subscription.json` | 订阅来源、安装包散列值、个人配置与调度文件位置 |
+| `$controller/config.json` | 个人身份、密钥文件引用、MCP 地址、项目映射、暂停选择、并发上限和 `state_dir` |
+| `$controller/schedule.json` | 调度描述，注册后另保存实际 `automation_id` 和 `targetThreadId` |
+| `<state_dir>/state.json` | 当前任务、租约、未决请求、隔离、恢复上下文及历史 |
+| `<state_dir>/runner.lock` | 扫描、监督、恢复和更新共用的互斥锁 |
+| `<state_dir>/last-scan.json` | 最近一次扫描响应，供核对输出丢失的情况，禁止据此自动重新派发 |
+| `$controller/supervisor-health.json` | 监督进程最近一次检查的时间、PID、结果、错误码与问题数 |
+| `$controller/supervisor.stdout.log`、`supervisor.stderr.log` | macOS 用户服务的标准输出和错误日志 |
+| `<目标仓库>/.agent-tmp/devflow/<run_id>/` | `assignment.json`、`control.json`、独立材料和 `result.json` |
 
-本机配置和运行记录均不提交 Git。`state.json` 是恢复依据，虽位于约定运行目录也不得当作可随意删除的临时文件；备份时连同配置及独立密钥一并受控保留。启动路径、项目路径和配置中的路径均使用绝对路径，避免计划任务继承错误工作目录。
+首次安装的个人配置默认 `paused: true`、`worker_handoff: true`、`max_parallel_tasks: 6`、`max_runtime_seconds: 14400`。同一仓库目录串行，未解除隔离的任务仍占用槽位。上限可按个人需要设置为 1 至 6。目标仓库须忽略 `.agent-tmp/devflow/`，交接路径不能有软链接或越出仓库。
 
-配置结构示例（占位值须替换，不含 Key）：
+## 检查状态与注册调度
 
-```json
-{
-  "mcp_url": "https://<平台域名>/mcp",
-  "user_id": "<罗章成在该平台的用户ID>",
-  "token_file": "/absolute/path/.keys/codex-runner.agent-key",
-  "state_dir": "/absolute/path/.agent-tmp/codex-runner/state",
-  "controller_directory": "/absolute/path/devflow-subscription/personal/<本人身份目录>",
-  "controller_project_id": null,
-  "max_parallel_tasks": 1,
-  "max_runtime_seconds": 14400,
-  "projects": {
-    "<平台项目ID>": {
-      "directory": "/absolute/path/project-repository",
-      "codex_project_id": "<该目录对应的Codex项目ID>"
-    }
-  }
-}
-```
-
-客户端输出和权限边界以当前安装版本为准。当前环境使用官方 MCP SDK 2.x，协议连接、工具调用和结构化错误均经真实服务及隔离 ASGI 环境核对。
-
-## 3. 扫描和新会话
-
-1. 扫描器完整读取获授权草稿与待办的全部分页，不自动发布草稿，不认领未分配任务，不执行远程人工处理任务。
-2. 待办须属于罗章成本人，并具备 `claim_task` 动作。当前列表也可能返回协作任务，因此不能仅凭列表可见就执行。
-3. 对比 `execution_context.local_directory` 与本机项目映射；检查为仓库根目录、origin 相同、客户分支相同，并要求启动时工作区干净。分支为空时沿用已确认仓库分支，不擅自切换。
-4. 先持久化请求，再原子领取租约；成功后将记录标为待派发并隔离仓库，返回唯一一次 `dispatches`。
-5. 扫描会话核对 Codex 项目列表，用派发中指定的 `target`、`title`、`prompt` 新建会话，再用真实 `threadId` 执行 `attach`。
-6. 新会话先执行 `check`，绑定真实 `CODEX_THREAD_ID` 和当前目录，取得任务快照；在每轮命令批次及提交、送验前再次检查。
-
-会话创建结果不确定时，不自动重复 `create_thread`。记录为 `dispatch_uncertain`、超时、丢租约或阻塞时保持仓库隔离，人工确认旧会话与命令停止后才能恢复。首期每仓库串行，默认全局并发也是 1。
-
-## 4. 命令
-
-以下命令的工作目录均为仓库根；需要先按 [README](../README.md) 准备 `.venv` 依赖。平台 MCP 访问及中央状态写入若受会话沙箱限制，按现有审批机制申请对应命令所需权限，禁止关闭沙箱。
-
-新任务会话的 `check` 会锁定并写入中央状态；中央状态不在目标项目可写根时，应在首次执行前申请命令访问权限。`LOCAL_PERMISSION_DENIED`（旧版 `PermissionError`）是本地访问失败，输出 `stage` 和 `errno` 便于定位，不表示平台撤销授权，不据此轮换Key、block或recover。客户端审批通过后重跑原命令，check成功才继续。审批范围应限定执行器Python、Runner脚本和本人 `--config` 参数，不采用宽泛解释器前缀或关闭沙箱。
-
-停止规则只约束授权检查、租约、任务状态与真实业务阻塞。补丁格式、编译、测试等可修正工具错误由执行会话自行修复和复验，每轮仍先check；不能因一次补丁校验失败就释放租约、隔离任务并要求人工重新授权。已经隔离的旧任务保持原恢复流程，维护者确认旧会话和命令停止后再recover、扫描重新派发。
+下列函数供调度或维护会话使用。若打开了新终端，先按上文恢复 `root`、`runner_python`、`config`、`controller` 的值。在项目无关的控制目录执行 `scan` 和 `recover`，工作目录不符会返回 `CONTROLLER_PROJECT_MISMATCH`。
 
 ```bash
-# 本地状态，不调用模型或读取业务数据库
-.venv/bin/python scripts/codex_runner.py --config .agent-tmp/codex-runner/config.json status
-
-# 只读核验可见任务，不领取
-.venv/bin/python scripts/codex_runner.py --config .agent-tmp/codex-runner/config.json inspect
-
-# 完整扫描，可能领取并返回一次性会话派发
-.venv/bin/python scripts/codex_runner.py --config .agent-tmp/codex-runner/config.json scan
-
-# 检查活动任务、续租、到期回报；不创建会话
-.venv/bin/python scripts/codex_runner.py --config .agent-tmp/codex-runner/config.json supervise
+devflow_runner() (
+  cd "$controller" || exit 1
+  "$runner_python" "$root/runtime/scripts/codex_runner.py" --config "$config" "$@"
+)
+devflow_runner status
+devflow_runner inspect
 ```
 
-新会话开场只显示任务信息，执行规则统一由devflow-task-worker技能提供。新会话使用本地交接协议：先用 `devflow_worker.py --assignment <项目内assignment.json>` 只读检查任务与授权，再完成开发、验证和本地提交，最后原子写入同目录result.json。状态同步、材料预取、附件上传和平台送验全部交给定时程序，不要求开发会话读取Key或写中央状态。检查点每分钟复核、最多120秒有效；材料读取失败不领取，过大的材料拆为独立文本。工作区须忽略 `.agent-tmp/`，不接受软链。
+`status` 只读本地状态，仍会检查配置、密钥文件和状态锁。`inspect` 可在订阅暂停时访问平台，读取个人资料与可见任务，不领取。输出可能包含项目路径或任务内容，只在受控环境查看。
 
-以下旧命令仅用于维护及兼容旧运行任务，不再放入新开发会话提示词；任务相关命令仍须在任务指定目录运行，不能在另一个项目复制执行。
+1. 核对 `schedule.json`，通过客户端调度工具查重。先按已保存的 `automation_id` 查找，再按订阅来源、账户和固定会话核对。出现多个匹配时先排查，避免同时启用。
+2. 采用 `kind: heartbeat`、`destination: local`、`FREQ=MINUTELY;INTERVAL=30` 和本地执行环境。固定绑定唯一的无项目调度会话。已有 `targetThreadId` 时复用，仅在确认尚无该会话时创建一次。
+3. 首次注册保持 `PAUSED`。保存真实调度 ID 和会话 ID，回读客户端实际目标、频率、提示词和启停状态。每次唤醒在同一会话继续。更新订阅时同步开发技能和原调度，保留未要求改变的偏好。
+4. 本人明确启用后，核对平台、账户和映射，将个人配置的 `paused` 改为 `false`，移除本人 `state_dir` 下的 `PAUSED` 标记（如有）。启动并核对监督服务，最后启用半小时扫描并回读。无法维持监督时保持暂停。
 
-```text
-<Python绝对路径> <codex_runner.py绝对路径> --config <配置绝对路径> check --task <任务ID> --run <执行ID>
-<Python绝对路径> <codex_runner.py绝对路径> --config <配置绝对路径> progress --task <任务ID> --run <执行ID> --progress 60 --note "已完成实现，正在执行回归"
-<Python绝对路径> <codex_runner.py绝对路径> --config <配置绝对路径> read-file --task <任务ID> --run <执行ID> --file-id <获授权材料ID>
-<Python绝对路径> <codex_runner.py绝对路径> --config <配置绝对路径> upload --task <任务ID> --run <执行ID> --file <项目内文件绝对路径>
-<Python绝对路径> <codex_runner.py绝对路径> --config <配置绝对路径> submit --task <任务ID> --run <执行ID> --evidence <证据JSON绝对路径>
-```
+## 监督服务与暂停
 
-`CODEX_THREAD_ID` 自动读取；环境没有该变量时传入 `--thread <当前真实会话ID>`，不同会话 ID 不能接管同一执行。文件上传仅接受当前项目内、非空且不超过 20 MiB 的文件，使用同源受控 PUT；文本材料必须出现在获授权文件索引中。
-
-送验证据至少包含真实存在且为当前 HEAD 的新提交 SHA、交付摘要、测试说明和至少两轮有效验证记录；工作区必须干净，不能创建空提交冒充产出。`verification_rounds` 每项包含 `command`、`exit_code:0` 和实际 `result`。Runner 校验结构及 Git 事实；测试命令执行的真实性仍由会话如实记录与人工验收保证。
-
-成功 `submit_result` 后状态为 `pending_review`，结束续租。人工退回可执行状态后重新领取并创建下一次执行会话；首期不自动恢复旧桌面会话，原 thread ID 保留供人工查阅。Git 默认只本地提交，不自动推送、部署或验收。平台业务变更仅通过 Runner/MCP，缺少动作报告阻塞，不能转用浏览器、人类登录会话、普通 REST 或数据库绕过接口限制。
-
-## 5. 隔离与恢复
-
-`status` 可查看 `lost`、`blocked`、`dispatch_uncertain` 及其任务/执行 ID。网络超时保留原请求和参数，由监督以相同 ID 重放，不能删除意图或换 ID 重复提交。
-
-确认旧会话停止且所有长命令已结束后，订阅维护者在配置的controller_directory执行：
+在 macOS 上生成并检查用户服务描述。服务标签会按个人凭证派生，必须以生成文件中的 `Label` 为准。以下命令只生成候选配置并校验。
 
 ```bash
-.venv/bin/python scripts/codex_runner.py --config .agent-tmp/codex-runner/config.json recover \
-  --task <任务ID> --run <执行ID> --confirm-worker-stopped
+plist="$controller/supervisor.plist"
+"$runner_python" "$root/runtime/scripts/codex_supervisor.py" \
+  --config "$config" --print-plist > "$plist"
+plutil -lint "$plist"
+label=$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["Label"])' "$plist")
+domain="gui/$(id -u)"
+launchctl print "$domain/$label"
 ```
 
-该命令先重放未确认的写请求，必要时释放自己的有效租约，再将旧执行完整归档到 `history` 后解除隔离，下次扫描可重新评估。不确定的网络错误仍拒绝恢复；明确撤权或任务已不可见时，允许在人工确认停止后只归档本地记录，不重新取得访问权。
-
-桌面线程目前没有由 Runner 强制终止的接口。`check` 失败后会话必须停止后续命令；已经启动的命令不能保证立即中断，因此保持仓库隔离。不要使用“恢复”绕过尚在运行的进程。
-
-## 6. 监督服务和停止
-
-查看监督状态：
+首次安装时查询不到已加载服务属于预期情况。确认该标签属于本人、同名服务尚未加载且用户已授权启用后，再注册。若已有同名配置，请先核对并备份，避免覆盖其他实例。
 
 ```bash
-launchctl print gui/$(id -u)/com.devflow.codex-supervisor
-cat .agent-tmp/codex-runner/supervisor-health.json
+mkdir -p "$HOME/Library/LaunchAgents"
+service="$HOME/Library/LaunchAgents/$label.plist"
+install -m 600 "$plist" "$service"
+launchctl bootstrap "$domain" "$service"
+launchctl print "$domain/$label"
+cat "$controller/supervisor-health.json"
 ```
 
-重新生成监督配置（仅生成，不自动替换已加载服务）：
+首次启动后等待一轮检查，再核对 `checked_at` 是否更新、`ok` 是否为真以及 `issue_count`。Linux 可用用户服务运行 `"$runner_python" "$root/runtime/scripts/codex_supervisor.py" --config "$config"`，工作目录取 `controller_directory`。脚本自带约一分钟间隔的循环，不要再按分钟启动多个常驻进程。
+
+暂停时先停用本人扫描调度，把个人配置改为 `paused: true` 或在本人 `state_dir` 下放置 `PAUSED` 标记。运行一次 `devflow_runner supervise`，让本地检查点明确停止授权，再关闭本人监督服务。macOS 使用 `launchctl bootout "$domain/$label"`。若需取消登录自启，将核实过的个人 plist 移出 `LaunchAgents`。检查原会话和长命令是否真的停止，保留状态与工作区。
+
+暂停后 `scan` 返回空派发，`supervise` 不续租或回填，`attach`、`recover` 和业务写操作均会被拒绝。解除暂停要本人明确授权，并同时检查配置与标记。部署平台、更新技能或恢复网络都不能替代启用授权。
+
+## 扫描、派发与成果
+
+下列命令用于已启用订阅。手动执行前先确认没有同轮调度正在处理。`supervise` 会访问平台、续租和核对成果。`scan` 还会送验已就绪的结果，并可能领取新任务。日常检查请使用 `status` 或 `inspect`。
 
 ```bash
-.venv/bin/python scripts/codex_supervisor.py --config .agent-tmp/codex-runner/config.json --print-plist \
-  > .agent-tmp/codex-runner/com.devflow.codex-supervisor.plist
-plutil -lint .agent-tmp/codex-runner/com.devflow.codex-supervisor.plist
+devflow_runner supervise
+devflow_runner scan
 ```
 
-停止时先在 Codex「Scheduled」暂停半小时扫描，再停止/等待在途任务。仍有租约时由订阅维护者通过Runner回报并释放；确认命令结束后再处理隔离。最后停用监督服务：
+1. Runner 分页读取任务，核实当前用户是主执行人或共同执行人、任务为 `todo` 或 `in_progress`、`ai_execution_confirmed` 为真、`ai_instructions` 非空、`allowed_actions` 包含 `claim_task`，并排除远程人工和禁止智能体执行的任务。草稿不自动发布。
+2. 对照 `execution_context.local_directory` 和本机映射，核实仓库根、`origin`、指定分支、工作区和交接目录。未指定分支时不自行切换。预取授权材料并检查任务单大小，材料读取失败时不领取。
+3. 先持久化请求，再以预期任务版本领取 900 秒租约。剩余时间不超过 300 秒时监督尝试续租。仅处理本次响应的 `dispatches`。在客户端项目列表中核对目标目录与 `target.projectId`，使用本地环境创建单独开发会话。标题用 `dispatch.title`，开场只展示业务信息。对旧长提示词，可在目标项目根运行配套技能的 `scripts/context.py --render <任务单绝对路径>`。
+4. 新会话创建成功后，由调度会话执行 `devflow_runner attach --task "$task_id" --run "$run_id" --thread "$thread_id"`。其中任务与执行 ID 来自本次派发，`thread_id` 来自客户端实际返回。绑定临时失败时重试同一组 ID，禁止重新创建开发会话。
+5. 开发会话在项目根运行已安装的 `devflow-task-worker/scripts/context.py --wait 20`，按真实 `CODEX_THREAD_ID` 核对任务单和检查点。`THREAD_BINDING_PENDING` 时在原会话等待并重查，最多 15 分钟。检查点有效期不超过 120 秒且不晚于租约到期。每轮关键操作、测试和提交前重新检查。失效、撤权、暂停或不匹配时停止操作。
+6. 开发会话遵循[开发技能](../skills/devflow-task-worker/SKILL.md)，按[成果格式](../skills/devflow-task-worker/references/result.md)先写同目录临时文件，再原子替换 `result.json`。开发会话不读密钥、不写中央状态、不直接访问平台。可修正的命令、补丁、编译及测试错误自行修复复验。真实阻塞才写 `blocked` 和具体原因。
+7. 监督或扫描核对身份、当前需求摘要、工作区和提交。提交须是当前 HEAD，相对起始版本有实际变化，且工作区干净。至少两轮真实验证，每轮记录命令、退出码 `0` 和实际结果。附件最多 20 个，每个须在项目内、非空且不超过 20 MiB。执行器上传获准附件，扫描通过 `submit_result` 送验后进入 `pending_review`，由人员验收。
 
-```bash
-launchctl bootout gui/$(id -u)/com.devflow.codex-supervisor
-```
+新开发会话只走本地文件交接。旧执行记录使用的 `check`、`progress`、`read-file`、`upload`、`finish`、`submit` 等命令留作兼容，须按原任务、目录、执行和线程绑定使用。平台业务变更只走获准的 Runner/MCP 接口。不得用网页、人类账户、普通 REST 或数据库绕过权限，也不自动推送、部署或验收。
 
-需要登录后也不再启动时，另移除本人 LaunchAgents 下对应的 plist；不要删除其他服务。监督进程退出或机器重启后，任务及请求记录仍在，不能直接清空后重新开会话。
+## 隔离与恢复
 
-## 7. 迁移到远程平台
+先查看 `devflow_runner status` 中的 `state`、`task_id`、`run_id`、`thread_id` 和 `last_error`。保留原工作目录、未决请求和历史。桌面线程及其已启动的命令需要单独核实是否停止。
 
-平台服务器与本地执行器分别部署。只将任务平台迁到远程时：
-
-1. 暂停扫描，等待/停止在途任务并保存状态，备份平台数据库、附件及 Runner 配置/密钥。
-2. 将平台升级到含相同 MCP 工具及工作区能力的版本，配置 HTTPS、Host/Origin 允许名单与访问控制。
-3. 修改本机配置的 `mcp_url`；迁移保留用户、项目和凭证数据库时，ID 可以沿用，否则在目标平台重新创建凭证并重新绑定，不将旧执行记录用于另一个平台。
-4. 保留本机项目目录与 Codex 项目映射。远程服务器上的路径不替代开发机路径；在本地通过 `inspect` 验证范围后恢复监督与扫描。
-
-若将执行器本身也迁到服务器，还需要服务器上的代码目录、Codex 登录、运行账户及调度器。`codex_supervisor.py` 可作为服务进程运行，但当前自动新会话传输依赖本机 Codex 桌面工具；服务器纯 CLI/无桌面适配器尚未实现，不能只复制 plist 就宣称支持无桌面无人值守执行。
-
-## 8. 验证记录及限制
-
-2026-12-11 已验证：
-
-- 创建罗章成独立 Key；通过真实 MCP 读取项目、任务、工作区，未记录明文。
-- 分支不符时拒绝领取；用户调整后平台与本机均为 `master`，工作区干净，领取任务 `IMP-7be6b97cfc68-795`。
-- 在指定 `data-governance-platform` 项目创建真实桌面会话 `01a26424-1ac8-7211-b450-cce2f19b01c9` 并登记防重状态。
-- 用户 LaunchAgent 已加载，监督健康记录成功；五分钟扫描定时任务已创建并回读本机配置，状态 ACTIVE，执行环境 local，`cwds` 为当前仓库根目录。
-- Runner 测试覆盖正常、边界、异常环境、并发/幂等、权限、状态与兼容；执行器及相关 MCP 回归合计 97 项通过。
-- 全后端最终复跑 485 项通过。首轮文件预览测试曾因 `X-Frame-Options` 不符失败，该模块为其他并行改动，本次未修改；最终结果以新一轮日志为准。
-- 真实任务随后在新会话中通过浏览器直接改为 `accepted`、100%，未形成代码提交及测试证据。该行为没有遵循 MCP 操作路径，不能算自动开发闭环验收；Runner 观察到任务结束后停止该次执行并保留仓库隔离，等待确认旧会话命令结束后按恢复流程归档。后续派发提示词已明确禁止转用浏览器等途径替代 MCP。
-
-未验证：真实任务完整开发、代码提交、附件和最终送验；真实运行满半小时的周期回报（已用可控时钟自动测试）；机器休眠恢复及远程平台部署。本文不把新建会话或测试通过等同于任务验收完成。
-
-### 测试维度与后续现场验证
-
-| 维度 | 已覆盖示例 |
+| 现象 | 处理 |
 | --- | --- |
-| 主流程 | 显式项目派发、Git 提交事实核对、送验进入待验收 |
-| 边界 | 分页、30 分钟边界、租约剩余 5 分钟、无效提交 |
-| 异常输入 | 错误目录、错误 run ID、错误线程、未列出文件 |
-| 异常环境 | MCP 超时、撤权、上传处理、监督进程状态 |
-| 并发与幂等 | 文件锁、重复扫描、同仓库串行、同 ID 请求重放 |
-| 权限 | 非本人/未分配/远程任务不执行、Key 权限、HTTPS 要求 |
-| 状态流转 | 取消失租停止、隔离、人工恢复、送验重放保留待验收 |
-| 兼容与回归 | 官方 SDK 真实协议连接及原有后端 485 项回归；无业务表结构变化，无需迁移 |
+| `LOCAL_PERMISSION_DENIED` | 根据 `stage` 和 `errno` 检查个人配置、状态锁、目录及网络访问。按客户端审批机制仅申请原命令所需权限，批准后重试原命令，不据此轮换密钥或解除隔离。 |
+| `RUNNER_BUSY` | 等待持锁操作结束，再核对状态，不删除锁文件。 |
+| `UNAUTHENTICATED`、`FORBIDDEN`、`PASSWORD_CHANGE_REQUIRED` | 核实本人身份、凭证有效期、授权范围与账户状态，使用平台允许的途径处理后再 `inspect`。 |
+| 网络超时或未知写入结果 | 保留原请求意图，使用同一工具、`request_id` 和参数重放。先核对是否已经送验，避免重复交付。 |
+| `dispatch_uncertain` | 先在客户端查找是否已创建对应会话。能确认真实线程且派发仍有效时绑定原线程，不确定时保留隔离。 |
+| `lost`、`blocked`、超时或撤权 | 停止后续代码操作，确认旧会话、子进程和长命令都已退出，再决定是否归档恢复。 |
 
-后续现场验证用合成任务：由罗章成发布到已配置项目，准备干净工作区和明确验收标准，等待五分钟内出现指定项目会话；要求会话完成实际修改、两轮验证、本地提交及 MCP 送验，预期为 `pending_review`，由人工核对 SHA/附件后验收。长任务另外等待满 30 分钟核对周期回报；机器休眠恢复及远程 URL 切换分别在停用扫描、保存状态后单独验证。本次尚未执行这些完整现场场景。
-
-## 确认停止后的同任务续作（2026-12-14）
-
-旧会话及命令已由本人确认全部停止时，可由固定调度会话恢复running、blocked、lost或派发不确定记录。存在未完成代码时使用下列命令，保留原文件，不清理工作区：
+只有在本人已确认旧会话和命令停止后，才可由固定调度会话做恢复。若订阅处于暂停状态，先取得解除暂停的明确授权，恢复期间保持自动扫描停用。用状态中对应的两个 ID 替换以下占位值。
 
 ```bash
-<执行器Python> scripts/codex_runner.py --config <本人配置> recover \
-  --task <任务ID> --run <原run_id> --confirm-worker-stopped --preserve-worktree
+task_id='<任务ID>'
+run_id='<原执行ID>'
+devflow_runner recover --task "$task_id" --run "$run_id" --confirm-worker-stopped
 ```
 
-命令在个人controller_directory运行。它核对同任务、同人工需求、同项目/分支/remote/HEAD和完整工作区字节指纹，归档原运行并释放本人原租约；下次scan重新校验后仅向同任务交接。全文件流式快照最多10000文件、256MiB，assignment仍受2MiB上限约束；超限或任何变化均拒绝，不自动清理。完成仍要求新真实提交、干净工作区与至少两轮验证。其他脏工作区不能借此派发新任务。
+普通恢复会先处理尚未确认的写请求，必要时释放匹配的本人租约，归档旧记录到 `history` 并解除隔离。允许处理 `running`、`blocked`、`lost`、`dispatch_uncertain`、`ready_to_submit`。已有待送验成果时优先核对送验状态。明确撤权时可在允许的条件下归档本地记录，恢复不能重新授予权限。网络结果仍不确定时保留原记录。
 
-扫描与恢复始终复用个人唯一固定调度会话；只有实际开发任务新建项目会话。新开发会话标题只写功能说明，开场只写任务业务信息，执行协议从devflow-task-worker技能读取。
+若有未完成改动且要继续**同一任务**，改用下面的命令。两种恢复方式只选择一种，普通恢复归档后无法再对原执行调用保留工作区的恢复。
+
+```bash
+devflow_runner recover --task "$task_id" --run "$run_id" \
+  --confirm-worker-stopped --preserve-worktree
+```
+
+执行器核对同一任务、人工授权、需求、目录、分支、远端、起始 HEAD 和工作区字节指纹。指纹覆盖受 Git 跟踪的文件和未被忽略的未跟踪文件，上限 10,000 个文件、256 MiB，任务单另受 2 MiB 限制。下次扫描重新核验后才可交接给同一任务的新会话。超限、内容或授权变化时停止，保留文件并查明原因，不清理工作区或改派给其他任务。
+
+## 升级、迁移与验收
+
+更新订阅前先核对未决请求、待送验和隔离记录，按[订阅更新说明](agent-subscription.md#6-更新与发布检查)更新原安装。迁移平台时先暂停扫描，确认在途任务与租约处理完毕，并分别备份平台数据库、附件及本地受控配置和状态。目标平台地址或凭证身份变化时采用独立安装，重新核对身份与授权，不复用旧平台的运行记录。远端平台路径不能替代本机代码路径。
+
+远程默认使用 HTTPS。受信内网确需 HTTP 时，每次安装或升级都由操作人显式提供 `DEVFLOW_TRUSTED_HTTP_ORIGIN`，只匹配指定协议、私有 IP 和端口，不含路径。该选项不改变已安装的运行配置，详见[来源校验说明](agent-subscription.md#2-校验平台与订阅资源)。
+
+在仓库根完成[开发环境准备](../README.md)后，可使用本地测试数据检查安装、扫描、任务交接、恢复与派发。以下命令只用于开发验证，不操作已安装的订阅。
+
+```bash
+PYTHON_DOTENV_DISABLED=1 TASK_CENTER_DATA_DIR="$PWD/.agent-tmp/automation-tests" \
+  PYTHONPATH=backend/src .venv/bin/python -m pytest -q \
+  backend/tests/test_agent_subscription.py backend/tests/test_subscription_setup.py \
+  backend/tests/test_agent_runner.py backend/tests/test_worker_handoff.py \
+  backend/tests/test_worker_skill.py backend/tests/test_runner_resume.py \
+  backend/tests/test_task_dispatch.py
+npm --prefix frontend test -- automation.test.ts
+```
+
+现场验收请使用隔离项目与测试账户。先确认暂停时没有领取，再明确启用并观察下一轮扫描。检查只创建一个目标项目会话、实际产生新提交和验证记录、附件可核对、送验后处于待验收。对长任务另核对周期回报、暂停、失租与恢复。自动化测试通过不代表具体部署已完成这些现场检查。

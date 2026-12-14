@@ -1,0 +1,178 @@
+"""按北京时间汇总授权任务。仅存报告需要的字段，不复制附件、执行上下文或原始事件。"""
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from hashlib import sha256
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from task_center.core.errors import AppError
+from task_center.core.security import Principal, principal_for_user
+from task_center.effort import effective_worklogs
+from task_center.integrations.personal_reporting import personal_scope
+from task_center.integrations.records import ReportSnapshot, now
+from task_center.integrations.reporting import SHANGHAI, display_time, effective_completion_time, in_period
+from task_center.models import TaskEvent, Team, User
+from task_center.services import TaskService
+
+SECTIONS = {
+    'added': '当日新增', 'completed': '当日完成', 'progressed': '当日推进',
+    'blocked': '受阻', 'pending_review': '待验收', 'carryover': '昨日遗留', 'next_day': '次日计划',
+}
+PROGRESS = {'start':'开始', 'progress':'更新进度', 'submit':'提交验收', 'record_test':'登记测试'}
+TASK_FIELDS = ('id', 'number', 'title', 'project_id', 'project_name', 'assignee_name', 'status',
+               'start_date', 'due_date', 'created_at', 'blocked_reason', 'progress')
+
+
+def _date(value):
+    if value is None:
+        return datetime.now(SHANGHAI).date()
+    try:
+        day = date.fromisoformat(value)
+        if day.isoformat() == value and day < date.max:
+            return day
+    except (TypeError, ValueError):
+        pass
+    raise AppError('VALIDATION_ERROR', '请选择有效的日报日期（YYYY-MM-DD）')
+
+
+class DailyScope:
+    """同一请求只读取一次任务范围，复核历史时不逐条重建任务详情。"""
+
+    def __init__(self, db: Session, actor: Principal, team_id: str, report_type: str, user_id: str | None) -> None:
+        from task_center.extended import _manager_team, require_complete_team_scope
+
+        if not isinstance(team_id, str) or not team_id or report_type not in ('personal', 'team'):
+            raise AppError('VALIDATION_ERROR', '请选择团队和报告类型')
+        self.subject = None
+        if report_type == 'team':
+            if user_id is not None:
+                raise AppError('VALIDATION_ERROR', '团队日报无需指定个人')
+            self.team = _manager_team(db, actor, team_id)
+            self.projects = require_complete_team_scope(db, actor, team_id)
+        else:
+            if user_id is not None and (not isinstance(user_id, str) or not user_id):
+                raise AppError('VALIDATION_ERROR', '请选择报告成员')
+            self.subject, self.projects = personal_scope(db, actor, team_id, user_id or actor.id)
+            self.team = db.get(Team, team_id)
+        self.user_id = self.subject.id if self.subject else None
+        self.db, self.actor = db, actor
+        self._tasks = None
+
+    @property
+    def tasks(self) -> dict:
+        if self._tasks is None:
+            service = TaskService(self.db, principal_for_user(self.subject) if self.subject else self.actor)
+            rows = service.list_tasks({'team_id': self.team.id, 'project_id': self.projects}) if self.projects else []
+            self._tasks = {task['id']: task for task in rows if task['project_status'] != 'paused' and (
+                not self.subject or task['assignee_id'] == self.user_id or self.user_id in task['owner_ids']
+                or self.user_id in task['collaborator_ids'] or task['has_my_execution_history']
+            )}
+        return self._tasks
+
+    def allows(self, snapshot: ReportSnapshot) -> bool:
+        if snapshot.cadence != 'daily' or snapshot.team_id != self.team.id or snapshot.subject_user_id != self.user_id:
+            return False
+        if not set(snapshot.data['_project_ids']).issubset(self.projects):
+            return False
+        return all(t['id'] in self.tasks and self.tasks[t['id']]['project_id'] == t['project_id']
+                   for t in snapshot.data['tasks'])
+
+    def history(self) -> list[dict]:
+        statement = select(ReportSnapshot).filter_by(cadence='daily', team_id=self.team.id, subject_user_id=self.user_id)
+        return [dict(snapshot_id=s.id, date=s.week_start, cutoff=s.cutoff, revision=s.revision)
+                for s in self.db.scalars(statement.order_by(ReportSnapshot.week_start.desc(), ReportSnapshot.created_at.desc()))
+                if self.allows(s)]
+
+    def report(self, value: str | None, snapshot_id: str | None = None, generate: bool = False) -> dict:
+        day = _date(value)
+        scope = sha256(','.join(self.projects).encode()).hexdigest()[:16] if self.subject else 'all'
+        key = f'daily:{self.team.id}:{self.user_id or "team"}:{day}:{scope}'
+        query = select(ReportSnapshot).filter_by(snapshot_key=key)
+        row = self.db.get(ReportSnapshot, snapshot_id) if snapshot_id else self.db.scalar(query)
+        if snapshot_id and (not row or row.cadence != 'daily' or row.team_id != self.team.id
+                            or row.subject_user_id != self.user_id or row.week_start != day.isoformat()):
+            raise AppError('NOT_FOUND', '日报快照不存在', 404)
+        if not row:
+            data = self._facts(day)
+            if not generate:
+                return {k:v for k,v in data.items() if not k.startswith('_')}
+            row = ReportSnapshot(cadence='daily', snapshot_key=key, team_id=self.team.id, subject_user_id=self.user_id,
+                                 week_start=day.isoformat(), cutoff=data['cutoff'], data=data, created_by=self.actor.id)
+            try:
+                with self.db.begin_nested():
+                    self.db.add(row)
+            except IntegrityError:
+                row = self.db.scalar(query)
+                if not row:
+                    raise
+        if not self.allows(row):
+            raise AppError('SNAPSHOT_SCOPE_CHANGED', '日报授权范围已变化，请重新核对', 403)
+        public = {k:v for k,v in row.data.items() if not k.startswith('_')}
+        return dict(public, snapshot=True, snapshot_id=row.id, revision=row.revision)
+
+    def _facts(self, day):
+        start, end = day.isoformat(), (day + timedelta(days=1)).isoformat()
+        tasks = {i:t for i,t in self.tasks.items() if t['status'] not in ('paused', 'cancelled', 'draft')}
+        events, effort = defaultdict(list), defaultdict(list)
+        names = dict(self.db.execute(select(User.id, User.name)).all())
+        query = select(TaskEvent).where(TaskEvent.task_id.in_(tasks), TaskEvent.action.in_(PROGRESS))
+        if self.subject:
+            query = query.where(TaskEvent.actor_id == self.user_id)
+        for event in self.db.scalars(query.order_by(TaskEvent.created_at)):
+            if in_period(event.created_at, start, end):
+                details = event.details or {}
+                events[event.task_id].append(dict(action=PROGRESS[event.action], at=event.created_at,
+                                                  actor_name=names.get(event.actor_id, '历史成员'),
+                                                  delivery_version=details.get('delivery_version'),
+                                                  note=details.get('note', '')))
+        for work in effective_worklogs(self.db, list(tasks)):
+            if work.work_date == start and (not self.subject or work.user_id == self.user_id):
+                effort[work.task_id].append(dict(user_id=work.user_id, user_name=names.get(work.user_id, '历史成员'),
+                                                 minutes=work.minutes,
+                                                 note=work.note, source=work.source))
+        sections = {name:[] for name in SECTIONS}
+        rows = []
+        for tid, task in tasks.items():
+            created = task.get('created_at')
+            finished = effective_completion_time(task) if task['status'] == 'accepted' else None
+            open_task = task['status'] != 'accepted' and in_period(created, None, end)
+            planned = (task['start_date'] == end or task['due_date'] == end
+                       or (task['start_date'] or '9999-12-31') < end < (task['due_date'] or ''))
+            matches = {
+                'added': in_period(created, start, end),
+                'completed': in_period(finished, start, end),
+                'progressed': bool(events[tid] or effort[tid]),
+                'blocked': open_task and bool(task['blocked_reason']),
+                'pending_review': open_task and task['status'] == 'pending_review',
+                'carryover': open_task and in_period(created, None, start) and (task['start_date'] or start) <= start,
+                'next_day': open_task and planned and task['status'] != 'pending_review',
+            }
+            if not any(matches.values()):
+                continue
+            for name, match in matches.items():
+                if match:
+                    sections[name].append(tid)
+            row = {key:task.get(key) for key in TASK_FIELDS}
+            rows.append(dict(row, events=events[tid], effort=effort[tid], completed_at=finished,
+                             actual_minutes=sum(w['minutes'] for w in effort[tid])))
+        totals = {key:len(ids) for key,ids in sections.items()}
+        totals.update(total=len(rows), actual_minutes=sum(t['actual_minutes'] for t in rows),
+                      manual_minutes=sum(w['minutes'] for t in rows for w in t['effort'] if w['source']=='manual'))
+        return dict(date=start, next_date=end, timezone='Asia/Shanghai', cutoff=now(), snapshot=False,
+                    team_id=self.team.id, team_name=self.team.name, subject_user_id=self.user_id,
+                    subject_user_name=self.subject.name if self.subject else None, _project_ids=self.projects,
+                    report_type='personal' if self.subject else 'team', sections=sections, tasks=rows, totals=totals)
+
+
+def render_daily_email(data: dict) -> str:
+    label = '个人日报' if data['report_type'] == 'personal' else '团队日报'
+    lines = [f"{data['subject_user_name'] or data['team_name']} · {label} {data['date']}",
+             f"北京时间截止 {display_time(data['cutoff'])}，实际投入 {data['totals']['actual_minutes']} 分钟。"]
+    numbers = {t['id']:t['number'] for t in data['tasks']}
+    for key, title in SECTIONS.items():
+        ids = data['sections'][key]
+        lines.append(f"{title} {len(ids)} 项 " + '、'.join(numbers[i] for i in ids))
+    lines.append('请在报告中心查看授权明细。受阻与待验收按快照截止时的状态列示。')
+    return '\n'.join(lines)

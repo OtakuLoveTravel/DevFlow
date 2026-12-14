@@ -1,3 +1,4 @@
+from alembic.script import ScriptDirectory
 from pathlib import Path
 from alembic import command
 from alembic.config import Config
@@ -52,7 +53,7 @@ def test_0018_existing_task_authorization_is_not_inferred_and_downgrade_preserve
         before=c.exec_driver_sql('SELECT id,number,title,status,version,fields FROM tasks').all()
     command.upgrade(cfg,'head')
     with engine.connect() as c:
-        assert c.exec_driver_sql('SELECT version_num FROM alembic_version').scalar()=='0018'
+        assert c.exec_driver_sql('SELECT version_num FROM alembic_version').scalar()==ScriptDirectory.from_config(cfg).get_current_head()
         assert c.exec_driver_sql('SELECT id,number,title,status,version,fields FROM tasks').all()==before
         assert tuple(c.exec_driver_sql('SELECT ai_execution_confirmed,ai_instructions,ai_confirmed_by,ai_confirmed_at FROM tasks').one())==(0,'',None,None)
         assert c.exec_driver_sql('PRAGMA foreign_key_check').all()==[]
