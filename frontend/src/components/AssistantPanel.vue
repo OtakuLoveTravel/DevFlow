@@ -31,8 +31,118 @@ async function confirmDrafts(){if(draftBusy.value||contextBusy.value||!selectedP
 async function publishDrafts(){if(selectedProposals.value.length){ElMessage.warning('请先确认创建任务，再核对是否发布');return}draftBusy.value=true;try{const result=await api('/drafts/publish','POST',{task_ids:selectedDrafts.value,versions:Object.fromEntries(drafts.value.filter((d:Row)=>selectedDrafts.value.includes(d.id)).map((d:Row)=>[d.id,d.version]))});const items=Array.isArray(result)?result:result.results||[];const failed=items.filter((r:Row)=>!r.ok);if(failed.length)ElMessage.warning(failed.map((r:Row)=>r.message||r.code).join('；'));else ElMessage.success('选中草稿已发布');if(current.value)current.value=await api('/conversations/'+current.value.id);selectedDrafts.value=[]}catch(e){ElMessage.error((e as Error).message)}finally{draftBusy.value=false}}
 onMounted(async()=>{try{await loadList();config.value=await api('/model-config');provider.value=config.value.default_provider||'openai';model.value=config.value.default_model||modelOptions.value[0]||''}catch(e){ElMessage.error((e as Error).message)}});onUnmounted(()=>controller?.abort())
 </script>
-<template><div class="assistant-workspace"><aside class="conversation-sidebar"><el-button :icon="Plus" type="primary" plain :disabled="contextBusy" @click="newConversation">新建会话</el-button><div class="conversation-caption">历史会话 · 仅本人可见</div><el-input v-model="conversationKeyword" clearable placeholder="搜索会话" aria-label="搜索本人会话" size="small"/><button v-for="conv in filteredConversations" :key="conv.id" class="conversation-item" :class="{active:current?.id===conv.id}" @click="select(conv.id)"><el-icon><ChatDotRound/></el-icon><div><b>{{conv.title||'任务讨论'}}</b><span>{{fmtDate(conv.updated_at||conv.created_at)}}</span></div></button><el-empty v-if="!filteredConversations.length" description="还没有历史会话" :image-size="45"/></aside><div class="chat-panel"><div class="chat-topbar"><div><div class="inline-controls"><span class="assistant-avatar">✦</span><b>{{current?.title||'任务规划助手'}}</b><el-tag size="small" effect="plain">人工确认后发布</el-tag></div><p>材料提要 → 证据与问题 → 任务草稿 → 人工确认</p></div><div class="model-switch"><el-select filterable v-model="provider" style="width:125px" @change="model=modelOptions[0]||''"><el-option v-for="p in config.providers||[]" :key="p.name" :label="p.name==='openai'?'OpenAI':'Anthropic'" :value="p.name"/></el-select><el-select filterable v-model="model" placeholder="选择模型" style="width:165px"><el-option v-for="m in modelOptions" :key="typeof m==='string'?m:m.id" :label="typeof m==='string'?m:m.name||m.id" :value="typeof m==='string'?m:m.id"/></el-select></div></div><div class="chat-messages"><div v-if="!messages.length&&!sending" class="assistant-welcome"><div class="assistant-orb">✦</div><h2>把想法整理成清晰的工作</h2><p>上传需求材料，或描述要解决的问题。<br>我会先标出证据与待补充信息，再协助起草任务。</p><div class="prompt-grid"><button @click="input='请根据附件提取需求和验收线索，先列出出处与待确认问题，再拆分为任务草稿。'"><el-icon><Document/></el-icon><b>从需求材料起草</b><span>提取范围、依赖与验收标准</span></button><button @click="input='请帮我整理以下缺陷，补齐复现步骤、影响范围和验证方式：'"><span>⌘</span><b>整理缺陷与开发计划</b><span>把问题变成可执行的工作</span></button></div><div v-if="!config.providers?.some((p:Row)=>p.configured)" class="model-note">尚未配置可用模型。可在「系统设置 → 模型」配置；手工任务功能始终可用。</div></div><article v-for="message in messages" :key="message.id" class="chat-message" :class="message.role"><div class="message-avatar">{{message.role==='user'?store.user?.name?.slice(0,1):'✦'}}</div><div class="message-content"><div class="message-label">{{message.role==='user'?'你':'Agent 助手'}} <span>{{message.model||''}}</span></div><div class="preserve-text">{{message.content||message.text}}</div><div v-if="message.file_ids?.length" class="message-files"><el-button v-for="id in message.file_ids" :key="id" size="small" @click="attachmentPreview={id,filename:'附件在线预览'}">在线查看附件 {{id.slice(0,8)}}</el-button></div></div></article><article v-if="streamText||sending" class="chat-message assistant"><div class="message-avatar">✦</div><div class="message-content"><div class="message-label">Agent 助手 <span v-if="sending" class="generating-dot">正在生成</span></div><div v-for="(step,index) in streamSteps" :key="index" class="tool-step">✓ {{step}}</div><div class="preserve-text">{{streamText||'正在分析上下文…'}}</div></div></article><el-alert v-if="errorText" :title="errorText" type="error" :closable="false" show-icon><template #default>会话与已有草稿已保留。<el-button v-if="runId" text type="primary" @click="retry">重试生成</el-button></template></el-alert><div ref="messagesEnd"></div></div><div v-if="drafts.length" class="draft-strip"><div class="section-toolbar"><div><b>任务建议 <el-tag size="small">{{drafts.length}}</el-tag></b><p class="muted small">待确认内容尚未创建任务；确认创建后进入任务列表，发布仍需另行确认。</p></div><div class="inline-controls"><el-button v-if="canCreateTasks(store.user,store.projects)&&drafts.some((draft:Row)=>draft.staged)" type="primary" :disabled="!selectedProposals.length||!!selectedTasks.length||contextBusy" :loading="draftBusy" @click="confirmDrafts">确认创建任务 {{selectedProposals.length||''}}</el-button><el-button v-if="canCreateTasks(store.user,store.projects)&&drafts.some((draft:Row)=>!draft.staged)" type="primary" :disabled="!selectedTasks.length||!!selectedProposals.length" :loading="draftBusy" @click="publishDrafts">发布已创建草稿 {{selectedTasks.length||''}}</el-button></div></div><el-checkbox-group v-model="selectedDrafts"><div v-for="draft in drafts" :key="draft.id" class="draft-card"><el-checkbox :value="draft.id" :disabled="draftBusy||contextBusy||(!draft.staged&&draft.status!=='draft')"><b>{{draft.title}}</b></el-checkbox><el-tag size="small" effect="plain">{{draft.staged?'待确认 · 未创建任务':types[draft.type]||draft.type}}</el-tag><span class="draft-metadata">客户：{{draft.customer_id?(draft.customer_name||nameOf(store.customers,draft.customer_id)):'未指定客户'}} · 负责人：{{(draft.owner_names||draft.owner_ids?.map((id:string)=>nameOf(store.users,id))||[]).join('、')||'未设置'}} · 执行人：{{[...new Set([draft.assignee_id,...(draft.collaborator_ids||[])].filter(Boolean))].map(id=>nameOf(store.users,id)).join('、')||'未分配'}} · 截止：{{draft.due_date||'未设置'}}</span><el-button text type="primary" @click="editDraft=draft">查看与修改</el-button><div v-if="draft.locked_fields?.length" class="small muted">已保护人工字段：{{draft.locked_fields.join('、')}}</div></div></el-checkbox-group></div><div class="chat-composer"><div class="composer-context"><el-select filterable v-model="project" size="small" aria-label="会话所属项目" placeholder="任务项目" :disabled="!!current" style="width:170px"><el-option v-for="p in store.projects" :key="p.id" :label="p.name" :value="p.id"/></el-select><el-select filterable clearable v-model="customer" size="small" aria-label="会话所属客户" placeholder="未指定客户" :disabled="sending||contextBusy" @change="changeCustomer" style="width:180px"><el-option v-for="c in store.customers" :key="c.id" :label="c.name" :value="c.id"/></el-select><el-select filterable v-model="team" size="small" aria-label="会话主责团队" placeholder="主责团队" :disabled="!!current" style="width:155px"><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select><el-tag v-for="(f,index) in files" :key="f.id" closable size="small" @close="files.splice(index,1)">{{f.filename}}{{f.sensitive?' · 敏感':''}}</el-tag></div><el-input v-model="input" type="textarea" :autosize="{minRows:2,maxRows:6}" resize="none" placeholder="描述你的目标，或上传文件后补充范围…" @keydown.ctrl.enter.prevent="send"/><div class="composer-bottom"><div><el-button text :icon="Upload" @click="fileInput?.click()">添加材料</el-button><input ref="fileInput" type="file" accept=".docx,.pdf,.txt,.md" hidden @change="upload"/><el-checkbox v-model="sensitiveUpload" size="small">材料含敏感数据</el-checkbox><span class="muted small">Ctrl + Enter 发送</span></div><el-button v-if="sending" :icon="VideoPause" @click="stop">停止生成</el-button><div v-else class="inline-controls"><el-button v-if="runId&&['error','stopped'].includes(lastRun?.status)" :icon="Refresh" @click="retry">重试生成</el-button><el-button type="primary" :icon="Promotion" :disabled="!input.trim()||contextBusy" @click="send">发送</el-button></div></div></div></div></div><el-dialog :model-value="!!editDraft" :title="editDraft?.staged?'编辑待确认建议':'编辑任务草稿'" width="760px" :close-on-click-modal="false" destroy-on-close @close="editDraft=null"><TaskForm v-if="editDraft" :initial="editDraft" :busy="draftBusy" @save="saveDraft" @cancel="editDraft=null"/></el-dialog><FilePreview :file="attachmentPreview" @close="attachmentPreview=null"/></template>
+<template><div class="assistant-workspace"><aside class="conversation-sidebar"><el-button :icon="Plus" type="primary" plain :disabled="contextBusy" @click="newConversation">新建会话</el-button><div class="conversation-caption">历史会话 · 仅本人可见</div><el-input v-model="conversationKeyword" clearable placeholder="搜索会话" aria-label="搜索本人会话" size="small"/><button v-for="conv in filteredConversations" :key="conv.id" class="conversation-item" :class="{active:current?.id===conv.id}" @click="select(conv.id)"><el-icon><ChatDotRound/></el-icon><div><b>{{conv.title||'任务讨论'}}</b><span>{{fmtDate(conv.updated_at||conv.created_at)}}</span></div></button><el-empty v-if="!filteredConversations.length" description="还没有历史会话" :image-size="45"/></aside><div class="chat-panel"><div class="chat-topbar"><div><div class="inline-controls"><span class="assistant-avatar"><el-icon><ChatDotRound/></el-icon></span><b>{{current?.title||'任务规划助手'}}</b><el-tag size="small" effect="plain">人工确认后发布</el-tag></div><p>材料提要 → 证据与问题 → 任务草稿 → 人工确认</p></div><div class="model-switch"><el-select filterable v-model="provider" style="width:125px" @change="model=modelOptions[0]||''"><el-option v-for="p in config.providers||[]" :key="p.name" :label="p.name==='openai'?'OpenAI':'Anthropic'" :value="p.name"/></el-select><el-select filterable v-model="model" placeholder="选择模型" style="width:165px"><el-option v-for="m in modelOptions" :key="typeof m==='string'?m:m.id" :label="typeof m==='string'?m:m.name||m.id" :value="typeof m==='string'?m:m.id"/></el-select></div></div><div class="chat-messages"><div v-if="!messages.length&&!sending" class="assistant-welcome"><div class="assistant-orb">✦</div><h2>把想法整理成清晰的工作</h2><p>上传需求材料，或描述要解决的问题。<br>我会先标出证据与待补充信息，再协助起草任务。</p><div class="prompt-grid"><button @click="input='请根据附件提取需求和验收线索，先列出出处与待确认问题，再拆分为任务草稿。'"><el-icon><Document/></el-icon><b>从需求材料起草</b><span>提取范围、依赖与验收标准</span></button><button @click="input='请帮我整理以下缺陷，补齐复现步骤、影响范围和验证方式：'"><span>⌘</span><b>整理缺陷与开发计划</b><span>把问题变成可执行的工作</span></button></div><div v-if="!config.providers?.some((p:Row)=>p.configured)" class="model-note">尚未配置可用模型。可在「系统设置 → 模型」配置；手工任务功能始终可用。</div></div><article v-for="message in messages" :key="message.id" class="chat-message" :class="message.role"><div class="message-avatar"><template v-if="message.role==='user'">{{store.user?.name?.slice(0,1)}}</template><el-icon v-else><ChatDotRound/></el-icon></div><div class="message-content"><div class="message-label">{{message.role==='user'?'你':'Agent 助手'}} <span>{{message.model||''}}</span></div><div class="preserve-text">{{message.content||message.text}}</div><div v-if="message.file_ids?.length" class="message-files"><el-button v-for="id in message.file_ids" :key="id" size="small" @click="attachmentPreview={id,filename:'附件在线预览'}">在线查看附件 {{id.slice(0,8)}}</el-button></div></div></article><article v-if="streamText||sending" class="chat-message assistant"><div class="message-avatar"><el-icon><ChatDotRound/></el-icon></div><div class="message-content"><div class="message-label">Agent 助手 <span v-if="sending" class="generating-dot">正在生成</span></div><div v-for="(step,index) in streamSteps" :key="index" class="tool-step">✓ {{step}}</div><div class="preserve-text">{{streamText||'正在分析上下文…'}}</div></div></article><el-alert v-if="errorText" :title="errorText" type="error" :closable="false" show-icon><template #default>会话与已有草稿已保留。<el-button v-if="runId" text type="primary" @click="retry">重试生成</el-button></template></el-alert><div ref="messagesEnd"></div></div><div v-if="drafts.length" class="draft-strip"><div class="section-toolbar"><div><b>任务建议 <el-tag size="small">{{drafts.length}}</el-tag></b><p class="muted small">待确认内容尚未创建任务；确认创建后进入任务列表，发布仍需另行确认。</p></div><div class="inline-controls"><el-button v-if="canCreateTasks(store.user,store.projects)&&drafts.some((draft:Row)=>draft.staged)" type="primary" :disabled="!selectedProposals.length||!!selectedTasks.length||contextBusy" :loading="draftBusy" @click="confirmDrafts">确认创建任务 {{selectedProposals.length||''}}</el-button><el-button v-if="canCreateTasks(store.user,store.projects)&&drafts.some((draft:Row)=>!draft.staged)" type="primary" :disabled="!selectedTasks.length||!!selectedProposals.length" :loading="draftBusy" @click="publishDrafts">发布已创建草稿 {{selectedTasks.length||''}}</el-button></div></div><el-checkbox-group v-model="selectedDrafts"><div v-for="draft in drafts" :key="draft.id" class="draft-card"><el-checkbox :value="draft.id" :disabled="draftBusy||contextBusy||(!draft.staged&&draft.status!=='draft')"><b>{{draft.title}}</b></el-checkbox><el-tag size="small" effect="plain">{{draft.staged?'待确认 · 未创建任务':types[draft.type]||draft.type}}</el-tag><span class="draft-metadata">客户：{{draft.customer_id?(draft.customer_name||nameOf(store.customers,draft.customer_id)):'未指定客户'}} · 负责人：{{(draft.owner_names||draft.owner_ids?.map((id:string)=>nameOf(store.users,id))||[]).join('、')||'未设置'}} · 执行人：{{[...new Set([draft.assignee_id,...(draft.collaborator_ids||[])].filter(Boolean))].map(id=>nameOf(store.users,id)).join('、')||'未分配'}} · 截止：{{draft.due_date||'未设置'}}</span><el-button text type="primary" @click="editDraft=draft">查看与修改</el-button><div v-if="draft.locked_fields?.length" class="small muted">已保护人工字段：{{draft.locked_fields.join('、')}}</div></div></el-checkbox-group></div><div class="chat-composer"><div class="composer-context"><el-select filterable v-model="project" size="small" aria-label="会话所属项目" placeholder="任务项目" :disabled="!!current" style="width:170px"><el-option v-for="p in store.projects" :key="p.id" :label="p.name" :value="p.id"/></el-select><el-select filterable clearable v-model="customer" size="small" aria-label="会话所属客户" placeholder="未指定客户" :disabled="sending||contextBusy" @change="changeCustomer" style="width:180px"><el-option v-for="c in store.customers" :key="c.id" :label="c.name" :value="c.id"/></el-select><el-select filterable v-model="team" size="small" aria-label="会话主责团队" placeholder="主责团队" :disabled="!!current" style="width:155px"><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select><el-tag v-for="(f,index) in files" :key="f.id" closable size="small" @close="files.splice(index,1)">{{f.filename}}{{f.sensitive?' · 敏感':''}}</el-tag></div><div class="composer-surface"><el-input v-model="input" type="textarea" :autosize="{minRows:2,maxRows:6}" resize="none" aria-label="发送给智能助手的消息" placeholder="描述你的目标，或添加材料…" @keydown.ctrl.enter.prevent="send"/><div class="composer-bottom"><div><el-button text :icon="Upload" @click="fileInput?.click()">添加材料</el-button><input ref="fileInput" type="file" accept=".docx,.pdf,.txt,.md" hidden @change="upload"/><el-checkbox v-model="sensitiveUpload" size="small">材料含敏感数据</el-checkbox><span class="muted small">Ctrl + Enter 发送</span></div><el-button v-if="sending" :icon="VideoPause" @click="stop">停止生成</el-button><div v-else class="inline-controls"><el-button v-if="runId&&['error','stopped'].includes(lastRun?.status)" :icon="Refresh" @click="retry">重试生成</el-button><el-button type="primary" :icon="Promotion" :disabled="!input.trim()||contextBusy" @click="send">发送</el-button></div></div></div></div></div></div><el-dialog :model-value="!!editDraft" :title="editDraft?.staged?'编辑待确认建议':'编辑任务草稿'" width="760px" :close-on-click-modal="false" destroy-on-close @close="editDraft=null"><TaskForm v-if="editDraft" :initial="editDraft" :busy="draftBusy" @save="saveDraft" @cancel="editDraft=null"/></el-dialog><FilePreview :file="attachmentPreview" @close="attachmentPreview=null"/></template>
 
 <style scoped>
-.draft-metadata{flex:1 1 100%;font-size:11px;color:#6d7f72;line-height:1.6;overflow-wrap:anywhere}.draft-card{flex-wrap:wrap}
+.assistant-workspace {
+  --el-color-primary: #2474ef;
+  --el-color-primary-light-3: #629af4;
+  --el-color-primary-light-5: #91b9f8;
+  --el-color-primary-light-7: #bed6fc;
+  --el-color-primary-light-8: #d8e7fd;
+  --el-color-primary-light-9: #edf4ff;
+  --el-color-primary-dark-2: #195dca;
+  --el-text-color-regular: #4c566d;
+  --el-text-color-placeholder: #9299a9;
+  --el-border-color: #e4e7ee;
+  min-height: 0;
+  height: 100%;
+  border-color: #e4e7ee;
+  color: #37415a;
+}
+.conversation-sidebar { width: 204px; padding: 16px 12px; background: #f5f7fc; border-color: #e7eaf1; }
+.conversation-sidebar > .el-button { height: 36px; background: #2474ef; color: #fff; border-color: #2474ef; border-radius: 8px; }
+.conversation-caption { font-size: 12px; color: #80899d; padding: 24px 4px 12px; letter-spacing: 0; }
+.conversation-item { color: #8290aa; padding: 12px 9px; border-radius: 8px; }
+.conversation-item:hover { background: #edf1f9; }
+.conversation-item.active { background: #e5eeff; color: #2474ef; }
+.conversation-item b { color: #4c566d; font-size: 13px; max-width: 148px; }
+.conversation-item.active b { color: #2474ef; }
+.conversation-item span { color: #9299a9; font-size: 11px; }
+.conversation-item:focus-visible, .prompt-grid button:focus-visible { outline: 2px solid #2474ef; outline-offset: -2px; }
+.chat-panel { min-height: 0; overflow: hidden; background: #fff; }
+.chat-topbar { flex-shrink: 0; padding: 16px 24px; border-color: #eceef3; }
+.chat-topbar .inline-controls { min-width: 0; }
+.chat-topbar b { color: #37415a; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px; }
+.chat-topbar p { color: #9299a9; font-size: 11px; margin: 6px 0 0 36px; }
+.assistant-avatar, .message-avatar { background: linear-gradient(135deg, #a16add, #447fec); color: #fff; border-radius: 50%; }
+.assistant-avatar { width: 28px; height: 28px; flex-shrink: 0; }
+.model-switch :deep(.el-select__placeholder) { font-size: 12px; }
+.chat-messages { min-height: 100px; max-height: none; padding: 28px max(24px, calc((100% - 860px) / 2)); overscroll-behavior: contain; }
+.chat-message { gap: 10px; margin-bottom: 28px; align-items: flex-start; }
+.message-avatar { width: 28px; height: 28px; margin-top: 2px; }
+.message-content { flex: 0 1 auto; max-width: calc(100% - 38px); padding: 14px 16px; border: 1px solid #e4e7ee; border-radius: 4px 14px 14px; font-size: 14px; color: #424c64; background: #fff; }
+.chat-message.assistant .message-content { flex: 1; }
+.message-label { color: #727c90; font-size: 11px; font-weight: 500; margin-bottom: 10px; }
+.message-label > span { color: #9299a9; font-size: 11px; overflow-wrap: anywhere; }
+.preserve-text { line-height: 1.85; }
+.chat-message.user { justify-content: flex-end; padding-left: 38px; }
+.chat-message.user .message-avatar, .chat-message.user .message-label { display: none; }
+.chat-message.user .message-content { max-width: 85%; background: #2474ef; border-color: #2474ef; color: #fff; border-radius: 14px 14px 4px; padding: 12px 16px; }
+.tool-step { color: #737f95; background: #f5f7fb; font-size: 12px; }
+.generating-dot:before { background: #2474ef; }
+.assistant-welcome { padding: 32px 8px 12px; }
+.assistant-orb { width: 54px; height: 54px; font-size: 29px; border-radius: 17px; margin-bottom: 22px; color: #fff; background: linear-gradient(135deg, #a16add, #447fec); box-shadow: 0 8px 24px #697dde22; }
+.assistant-welcome h2 { color: #37415a; font-size: 23px; font-weight: 600; }
+.assistant-welcome > p { color: #80899d; font-size: 13px; }
+.prompt-grid { margin: 24px auto; }
+.prompt-grid button { border-color: #e4e7ee; background: #fff; padding: 18px; border-radius: 12px; color: #6383bf; }
+.prompt-grid button:hover { background: #f6f9ff; border-color: #bed6fc; }
+.prompt-grid b { color: #4c566d; font-size: 13px; }
+.prompt-grid button > span:last-child { color: #8992a5; font-size: 12px; }
+.model-note { font-size: 12px; color: #8992a5; }
+.chat-composer { flex-shrink: 0; padding: 8px max(24px, calc((100% - 860px) / 2)) 20px; border-top: 0; background: #fff; }
+.composer-context { gap: 8px; margin: 0 4px 10px; }
+.composer-context > .el-select { flex: 1 1 140px; min-width: 0; max-width: 220px; }
+.composer-context :deep(.el-select__wrapper) { background: #f7f8fb; box-shadow: none !important; }
+.composer-context :deep(.el-select__placeholder) { font-size: 12px; }
+.composer-surface { padding: 4px 12px 10px; border: 1px solid #e4e7ee; border-radius: 16px; box-shadow: 0 3px 12px #2538580d; transition: border-color .2s, box-shadow .2s; }
+.composer-surface:focus-within { border-color: #91b9f8; box-shadow: 0 0 0 3px #2474ef0a; }
+.chat-composer :deep(.el-textarea__inner) { min-height: 70px !important; box-shadow: none; background: transparent; padding: 10px 0; color: #37415a; font-size: 14px; line-height: 1.7; border-radius: 0; }
+.chat-composer :deep(.el-textarea__inner::placeholder) { color: #a1a8b7; }
+.composer-bottom { gap: 12px; padding-top: 6px; }
+.composer-bottom > div { gap: 10px; flex-wrap: wrap; }
+.composer-bottom .small { color: #9299a9; font-size: 11px; }
+.composer-bottom :deep(.el-checkbox__label) { color: #80899d; font-size: 11px; }
+.composer-bottom :deep(.el-button) { border-radius: 18px; }
+.composer-bottom :deep(.el-button--primary) { min-width: 76px; }
+.composer-bottom :deep(.el-button--primary.is-disabled) { background: #c7cbd4; border-color: #c7cbd4; }
+.draft-strip { flex-shrink: 0; background: #f8faff; border-color: #e4e7ee; }
+.draft-strip .section-toolbar b { color: #4c566d; font-size: 13px; }
+.draft-card { border-color: #e4e7ee; flex-wrap: wrap; }
+.draft-card > .draft-metadata { flex: 1 1 100%; font-size: 12px; color: #727c90; line-height: 1.6; overflow-wrap: anywhere; }
+@media (max-width: 1100px) {
+  .chat-topbar { align-items: flex-start; flex-wrap: wrap; gap: 12px; }
+  .model-switch { flex-direction: row; flex-wrap: wrap; }
+  .chat-topbar b { max-width: 240px; }
+  .composer-bottom .small { display: none; }
+}
+@media (max-width: 640px) {
+  .assistant-workspace { display: flex; flex-direction: column; }
+  .conversation-sidebar { width: 100%; flex-shrink: 0; padding: 10px 12px; max-height: 132px; border-bottom-color: #e4e7ee; }
+  .conversation-sidebar > :deep(.el-input) { width: calc(100% - 128px); margin-left: 10px; }
+  .conversation-sidebar > .el-button { width: 112px; }
+  .conversation-item { max-width: 148px; padding: 8px; margin-top: 6px; }
+  .chat-topbar { padding: 12px; gap: 10px; }
+  .chat-topbar p { display: none; }
+  .chat-topbar b { max-width: 200px; }
+  .model-switch { width: 100%; }
+  .model-switch > .el-select { flex: 1; width: 0 !important; }
+  .chat-messages { padding: 18px 12px; }
+  .message-content { padding: 12px; font-size: 13px; }
+  .chat-message.user { padding-left: 0; }
+  .chat-message.user .message-content { max-width: 90%; }
+  .assistant-welcome { padding: 12px 0; }
+  .assistant-welcome h2 { font-size: 20px; }
+  .prompt-grid { gap: 8px; margin: 16px 0; }
+  .prompt-grid button { padding: 12px; }
+  .chat-composer { padding: 6px 12px 12px; }
+  .composer-context { gap: 6px; margin-inline: 0; }
+  .composer-context > .el-select { flex: 1 1 85px; width: 0 !important; }
+  .composer-surface { padding-inline: 10px; border-radius: 12px; }
+  .composer-bottom { align-items: flex-end; gap: 6px; }
+  .composer-bottom > div { gap: 4px; }
+  .composer-bottom :deep(.el-button) { padding-inline: 10px; font-size: 12px; }
+  .draft-strip { max-height: 160px; padding-inline: 12px; }
+}
 </style>
