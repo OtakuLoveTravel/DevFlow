@@ -197,3 +197,21 @@ it('当前详情与路由任务不一致时，AI确认和撤销均不发请求',
 it('旧任务确认响应晚返回不得关闭新任务的AI弹窗或覆盖说明',async()=>{let finishConfirm!:(value:Response)=>void;vi.mocked(fetch).mockImplementation(async(path,options)=>String(path)==='/api/v1/tasks/a/set_ai_execution'&&options?.method==='POST'?new Promise(resolve=>finishConfirm=resolve):new Response(JSON.stringify(String(path)==='/api/v1/tasks/a'?{id:'a',version:3,status:'todo',execution_mode:'standard',allowed_actions:['set_ai_execution'],ai_instructions:'A说明'}:String(path)==='/api/v1/tasks/b'?{id:'b',version:3,status:'todo',execution_mode:'standard',allowed_actions:['set_ai_execution'],ai_instructions:'B说明'}:[])));const {state,app}=mount(TaskDetail,{id:'a'});await flush();state.openAiConfirmation();const pending=state.saveAiConfirmation();await flush();(app as any)._instance.props.id='b';await flush();await flush();state.openAiConfirmation();expect(state.aiDialog).toBe(true);expect(state.aiInstructions).toBe('B说明');finishConfirm(new Response('{}'));await pending;await flush();expect(state.aiDialog).toBe(true);expect(state.aiInstructions).toBe('B说明');expect(state.task.id).toBe('b');expect(writes()).toHaveLength(1);expect(writes()[0]![0]).toBe('/api/v1/tasks/a/set_ai_execution');app.unmount()})
 
 it('编辑草稿切换执行方式后若已切换任务，不继续向新任务发送PATCH',async()=>{let finishMode!:(value:Response)=>void;vi.mocked(fetch).mockImplementation(async(path,options)=>String(path)==='/api/v1/tasks/a/set_execution_mode'&&options?.method==='POST'?new Promise(resolve=>finishMode=resolve):new Response(JSON.stringify(String(path)==='/api/v1/tasks/a'?{id:'a',version:3,status:'draft',execution_mode:'standard',description:'原说明',allowed_actions:['edit']}:String(path)==='/api/v1/tasks/b'?{id:'b',version:3,status:'draft',execution_mode:'standard',allowed_actions:['edit']}:[])));const {state,app}=mount(TaskDetail,{id:'a'});await flush();const pending=state.saveEdit({execution_mode:'remote',description:'新说明'});await flush();(app as any)._instance.props.id='b';await flush();await flush();finishMode(new Response(JSON.stringify({version:4})));await pending;expect(writes()).toHaveLength(1);expect(writes()[0]![0]).toBe('/api/v1/tasks/a/set_execution_mode');expect(state.task.id).toBe('b');expect(state.task.execution_mode).toBe('standard');app.unmount()})
+
+
+it('助手建议区仅保留待确认建议与未发布草稿，已发布和已完成任务不再占用空间',async()=>{
+ const {state,app}=mount(AssistantPanel);await flush()
+ state.current={id:'conv',drafts:[{id:'proposal',staged:true,status:'staged'},{id:'draft',staged:false,status:'draft'},...['todo','in_progress','pending_review','accepted','cancelled'].map(status=>({id:status,staged:false,status}))]}
+ expect(state.drafts.map((row:any)=>row.id)).toEqual(['proposal','draft'])
+ state.current.drafts=state.current.drafts.filter((row:any)=>!['proposal','draft'].includes(row.id))
+ expect(state.drafts).toEqual([]);expect(writes()).toHaveLength(0);app.unmount()
+})
+
+it('助手发布后刷新建议区，混合选择不向接口提交已处理任务',async()=>{
+ const {state,app}=mount(AssistantPanel);await flush()
+ state.current={id:'conv',drafts:[{id:'draft',status:'draft',version:3},{id:'done',status:'accepted',version:5}]};state.selectedDrafts=['draft','done']
+ vi.mocked(fetch).mockImplementation(async(path,options)=>new Response(JSON.stringify(options?.method==='POST'?{results:[{ok:true}]}:{id:'conv',drafts:[{id:'draft',status:'todo'},{id:'done',status:'accepted'}]})))
+ await state.publishDrafts();expect(JSON.parse(String(writes()[0]![1]!.body))).toEqual({task_ids:['draft'],versions:{draft:3}})
+ expect(state.drafts).toEqual([]);expect(state.selectedDrafts).toEqual([])
+ await state.publishDrafts();expect(writes()).toHaveLength(1);app.unmount()
+})
