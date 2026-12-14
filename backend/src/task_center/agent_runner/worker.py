@@ -1,0 +1,51 @@
+"""Project-local worker guard. Stdlib only; no credentials, network or state writes."""
+import json
+import os
+from pathlib import Path
+import stat
+import time
+
+
+class WorkerStopped(Exception):
+    pass
+
+
+def project_path(path, directory):
+    root = Path(directory).resolve(strict=True)
+    path = Path(path).absolute()
+    if not path.is_relative_to(root) or '..' in path.relative_to(root).parts:
+        raise WorkerStopped('LOCAL_PATH_OUTSIDE_PROJECT')
+    current = root
+    for part in path.relative_to(root).parts:
+        current = current / part
+        if current.is_symlink():
+            raise WorkerStopped('LOCAL_SYMLINK_REJECTED')
+    return path
+
+
+def read_json(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise WorkerStopped('LOCAL_FILE_INVALID')
+        data = stream.read(2097153)
+    if len(data) > 2097152:
+        raise WorkerStopped('LOCAL_FILE_TOO_LARGE')
+    value = json.loads(data)
+    if not isinstance(value, dict):
+        raise WorkerStopped('LOCAL_FILE_INVALID')
+    return value
+
+
+def check_assignment(path, directory, thread_id, *, now=None):
+    path = project_path(path, directory)
+    assignment = read_json(path)
+    control = read_json(project_path(path.parent/'control.json', directory))
+    now = time.time() if now is None else now
+    if (not thread_id or control.get('thread_id') != thread_id
+            or not control.get('allowed') or control.get('valid_until', 0) <= now
+            or control.get('run_id') != assignment.get('run_id')
+            or control.get('requirements_sha256') != assignment.get('requirements_sha256')
+            or Path(assignment.get('directory', '')).resolve() != Path(directory).resolve()):
+        raise WorkerStopped('LOCAL_EXECUTION_STOPPED')
+    return assignment

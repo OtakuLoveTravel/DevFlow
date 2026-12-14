@@ -26,12 +26,12 @@ python3 scripts/subscribe.py --subscription http://192.168.1.105:8000/agent-subs
 
 ## 定时任务与启停
 
-首次安装默认暂停。用户当前明确要求暂停，不能因服务器部署完成、成功读取订阅或重复安装而自行恢复。Skill本身不会每五分钟醒来；必须注册客户端定时任务。
+首次安装默认暂停。用户明确要求暂停时，不能因服务器部署完成、成功读取订阅或重复安装而自行恢复；更新已有订阅保留其当前启停选择。Skill本身不会每30分钟醒来；必须注册客户端定时任务。
 
 - 在安装目录创建 `runtime/.venv`，用该Python安装 `runtime/requirements.txt`，核对可导入MCP SDK。别使用目标项目的依赖环境代替执行器环境。
 - 本地执行器最多6个任务槽位（默认6，可设1–6）；相同仓库目录串行，隔离且未确认停止的任务仍占槽，超出容量等待下轮，不自行创建worktree。
 - 读取生成的 `schedule.json`。Codex先发现 `automation_update`，查重后创建/更新个人独立cron任务；扫描定时会话使用 `projectId:null`，不归属任何业务项目，以命令workdir指定个人控制目录。使用文件中的prompt、频率及PAUSED状态。模型沿用客户端默认，不自行选新模型。回读核对无项目归属和暂停状态。创建/更新成功后把真实automation ID保存到个人 `schedule.json` 的 `automation_id`，供重新订阅时更新原任务。
-- 用户明确启用时，先验证105服务、个人身份、项目映射；将本人配置 `paused` 改为false，移除本人状态目录PAUSED标记，启动一分钟监督服务，再将本人五分钟扫描任务启用并回读。不操作其他人的订阅。
+- 用户明确启用时，先验证105服务、个人身份、项目映射；将本人配置 `paused` 改为false，移除本人状态目录PAUSED标记，启动一分钟监督服务，再将本人每30分钟扫描任务启用并回读。不操作其他人的订阅。
 - macOS监督配置由 `runtime/scripts/codex_supervisor.py --config <个人配置> --print-plist` 生成；多个订阅使用个人唯一服务名。其他系统将该脚本作为用户服务运行，每分钟监督。没有持续监督条件时保持暂停，不让任务拿到租约后失联。
 - 暂停时先暂停扫描、标记本人配置暂停，再停止本人监督服务，检查在途会话。停止不等于清空记录；失租/取消后仓库隔离，确认旧命令退出后才执行recover。
 
@@ -49,17 +49,23 @@ python3 subscribe.py --subscription http://192.168.1.105:8000/agent-subscription
 
 ## 执行合同
 
-五分钟扫描会话不放在业务项目下；只有领取后开启的开发会话才归属目标项目。扫描返回本次 `dispatches` 后，先核对目标项目，再用明确projectId和local环境新建独立任务会话；标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id、run_id。内部仍按任务ID和run_id绑定、回填，不能靠标题判断身份。创建成功后attach真实threadId。开发会话禁止projectless、最近会话、自动worktree或重复派发。不确定是否创建成功时保留隔离并报告，不盲目重试。
+每30分钟扫描会话不放在业务项目下；只有领取后开启的开发会话才归属目标项目。扫描返回本次 `dispatches` 后，先核对目标项目，再用明确projectId和local环境新建独立任务会话；标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id、run_id。内部仍按任务ID和run_id绑定、回填，不能靠标题判断身份。创建成功后attach真实threadId。开发会话禁止projectless、最近会话、自动worktree或重复派发。不确定是否创建成功时保留隔离并报告，不盲目重试。
 
 ### 本地访问权限与失败处理
 
-首次扫描和每个新任务会话执行Runner前，核对中央 `state_dir` 是否在会话可写范围内，以及平台网络是否可达。Runner的check也需要锁定并更新中央状态，不是纯只读命令；仅能读取Skill目录不代表能执行check。受限时，首个命令即按客户端现有审批机制申请所需访问，避免先执行一次必然失败的命令。Codex的exec_command使用 `sandbox_permissions=require_escalated` 和准确用途说明；按客户端规则可申请只覆盖“执行器Python、Runner脚本、--config个人配置”的精确 `prefix_rule`，不得申请宽泛Python/shell前缀，不关闭沙箱、不扩大全局权限。审批拒绝后停止并说明，不能绕过。
+扫描及订阅维护会话执行Runner前，核对中央 `state_dir` 写入范围和平台网络权限。Codex受限时按现有审批机制为首个Runner命令申请所需访问，可使用准确限定执行器Python、Runner脚本和本人 `--config` 的prefix_rule，不申请宽泛解释器或shell前缀，不关闭沙箱。新开发会话只执行 `devflow_worker.py` 读取项目内任务单，不需要写中央状态、读取Key或访问平台网络；不要要求开发会话调用中央Runner。
 
-`LOCAL_PERMISSION_DENIED`（旧版为 `PermissionError`）表示本地访问被拒绝，不等于平台Key无效或任务授权被撤销；输出的 `stage` 区分config、validation、state_lock、execution，`errno`保留系统错误号，不回显异常原文或Key。按审批机制重跑原命令，check成功前不操作代码，不能仅据此block、recover或轮换Key。平台鉴权、权限、租约及任务状态错误仍按原规则停止。
+`LOCAL_PERMISSION_DENIED`（旧版为 `PermissionError`）表示本地访问被拒绝，不等于平台Key无效或任务授权被撤销；输出的 `stage` 区分config、validation、state_lock、execution，`errno`保留系统错误号，不回显异常原文或Key。按审批机制重跑原命令，授权检查成功前不操作代码，不能仅据此block、recover或轮换Key。平台鉴权、权限、租约及任务状态错误仍按原规则停止。
 
-补丁格式、命令参数、编译或测试等可修正的开发工具错误，应在授权范围内自行修正、重试并记录失败及复验结果，每轮操作前仍须check。一次工具失败不等于业务阻塞，不要求用户重新授权。需求缺失、权限或租约失效、真实外部依赖阻塞、超过轮次/时限才停止并按相应规则报告。已被旧提示词标记blocked的任务不能直接继续；先确认旧会话与命令停止，再由订阅维护者使用recover保留历史、重新扫描领取并创建新会话，工作会话不能自行解除隔离。
+补丁格式、命令参数、编译或测试等可修正的开发工具错误，应在授权范围内自行修正、重试并记录失败及复验结果，每轮操作前仍须本地只读检查。一次工具失败不等于业务阻塞，不要求用户重新授权。需求缺失、权限或租约失效、真实外部依赖阻塞、超过轮次/时限才停止并按相应规则报告。已被旧提示词标记blocked的任务不能直接继续；先确认旧会话与命令停止，再由订阅维护者使用recover保留历史、重新扫描领取并创建新会话，工作会话不能自行解除隔离。
 
-任务会话按Runner提示先check，再读取需求与获准材料、开发、验证修复、复验、中文本地Git提交，上传证据后执行 `finish --evidence <JSON>` 登记本地完成，并停止后续代码操作。finish不访问平台，断网也保存证据。每五分钟scan先核对finish记录的提交SHA、干净工作区、至少两轮验证、当前需求与有效租约，自动submit_result回填pending_review；成功后腾出槽位再派发。失败保留证据和隔离，下轮按原请求ID恢复。不根据进程退出、聊天里的“完成”或100%进度猜测成功。每次关键变化progress，一分钟监督续租并每半小时回报。主执行人是本人，或 `collaborator_ids` 包含本人，均属于本人执行任务；不要仅按 `assignee_id` 过滤。两者在scope、项目授权和allowed_actions允许时都可领取，领取不改主执行人，同任务仅一个有效租约。仅管理/任务负责人身份不等于执行成员。任务还必须 ai_execution_confirmed=true 且 ai_instructions 非空；先阅读人工确认的 ai_instructions，按其中明确的目标、修改范围和完成要求执行。未确认任务不进入订阅；不能替用户补造确认、转用REST确认或绕过过滤。只读、未领取、远程人工任务和草稿不启动开发。确认撤销后停止；人员修改范围后须重新确认，旧证据不能送验新范围。
+新开发会话只负责读取人工需求与授权材料、分析、开发、多轮验证、中文本地Git提交，最后将成果原子写到项目内 `.agent-tmp/devflow/<run_id>/result.json`。每轮关键操作前用本地只读 `devflow_worker.py --assignment <assignment.json>` 核对授权检查点；不联网、不读取Key、不写中央状态，不执行progress、block、finish、upload或submit。标题仅为功能说明。检查点每分钟复核，最长120秒失效；撤权、失租、取消、暂停或复核故障时停止代码操作，不改写检查点。需求变化须重读并复验。
+
+成果JSON包含status、run_id、thread_id、requirements_sha256；completed结果还须真实commit_sha、summary、test_evidence、至少两轮verification_rounds、artifact_paths和links。真实业务阻塞写blocked及summary，不将可修正工具错误当阻塞。结果先写同目录临时文件再原子替换，完成后停止改代码。获准材料由调度器通过MCP预取到项目内独立文本文件，任务单只引用路径及摘要；材料失败先重试，不带缺失材料启动任务。交接目录必须被Git忽略，禁止软链或越出项目。
+
+一分钟监督负责复核授权、续租、本地成果识别和每半小时进度回报；回报基于实际工作区变化和完成证据，不编造百分比或测试结果。每30分钟scan核对本地结果、当前需求、租约、SHA、干净工作区和两轮验证，调度器负责附件上传和submit_result，止于pending_review。新会话绑定时由调度器清除旧阻塞说明。旧运行任务保留原协议，旧finish记录仍可对账。超时沿用原请求ID重放，不重复提交；聊天“完成”、100%进度或进程退出不能代替成果证据。
+
+主执行人是本人，或 `collaborator_ids` 包含本人，均属于本人执行任务；不要仅按 `assignee_id` 过滤。两者在scope、项目授权和allowed_actions允许时都可领取，领取不改主执行人，同任务仅一个有效租约。仅管理/任务负责人身份不等于执行成员。任务还必须 ai_execution_confirmed=true 且 ai_instructions 非空；先阅读人工确认的 ai_instructions，按其中明确的目标、修改范围和完成要求执行。未确认任务不进入订阅；不能替用户补造确认、转用REST确认或绕过过滤。只读、未领取、远程人工任务和草稿不启动开发。确认撤销后停止；人员修改范围后须重新确认，旧证据不能送验新范围。
 
 平台业务写入只走Runner/MCP；接口不支持时阻塞，不能转用浏览器、人类登录、REST或SQL绕过。送验止于pending_review，不自行accepted，不默认推送或部署。
 

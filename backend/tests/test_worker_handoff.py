@@ -1,0 +1,187 @@
+"""新会话仅写项目内成果，平台同步由调度器完成。"""
+import json
+from pathlib import Path
+
+import pytest
+
+from test_agent_runner import setup_runner, run, commit, evidence
+
+
+@pytest.fixture
+def handoff(setup_runner):
+    r, p, repo, clock = setup_runner
+    (repo/'.git/info/exclude').write_text('.agent-tmp/\n')
+    commit(repo, '初始：基线')
+    r.config['worker_handoff'] = True
+    d = run(r.scan())['dispatches'][0]
+    run(r.attach('t1', d['run_id'], 'thread'))
+    root = repo/'.agent-tmp/devflow'/d['run_id']
+    return r, p, repo, clock, root
+
+
+def outcome(root, sha, **changes):
+    assignment = json.loads((root/'assignment.json').read_text())
+    data = {**evidence(sha), 'status':'completed', 'run_id':assignment['run_id'],
+            'thread_id':'thread', 'requirements_sha256':assignment['requirements_sha256'], **changes}
+    (root/'result.json').write_text(json.dumps(data))
+
+
+def test_scheduler_submits_project_local_outcome_once(handoff):
+    r, p, repo, _, root = handoff
+    outcome(root, commit(repo))  # worker不接触平台、Key或中央状态。
+    result = run(r.scan())
+    assert result['submitted'][0]['task_id'] == 't1'
+    assert r.state['jobs']['t1']['state'] == 'pending_review'
+    assert run(r.scan())['submitted'] == []
+    assert len([n for n, _ in p.calls if n == 'submit_result']) == 1
+
+
+def test_scheduler_clears_previous_block_when_new_worker_is_attached(handoff):
+    r, p, _, _, _ = handoff
+    reports = [a for n,a in p.calls if n=='update_progress']
+    assert reports[-1]['blocked_reason'] == '' and reports[-1]['blocked_until'] is None
+    assert reports[-1]['progress'] == 0
+
+
+@pytest.mark.parametrize('changes', [
+    {'run_id':'foreign'}, {'thread_id':'foreign'}, {'requirements_sha256':'stale'},
+    {'verification_rounds':[]}, {'commit_sha':'invalid'},
+])
+def test_invalid_local_outcome_never_submitted(handoff, changes):
+    r, p, repo, _, root = handoff
+    outcome(root, commit(repo), **changes)
+    result = run(r.scan())
+    assert result['issues'] and not result['submitted']
+    assert not any(n == 'submit_result' for n, _ in p.calls)
+    assert r.state['jobs']['t1']['quarantined']
+
+
+@pytest.mark.parametrize('reason', ['revoked', 'network', 'paused'])
+def test_control_fails_closed_on_revocation_outage_or_pause(handoff, reason):
+    r, p, _, clock, root = handoff
+    assert json.loads((root/'control.json').read_text())['allowed'] is True
+    if reason == 'revoked': p.task['ai_execution_confirmed'] = False
+    elif reason == 'paused': r.config['paused'] = True
+    else:
+        async def offline(*_): raise TimeoutError()
+        p.call = offline
+    run(r.supervise())
+    assert json.loads((root/'control.json').read_text())['allowed'] is False
+
+
+def test_offline_worker_guard_stops_on_expired_or_foreign_control(handoff):
+    from task_center.agent_runner.worker import check_assignment, WorkerStopped
+    _, _, repo, clock, root = handoff
+    assert check_assignment(root/'assignment.json', repo, 'thread', now=clock[0])['task']['title'] == '开发任务'
+    with pytest.raises(WorkerStopped): check_assignment(root/'assignment.json', repo, 'foreign', now=clock[0])
+    with pytest.raises(WorkerStopped): check_assignment(root/'assignment.json', repo, 'thread', now=clock[0]+121)
+
+
+def test_scheduler_reports_real_block_and_releases_lease(handoff):
+    r, p, repo, _, root = handoff
+    outcome(root, '', status='blocked', summary='外部测试环境不可用')
+    run(r.scan())
+    assert r.state['jobs']['t1']['state'] == 'blocked'
+    assert any(n == 'release_claim' for n, _ in p.calls)
+    assert not any(n == 'submit_result' for n, _ in p.calls)
+
+
+def test_handoff_symlink_is_rejected_before_claim(setup_runner, tmp_path):
+    r, p, repo, _ = setup_runner
+    r.config['worker_handoff'] = True
+    (repo/'.git/info/exclude').write_text('.agent-tmp/\n')
+    (repo/'.agent-tmp').symlink_to(tmp_path, target_is_directory=True)
+    assert run(r.scan())['issues']
+    assert not any(n == 'claim_task' for n, _ in p.calls)
+
+
+def test_local_path_rejects_parent_escape(tmp_path):
+    from task_center.agent_runner.worker import project_path, WorkerStopped
+    with pytest.raises(WorkerStopped): project_path(tmp_path/'../outside', tmp_path)
+
+
+def test_scheduler_uploads_local_artifacts_without_changing_requirements(handoff):
+    r, p, repo, _, root = handoff
+    artifact = root/'report.txt'; artifact.write_text('真实验收报告')
+    original = p.call
+    async def platform(name, args):
+        if name == 'prepare_upload':
+            return {'upload_id':'upload1','upload_url':'/upload','expires_at':'2099-01-01T00:00:00+00:00'}
+        if name == 'complete_upload':
+            p.task['files'] = [{'id':'out1','kind':'output'}]
+            return {'file_id':'out1','ready':True}
+        return await original(name, args)
+    async def put(url, content):
+        assert url == '/upload' and content == '真实验收报告'.encode()
+    p.call = platform; p.put = put
+    outcome(root, commit(repo), artifact_paths=[str(artifact.relative_to(repo))])
+    assert run(r.scan())['submitted'][0]['task_id'] == 't1'
+    assert [a['file_ids'] for n, a in p.calls if n=='submit_result'] == [['out1']]
+
+
+def test_old_evidence_not_used_after_real_requirement_change(handoff):
+    r, p, repo, _, root = handoff
+    outcome(root, commit(repo))
+    p.task['ai_instructions'] = '人员确认的新范围'
+    assert not run(r.scan())['submitted']
+    assert not any(n=='submit_result' for n, _ in p.calls)
+
+
+def test_temporary_material_failure_retries_before_claim(setup_runner):
+    r, p, repo, _ = setup_runner
+    r.config['worker_handoff'] = True
+    (repo/'.git/info/exclude').write_text('.agent-tmp/\n')
+    p.task['files'] = [{'id':'source1','kind':'source'}]
+    original = p.call
+    attempts = []
+    async def material(name, args):
+        if name == 'get_file_text':
+            attempts.append(args['file_id'])
+            if len(attempts) == 1: raise TimeoutError()
+            return {'text':'人工授权材料', 'next_cursor':None}
+        return await original(name, args)
+    p.call = material
+    assert run(r.scan())['dispatches'] == []
+    assert not any(n=='claim_task' for n, _ in p.calls)
+    d = run(r.scan())['dispatches'][0]
+    assignment = json.loads((repo/'.agent-tmp/devflow'/d['run_id']/'assignment.json').read_text())
+    assert assignment['materials'][0]['file_id'] == 'source1'
+    assert Path(assignment['materials'][0]['path']).read_text() == '人工授权材料'
+    assert attempts == ['source1','source1']
+
+
+def test_large_material_does_not_make_assignment_unreadable(setup_runner):
+    from task_center.agent_runner.worker import check_assignment
+    r, p, repo, clock = setup_runner
+    r.config['worker_handoff'] = True
+    (repo/'.git/info/exclude').write_text('.agent-tmp/\n')
+    p.task['files'] = [{'id':'source1','kind':'source'}]
+    original = p.call
+    async def material(name, args):
+        if name == 'get_file_text': return {'text':'中'*800000, 'next_cursor':None}
+        return await original(name, args)
+    p.call = material
+    d = run(r.scan())['dispatches'][0]
+    run(r.attach('t1', d['run_id'], 'thread'))
+    root = repo/'.agent-tmp/devflow'/d['run_id']
+    assignment = check_assignment(root/'assignment.json', repo, 'thread', now=clock[0])
+    assert Path(assignment['materials'][0]['path']).stat().st_size == 2400000
+    assert (root/'assignment.json').stat().st_size < 20000
+
+
+def test_identical_artifact_contents_keep_distinct_filenames(handoff):
+    r, p, repo, _, root = handoff
+    (root/'one.txt').write_text('same'); (root/'two.txt').write_text('same')
+    original = p.call; names = []
+    async def platform(name, args):
+        if name == 'prepare_upload':
+            names.append(args['filename'])
+            return {'upload_id':args['filename'],'upload_url':'/upload','expires_at':'2099-01-01T00:00:00+00:00'}
+        if name == 'complete_upload': return {'file_id':args['upload_id'],'ready':True}
+        return await original(name, args)
+    async def put(url, content): pass
+    p.call = platform; p.put = put
+    outcome(root, commit(repo), artifact_paths=[str((root/n).relative_to(repo)) for n in ['one.txt','two.txt']])
+    assert run(r.scan())['submitted']
+    assert names == ['one.txt','two.txt']
+    assert [a['file_ids'] for n,a in p.calls if n=='submit_result'] == [['one.txt','two.txt']]

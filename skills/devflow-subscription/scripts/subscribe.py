@@ -80,7 +80,7 @@ def personal_config(manifest,profile,account,key_file,installed,mappings):
         'mcp_url':manifest['mcp_url'],'subscription_url':manifest['base_url']+'/agent-subscription',
         'token_file':str(Path(key_file).expanduser().resolve()),'state_dir':str(personal/'state'),
         'controller_directory':str(personal),'controller_project_id':None,
-        'projects':mappings,'paused':True,'max_parallel_tasks':6,'max_runtime_seconds':14400,
+        'projects':mappings,'paused':True,'max_parallel_tasks':6,'max_runtime_seconds':14400,'worker_handoff':True,
         'insecure_http_hosts':[host.hostname] if host.scheme=='http' else []}
 
 
@@ -107,16 +107,16 @@ def schedule_descriptor(config,config_path,installed):
     command=shlex.join([str(root/'runtime/.venv/bin/python'),str(root/'runtime/scripts/codex_runner.py'),'--config',str(Path(config_path).resolve())])
     prompt=f'''执行本人 DevFlow 订阅扫描，账户名称 {config['account_name']}；不要读取或输出Key。
 Runner需访问平台网络、读取个人配置与Key安全文件，并读写中央状态目录 {config['state_dir']}。先核对会话权限；目录超出可写根或网络受限时，首个Runner命令即通过客户端现有审批机制申请所需访问。Codex exec_command使用sandbox_permissions=require_escalated及用途说明，可按客户端规则申请仅包含Python、Runner脚本、--config个人配置参数的精确prefix_rule；不得使用宽泛Python或shell前缀，不关闭沙箱、不修改全局权限。审批拒绝则停止并报告。
-扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账本地finish完成记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。本地最多6个任务槽位，同一仓库目录串行；已隔离任务仍占槽。
+每30分钟一轮。扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账项目内result.json成果及旧finish记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。本地最多6个任务槽位，同一仓库目录串行；已隔离任务仍占槽。
 LOCAL_PERMISSION_DENIED或旧版PermissionError只代表本地访问失败，按客户端审批机制重跑原命令，不能据此认定平台凭证失效、block或recover；业务授权和租约错误则停止相应任务操作并报告。
 只有本次响应dispatches非空时，核对客户端list_projects的ID与目录，按dispatch.target、title、prompt创建独立会话。
 开发任务使用create_thread，必须明确dispatch.target的projectId和local环境；不可projectless、worktree或最近项目。会话标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id或run_id。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
 不重复派发或删除状态；创建结果不确定时停止并报告。暂停时不得领取、执行或自行恢复。草稿不自动发布；本人主执行或共同执行人列表包含本人均可依授权执行，不要只筛主执行人；同一任务只有一个有效租约。
 平台变更仅Runner/MCP；不能改用浏览器、人类会话、普通REST或SQL绕过接口。不得自行验收、推送或部署。
-开始后每半小时回报由一分钟监督服务处理，关键事件由任务会话progress。无变化简短记录；持续到用户停用订阅。'''
+开发会话只负责分析、开发、验证、本地提交和项目内成果文件；不要求其调用中央Runner、MCP、progress、finish或submit。状态回填、附件上传、完成识别和送验由扫描及一分钟监督负责；每半小时回报真实工作区观察，不虚构开发百分比或测试通过。无变化简短记录；持续到用户停用订阅。'''
     return {'name':'DevFlow 个人任务订阅：'+config['account_name'],'kind':'cron','executionEnvironment':'local',
         'projectId':None,'status':'PAUSED' if config.get('paused',True) or (Path(config['state_dir'])/'PAUSED').exists() else 'ACTIVE',
-        'rrule':'FREQ=MINUTELY;INTERVAL=5','prompt':prompt}
+        'rrule':'FREQ=MINUTELY;INTERVAL=30','prompt':prompt}
 
 
 def atomic_exchange(left,right):

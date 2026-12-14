@@ -67,7 +67,7 @@ def test_schedule_descriptor_is_paused_and_outside_business_project(tmp_path):
     result=m.schedule_descriptor(c,tmp_path/'config.json',tmp_path/'installed')
     assert result['status']=='PAUSED' and result['projectId'] is None
     assert c['controller_directory'] == str(tmp_path/'installed/personal'/Path(c['state_dir']).parent.name)
-    assert result['rrule']=='FREQ=MINUTELY;INTERVAL=5'
+    assert result['rrule']=='FREQ=MINUTELY;INTERVAL=30'
     assert str(tmp_path/'config.json') in result['prompt']
     assert 'private-test-value' not in result['prompt']
 

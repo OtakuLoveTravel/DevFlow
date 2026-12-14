@@ -15,7 +15,7 @@ def test_public_manifest_and_bundle_deploy_without_personal_secrets(monkeypatch)
     manifest=response.json()
     assert manifest['mcp_url']=='http://192.168.1.105:8000/mcp'
     assert manifest['schedule']['status']=='PAUSED'
-    assert manifest['schedule']['scan_interval_seconds']==300
+    assert manifest['schedule']['scan_interval_seconds']==1800
     skill=c.get('/agent-subscription/SKILL.md');assert skill.status_code==200
     assert hashlib.sha256(skill.content).hexdigest()==manifest['skill_sha256']
     bundle=c.get('/agent-subscription/bundle.zip');assert bundle.status_code==200

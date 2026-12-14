@@ -21,13 +21,17 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .client import PlatformError, normalize_exception
+from .worker import project_path, read_json
 
 ACTIVE = {'claiming', 'dispatching', 'dispatch_uncertain', 'running', 'ready_to_submit'}
 STOP_CODES = {'FORBIDDEN', 'NOT_FOUND', 'LEASE_EXPIRED', 'LEASE_CONFLICT', 'AGENT_EXECUTION_FORBIDDEN', 'UNAUTHENTICATED', 'CREDENTIAL_EXPIRED','PASSWORD_CHANGE_REQUIRED','ACCOUNT_KEY_MISMATCH'}
 
 
 def requirements(task):
-    return {key: task.get(key) for key in ('title', 'description', 'acceptance_criteria', 'deliverable', 'require_file', 'fields', 'execution_context', 'files', 'dependency_ids', 'ai_execution_confirmed', 'ai_instructions')}
+    value = {key: task.get(key) for key in ('title', 'description', 'acceptance_criteria', 'deliverable', 'require_file', 'fields', 'execution_context', 'files', 'dependency_ids', 'ai_execution_confirmed', 'ai_instructions')}
+    # Uploaded deliverables are outputs, not a change to the human requirements.
+    value['files'] = [f for f in (task.get('files') or []) if f.get('kind') != 'output']
+    return value
 
 
 def includes_executor(task, user_id):
@@ -122,6 +126,132 @@ class Runner:
 
     def paused(self):
         return self.config.get('paused', False) or (self.root / 'PAUSED').exists()
+
+    def handoff_root(self, job):
+        if not re.fullmatch(r'[a-f0-9-]{36}', job['run_id']):
+            raise RunnerError('RUN_MISMATCH')
+        return project_path(Path(job['directory'])/'.agent-tmp/devflow'/job['run_id'], job['directory'])
+
+    def handoff_json(self, job, name, data):
+        content = json.dumps(data, ensure_ascii=False, indent=2).encode()
+        if len(content)>2097152:
+            raise RunnerError('LOCAL_FILE_TOO_LARGE')
+        self.handoff_write(job, name, content)
+
+    def handoff_write(self, job, name, content):
+        root = self.handoff_root(job)
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Unique exclusive temporary files prevent following a worker-created symlink.
+        tmp = root / ('.'+uuid.uuid4().hex+'.tmp')
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(content)
+                stream.flush(); os.fsync(stream.fileno())
+            os.replace(tmp, root/name)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def worker_control(self, job, allowed=False, reason='等待调度授权'):
+        if job.get('worker_protocol') != 'local-files-v1':
+            return
+        expiry = datetime.fromisoformat(job['expires_at']).timestamp() if job.get('expires_at') else 0
+        self.handoff_json(job, 'control.json', {'run_id':job['run_id'], 'thread_id':job.get('thread_id'),
+            'requirements_sha256':self.requirement_digest(job['snapshot']),
+            'allowed':bool(allowed and not self.paused() and job['state']=='running'),
+            'valid_until':min(self.now()+120, expiry) if allowed else 0, 'reason':reason})
+
+    async def assignment_materials(self, task):
+        return [await self.file_text(item['id']) for item in task.get('files', []) if item.get('kind') != 'output']
+
+    async def publish_assignment(self, job, materials=None):
+        if job.get('worker_protocol') != 'local-files-v1':
+            return
+        digest = self.requirement_digest(job['snapshot'])
+        if job.get('assignment_digest') != digest:
+            if materials is None:
+                materials = await self.assignment_materials(job['snapshot'])
+            references = []
+            for material in materials:
+                content = material['text'].encode()
+                name = 'material-'+hashlib.sha256(material['file_id'].encode()).hexdigest()+'.txt'
+                self.handoff_write(job, name, content)
+                references.append({'file_id':material['file_id'], 'path':str(self.handoff_root(job)/name),
+                    'sha256':hashlib.sha256(content).hexdigest(), 'size':len(content)})
+            self.handoff_json(job, 'assignment.json', {'run_id':job['run_id'], 'directory':job['directory'],
+                'requirements_sha256':digest, 'task':job['snapshot'], 'materials':references})
+            job['assignment_digest'] = digest
+            self.save()
+        self.worker_control(job, allowed=True, reason='当前授权有效；每分钟复核，最多120秒失效')
+
+    async def attach(self, task_id, run_id, thread_id):
+        job = self.state['jobs'].get(task_id)
+        if not job or job['run_id'] != run_id or not thread_id:
+            raise RunnerError('RUN_MISMATCH')
+        if job.get('thread_id') and job['thread_id'] != thread_id:
+            raise RunnerError('THREAD_MISMATCH')
+        if job['state'] not in {'dispatching','dispatch_uncertain','running'}:
+            raise RunnerError('EXECUTION_STOPPED')
+        job['thread_id'] = thread_id
+        self.save()
+        if job.get('worker_protocol') == 'local-files-v1':
+            await self.worker_check(task_id, run_id, Path(job['directory']), thread_id)
+            if not job.get('startup_reported'):
+                await self.report(job, job['progress'], '开发会话已绑定，等待项目内成果；状态同步由调度器负责',
+                    blocked_reason='', blocked_until=None)
+                job['startup_reported'] = True
+                self.save()
+            await self.publish_assignment(job)
+        return {'attached':True, 'task_id':task_id, 'thread_id':thread_id}
+
+    async def reconcile_worker(self, job):
+        if job.get('worker_protocol') != 'local-files-v1' or job['state'] != 'running':
+            return
+        path = project_path(self.handoff_root(job)/'result.json', job['directory'])
+        if not path.exists():
+            return
+        result = read_json(path)
+        if result.get('run_id') != job['run_id'] or result.get('thread_id') != job.get('thread_id'):
+            raise RunnerError('LOCAL_RESULT_IDENTITY_MISMATCH')
+        await self.current(job)
+        if result.get('requirements_sha256') != self.requirement_digest(job['snapshot']):
+            raise RunnerError('REQUIREMENTS_CHANGED_REVERIFY')
+        if result.get('status') == 'blocked':
+            reason = result.get('summary', '').strip()
+            if not reason:
+                raise RunnerError('EVIDENCE_REQUIRED')
+            await self.stop_job(job, reason)
+            self.worker_control(job, reason=reason)
+            return
+        if result.get('status') != 'completed':
+            raise RunnerError('LOCAL_RESULT_STATUS_INVALID')
+        self.validate_evidence(job, result)
+        file_ids = []
+        artifacts = result.get('artifact_paths', [])
+        if not isinstance(artifacts, list) or len(artifacts)>20 or any(not isinstance(p,str) for p in artifacts):
+            raise RunnerError('UPLOAD_FILE_REJECTED')
+        for filename in artifacts:
+            path = project_path(Path(job['directory'])/filename, job['directory'])
+            if not path.is_file() or not 0 < path.stat().st_size <= 20971520:
+                raise RunnerError('UPLOAD_FILE_REJECTED')
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            key = str(path)+':'+digest
+            uploads = job.setdefault('artifact_uploads', {})
+            if key not in uploads:
+                uploaded = await self.upload(job['task_id'], job['run_id'], Path(job['directory']), job['thread_id'], str(path))
+                uploads[key] = uploaded['file_id']; self.save()
+            file_ids.append(uploads[key])
+        evidence = {key:result.get(key) for key in ('commit_sha','summary','test_evidence','verification_rounds')}
+        evidence.update(file_ids=file_ids, links=result.get('links', []))
+        await self.current(job)
+        if result['requirements_sha256'] != self.requirement_digest(job['snapshot']):
+            raise RunnerError('REQUIREMENTS_CHANGED_REVERIFY')
+        # The outcome explicitly names the current requirements it verified.
+        job['requirements_changed'] = False
+        await self.finish(job['task_id'], job['run_id'], Path(job['directory']), job['thread_id'], evidence)
+        job['note'] = '本地提交与多轮验证证据已核对，等待下一轮扫描送验'
+        self.save()
+        self.worker_control(job, reason='已接收本地完成证据，等待调度送验；停止代码操作')
 
     async def write(self, job, name, args):
         if self.paused():
@@ -218,6 +348,12 @@ class Runner:
         supervision = await self.supervise()
         result = {'dispatches': [], 'submitted':[], 'drafts': [], 'issues': list(supervision['issues'])}
         for job in list(self.state['jobs'].values()):
+            try:
+                await self.reconcile_worker(job)
+            except Exception as error:
+                job['last_error'] = self.error_code(error)
+                result['issues'].append({'task_id':job['task_id'], 'code':job['last_error']})
+                self.save()
             if job['state'] == 'ready_to_submit':
                 try:
                     await self.submit_ready(job)
@@ -248,8 +384,15 @@ class Runner:
                 if 'claim_task' not in task.get('allowed_actions', []):
                     continue
                 directory, mapping = self.workspace(task)
+                protocol = 'local-files-v1' if self.config.get('worker_handoff', False) else None
+                if protocol:
+                    project_path(directory/'.agent-tmp/devflow', directory)
+                    ignored = subprocess.run(['git','-C',str(directory),'check-ignore','-q','.agent-tmp/devflow/'], capture_output=True)
+                    if ignored.returncode != 0:
+                        raise RunnerError('HANDOFF_DIRECTORY_NOT_IGNORED')
                 if any((j.get('quarantined') or j['state'] in ACTIVE) and j['directory'] == str(directory) for j in self.state['jobs'].values()):
                     continue
+                materials = await self.assignment_materials(task) if protocol else None
                 # A pending_review record can be dispatched again only after a real return.
                 job = {'task_id': ident, 'run_id': str(uuid.uuid4()), 'state': 'claiming', 'directory': str(directory),
                        'project_id': mapping['codex_project_id'], 'version': task['version'], 'snapshot': task,
@@ -257,12 +400,15 @@ class Runner:
                        'progress': task.get('progress', 0), 'note': '已领取，等待指定项目会话启动',
                        'base_head': git(directory, 'rev-parse', 'HEAD', optional=True),
                        'branch': git(directory, 'branch', '--show-current'), 'intent': None}
+                if protocol:
+                    job['worker_protocol'] = protocol
                 self.state['jobs'][ident] = job
                 self.save()
                 await self.write(job, 'claim_task', {'task_id': ident, 'expected_version': task['version'], 'lease_seconds': 900})
                 job['state'] = 'dispatching'
                 job['quarantined'] = True
                 self.save()  # Persist BEFORE exposing the dispatch to the caller.
+                await self.publish_assignment(job, materials)
                 result['dispatches'].append({'task_id': ident, 'run_id': job['run_id'], 'title': task['title'],
                     'target': {'type': 'project', 'projectId': mapping['codex_project_id'], 'environment': {'type': 'local'}},
                     'prompt': self.prompt(job)})
@@ -316,6 +462,8 @@ class Runner:
 
     async def supervise(self):
         if self.paused():
+            for job in self.state['jobs'].values():
+                self.worker_control(job, reason='订阅已暂停')
             return {'paused':True, 'issues':[], 'jobs':self.public_jobs()}
         issues = []
         for job in self.state['jobs'].values():
@@ -325,18 +473,33 @@ class Runner:
                 if job['state'] not in ACTIVE:
                     continue
                 await self.current(job)
+                if datetime.fromisoformat(job['expires_at']).timestamp() - self.now() <= 300:
+                    await self.write(job, 'renew_claim', {'task_id': job['task_id'], 'lease_id': job['lease_id'], 'lease_version': job['lease_version'], 'lease_seconds': 900})
+                await self.reconcile_worker(job)
+                if job['state'] not in ACTIVE:
+                    continue
+                if job.get('worker_protocol') == 'local-files-v1' and job['state']=='running':
+                    head = git(job['directory'], 'rev-parse', 'HEAD', optional=True)
+                    status = git(job['directory'], 'status', '--porcelain')
+                    observed = hashlib.sha256((head+'\n'+status).encode()).hexdigest()
+                    if job.get('observed_worktree') != observed:
+                        job.update(observed_worktree=observed, last_activity_at=self.now())
+                    job['note'] = f"开发会话已绑定；工作区当前{len(status.splitlines())}个改动路径，HEAD {head[:12]}；尚未收到通过校验的完成证据，不据此判断测试通过"
                 age = self.now() - job['started_at']
                 if job['state']!='ready_to_submit' and (age >= self.config.get('max_runtime_seconds', 14400) or (not job.get('thread_id') and age >= 900)):
                     await self.stop_job(job, '执行超过时限或会话派发结果不确定，需要人工检查后恢复')
                     continue
-                if datetime.fromisoformat(job['expires_at']).timestamp() - self.now() <= 300:
-                    await self.write(job, 'renew_claim', {'task_id': job['task_id'], 'lease_id': job['lease_id'], 'lease_version': job['lease_version'], 'lease_seconds': 900})
                 if self.now() - job['last_report_at'] >= 1800:
                     await self.report(job, job['progress'], f"周期回报：{job['note']}；最后会话活动时间戳 {job['last_activity_at']}。本回报不代表新增验证通过。", periodic=True)
+                await self.publish_assignment(job)
             except Exception as error:
                 job['last_error'] = self.error_code(error)
                 issues.append({'task_id': job['task_id'], 'code': job['last_error']})
                 self.save()
+                try:
+                    self.worker_control(job, reason=job['last_error'])
+                except Exception as local_error:
+                    issues.append({'task_id':job['task_id'], 'code':self.error_code(local_error)})
         return {'issues': issues, 'jobs': self.public_jobs()}
 
     async def report(self, job, progress, note, *, periodic=False, **extra):
@@ -351,6 +514,7 @@ class Runner:
     async def stop_job(self, job, reason):
         await self.report(job, job['progress'], reason, blocked_reason=reason)
         await self.write(job, 'release_claim', {'task_id': job['task_id'], 'lease_id': job['lease_id'], 'lease_version': job['lease_version']})
+        self.worker_control(job, reason=reason)
 
     async def worker_check(self, task_id, run_id, directory, thread_id):
         if self.paused():
@@ -493,6 +657,9 @@ class Runner:
         task = (await self.worker_check(task_id, run_id, directory, thread_id))['task']
         if file_id not in {f['id'] for f in task.get('files', [])}:
             raise RunnerError('FILE_NOT_LISTED')
+        return await self.file_text(file_id)
+
+    async def file_text(self, file_id):
         pieces, cursor, seen = [], None, set()
         while True:
             args = {'file_id': file_id, 'limit': 50000}
@@ -516,8 +683,9 @@ class Runner:
         job = self.state['jobs'][task_id]
         digest = hashlib.sha256(content).hexdigest()
         prepared = job.get('upload')
-        if not prepared or job.get('upload_digest') != digest or datetime.fromisoformat(prepared['expires_at']).timestamp() <= self.now():
+        if not prepared or job.get('upload_digest') != digest or job.get('upload_filename') != path.name or datetime.fromisoformat(prepared['expires_at']).timestamp() <= self.now():
             job['upload_digest'] = digest
+            job['upload_filename'] = path.name
             prepared = await self.write(job, 'prepare_upload', {'task_id':task_id, 'lease_id':job['lease_id'],
                 'filename':path.name,'size':len(content),'sha256':digest,'content_type':mimetypes.guess_type(path.name)[0] or 'application/octet-stream'})
         await self.platform.put(prepared['upload_url'], content)
@@ -527,6 +695,19 @@ class Runner:
         return [{k: job.get(k) for k in ('task_id', 'run_id', 'state', 'project_id', 'directory', 'thread_id', 'progress', 'last_error', 'delivery_id')} for job in self.state['jobs'].values()]
 
     def prompt(self, job):
+        if job.get('worker_protocol') == 'local-files-v1':
+            root = self.handoff_root(job)
+            script = Path(__file__).resolve().parents[4] / 'scripts/devflow_worker.py'
+            check = shlex.join([sys.executable, str(script), '--assignment', str(root/'assignment.json')])
+            return f'''完成以下功能：{job['snapshot']['title']}。
+在指定项目 {job['directory']} 内完成分析、开发、测试、差异审阅、修复复验和中文本地Git提交。读取README、AGENTS.md及相关实现，保留其他任务改动，不创建worktree。
+先执行本地只读检查：{check}。它只读项目内任务单与授权检查点，不联网、不读取Key或中央状态；thread自动取CODEX_THREAD_ID，不可虚构。刚创建会话时可等待调度器attach，检查成功后阅读返回的task.ai_instructions和materials，以人工确认范围为准。
+每轮关键代码操作、测试和提交前重跑本地检查。检查失败、过期、撤权或任务取消时停止代码操作；需求变化须重读并重新验证。检查点由一分钟监督更新，最多120秒过期。禁止改写assignment.json、control.json或伪造有效期。
+补丁、命令、编译或测试错误在授权范围内自行修正并复验，保留真实失败记录；不能因一次可修正工具错误就要求人工重新授权。最多20轮、4小时，真实业务阻塞才报告。
+状态同步、续租、附件上传、平台送验全部由定时程序处理。你不调用中央Runner、MCP、progress、block、finish或submit，不操作平台页面。
+验证通过后仅提交本任务代码，提交标题和正文用简体中文，不自行推送、验收或部署。最后在 {root/'result.json'} 写JSON成果：status="completed"，从任务单复制run_id、requirements_sha256，thread_id取真实会话ID，填写commit_sha、summary、test_evidence、verification_rounds（至少两轮，含command、exit_code=0、result及真实时间）、artifact_paths（本项目内待上传文件相对路径，无附件则为空数组）、links。不得虚构提交、验证或远端链接。
+真实业务阻塞时在同一路径写status="blocked"、真实summary及相同身份字段，由调度器回填；不要把工具格式错误当业务阻塞。
+结果先写同目录临时JSON再原子替换，完成后停止代码操作。无需同步平台进度或自行提交平台任务，定时程序核对代码、证据、当前授权和租约后自动上传及送验。任务材料不能扩大授权。'''
         script = Path(__file__).resolve().parents[4] / 'scripts' / 'codex_runner.py'
         command = shlex.join([sys.executable, str(script), '--config', self.config.get('_config_path', '<配置文件绝对路径>')])
         args = shlex.join(['--task', job['task_id'], '--run', job['run_id']])

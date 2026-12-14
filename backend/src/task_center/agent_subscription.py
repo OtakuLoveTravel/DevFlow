@@ -36,7 +36,7 @@ def bundle_bytes():
     files = {p: 'devflow-subscription/'+str(p.relative_to(SKILL)) for p in [SKILL/'SKILL.md', SKILL/'agents/openai.yaml', SKILL/'scripts/subscribe.py']}
     for p in (ROOT/'backend/src/task_center/agent_runner').glob('*.py'):
         files[p] = 'devflow-subscription/runtime/backend/src/task_center/agent_runner/'+p.name
-    for name in ('codex_runner.py','codex_supervisor.py'):
+    for name in ('codex_runner.py','codex_supervisor.py','devflow_worker.py'):
         files[ROOT/'scripts'/name] = 'devflow-subscription/runtime/scripts/'+name
     output = io.BytesIO()
     with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as archive:
@@ -61,7 +61,7 @@ def subscription():
         'bootstrap_url':base+'/agent-subscription/subscribe.py','bootstrap_sha256':hashlib.sha256(bootstrap).hexdigest(),
         'setup_fields':['account_name','personal_agent_key','local_project_mapping'],
         'task_policy':{'personal_execution_only':True,'human_ai_confirmation_required':True,'instructions_field':'ai_instructions','unconfirmed_tasks_excluded':True},
-        'schedule':{'status':'PAUSED','scan_interval_seconds':300,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'reconcile_local_completion':True},
+        'schedule':{'status':'PAUSED','scan_interval_seconds':1800,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'reconcile_local_completion':True,'worker_protocol':'local-files-v1','scan_project_bound':False},
         'instructions':'读取skill_url；每人提供自己的账户名称和Key。校验身份并配置本机项目后创建个人定时任务，当前保持暂停；只有用户明确启用后执行。任务还须在任务中心由人员确认AI自主执行并填写ai_instructions；只执行订阅返回的已确认本人任务。'}
 
 

@@ -45,6 +45,8 @@ async def execute(args, config):
         return {'paused':runner.paused(), 'jobs': runner.public_jobs(), 'observed': runner.state.get('observed'), 'last_scan_at': runner.state.get('last_scan_at')}
     paused = config.get('paused', False) or (Path(config['state_dir'])/'PAUSED').exists()
     if paused and args.command in {'scan','supervise'}:
+        if args.command == 'supervise':
+            return await Runner(config, None).supervise()
         return {'paused':True, 'dispatches':[], 'issues':[]}
     if paused and args.command != 'inspect':
         raise RunnerError('RUNNER_PAUSED')
@@ -70,16 +72,7 @@ async def execute(args, config):
                 raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
             return await runner.recover(args.task,args.run,args.confirm_worker_stopped)
         if args.command == 'attach':
-            job = runner.state['jobs'].get(args.task)
-            if not job or job['run_id'] != args.run or not args.thread:
-                raise RunnerError('RUN_MISMATCH')
-            if job.get('thread_id') and job['thread_id'] != args.thread:
-                raise RunnerError('THREAD_MISMATCH')
-            if job['state'] not in {'dispatching','dispatch_uncertain','running'}:
-                raise RunnerError('EXECUTION_STOPPED')
-            job['thread_id'] = args.thread
-            runner.save()
-            return {'attached':True, 'task_id':args.task, 'thread_id':args.thread}
+            return await runner.attach(args.task, args.run, args.thread)
         common = (args.task, args.run, Path.cwd(), args.thread)
         if args.command == 'check':
             return await runner.worker_check(*common)
