@@ -175,7 +175,8 @@ def test_0014_batch_upgrade_keeps_nonempty_foreign_key_dependents(tmp_path):
     with sessionmaker(engine)() as db:
         db.add(User(id='kept-user',email='kept@test',name='保留用户',password_hash='hash',role='member',active=True));db.flush()
         db.add(Team(id='kept-team',name='保留团队',manager_id='kept-user'));db.add(Project(id='kept-project',name='保留项目'));db.flush()
-        db.add(Task(id='kept-task',number='KEEP-1',title='保留任务',project_id='kept-project',owner_team_id='kept-team',assignee_id='kept-user',created_by='kept-user',status='in_progress'));db.flush()
+        # 旧0013 schema不能用新增字段后的ORM模型写入。
+        db.connection().exec_driver_sql("INSERT INTO tasks (id,number,title,project_id,owner_team_id,assignee_id,created_by,status) VALUES ('kept-task','KEEP-1','保留任务','kept-project','kept-team','kept-user','kept-user','in_progress')")
         db.add(AgentCredential(id='kept-credential',name='原有限令牌',user_id='kept-user',token_hash='kept-hash',project_ids=['kept-project'],scopes=['tasks:read'],created_by='kept-user',expires_at='2000-01-01T00:00:00+00:00'));db.flush()
         db.add(TaskLease(id='kept-lease',task_id='kept-task',credential_id='kept-credential',assignee_id='kept-user',active=True,expires_at='2026-12-31T00:00:00+00:00'))
         db.add(IdempotencyRecord(id='kept-replay',credential_id='kept-credential',tool='claim_task',request_id='original-request',parameter_hash='original-parameter-hash',result={'task_id':'kept-task','note':'原请求必须保留'}))

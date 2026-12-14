@@ -204,6 +204,7 @@ def test_standalone_draft_human_edit_is_protected(ctx):
     t=svc.update_task(t['id'],{'expected_version':1,'title':'人工确认'})
     meta=db.scalar(select(DraftMeta).where(DraftMeta.task_id==t['id']))
     assert meta and meta.conversation_id is None and 'title' in meta.locked_fields
+    t=svc.action(t['id'],'set_ai_execution',{'expected_version':t['version'],'ai_execution_confirmed':True,'ai_instructions':'按人工确认标题处理指定任务并提供完整测试证据。'})
     actor=Principal('admin','admin','主管',agent_id='test',scopes=['tasks:create','tasks:write'],project_ids=['project'])
     with pytest.raises(AppError) as e:TaskService(db,actor).update_task(t['id'],{'expected_version':t['version'],'title':'不应覆盖'})
     assert e.value.code=='FIELD_LOCKED'

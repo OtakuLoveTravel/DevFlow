@@ -60,8 +60,9 @@ def subscription():
         'bundle_url':base+'/agent-subscription/bundle.zip','bundle_sha256':hashlib.sha256(package).hexdigest(),
         'bootstrap_url':base+'/agent-subscription/subscribe.py','bootstrap_sha256':hashlib.sha256(bootstrap).hexdigest(),
         'setup_fields':['account_name','personal_agent_key','local_project_mapping'],
+        'task_policy':{'personal_execution_only':True,'human_ai_confirmation_required':True,'instructions_field':'ai_instructions','unconfirmed_tasks_excluded':True},
         'schedule':{'status':'PAUSED','scan_interval_seconds':300,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'reconcile_local_completion':True},
-        'instructions':'读取skill_url；每人提供自己的账户名称和Key。校验身份并配置本机项目后创建个人定时任务，当前保持暂停；只有用户明确启用后执行。'}
+        'instructions':'读取skill_url；每人提供自己的账户名称和Key。校验身份并配置本机项目后创建个人定时任务，当前保持暂停；只有用户明确启用后执行。任务还须在任务中心由人员确认AI自主执行并填写ai_instructions；只执行订阅返回的已确认本人任务。'}
 
 
 @router.get('/agent-subscription/SKILL.md')

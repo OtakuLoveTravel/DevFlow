@@ -27,7 +27,7 @@ STOP_CODES = {'FORBIDDEN', 'NOT_FOUND', 'LEASE_EXPIRED', 'LEASE_CONFLICT', 'AGEN
 
 
 def requirements(task):
-    return {key: task.get(key) for key in ('title', 'description', 'acceptance_criteria', 'deliverable', 'require_file', 'fields', 'execution_context', 'files', 'dependency_ids')}
+    return {key: task.get(key) for key in ('title', 'description', 'acceptance_criteria', 'deliverable', 'require_file', 'fields', 'execution_context', 'files', 'dependency_ids', 'ai_execution_confirmed', 'ai_instructions')}
 
 
 def includes_executor(task, user_id):
@@ -237,7 +237,7 @@ class Runner:
                 continue
             if row['status'] not in {'todo', 'in_progress'} or not includes_executor(row,self.config['user_id']):
                 continue
-            if row.get('execution_mode') == 'remote' or (row.get('fields') or {}).get('agent_execution_allowed') is False:
+            if row.get('ai_execution_confirmed') is not True or not str(row.get('ai_instructions') or '').strip() or row.get('execution_mode') == 'remote' or (row.get('fields') or {}).get('agent_execution_allowed') is False:
                 continue
             if row['project_id'] not in self.config['projects']:
                 continue
@@ -296,6 +296,7 @@ class Runner:
         except (RunnerError, OSError, subprocess.SubprocessError):
             local_valid = False
         if (task.get('id') != job['task_id'] or task['status'] not in {'todo', 'in_progress'} or not includes_executor(task,self.config['user_id'])
+                or task.get('ai_execution_confirmed') is not True or not str(task.get('ai_instructions') or '').strip()
                 or task.get('execution_mode') == 'remote' or (task.get('fields') or {}).get('agent_execution_allowed') is False
                 or not lease.get('owned_by_me') or lease.get('lease_id') != job.get('lease_id')
                 or datetime.fromisoformat(lease['expires_at']).timestamp() <= self.now()
@@ -532,7 +533,7 @@ class Runner:
         return f'''你已获授权执行 DevFlow 任务 {job['snapshot'].get('number', job['task_id'])}：{job['snapshot']['title']}。
 本会话必须位于指定项目 {job['project_id']}，工作目录必须是 {job['directory']}。不可换项目、新建 worktree 或使用最近会话。
 第一步执行：{command} check {args}，thread 自动读取 CODEX_THREAD_ID；若变量不可用传 --thread <当前真实会话ID>，不能虚构。
-该命令返回完整任务、验收标准和 execution_context。任何失败均停止代码操作并报告；requirements_changed=true 时先重新阅读需求。
+该命令返回完整任务、人工确认的 ai_instructions 和 execution_context。必须先阅读 ai_instructions，并按人工明确的目标、范围和完成要求执行；未确认或说明缺失则停止。任何失败均停止代码操作并报告；requirements_changed=true 时先重新阅读需求。
 读取 README、AGENTS.md、相关实现和授权材料。每轮命令批次前执行上述 check，尤其修改、提交、送验前。
 在本会话完成分析、开发、首轮测试、差异审阅、修复和最终复验。中途关键变化立即执行 {command} progress {args} --progress <0到95> --note <真实进展>。
 定时监督负责续租及每半小时回报，不能替代真实验证。需求不清、权限不足或验证到上限仍失败时执行 {command} block {args} --note <原因> 并停止。禁止会话自行调用 recover 解除隔离；必须人工确认旧进程已结束。

@@ -66,10 +66,21 @@ def mcp_db(tmp_path, monkeypatch):
     engine.dispose()
 
 
-def new_draft(context, title='MCP 新增任务', **overrides):
+def new_draft(context, title='MCP 新增任务', human_confirm=True, **overrides):
     from task_center.entrypoints.mcp.service import dispatch
     args = {'title': title, 'project_id': 'p1', 'owner_team_id': 'team1', 'type': 'development', **overrides}
-    return dispatch(context['token'], 'create_task', {'request_id': f'create-{title}', 'task': args})['data']
+    created = dispatch(context['token'], 'create_task', {'request_id': f'create-{title}', 'task': args})['data']
+    # Legacy execution tests explicitly arrange a HUMAN confirmation after Agent creation.
+    # Unconfirmed/default behavior is covered separately with human_confirm=False.
+    if human_confirm and overrides.get('execution_mode')!='remote' and overrides.get('fields',{}).get('agent_execution_allowed') is not False:
+        from task_center.services import TaskService
+        from task_center.models import Task
+        with context['factory']() as db:
+            service=TaskService(db,context['admin']);task=db.get(Task,created['id'])
+            if not task.ai_execution_confirmed:
+                return service.action(task.id,'set_ai_execution',{'expected_version':task.version,'ai_execution_confirmed':True,'ai_instructions':'依据测试任务要求修复指定业务模块，执行完整验证并提交可复核成果。'})
+            return service.get_task(task.id)
+    return created
 
 
 def published_task(context, **overrides):
@@ -588,15 +599,17 @@ def test_human_task_edit_locks_draft_against_mcp_and_keeps_cross_entry_revisions
         db.refresh(meta)
         assert 'title' in meta.locked_fields
         assert db.scalar(select(DraftRevision).where(DraftRevision.task_id == draft['id'], DraftRevision.version == changed['version'], DraftRevision.source == 'human')) is not None
+        changed=TaskService(db,mcp_db['admin']).action(draft['id'],'set_ai_execution',{'expected_version':changed['version'],'ai_execution_confirmed':True,'ai_instructions':'按人工确认的标题处理，严格限定修改范围并提交验证证据。'})
         credential = issue_credential(db, mcp_db['admin'], {'name': '同主管的MCP', 'user_id': 'admin', 'project_ids': ['p1'], 'scopes': ['tasks:read', 'tasks:create', 'tasks:write']})
     with pytest.raises(AppError) as denied:
         dispatch(credential['token'], 'update_task', {'request_id': 'overwrite-human-title', 'task_id': draft['id'], 'expected_version': changed['version'], 'patch': {'title': 'Agent覆盖人工标题'}})
     assert denied.value.code == 'FIELD_LOCKED'
-    allowed = dispatch(credential['token'], 'update_task', {'request_id': 'fill-unlocked-description', 'task_id': draft['id'], 'expected_version': changed['version'], 'patch': {'description': '仅补充未锁定的说明'}})['data']
-    assert allowed['title'] == '人工确认标题'
-    assert allowed['description'] == '仅补充未锁定的说明'
+    with pytest.raises(AppError) as denied_scope:
+        dispatch(credential['token'], 'update_task', {'request_id':'fill-unlocked-description','task_id':draft['id'],'expected_version':changed['version'],'patch':{'description':'不能在确认后改写执行范围'}})
+    assert denied_scope.value.code=='FORBIDDEN'
     with mcp_db['factory']() as db:
-        assert db.scalar(select(DraftRevision).where(DraftRevision.task_id == draft['id'], DraftRevision.version == allowed['version'], DraftRevision.source == 'agent')) is not None
+        assert db.scalar(select(DraftRevision).where(DraftRevision.task_id==draft['id'],DraftRevision.source=='agent')) is None
+
 
 
 @pytest.mark.asyncio
@@ -638,11 +651,14 @@ def test_change_status_starts_todo_task_with_preexisting_valid_lease(mcp_db):
 
 def test_mcp_recommendation_selection_keeps_recommendation_audit(mcp_db):
     from task_center.entrypoints.mcp.service import dispatch
+    from task_center.services import TaskService
     candidates = dispatch(mcp_db['token'], 'recommend_assignees', {'project_id': 'p1', 'skills': []})['data']
     assert candidates
     recommendation_id = candidates[0]['recommendation_id']
     draft = dispatch(mcp_db['token'], 'create_task', {'request_id': 'recommended-draft', 'task': {'title': '带推荐依据的草稿', 'project_id': 'p1', 'owner_team_id': 'team1', 'type': 'development', 'assignee_id': 'alice', 'recommendation_id': recommendation_id}})['data']
     assert draft['recommendation_id'] == recommendation_id
+    with mcp_db['factory']() as db:
+        TaskService(db,mcp_db['admin']).action(draft['id'],'set_ai_execution',{'expected_version':draft['version'],'ai_execution_confirmed':True,'ai_instructions':'按推荐任务范围实施，运行测试并提交完整验证记录。'})
     events = dispatch(mcp_db['token'], 'list_task_events', {'task_id': draft['id']})['data']['items']
     chosen = next(event for event in events if event['action'] == 'recommendation_selection')
     assert chosen['details']['recommendation_id'] == recommendation_id
@@ -686,10 +702,12 @@ def test_remote_revokes_agent_lease_and_blocks_cached_replay(mcp_db):
         TaskService(db,mcp_db['admin']).action(row.id,'set_execution_mode',{'expected_version':row.version,'execution_mode':'remote'})
     for name,payload in [('claim_task',args),('renew_claim',{'request_id':'remote-renew','task_id':task['id'],'lease_id':claimed['lease_id'],'lease_version':claimed['lease_version']}),('update_progress',{'request_id':'remote-progress','task_id':task['id'],'lease_id':claimed['lease_id'],'expected_version':claimed['version'],'progress':10})]:
         with pytest.raises(AppError) as err:dispatch(mcp_db['token'],name,payload)
-        assert err.value.code=='AGENT_EXECUTION_FORBIDDEN'
-    result=dispatch(mcp_db['token'],'get_task',{'task_id':task['id']})['data']
-    assert result['execution_mode']=='remote' and result['agent_executable'] is False
-    assert 'claim_task' not in result['allowed_actions']
+        assert err.value.code=='NOT_FOUND'
+    with pytest.raises(AppError) as hidden:dispatch(mcp_db['token'],'get_task',{'task_id':task['id']})
+    assert hidden.value.code=='NOT_FOUND'
+    with mcp_db['factory']() as db:
+        result=TaskService(db,mcp_db['admin']).get_task(task['id'])
+        assert result['execution_mode']=='remote' and result['ai_execution_confirmed'] is False
 
 
 def test_mcp_precise_worklog_optional_minutes_preserves_idempotency(mcp_db):

@@ -26,6 +26,7 @@ def setup_runner(tmp_path):
     (tmp_path/'key').chmod(0o600)
     task = {'id':'t1','number':'TC-1','title':'开发任务','project_id':'p1','assignee_id':'u1',
             'status':'todo','version':1,'execution_mode':'standard','fields':{},'progress':0,
+            'ai_execution_confirmed':True,'ai_instructions':'仅修改指定业务模块，按人工说明完成回归测试并提交验证证据。',
             'execution_context':{'local_directory':str(repo),'git_url':'https://git.example/repo.git','git_branch':'master'},
             'allowed_actions':['claim_task'],'execution_lease':None}
 
@@ -71,7 +72,7 @@ def test_scan_claims_once_and_binds_explicit_project(setup_runner):
 @pytest.mark.parametrize('changes',[
     {'status':'draft'}, {'status':'pending_review'}, {'assignee_id':'other'},
     {'assignee_id':None}, {'execution_mode':'remote'}, {'fields':{'agent_execution_allowed':False}},
-    {'project_id':'unknown'}, {'allowed_actions':[]},
+    {'project_id':'unknown'}, {'allowed_actions':[]}, {'ai_execution_confirmed':False}, {'ai_instructions':''},
 ])
 def test_ineligible_tasks_do_not_start(setup_runner,changes):
     r,p,_,_=setup_runner;p.task.update(changes)

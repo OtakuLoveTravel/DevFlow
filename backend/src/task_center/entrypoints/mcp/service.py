@@ -18,7 +18,7 @@ from task_center.core import database
 from task_center.core.errors import AppError
 from task_center.core.security import Principal
 from task_center.models import AuditEvent, File, Milestone, PlanVersion, Project, ProjectMember, ProjectTeam, Task, TaskCollaborator, TaskEvent, TaskFile, Team, User, Customer, ProjectCustomer
-from task_center.services import TaskService, serialize, agent_executable
+from task_center.services import TaskService, serialize, agent_executable, ai_execution_ready
 from .models import AgentCredential, AgentUpload, IdempotencyRecord, TaskLease, new_id, now
 from .tools import TOOL_SCHEMAS
 
@@ -123,13 +123,13 @@ def personally_assigned_task(db, actor, task):
         (task.status == 'draft' and task.created_by == actor.id))
 
 
-def _visible_file_contexts(db, file, actor, projects, credential=None, require_readable=False):
+def _visible_file_contexts(db, file, actor, projects, credential=None, require_readable=False, draft_creation=False):
     service = TaskService(db, actor)
     visible = []
     for task in file_contexts(db, file):
         if task.project_id not in projects or not service.can_access(task):
             continue
-        if actor.agent_id and not personally_assigned_task(db, actor, task):
+        if actor.agent_id and (not personally_assigned_task(db, actor, task) or (not ai_execution_ready(task) and not (draft_creation and task.status=='draft' and task.created_by==actor.id))):
             continue
         if credential and credential.task_types and task.type not in credential.task_types:
             continue
@@ -213,9 +213,9 @@ def ensure_scope(credential, scope):
         raise AppError('FORBIDDEN', f'缺少 {scope} 授权', 403)
 
 
-def scoped_task(db, credential, actor, task_id, write=False):
+def scoped_task(db, credential, actor, task_id, write=False, require_confirmation=True):
     task = db.get(Task, task_id)
-    if not task or task.project_id not in credential.project_ids or not personally_assigned_task(db, actor, task):
+    if not task or task.project_id not in credential.project_ids or not personally_assigned_task(db, actor, task) or (require_confirmation and not ai_execution_ready(task)):
         raise AppError('NOT_FOUND', '任务不存在或未授权', 404)
     if credential.task_types and task.type not in credential.task_types:
         raise AppError('NOT_FOUND', '任务不存在或未授权', 404)
@@ -225,12 +225,12 @@ def scoped_task(db, credential, actor, task_id, write=False):
     return task
 
 
-def authorized_file(db, credential, actor, file_id):
+def authorized_file(db, credential, actor, file_id, draft_creation=False):
     file = db.get(File, file_id)
     if not file or not file.ready:
         raise AppError('NOT_FOUND', '文件不存在或未授权', 404)
     contexts = file_contexts(db, file)
-    visible = _visible_file_contexts(db, file, actor, actor.project_ids, credential)
+    visible = _visible_file_contexts(db, file, actor, actor.project_ids, credential, draft_creation=draft_creation)
     if file.kind == 'source' and file.id in credential.source_file_ids:
         # The explicit grant adds Agent read access, never member sharing.
         # Linked sources remain bound to a currently visible in-scope task.
@@ -249,7 +249,7 @@ def authorized_file(db, credential, actor, file_id):
         if file.kind != 'source' and file.created_by == actor.id and TaskService(db, actor).file_access(file):
             return file
         raise AppError('NOT_FOUND', '文件不存在或未授权', 404)
-    readable = _visible_file_contexts(db, file, actor, actor.project_ids, credential, require_readable=True)
+    readable = _visible_file_contexts(db, file, actor, actor.project_ids, credential, require_readable=True, draft_creation=draft_creation)
     if not readable or not TaskService(db, actor).file_access(file):
         raise AppError('NOT_FOUND', '文件不存在或未授权', 404)
     return file
@@ -258,7 +258,7 @@ def authorized_file(db, credential, actor, file_id):
 def lease_is_current(db, lease, task):
     if not lease or not lease.active or utc(lease.expires_at) <= datetime.now(timezone.utc):
         return False
-    if not task_executor(db, task, lease.assignee_id) or task.status not in ('todo', 'in_progress') or not agent_executable(task) or db.get(Project,task.project_id).status=='paused':
+    if not task_executor(db, task, lease.assignee_id) or task.status not in ('todo', 'in_progress') or not ai_execution_ready(task) or db.get(Project,task.project_id).status=='paused':
         return False
     owner = db.get(AgentCredential, lease.credential_id)
     user = db.get(User, lease.assignee_id)
@@ -305,7 +305,7 @@ def _result_task(data):
     return {**data, 'task_id': data['id'], 'task_number': data.get('number')}
 
 
-def _check_replay_access(db, credential, actor, args):
+def _check_replay_access(db, credential, actor, args, draft_creation=False):
     if args.get('task_id'):
         scoped_task(db, credential, actor, args['task_id'])
     project = args.get('project_id') or args.get('task', {}).get('project_id')
@@ -319,7 +319,7 @@ def _check_replay_access(db, credential, actor, args):
         if ids:
             ensure_scope(credential, 'files:read')
             for file_id in ids:
-                authorized_file(db, credential, actor, file_id)
+                authorized_file(db, credential, actor, file_id, draft_creation=draft_creation)
     if credential.task_types and any(item.get('type') and item['type'] not in credential.task_types for item in proposed):
         raise AppError('FORBIDDEN', '任务类型未授权', 403)
     if args.get('upload_id'):
@@ -345,7 +345,7 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                 db.info['defer_commit'] = True
             credential, actor = authenticate(db, token)
             ensure_scope(credential, TOOL_SCOPE[name])
-            _check_replay_access(db, credential, actor, args)
+            _check_replay_access(db, credential, actor, args, draft_creation=name in ('create_task','draft_tasks'))
             if write and args.get("task_id"):
                 task=db.get(Task,args["task_id"])
                 if task and (not agent_executable(task) or db.get(Project,task.project_id).status=="paused"):raise AppError("AGENT_EXECUTION_FORBIDDEN","远程处理任务须由人员操作",403)
@@ -364,7 +364,7 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                         stored = previous.result.get('data', {})
                         created = [stored] if name == 'create_task' else stored.get('items', [])
                         for item in created:
-                            scoped_task(db, credential, actor, item['id'])
+                            scoped_task(db, credential, actor, item['id'], require_confirmation=False)
                     return previous.result
             data = _execute(db, credential, actor, name, args)
             result = {'ok': True, 'request_id': request_id, 'data': data}
@@ -383,7 +383,7 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
 
 
 def _execute(db, credential, actor, name, a):
-    service = TaskService(db, actor, file_authorizer=lambda file: bool(authorized_file(db, credential, actor, file.id)))
+    service = TaskService(db, actor, file_authorizer=lambda file: bool(authorized_file(db, credential, actor, file.id, draft_creation=name in ('create_task','draft_tasks'))))
     if name == 'list_projects':
         projects = [p for p in service.get_visible_projects() if p['id'] in credential.project_ids]
         for project in projects:
@@ -393,7 +393,7 @@ def _execute(db, credential, actor, name, a):
         return _page(sorted(projects, key=lambda row: (row.get('updated_at', row.get('created_at', '')), row['id'])), a)
     if name == 'list_my_tasks':
         rows = service.list_tasks({'mine': False, 'project_id': a.get('project_id'), 'customer_id': a.get('customer_id'), 'status':a.get('status') or ['draft','todo','in_progress','pending_review']})
-        rows = [row for row in rows if row['project_id'] in credential.project_ids and personally_assigned_task(db, actor, db.get(Task, row['id'])) and (not credential.task_types or row['type'] in credential.task_types)]
+        rows = [row for row in rows if row['project_id'] in credential.project_ids and personally_assigned_task(db, actor, db.get(Task, row['id'])) and ai_execution_ready(db.get(Task,row['id'])) and (not credential.task_types or row['type'] in credential.task_types)]
         if a.get('status'):
             rows = [row for row in rows if row['status'] in a['status']]
         if a.get('updated_since'):

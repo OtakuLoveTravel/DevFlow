@@ -51,7 +51,7 @@ python3 subscribe.py --subscription http://192.168.1.105:8000/agent-subscription
 
 扫描返回本次 `dispatches` 后，先核对目标项目，再用明确projectId和local环境新建独立任务会话；创建成功后attach真实threadId。禁止projectless、最近会话、自动worktree或重复派发。不确定是否创建成功时保留隔离并报告，不盲目重试。
 
-任务会话按Runner提示先check，再读取需求与获准材料、开发、验证修复、复验、中文本地Git提交，上传证据后执行 `finish --evidence <JSON>` 登记本地完成，并停止后续代码操作。finish不访问平台，断网也保存证据。每五分钟scan先核对finish记录的提交SHA、干净工作区、至少两轮验证、当前需求与有效租约，自动submit_result回填pending_review；成功后腾出槽位再派发。失败保留证据和隔离，下轮按原请求ID恢复。不根据进程退出、聊天里的“完成”或100%进度猜测成功。每次关键变化progress，一分钟监督续租并每半小时回报。主执行人是本人，或 `collaborator_ids` 包含本人，均属于本人执行任务；不要仅按 `assignee_id` 过滤。两者在scope、项目授权和allowed_actions允许时都可领取，领取不改主执行人，同任务仅一个有效租约。仅管理/任务负责人身份不等于执行成员。只读、未领取、远程人工任务和草稿不启动开发。
+任务会话按Runner提示先check，再读取需求与获准材料、开发、验证修复、复验、中文本地Git提交，上传证据后执行 `finish --evidence <JSON>` 登记本地完成，并停止后续代码操作。finish不访问平台，断网也保存证据。每五分钟scan先核对finish记录的提交SHA、干净工作区、至少两轮验证、当前需求与有效租约，自动submit_result回填pending_review；成功后腾出槽位再派发。失败保留证据和隔离，下轮按原请求ID恢复。不根据进程退出、聊天里的“完成”或100%进度猜测成功。每次关键变化progress，一分钟监督续租并每半小时回报。主执行人是本人，或 `collaborator_ids` 包含本人，均属于本人执行任务；不要仅按 `assignee_id` 过滤。两者在scope、项目授权和allowed_actions允许时都可领取，领取不改主执行人，同任务仅一个有效租约。仅管理/任务负责人身份不等于执行成员。任务还必须 ai_execution_confirmed=true 且 ai_instructions 非空；先阅读人工确认的 ai_instructions，按其中明确的目标、修改范围和完成要求执行。未确认任务不进入订阅；不能替用户补造确认、转用REST确认或绕过过滤。只读、未领取、远程人工任务和草稿不启动开发。确认撤销后停止；人员修改范围后须重新确认，旧证据不能送验新范围。
 
 平台业务写入只走Runner/MCP；接口不支持时阻塞，不能转用浏览器、人类登录、REST或SQL绕过。送验止于pending_review，不自行accepted，不默认推送或部署。
 

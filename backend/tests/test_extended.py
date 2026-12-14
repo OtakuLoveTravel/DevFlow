@@ -482,7 +482,7 @@ def test_weekly_export_uses_fixed_snapshot_and_requires_existing_snapshot(ext_ct
     db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin)
     with pytest.raises(AppError) as error: export_weekly('team','2026-12-07','xlsx',db,actor)
     assert error.value.code=='SNAPSHOT_NOT_FOUND'
-    ext_draft(db,admin,'快照原始内容'); weekly_snapshot(db,actor,'team','2026-12-07',['admin@test'],True)
+    original=ext_draft(db,admin,'快照原始内容');db.get(Task,original['id']).created_at='2026-12-10T00:00:00+00:00';db.commit();weekly_snapshot(db,actor,'team','2026-12-07',['admin@test'],True)
     ext_draft(db,admin,'快照后新增内容')
     response=export_weekly('team','2026-12-07','xlsx',db,actor)
     workbook=load_workbook(BytesIO(response.body)); values=[str(cell) for row in workbook['任务明细'].values for cell in row]

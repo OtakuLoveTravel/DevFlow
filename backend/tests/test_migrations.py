@@ -38,3 +38,25 @@ def test_implementation_migration_only_binds_exact_existing_pair(tmp_path):
         assert c.exec_driver_sql("SELECT project_customer_id FROM deployments WHERE id='orphan'").scalar() is None
         assert c.exec_driver_sql('PRAGMA foreign_key_check').all()==[]
     engine.dispose()
+
+
+def test_0018_existing_task_authorization_is_not_inferred_and_downgrade_preserves_data(tmp_path):
+    root=Path(__file__).resolve().parents[1]
+    cfg=Config(str(root/'alembic.ini'));cfg.set_main_option('script_location',str(root/'migrations'));cfg.set_main_option('sqlalchemy.url',f'sqlite:///{tmp_path}/ai-confirmation.sqlite3')
+    command.upgrade(cfg,'0017');engine=create_engine(cfg.get_main_option('sqlalchemy.url'))
+    with engine.begin() as c:
+        c.exec_driver_sql("INSERT INTO users(id,name,password_hash,role,active) VALUES('old-user','原负责人','hash','admin',1)")
+        c.exec_driver_sql("INSERT INTO teams(id,name,manager_id) VALUES('old-team','原团队','old-user')")
+        c.exec_driver_sql("INSERT INTO projects(id,name) VALUES('old-project','原项目')")
+        c.exec_driver_sql('INSERT INTO tasks(id,number,title,project_id,owner_team_id,created_by,status,version,fields) VALUES(?,?,?,?,?,?,?,?,?)',('old-task','OLD-1','必须保留的真实历史任务','old-project','old-team','old-user','todo',8,'{"agent_execution_allowed":true}'))
+        before=c.exec_driver_sql('SELECT id,number,title,status,version,fields FROM tasks').all()
+    command.upgrade(cfg,'head')
+    with engine.connect() as c:
+        assert c.exec_driver_sql('SELECT version_num FROM alembic_version').scalar()=='0018'
+        assert c.exec_driver_sql('SELECT id,number,title,status,version,fields FROM tasks').all()==before
+        assert tuple(c.exec_driver_sql('SELECT ai_execution_confirmed,ai_instructions,ai_confirmed_by,ai_confirmed_at FROM tasks').one())==(0,'',None,None)
+        assert c.exec_driver_sql('PRAGMA foreign_key_check').all()==[]
+    command.downgrade(cfg,'0017')
+    with engine.connect() as c:
+        assert c.exec_driver_sql('SELECT id,number,title,status,version,fields FROM tasks').all()==before
+    engine.dispose()

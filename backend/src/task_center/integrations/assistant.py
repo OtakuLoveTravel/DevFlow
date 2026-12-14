@@ -151,7 +151,7 @@ def execute_tool(db,actor,conversation,run,tool):
         task=svc._load(task_id,True)
         check_task_context(conversation,task)
         from task_center.services import agent_executable
-        if not agent_executable(task) or not svc.get_task(task.id).get("agent_executable",True):raise AppError("AGENT_EXECUTION_FORBIDDEN","远程处理任务须由人员操作",403)
+        if not agent_executable(task) or svc.get_task(task.id).get("project_status")=="paused":raise AppError("AGENT_EXECUTION_FORBIDDEN","远程处理任务须由人员操作",403)
         if conversation.project_id and task.project_id!=conversation.project_id: raise AppError('FORBIDDEN','工具目标不在当前会话项目中',403)
         allowed={
             'update_progress':{'task_id','expected_version','progress','note','blocked_reason','blocked_until'},
