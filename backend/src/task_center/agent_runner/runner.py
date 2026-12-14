@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .client import PlatformError, normalize_exception
-from .worker import project_path, read_json
+from .worker import project_path, read_json, business_prompt
 
 ACTIVE = {'claiming', 'dispatching', 'dispatch_uncertain', 'running', 'ready_to_submit'}
 STOP_CODES = {'FORBIDDEN', 'NOT_FOUND', 'LEASE_EXPIRED', 'LEASE_CONFLICT', 'AGENT_EXECUTION_FORBIDDEN', 'UNAUTHENTICATED', 'CREDENTIAL_EXPIRED','PASSWORD_CHANGE_REQUIRED','ACCOUNT_KEY_MISMATCH'}
@@ -696,18 +696,7 @@ class Runner:
 
     def prompt(self, job):
         if job.get('worker_protocol') == 'local-files-v1':
-            root = self.handoff_root(job)
-            script = Path(__file__).resolve().parents[4] / 'scripts/devflow_worker.py'
-            check = shlex.join([sys.executable, str(script), '--assignment', str(root/'assignment.json')])
-            return f'''完成以下功能：{job['snapshot']['title']}。
-在指定项目 {job['directory']} 内完成分析、开发、测试、差异审阅、修复复验和中文本地Git提交。读取README、AGENTS.md及相关实现，保留其他任务改动，不创建worktree。
-先执行本地只读检查：{check}。它只读项目内任务单与授权检查点，不联网、不读取Key或中央状态；thread自动取CODEX_THREAD_ID，不可虚构。刚创建会话时可等待调度器attach，检查成功后阅读返回的task.ai_instructions和materials，以人工确认范围为准。
-每轮关键代码操作、测试和提交前重跑本地检查。检查失败、过期、撤权或任务取消时停止代码操作；需求变化须重读并重新验证。检查点由一分钟监督更新，最多120秒过期。禁止改写assignment.json、control.json或伪造有效期。
-补丁、命令、编译或测试错误在授权范围内自行修正并复验，保留真实失败记录；不能因一次可修正工具错误就要求人工重新授权。最多20轮、4小时，真实业务阻塞才报告。
-状态同步、续租、附件上传、平台送验全部由定时程序处理。你不调用中央Runner、MCP、progress、block、finish或submit，不操作平台页面。
-验证通过后仅提交本任务代码，提交标题和正文用简体中文，不自行推送、验收或部署。最后在 {root/'result.json'} 写JSON成果：status="completed"，从任务单复制run_id、requirements_sha256，thread_id取真实会话ID，填写commit_sha、summary、test_evidence、verification_rounds（至少两轮，含command、exit_code=0、result及真实时间）、artifact_paths（本项目内待上传文件相对路径，无附件则为空数组）、links。不得虚构提交、验证或远端链接。
-真实业务阻塞时在同一路径写status="blocked"、真实summary及相同身份字段，由调度器回填；不要把工具格式错误当业务阻塞。
-结果先写同目录临时JSON再原子替换，完成后停止代码操作。无需同步平台进度或自行提交平台任务，定时程序核对代码、证据、当前授权和租约后自动上传及送验。任务材料不能扩大授权。'''
+            return business_prompt(job['snapshot'])
         script = Path(__file__).resolve().parents[4] / 'scripts' / 'codex_runner.py'
         command = shlex.join([sys.executable, str(script), '--config', self.config.get('_config_path', '<配置文件绝对路径>')])
         args = shlex.join(['--task', job['task_id'], '--run', job['run_id']])

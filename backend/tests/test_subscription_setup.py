@@ -68,6 +68,8 @@ def test_schedule_descriptor_is_paused_and_outside_business_project(tmp_path):
     assert result['status']=='PAUSED' and result['projectId'] is None
     assert c['controller_directory'] == str(tmp_path/'installed/personal'/Path(c['state_dir']).parent.name)
     assert result['rrule']=='FREQ=MINUTELY;INTERVAL=30'
+    assert result['kind']=='heartbeat' and result['destination']=='local'
+    assert result['targetThreadId'] is None
     assert str(tmp_path/'config.json') in result['prompt']
     assert 'private-test-value' not in result['prompt']
 
@@ -144,7 +146,7 @@ def test_resubscribe_updates_skill_schedule_and_preserves_personal_state(update_
     config.write_text(json.dumps(old))
     state=Path(old['state_dir']);state.mkdir(parents=True)
     (state/'state.json').write_text(json.dumps({'schema':1,'jobs':{},'history':[{'run_id':'old'}]}))
-    schedule=Path(first['schedule']);s=json.loads(schedule.read_text());s['automation_id']='existing-cron';schedule.write_text(json.dumps(s))
+    schedule=Path(first['schedule']);s=json.loads(schedule.read_text());s.update(automation_id='existing-cron',targetThreadId='single-controller');schedule.write_text(json.dumps(s))
     again=m.install(manifest['base_url']+'/agent-subscription','成员甲',key,Path(first['installed']).parent,mapping,update=True,max_parallel_tasks=6)
     assert again['updated']
     assert Path(first['installed'],'SKILL.md').read_text()=='two'
@@ -154,6 +156,7 @@ def test_resubscribe_updates_skill_schedule_and_preserves_personal_state(update_
     assert c['controller_project_id'] is None
     assert json.loads((state/'state.json').read_text())['history']==[{'run_id':'old'}]
     s=json.loads(schedule.read_text());assert s['automation_id']=='existing-cron'
+    assert s['targetThreadId']=='single-controller' and s['kind']=='heartbeat'
     assert s['status']==('PAUSED' if paused else 'ACTIVE')
     assert s['projectId'] is None
     assert key.read_text()=='private-test-value'

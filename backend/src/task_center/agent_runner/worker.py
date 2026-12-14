@@ -10,6 +10,17 @@ class WorkerStopped(Exception):
     pass
 
 
+def business_prompt(task):
+    parts = ['任务来源：DevFlow', str(task['title']).strip()]
+    seen = {parts[-1]}
+    for field, label in [('ai_instructions','任务要求'), ('description','任务说明'), ('acceptance_criteria','验收要求'), ('deliverable','交付内容')]:
+        value = task.get(field)
+        if isinstance(value, str) and value.strip() and value.strip() not in seen:
+            parts.append(label+'：\n'+value.strip())
+            seen.add(value.strip())
+    return '\n\n'.join(parts)
+
+
 def project_path(path, directory):
     root = Path(directory).resolve(strict=True)
     path = Path(path).absolute()

@@ -38,11 +38,17 @@ def bundle_bytes():
         files[p] = 'devflow-subscription/runtime/backend/src/task_center/agent_runner/'+p.name
     for name in ('codex_runner.py','codex_supervisor.py','devflow_worker.py'):
         files[ROOT/'scripts'/name] = 'devflow-subscription/runtime/scripts/'+name
+    files[SKILL/'scripts/install_worker_skill.py']='devflow-subscription/scripts/install_worker_skill.py'
+    for name in ('SKILL.md','references/result.md','scripts/context.py'):
+        files[ROOT/'skills/devflow-task-worker'/name]='devflow-subscription/worker-skill/'+name
     output = io.BytesIO()
     with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as archive:
         for path,name in sorted(files.items(), key=lambda pair:pair[1]):
             info = zipfile.ZipInfo(name,(2026,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
             archive.writestr(info,path.read_bytes())
+        info=zipfile.ZipInfo('devflow-subscription/worker-skill/scripts/worker.py',(2026,1,1,0,0,0))
+        info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
+        archive.writestr(info,(ROOT/'backend/src/task_center/agent_runner/worker.py').read_bytes())
         info = zipfile.ZipInfo('devflow-subscription/runtime/requirements.txt',(2026,1,1,0,0,0))
         info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
         archive.writestr(info,'mcp>=2.3,<3\n')
@@ -63,7 +69,7 @@ def subscription():
         'bootstrap_url':base+'/agent-subscription/subscribe.py','bootstrap_sha256':hashlib.sha256(bootstrap).hexdigest(),
         'setup_fields':['account_name','personal_agent_key','local_project_mapping'],
         'task_policy':{'personal_execution_only':True,'human_ai_confirmation_required':True,'instructions_field':'ai_instructions','unconfirmed_tasks_excluded':True},
-        'schedule':{'status':'PAUSED','scan_interval_seconds':1800,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'reconcile_local_completion':True,'worker_protocol':'local-files-v1','scan_project_bound':False},
+        'schedule':{'status':'PAUSED','kind':'heartbeat','single_controller_thread':True,'scan_interval_seconds':1800,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'reconcile_local_completion':True,'worker_protocol':'local-files-v1','scan_project_bound':False,'worker_instructions':'skill'},
         'instructions':'读取skill_url；每人提供自己的账户名称和Key。校验身份并配置本机项目后创建个人定时任务，当前保持暂停；只有用户明确启用后执行。任务还须在任务中心由人员确认AI自主执行并填写ai_instructions；只执行订阅返回的已确认本人任务。'}
 
 

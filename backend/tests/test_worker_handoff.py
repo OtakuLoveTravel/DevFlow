@@ -7,6 +7,18 @@ import pytest
 from test_agent_runner import setup_runner, run, commit, evidence
 
 
+def test_development_prompt_contains_only_business_task_information(handoff):
+    r, p, _, _, _ = handoff
+    p.task.update(description='需要恢复两轮对话草稿', acceptance_criteria='人工值不得覆盖')
+    job = r.state['jobs']['t1']
+    job['snapshot'] = p.task
+    prompt = r.prompt(job)
+    assert '开发任务' in prompt and p.task['ai_instructions'] in prompt
+    assert '需要恢复两轮对话草稿' in prompt and '人工值不得覆盖' in prompt
+    assert job['run_id'] not in prompt and job['directory'] not in prompt
+    assert 'devflow_worker.py' not in prompt and 'result.json' not in prompt
+
+
 @pytest.fixture
 def handoff(setup_runner):
     r, p, repo, clock = setup_runner

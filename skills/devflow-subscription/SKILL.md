@@ -30,7 +30,9 @@ python3 scripts/subscribe.py --subscription http://192.168.1.105:8000/agent-subs
 
 - 在安装目录创建 `runtime/.venv`，用该Python安装 `runtime/requirements.txt`，核对可导入MCP SDK。别使用目标项目的依赖环境代替执行器环境。
 - 本地执行器最多6个任务槽位（默认6，可设1–6）；相同仓库目录串行，隔离且未确认停止的任务仍占槽，超出容量等待下轮，不自行创建worktree。
-- 读取生成的 `schedule.json`。Codex先发现 `automation_update`，查重后创建/更新个人独立cron任务；扫描定时会话使用 `projectId:null`，不归属任何业务项目，以命令workdir指定个人控制目录。使用文件中的prompt、频率及PAUSED状态。模型沿用客户端默认，不自行选新模型。回读核对无项目归属和暂停状态。创建/更新成功后把真实automation ID保存到个人 `schedule.json` 的 `automation_id`，供重新订阅时更新原任务。
+- 安装伴随开发技能：用校验过的包内 `scripts/install_worker_skill.py --source <安装根>/worker-skill --skills-home <与subscribe.py的--home相同的父目录>` 注册 `devflow-task-worker` 及仅针对“任务来源：DevFlow”开场的本机指令入口；自定义CODEX_HOME时同时传--codex-home。保留原AGENTS规则并备份；不改业务项目文件、在途Runner和状态。首次注册不影响旧开发会话，已存在不同版本时须在订阅空闲并持锁后原子更新，不检查其他安装实例的状态。
+- 读取 `schedule.json`，发现 `automation_update` 并查重。调度使用 `kind:heartbeat`、`destination:local`、半小时频率，显式targetThreadId固定绑定本人唯一的projectless订阅调度会话。优先复用记录的 `targetThreadId` 或已有本人订阅会话；没有时只创建一次projectless调度会话，将真实ID保存后复用。每次唤醒在同一会话继续，禁止每轮create_thread建立扫描会话；只有领取开发任务才新建项目会话。回读实际target_thread_id必须匹配，避免destination:thread将任务绑定到当前维护会话；不匹配时更新同一个automation ID修正，不能新增第二条调度。
+- 用原 `automation_id` 更新为同一会话上的heartbeat，保留原启停、模型及通知偏好。若客户端不支持原ID转换，先建立暂停的新heartbeat，核验目标后撤除原cron，再按原启停意图启用，不能并行保留两条扫描调度。归档已确认结束的旧扫描会话，保留开发会话和历史。回读heartbeat、targetThreadId和状态，保存真实automation_id。
 - 用户明确启用时，先验证105服务、个人身份、项目映射；将本人配置 `paused` 改为false，移除本人状态目录PAUSED标记，启动一分钟监督服务，再将本人每30分钟扫描任务启用并回读。不操作其他人的订阅。
 - macOS监督配置由 `runtime/scripts/codex_supervisor.py --config <个人配置> --print-plist` 生成；多个订阅使用个人唯一服务名。其他系统将该脚本作为用户服务运行，每分钟监督。没有持续监督条件时保持暂停，不让任务拿到租约后失联。
 - 暂停时先暂停扫描、标记本人配置暂停，再停止本人监督服务，检查在途会话。停止不等于清空记录；失租/取消后仓库隔离，确认旧命令退出后才执行recover。
@@ -45,11 +47,11 @@ python3 subscribe.py --subscription http://192.168.1.105:8000/agent-subscription
 
 可从原安装记录读取本人的账户、Key引用和项目映射，无需重复粘贴Key。不同安装根传原 `--home`。新包先校验再切换；若有在途、待送验、隔离或未确认写请求，拒绝覆盖并报告，先处理原任务。不能为了更新删除状态或恢复暂停任务。
 
-更新保留Key文件、项目映射、执行历史、Python环境及原启停选择，保存旧安装以便回退；明确指定并发数才调整旧限制。随后读取最新 `schedule.json`，优先以 `automation_id` 调用客户端工具更新原定时任务，并保留模型/通知等未要求改变的设置。旧记录无ID时按订阅地址、账户和项目查找原任务；多条匹配先报告，不重复创建。回读核对频率、目标项目、prompt和启停状态，记录真实ID。只有下载成功而未更新客户端定时任务，不算重新订阅完成。
+更新保留Key文件、项目映射、执行历史、Python环境及原启停选择，保存旧安装以便回退；明确指定并发数才调整旧限制。随后读取最新 `schedule.json`，优先以 `automation_id` 调用客户端工具更新原heartbeat及固定调度会话，并保留模型/通知等未要求改变的设置。旧记录无ID时按订阅地址、账户和固定调度会话查找原任务；多条匹配先报告，不重复创建。回读核对频率、目标项目、prompt和启停状态，记录真实ID。只有下载成功而未更新客户端定时任务，不算重新订阅完成。
 
 ## 执行合同
 
-每30分钟扫描会话不放在业务项目下；只有领取后开启的开发会话才归属目标项目。扫描返回本次 `dispatches` 后，先核对目标项目，再用明确projectId和local环境新建独立任务会话；标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id、run_id。内部仍按任务ID和run_id绑定、回填，不能靠标题判断身份。创建成功后attach真实threadId。开发会话禁止projectless、最近会话、自动worktree或重复派发。不确定是否创建成功时保留隔离并报告，不盲目重试。
+每30分钟扫描会话不放在业务项目下；只有领取后开启的开发会话才归属目标项目。扫描返回本次 `dispatches` 后，先核对目标项目，再用明确projectId和local环境新建独立任务会话；标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id、run_id。开场只包含任务来源、标题、人工确认说明、业务描述和验收要求，不粘贴命令、路径或成果JSON协议；执行规则由devflow-task-worker技能统一提供。旧Runner返回长prompt时，调度器用伴随技能的context.py --render渲染项目内assignment.json，输出原样作为开发会话prompt。内部仍按任务ID和run_id绑定、回填，不能靠标题判断身份。创建成功后attach真实threadId。开发会话禁止projectless、最近会话、自动worktree或重复派发。不确定是否创建成功时保留隔离并报告，不盲目重试。
 
 ### 本地访问权限与失败处理
 

@@ -11,8 +11,8 @@
 - 平台用户：罗章成。独立凭证名称为“Codex 本机任务执行器（罗章成）”，凭证 ID 为 `47ece122-d255-4ef6-9b21-61135cb04301`。
 - 凭证为永久有效模式，可在平台「系统设置 → 在线 MCP」立即吊销或轮换；当前仅授权已配置本机工作区的“数据治理平台”，并不扩大到组织所有项目。
 - Key 明文保存在仓库根 `.keys/codex-runner.agent-key`，权限 `0600`；目录权限 `0700` 且被 Git 忽略。不要把该文件作为附件上传或复制进提示词、日志。
-- 当前本地平台 MCP 为 `http://127.0.0.1:8000/mcp`。后续远程平台必须使用 HTTPS。
-- 每30分钟独立扫描定时任务不归属业务项目，调度配置使用 `projectId:null`，Runner命令以workdir指定个人订阅控制目录。现有定时任务 ID 为 `55102e9a-f2e0-4dc3-a667-f149ae2eb733`，重新订阅更新原任务，不重复创建。
+- 当前平台 MCP 为 `http://192.168.1.105:8000/mcp`，105为本人已确认的内网例外；其他远程地址要求HTTPS。
+- 每30分钟扫描不归属业务项目，采用heartbeat固定绑定本人唯一projectless调度会话，每次唤醒复用同一会话，Runner命令以workdir指定个人订阅控制目录。当前定时任务 ID 为 `25ad769d-d50b-416e-880f-4488f995c10c`，固定会话为 `01a26449-6b5e-7092-aaee-7ec51db404b8`；重新订阅保留这两个ID，不重复创建。旧cron在客户端已不可访问，本次按现有订阅意图重新注册并核验唯一heartbeat。
 - 真正开发任务的会话由 `create_thread` 创建，必须显式传入任务映射的 `projectId` 和 `environment:{type:"local"}`；当前对应 Codex 项目 `data-governance-platform`，ID 为 `d7d4b423-5eb3-4e2b-8d09-52be726914f3`。
 - 开发会话标题只显示任务功能说明，不拼接任务编号；任务ID、run_id和真实threadId仍用于内部绑定和回填。
 - 轻量 Python 监督服务每分钟执行 `supervise`；续租不调用模型，状态回报按距离上次回报的时间计算，每 30 分钟一次。平台状态同步由监督和扫描负责，开发会话不调用progress。
@@ -91,7 +91,7 @@
 .venv/bin/python scripts/codex_runner.py --config .agent-tmp/codex-runner/config.json supervise
 ```
 
-新会话使用本地交接协议：先用 `devflow_worker.py --assignment <项目内assignment.json>` 只读检查任务与授权，再完成开发、验证和本地提交，最后原子写入同目录result.json。状态同步、材料预取、附件上传和平台送验全部交给定时程序，不要求开发会话读取Key或写中央状态。检查点每分钟复核、最多120秒有效；材料读取失败不领取，过大的材料拆为独立文本。工作区须忽略 `.agent-tmp/`，不接受软链。
+新会话开场只显示任务信息，执行规则统一由devflow-task-worker技能提供。新会话使用本地交接协议：先用 `devflow_worker.py --assignment <项目内assignment.json>` 只读检查任务与授权，再完成开发、验证和本地提交，最后原子写入同目录result.json。状态同步、材料预取、附件上传和平台送验全部交给定时程序，不要求开发会话读取Key或写中央状态。检查点每分钟复核、最多120秒有效；材料读取失败不领取，过大的材料拆为独立文本。工作区须忽略 `.agent-tmp/`，不接受软链。
 
 以下旧命令仅用于维护及兼容旧运行任务，不再放入新开发会话提示词；任务相关命令仍须在任务指定目录运行，不能在另一个项目复制执行。
 
