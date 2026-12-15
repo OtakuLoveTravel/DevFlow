@@ -31,21 +31,30 @@ def public_base():
     return value
 
 
+def bootstrap_bytes():
+    source = (SKILL/'scripts/subscribe.py').read_bytes()
+    start = source.index(b'# BEGIN portable import')
+    end = source.index(b'# END portable import') + len(b'# END portable import')
+    helper = (ROOT/'backend/src/task_center/agent_runner/portable.py').read_bytes()
+    return source[:start] + helper + source[end:]
+
+
 def bundle_bytes():
     # Explicit allowlist: never archive runtime directories, settings or credentials.
-    files = {p: 'devflow-subscription/'+str(p.relative_to(SKILL)) for p in [SKILL/'SKILL.md', SKILL/'agents/openai.yaml', SKILL/'scripts/subscribe.py']}
+    files = {p: 'devflow-subscription/'+p.relative_to(SKILL).as_posix() for p in [SKILL/'SKILL.md', SKILL/'agents/openai.yaml', SKILL/'scripts/subscribe.py']}
     for p in (ROOT/'backend/src/task_center/agent_runner').glob('*.py'):
         files[p] = 'devflow-subscription/runtime/backend/src/task_center/agent_runner/'+p.name
     for name in ('codex_runner.py','codex_supervisor.py','devflow_worker.py'):
         files[ROOT/'scripts'/name] = 'devflow-subscription/runtime/scripts/'+name
     files[SKILL/'scripts/install_worker_skill.py']='devflow-subscription/scripts/install_worker_skill.py'
+    files[SKILL/'scripts/check_client.py']='devflow-subscription/scripts/check_client.py'
     for name in ('SKILL.md','references/result.md','scripts/context.py'):
         files[ROOT/'skills/devflow-task-worker'/name]='devflow-subscription/worker-skill/'+name
     output = io.BytesIO()
     with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as archive:
         for path,name in sorted(files.items(), key=lambda pair:pair[1]):
             info = zipfile.ZipInfo(name,(2026,1,1,0,0,0));info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
-            archive.writestr(info,path.read_bytes())
+            archive.writestr(info,bootstrap_bytes() if path==SKILL/'scripts/subscribe.py' else path.read_bytes())
         info=zipfile.ZipInfo('devflow-subscription/worker-skill/scripts/worker.py',(2026,1,1,0,0,0))
         info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
         archive.writestr(info,(ROOT/'backend/src/task_center/agent_runner/worker.py').read_bytes())
@@ -61,7 +70,7 @@ def subscription():
     base = public_base()
     skill = (SKILL/'SKILL.md').read_bytes()
     package = bundle_bytes()
-    bootstrap = (SKILL/'scripts/subscribe.py').read_bytes()
+    bootstrap = bootstrap_bytes()
     return {'schema_version':1,'name':'DevFlow 个人智能体订阅','base_url':base,
         'mcp_url':base+'/mcp','profile_url':base+'/api/v1/agent-subscription/profile',
         'skill_url':base+'/agent-subscription/SKILL.md','skill_sha256':hashlib.sha256(skill).hexdigest(),
@@ -70,7 +79,7 @@ def subscription():
         'setup_fields':['account_name','personal_agent_key','local_project_mapping'],
         'task_policy':{'personal_execution_only':True,'human_ai_confirmation_required':True,'instructions_field':'ai_instructions','unconfirmed_tasks_excluded':True},
         'schedule':{'status':'PAUSED','kind':'heartbeat','single_controller_thread':True,'scan_interval_seconds':1800,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'reconcile_local_completion':True,'worker_protocol':'local-files-v1','scan_project_bound':False,'worker_instructions':'skill'},
-        'instructions':'读取skill_url；每人提供自己的账户名称和Key。校验身份并配置本机项目后创建个人定时任务，当前保持暂停；只有用户明确启用后执行。任务还须在任务中心由人员确认AI自主执行并填写ai_instructions；只执行订阅返回的已确认本人任务。'}
+        'instructions':'先下载并校验同源 skill_url 和 bootstrap_url。Windows 使用新版 PowerShell 步骤。重新订阅时用新安装器 --update，沿用本人的账户、Key 文件和项目映射，更新配套技能与原心跳并保留启停状态，运行 check_client.py 和只读 inspect。首次安装才需提供个人配置并默认暂停。只执行人工确认并填写 ai_instructions 的本人任务。'}
 
 
 @router.get('/agent-subscription/SKILL.md')
@@ -86,7 +95,7 @@ def skill_bundle():
 
 @router.get('/agent-subscription/subscribe.py')
 def subscription_bootstrap():
-    return Response((SKILL/'scripts/subscribe.py').read_bytes(),media_type='text/plain',headers={'Cache-Control':'no-cache'})
+    return Response(bootstrap_bytes(),media_type='text/plain',headers={'Cache-Control':'no-cache'})
 
 
 @router.get('/api/v1/agent-subscription/profile')

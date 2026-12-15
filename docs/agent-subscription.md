@@ -125,3 +125,28 @@ python3 subscribe.py --subscription "$base/agent-subscription" \
 平台维护者应显式配置无路径、无查询参数、无凭证的 `TASK_CENTER_PUBLIC_URL`。按[订阅资源打包实现](../backend/src/task_center/agent_subscription.py)检查构建上下文和最终镜像，至少应包含后端与 `agent_runner` 模块、`skills/devflow-subscription/`、`skills/devflow-task-worker/`、`scripts/codex_runner.py`、`scripts/codex_supervisor.py` 和 `scripts/devflow_worker.py`。预构建镜像另需 `frontend-dist/`。不要打包密钥、本机配置、业务数据或日志。
 
 发布后先检查 `/health/ready`，再按第 2 节校验订阅资源。固定文件清单、内容和 ZIP 元数据不变时，重复下载的散列值应一致。随后用隔离账户验证个人授权、安装后暂停、启用、派发、提交证据和人工验收。服务健康与订阅可安装需要分别核验。更多接口细节见 [MCP 接口契约](mcp-contract.md)。
+
+## Windows 原生 Codex 启动排查
+
+在朋友本人的 Windows 用户下检查。浏览器能读取订阅清单，只能证明平台可达。个人安装记录、Python 环境、配套开发技能、监督进程和 Codex 心跳需分别确认。使用 Python 3.12+、Git for Windows 和 PowerShell。安装与更新见[订阅技能](../skills/devflow-subscription/SKILL.md)。
+
+新版安装后可在 PowerShell 运行以下本地诊断。它只运行 status，不领取任务、不连接 MCP、不打印 Key。
+
+```powershell
+$r = Join-Path $HOME '.agents\skills\devflow-subscription'
+py -3 -X utf8 "$r\scripts\check_client.py" --root $r
+```
+
+| 结果 | 下一步 |
+| --- | --- |
+| INSTALL_RECORD_MISSING | 核对安装目录和当前 Windows 用户。只有网页订阅记录时须完成本机安装 |
+| WINDOWS_INCOMPATIBLE_RUNNER | 老版 Runner 依赖 Unix fcntl。使用修复版安装器更新原订阅和心跳 |
+| VENV_PYTHON_MISSING / RUNTIME_DEPENDENCY_MISSING | 检查 runtime\.venv\Scripts\python.exe，使用同一个解释器安装 runtime\requirements.txt |
+| KEY_PERMISSIONS | 核对本人 Key 文件 NTFS 访问权限，不共享 Key，不用 chmod 伪造 Unix 权限 |
+| SUPERVISOR_NOT_STARTED / SUPERVISOR_UNHEALTHY | 检查当前用户的监督任务和配置旁的 supervisor-health.json |
+| STARTUP_OK_PAUSED | 本机启动正常，订阅处于暂停。按本人意图启用 |
+| STARTUP_OK | 本地进程检查正常，另用 inspect 验证本人平台身份和网络 |
+
+Windows 更新在持有本人状态锁且无在途任务时逐文件替换，保留个人状态和虚拟环境。若更新过程中意外断电，UPDATE_INCOMPLETE 会阻止扫描。重新运行对应的订阅或开发技能更新，完成后再验证原心跳。Windows 的计划任务只负责运行一分钟监督，半小时扫描仍使用同一个 Codex 心跳。
+
+已在 macOS 测试分发包、命令生成、锁冲突、更新回滚、UTF-8 中文路径和离线升级。Windows 原生 NTFS 权限、计划任务和实际 Codex 会话启动仍待现场核验。

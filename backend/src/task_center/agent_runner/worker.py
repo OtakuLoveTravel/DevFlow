@@ -29,13 +29,44 @@ def project_path(path, directory):
     current = root
     for part in path.relative_to(root).parts:
         current = current / part
-        if current.is_symlink():
+        if current.is_symlink() or (os.name == 'nt' and current.is_junction()):
             raise WorkerStopped('LOCAL_SYMLINK_REJECTED')
     return path
 
 
+def windows_read_fd(path):
+    """Check the actual handle before reading, including ancestor junctions."""
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    path = Path(path).absolute()
+    if path.is_symlink() or path.is_junction():
+        raise WorkerStopped('LOCAL_SYMLINK_REJECTED')
+    fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+    try:
+        final_path = ctypes.WinDLL('kernel32', use_last_error=True).GetFinalPathNameByHandleW
+        final_path.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+        final_path.restype = wintypes.DWORD
+        buf = ctypes.create_unicode_buffer(32768)
+        count = final_path(msvcrt.get_osfhandle(fd), buf, len(buf), 0)
+        if not 0 < count < len(buf):
+            raise WorkerStopped('LOCAL_FILE_INVALID')
+        name = buf.value.removeprefix('\\\\?\\')
+        if name.startswith('UNC\\'):
+            name = '\\\\' + name[4:]
+        if Path(name) != path:
+            raise WorkerStopped('LOCAL_SYMLINK_REJECTED')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def read_json(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if os.name == 'nt':
+        fd = windows_read_fd(path)
+    else:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise WorkerStopped('LOCAL_FILE_INVALID')

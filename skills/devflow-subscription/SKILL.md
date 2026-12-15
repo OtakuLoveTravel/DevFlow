@@ -13,7 +13,7 @@ description: Use when a user supplies a DevFlow task-platform subscription URL, 
 
 1. 读取用户指定的订阅清单，核对 `schema_version`、`base_url`、`skill_url`、`bootstrap_url`、`profile_url`、`mcp_url` 和 `bundle_url`。所有地址须与指定来源的协议、主机和端口一致。遇到跳转、来源不符、URL 内含凭证或校验失败时停止。远程默认使用 HTTPS。受信内网确需 HTTP 时，只能由操作人在安装或升级时显式设置 `DEVFLOW_TRUSTED_HTTP_ORIGIN`，值仅含协议、私有 IP 字面量和端口，不带路径或末尾斜杠。仅信任完全匹配的来源，不自动设置例外，不改变已有运行配置。
 2. 下载同源技能和安装脚本，分别核对清单中的 `skill_sha256` 与 `bootstrap_sha256`，通过后再执行。安装器还会核对 `bundle_sha256` 和包内技能。散列校验不能代替可信传输。
-3. 使用本人平台账户名称与本人的 Agent Key 安全文件。密钥保存在业务仓库外，权限 `0600`。只接收文件路径，不让用户把密钥粘贴到聊天、提示词、URL、命令行或定时任务。不使用其他人的配置。通过同源 profile 的 Bearer 凭证和 UTF-8 百分号编码的 `X-Agent-Account` 核对身份，读取本人获准项目与工作区。权限取该凭证和成员当前授权的交集。
+3. 使用本人平台账户名称与本人的 Agent Key 安全文件。密钥保存在业务仓库外，Unix 权限 `0600`，Windows 使用本人私有文件的 NTFS 权限。只接收文件路径，不让用户把密钥粘贴到聊天、提示词、URL、命令行或定时任务。不使用其他人的配置。通过同源 profile 的 Bearer 凭证和 UTF-8 百分号编码的 `X-Agent-Account` 核对身份，读取本人获准项目与工作区。权限取该凭证和成员当前授权的交集。
 4. 调用客户端项目列表，以仓库绝对路径核对真实项目 ID。准备 `projects.json`，键为平台项目 ID，值包含 `directory` 和 `codex_project_id`。映射缺失时先补齐，不按名称猜测或借用最近打开的项目。
 
 在已校验的 `subscribe.py` 所在目录运行，先替换平台、账户和文件路径。
@@ -26,6 +26,28 @@ python3 subscribe.py --subscription https://tasks.example.org/agent-subscription
 ```
 
 读取返回的 `installed`、`config` 和 `schedule` 路径。默认安装在 `~/.agents/skills/devflow-subscription`。`--home` 指技能父目录。其他身份或来源须使用独立目录，不能覆盖原有凭证、暂停选择及任务状态。
+
+## Windows 原生 Codex
+
+使用 PowerShell、Git for Windows 和 Python 3.12 或更高版本。先用 `py -3 --version` 核实，若没有 py 启动器则使用已验证的 python.exe 绝对路径。所有 JSON 与 Key 文件保存为 UTF-8。平台工作区和 Codex 项目都指向同一个 Windows 仓库根目录，例如 `D:\work\demo`。使用本人用户目录下的私有 Key 文件，权限仅允许本人、SYSTEM 和本机 Administrators。遇到 KEY_PERMISSIONS 时提示本人核对文件的安全属性，不自动修改账户权限。
+
+已安装时先查本人安装记录，使用下载并校验后的新版脚本更新。仅下载成功且没有安装记录时，按首次订阅提供本人参数。以下命令在已校验的安装脚本所在目录执行，使用真实订阅地址替换示例。
+
+若本人在重新订阅指令中明确指定了可信内网 HTTP 来源和 `DEVFLOW_TRUSTED_HTTP_ORIGIN` 的值，仅在本次安装进程中使用该值。不要写入系统环境变量。如果旧安装记录存在，直接用新下载的安装器更新，无需先启动旧 Runner。
+
+```powershell
+py -3 -X utf8 .\subscribe.py --subscription https://tasks.example.org/agent-subscription --update
+$root = Join-Path $HOME '.agents\skills\devflow-subscription'
+$python = Join-Path $root 'runtime\.venv\Scripts\python.exe'
+if (!(Test-Path $python)) { py -3 -m venv "$root\runtime\.venv" }
+& $python -m pip install -r "$root\runtime\requirements.txt"
+& $python -X utf8 "$root\scripts\install_worker_skill.py" --source "$root\worker-skill"
+& $python -X utf8 "$root\scripts\check_client.py" --root $root
+```
+
+每步检查退出码，失败时先解决对应问题。自定义技能目录时同时调整 root、--home 与 --skills-home。STARTUP_OK_PAUSED 表示本地可启动且处于暂停。启动前先用个人配置运行 inspect 核实连接。对于原已启用的订阅，若自检返回 SUPERVISOR_NOT_STARTED 或 SUPERVISOR_UNHEALTHY，检查并恢复本人监督服务后再次自检。首次启用需本人授权。
+
+在 Windows 任务计划程序中以本人身份登录时运行 `$python`，参数为 `-X utf8 "<安装根>\runtime\scripts\codex_supervisor.py" --config "<个人配置>"`，工作目录使用 controller_directory。监督脚本自带每分钟循环，按本人配置标识复用同一项，禁止重复实例。启用时立即运行一次该计划任务，核对 supervisor-health.json 中 ok 为 true 且 checked_at 在最近 120 秒内，再启用原 Codex 半小时心跳。按新版 schedule.json 更新原提示词。此监督进程不创建会话。
 
 ## 安装配套技能与注册调度
 

@@ -4,7 +4,6 @@ Callers must hold state_lock for the entire command. No platform database import
 """
 from __future__ import annotations
 
-import fcntl
 import errno
 import hashlib
 import json
@@ -22,8 +21,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .portable import lock_runner, private_key_file
 from .client import PlatformError, normalize_exception
-from .worker import project_path, read_json, business_prompt
+from .worker import windows_read_fd, project_path, read_json, business_prompt
 
 RESUME_SNAPSHOT_MAX_BYTES = 256 * 1024 * 1024
 
@@ -58,7 +58,7 @@ def atomic_json(path: Path, data: dict):
     tmp = path.with_suffix('.tmp')
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.chmod(tmp, 0o600)
-    with os.fdopen(fd, 'w') as stream:
+    with os.fdopen(fd, 'w', encoding='utf-8') as stream:
         json.dump(data, stream, ensure_ascii=False, indent=2)
         stream.write('\n')
         stream.flush()
@@ -73,13 +73,12 @@ def state_lock(directory):
     with (directory / 'runner.lock').open('a') as stream:
         os.chmod(stream.name, 0o600)
         try:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_runner(stream)
         except BlockingIOError:
             raise RunnerError('RUNNER_BUSY') from None
-        try:
-            yield
-        finally:
-            fcntl.flock(stream, fcntl.LOCK_UN)
+        if (directory/'update.pending').exists() or (directory/'worker-update.pending').exists():
+            raise RunnerError('UPDATE_INCOMPLETE')
+        yield  # Closing the stream releases the OS lock on either platform.
 
 
 def validate_config(config):
@@ -91,9 +90,9 @@ def validate_config(config):
     if url.username or url.password or url.query or url.fragment:
         raise RunnerError('INVALID_MCP_URL')
     key = Path(config['token_file']).expanduser()
-    if key.stat().st_mode & 0o077:
+    if not private_key_file(key):
         raise RunnerError('KEY_PERMISSIONS')
-    if not key.read_text().strip():
+    if not key.read_text(encoding='utf-8-sig').strip():
         raise RunnerError('KEY_EMPTY')
     for value in config.get('projects', {}).values():
         if not Path(value['directory']).is_absolute() or not value.get('codex_project_id'):
@@ -101,7 +100,7 @@ def validate_config(config):
 
 
 def git(directory, *arguments, optional=False):
-    result = subprocess.run(['git', '--no-optional-locks', '-C', str(directory), *arguments], capture_output=True, text=True, timeout=20)
+    result = subprocess.run(['git', '--no-optional-locks', '-C', str(directory), *arguments], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
     if result.returncode and not optional:
         raise RunnerError('GIT_CHECK_FAILED')
     return result.stdout.strip() if result.returncode == 0 else ''
@@ -121,7 +120,7 @@ class Runner:
         self.config, self.platform, self.now = config, platform, now
         self.root = Path(config['state_dir']).resolve()
         self.path = self.root / 'state.json'
-        self.state = json.loads(self.path.read_text()) if self.path.exists() else {'schema': 1, 'jobs': {}, 'observed': {}}
+        self.state = json.loads(self.path.read_text(encoding='utf-8-sig')) if self.path.exists() else {'schema': 1, 'jobs': {}, 'observed': {}}
         if self.state.get('schema') != 1:
             raise RunnerError('STATE_SCHEMA_UNSUPPORTED')
 
@@ -147,7 +146,7 @@ class Runner:
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Unique exclusive temporary files prevent following a worker-created symlink.
         tmp = root / ('.'+uuid.uuid4().hex+'.tmp')
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
         try:
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(content)
@@ -380,16 +379,19 @@ class Runner:
                 if component.is_symlink():
                     raise RunnerError('RESUME_PATH_REJECTED')
             try:
-                parent_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    parts = Path(relative).parts
-                    for part in parts[:-1]:
-                        child_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                if os.name == 'nt':
+                    fd = windows_read_fd(path)
+                else:
+                    parent_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    try:
+                        parts = Path(relative).parts
+                        for part in parts[:-1]:
+                            child_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                            os.close(parent_fd)
+                            parent_fd = child_fd
+                        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+                    finally:
                         os.close(parent_fd)
-                        parent_fd = child_fd
-                    fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
-                finally:
-                    os.close(parent_fd)
             except FileNotFoundError:
                 files.append({'path':relative, 'deleted':True})
                 continue
@@ -491,7 +493,7 @@ class Runner:
                     ignored = subprocess.run(['git','-C',str(directory),'check-ignore','-q','.agent-tmp/devflow/'], capture_output=True)
                     if ignored.returncode != 0:
                         raise RunnerError('HANDOFF_DIRECTORY_NOT_IGNORED')
-                if any((j.get('quarantined') or j['state'] in ACTIVE) and j['directory'] == str(directory) for j in self.state['jobs'].values()):
+                if any((j.get('quarantined') or j['state'] in ACTIVE) and Path(j['directory']) == directory for j in self.state['jobs'].values()):
                     continue
                 materials = await self.assignment_materials(task) if protocol else None
                 if resumption:

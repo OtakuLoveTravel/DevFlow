@@ -27,10 +27,12 @@ def service_plist(python, script, config_path, config):
 
 
 def main():
+    if sys.platform == 'win32':
+        sys.stdout.reconfigure(encoding='utf-8')
     p=argparse.ArgumentParser(description='独立租约监督；每分钟检查，不启动开发会话')
     p.add_argument('--config',required=True)
     p.add_argument('--print-plist',action='store_true')
-    args=p.parse_args(); path=Path(args.config).resolve();config=json.loads(path.read_text())
+    args=p.parse_args(); path=Path(args.config).resolve();config=json.loads(path.read_text(encoding='utf-8-sig'))
     if args.print_plist:
         import plistlib
         sys.stdout.buffer.write(plistlib.dumps(service_plist(sys.executable,Path(__file__).resolve(),path,config)))
@@ -42,7 +44,7 @@ def main():
         health={'pid':__import__('os').getpid(),'checked_at':time.time()}
         try:
             result=subprocess.run([sys.executable,str(runner),'--config',str(path),'supervise'],
-                cwd=config['controller_directory'],capture_output=True,text=True,timeout=55)
+                cwd=config['controller_directory'],capture_output=True,text=True,encoding='utf-8',timeout=55)
             payload=json.loads(result.stdout) if result.stdout else {}
             health.update(ok=result.returncode==0 and not payload.get('issues'),code=payload.get('code'),issue_count=len(payload.get('issues',[])))
         except Exception as error:

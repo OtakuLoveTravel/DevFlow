@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read only project-local assignment for this thread; stdlib only."""
 import argparse
+import sys
 import importlib.util
 import json
 import os
@@ -46,6 +47,8 @@ def context(directory, thread_id, wait=0):
 
 
 def main():
+    if sys.platform == 'win32':
+        sys.stdout.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser(description='只读当前会话的DevFlow任务信息')
     parser.add_argument('--wait',type=float,default=0)
     parser.add_argument('--render',help='由调度器渲染任务消息；须为当前项目内assignment.json')

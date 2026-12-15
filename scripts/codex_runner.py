@@ -52,8 +52,8 @@ async def execute(args, config):
     if paused and args.command != 'inspect':
         raise RunnerError('RUNNER_PAUSED')
     if args.command == 'finish':
-        return await Runner(config, None).finish(args.task,args.run,Path.cwd(),args.thread,json.loads(Path(args.evidence).read_text()))
-    token = Path(config['token_file']).read_text().strip()
+        return await Runner(config, None).finish(args.task,args.run,Path.cwd(),args.thread,json.loads(Path(args.evidence).read_text(encoding='utf-8-sig')))
+    token = Path(config['token_file']).read_text(encoding='utf-8-sig').strip()
     async with connect(config['mcp_url'], token, account_name=config.get('account_name')) as platform:
         runner = Runner(config, platform)
         if args.command == 'inspect':
@@ -82,7 +82,7 @@ async def execute(args, config):
         if args.command == 'block':
             return await runner.block(*common, args.note)
         if args.command == 'submit':
-            return await runner.submit(*common, json.loads(Path(args.evidence).read_text()))
+            return await runner.submit(*common, json.loads(Path(args.evidence).read_text(encoding='utf-8-sig')))
         if args.command == 'read-file':
             return await runner.read_file(*common, args.file_id)
         if args.command == 'upload':
@@ -90,12 +90,14 @@ async def execute(args, config):
 
 
 def main():
+    if sys.platform == 'win32':
+        sys.stdout.reconfigure(encoding='utf-8')
     args = parser().parse_args()
     # Suppress HTTP/protocol logging, which can otherwise disclose inputs or URLs.
     logging.disable(logging.CRITICAL)
     stage = 'config'
     try:
-        config = json.loads(Path(args.config).read_text())
+        config = json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
         config['_config_path'] = str(Path(args.config).resolve())
         stage = 'validation'
         validate_config(config)

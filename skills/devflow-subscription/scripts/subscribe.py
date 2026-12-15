@@ -2,7 +2,6 @@
 """Install a user-authorized, same-origin DevFlow subscription. Stdlib only."""
 import argparse
 import ctypes
-import fcntl
 import hashlib
 import io
 import ipaddress
@@ -19,6 +18,17 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlsplit
 import zipfile
+
+
+# BEGIN portable import
+# The server replaces this source-tree import with the stdlib helper itself.
+import importlib.util
+_helper = Path(__file__).resolve().parents[3]/'backend/src/task_center/agent_runner/portable.py'
+_spec = importlib.util.spec_from_file_location('devflow_portable', _helper)
+_portable = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_portable)
+lock_runner, private_key_file = _portable.lock_runner, _portable.private_key_file
+# END portable import
 
 
 class SetupError(Exception):
@@ -76,7 +86,7 @@ def fetch(url,headers=None,limit=4194304):
 def private_json(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-    with os.fdopen(fd,'w') as f:json.dump(value,f,ensure_ascii=False,indent=2);f.write('\n')
+    with os.fdopen(fd,'w',encoding='utf-8') as f:json.dump(value,f,ensure_ascii=False,indent=2);f.write('\n')
 
 
 def personal_config(manifest,profile,account,key_file,installed,mappings):
@@ -106,7 +116,7 @@ def extract_bundle(data,destination):
         for item in entries:
             name=PurePosixPath(item.filename)
             if (not name.parts or name.parts[0]!='devflow-subscription' or name.is_absolute() or '..' in name.parts
-                    or '\\' in item.filename or stat.S_ISLNK(item.external_attr>>16)):
+                    or ':' in item.filename or '\\' in item.filename or stat.S_ISLNK(item.external_attr>>16)):
                 raise SetupError('UNSAFE_ARCHIVE')
         for item in entries:
             target=destination.joinpath(*PurePosixPath(item.filename).parts)
@@ -118,14 +128,21 @@ def extract_bundle(data,destination):
 
 def schedule_descriptor(config,config_path,installed):
     root=Path(installed).resolve()
-    command=shlex.join([str(root/'runtime/.venv/bin/python'),str(root/'runtime/scripts/codex_runner.py'),'--config',str(Path(config_path).resolve())])
+    python = root/('runtime/.venv/Scripts/python.exe' if sys.platform=='win32' else 'runtime/.venv/bin/python')
+    def invoke(script, *args):
+        parts = [str(python), str(script), *args]
+        if sys.platform=='win32':
+            return '& ' + ' '.join("'" + part.replace("'", "''") + "'" for part in parts)
+        return shlex.join(parts)
+    command=invoke(root/'runtime/scripts/codex_runner.py','--config',str(Path(config_path).resolve()))
+    render=invoke(root.parent/'devflow-task-worker/scripts/context.py')
     prompt=f'''执行本人 DevFlow 订阅扫描，账户名称 {config['account_name']}；不要读取或输出Key。
 本会话是本人唯一的订阅调度会话。每次唤醒都在本会话继续，禁止为扫描本身另开会话；只有领取的开发任务才创建项目会话。
 Runner需访问平台网络、读取个人配置与Key安全文件，并读写中央状态目录 {config['state_dir']}。先核对会话权限；目录超出可写根或网络受限时，首个Runner命令即通过客户端现有审批机制申请所需访问。Codex exec_command使用sandbox_permissions=require_escalated及用途说明，可按客户端规则申请仅包含Python、Runner脚本、--config个人配置参数的精确prefix_rule；不得使用宽泛Python或shell前缀，不关闭沙箱、不修改全局权限。审批拒绝则停止并报告。
 每30分钟一轮。扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账项目内result.json成果及旧finish记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。本地最多6个任务槽位，同一仓库目录串行；已隔离任务仍占槽。
 LOCAL_PERMISSION_DENIED或旧版PermissionError只代表本地访问失败，按客户端审批机制重跑原命令，不能据此认定平台凭证失效、block或recover；业务授权和租约错误则停止相应任务操作并报告。
 只有本次响应dispatches非空时，核对客户端list_projects的ID与目录，按dispatch.target、title、prompt创建独立会话。
-开发任务使用create_thread，必须明确dispatch.target的projectId和local环境；不可projectless、worktree或最近项目。会话标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id或run_id。开发会话开场只含任务信息，不贴执行协议、命令、路径或JSON格式：在映射项目的workdir运行 python3 {root.parent/'devflow-task-worker/scripts/context.py'} --render <该项目.agent-tmp/devflow/<run_id>/assignment.json>，将输出原样用作prompt；不直接使用旧版dispatch.prompt长文本。执行规范已统一注册在devflow-task-worker技能。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
+开发任务使用create_thread，必须明确dispatch.target的projectId和local环境；不可projectless、worktree或最近项目。会话标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id或run_id。开发会话开场只含任务信息，不贴执行协议、命令、路径或JSON格式：在映射项目的workdir运行 {render} --render <该项目.agent-tmp/devflow/<run_id>/assignment.json>，将输出原样用作prompt；不直接使用旧版dispatch.prompt长文本。执行规范已统一注册在devflow-task-worker技能。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
 不重复派发或删除状态；创建结果不确定时停止并报告。暂停时不得领取、执行或自行恢复。草稿不自动发布；本人主执行或共同执行人列表包含本人均可依授权执行，不要只筛主执行人；同一任务只有一个有效租约。
 attach遇到本地权限或临时网络失败时，按客户端审批或重试机制对同一task_id、run_id、真实threadId重试绑定；禁止重新创建开发会话。开发会话等待绑定期间无需回报业务阻塞。
 平台变更仅Runner/MCP；不能改用浏览器、人类会话、普通REST或SQL绕过接口。不得自行验收、推送或部署。
@@ -151,16 +168,55 @@ def atomic_exchange(left,right):
         raise SetupError('ATOMIC_UPDATE_UNAVAILABLE')
 
 
+def update_windows_files(content, target, state, backup):
+    """Caller holds runner.lock. Never move an open venv or lock on Windows."""
+    marker = state/('worker-update.pending' if target.name=='devflow-task-worker' else 'update.pending')
+    interrupted = marker.exists()
+    backup.mkdir(mode=0o700)
+    pending = []
+    for source in content.rglob('*'):
+        if not source.is_file():
+            continue
+        relative = source.relative_to(content)
+        dest = target/relative
+        if dest.resolve() != dest or dest.is_symlink():
+            raise SetupError('UNSAFE_INSTALL')
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        previous = None
+        if dest.exists():
+            previous = backup/relative
+            previous.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(dest,previous)
+        pending.append((source,dest,previous))
+    # If the process is killed, inhibit scans until an explicit update succeeds.
+    marker.write_text(str(backup),encoding='utf-8')
+    applied = []
+    try:
+        for source,dest,previous in pending:
+            os.replace(source,dest)
+            applied.append((dest,previous))
+    except BaseException:
+        for dest,previous in reversed(applied):
+            if previous is None:
+                dest.unlink()
+            else:
+                os.replace(previous,dest)
+        if not interrupted:
+            marker.unlink()
+        raise
+    marker.unlink()
+
+
 def update_install(target,content,record,manifest,profile,key_file,mappings,capacity):
-    config_path=Path(record['config']);old=json.loads(config_path.read_text())
+    config_path=Path(record['config']);old=json.loads(config_path.read_text(encoding='utf-8-sig'))
     if old['user_id']!=profile['user_id'] or not config_path.resolve().is_relative_to(target.resolve()):
         raise SetupError('INSTALL_IDENTITY_CONFLICT')
     state=Path(old['state_dir']);state.mkdir(parents=True,exist_ok=True,mode=0o700)
     with (state/'runner.lock').open('a') as lock:
         os.chmod(lock.name,0o600)
-        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:lock_runner(lock)
         except BlockingIOError:raise SetupError('RUNNER_BUSY') from None
-        data=json.loads((state/'state.json').read_text()) if (state/'state.json').exists() else {'jobs':{}}
+        data=json.loads((state/'state.json').read_text(encoding='utf-8-sig')) if (state/'state.json').exists() else {'jobs':{}}
         if any(j.get('quarantined') or j.get('intent') or j['state'] in {'claiming','dispatching','dispatch_uncertain','running','ready_to_submit'} for j in data['jobs'].values()):
             raise SetupError('UPDATE_TASKS_ACTIVE')
         template=personal_config(manifest,profile,profile['account_name'],key_file,target,mappings)
@@ -170,12 +226,12 @@ def update_install(target,content,record,manifest,profile,key_file,mappings,capa
             raise SetupError('PARALLEL_LIMIT_INVALID')
         # Hardlinks retain the runner.lock inode across the directory swap.
         # Config JSON is replaced below, never edited through its old hardlink.
-        if (target/'personal').exists():
+        if os.name!='nt' and (target/'personal').exists():
             shutil.copytree(target/'personal',content/'personal',symlinks=True,copy_function=os.link)
-        if (target/'runtime/.venv').exists():
+        if os.name!='nt' and (target/'runtime/.venv').exists():
             shutil.copytree(target/'runtime/.venv',content/'runtime/.venv',symlinks=True,copy_function=os.link)
         schedule_path=Path(record['schedule']);schedule=schedule_descriptor(merged,config_path,target)
-        old_schedule=json.loads(schedule_path.read_text())
+        old_schedule=json.loads(schedule_path.read_text(encoding='utf-8-sig'))
         if old_schedule.get('automation_id'):schedule['automation_id']=old_schedule['automation_id']
         if old_schedule.get('targetThreadId'):schedule['targetThreadId']=old_schedule['targetThreadId']
         for path,value in [(config_path,merged),(schedule_path,schedule)]:
@@ -183,11 +239,14 @@ def update_install(target,content,record,manifest,profile,key_file,mappings,capa
             staged.unlink(missing_ok=True);private_json(staged,value)
         private_json(content/'.subscription.json',{**record,'bundle_sha256':manifest['bundle_sha256']})
         backup=target.parent/('.devflow-subscription-backup-'+uuid.uuid4().hex)
-        content.rename(backup)
-        try:atomic_exchange(backup,target)
-        except BaseException:
-            backup.rename(content)
-            raise
+        if os.name=='nt':
+            update_windows_files(content,target,state,backup)
+        else:
+            content.rename(backup)
+            try:atomic_exchange(backup,target)
+            except BaseException:
+                backup.rename(content)
+                raise
         backup.chmod(0o700)
         return {'installed':str(target),'updated':True,'config':str(config_path),'schedule':str(schedule_path),
             'schedule_action':'update' if schedule.get('automation_id') else 'find_existing_or_create',
@@ -198,9 +257,9 @@ def install(subscription,account,key_file,home,mappings,*,update=False,max_paral
     if max_parallel_tasks is not None and (type(max_parallel_tasks) is not int or not 1<=max_parallel_tasks<=6):
         raise SetupError('PARALLEL_LIMIT_INVALID')
     key_file=Path(key_file).expanduser().resolve(strict=True)
-    if key_file.stat().st_mode & 0o077:raise SetupError('KEY_PERMISSIONS')
+    if not private_key_file(key_file):raise SetupError('KEY_PERMISSIONS')
     manifest=json.loads(fetch(subscription));validate_manifest(subscription,manifest)
-    token=key_file.read_text().strip()
+    token=key_file.read_text(encoding='utf-8-sig').strip()
     if not token:raise SetupError('KEY_EMPTY')
     profile=json.loads(fetch(manifest['profile_url'],{'Authorization':'Bearer '+token,'X-Agent-Account':quote(account.strip(),safe='')}))
     if profile['account_name']!=account.strip():raise SetupError('ACCOUNT_KEY_MISMATCH')
@@ -211,7 +270,7 @@ def install(subscription,account,key_file,home,mappings,*,update=False,max_paral
         if target.is_symlink():raise SetupError('UNSAFE_INSTALL')
         record=target/'.subscription.json'
         if not record.is_file():raise SetupError('INSTALL_EXISTS')
-        old=json.loads(record.read_text())
+        old=json.loads(record.read_text(encoding='utf-8-sig'))
         if old['credential_id']!=identity or old['base_url']!=manifest['base_url']:raise SetupError('INSTALL_IDENTITY_CONFLICT')
         if not update:
             if old['bundle_sha256']!=manifest['bundle_sha256']:raise SetupError('UPDATE_REQUIRES_EXPLICIT_INSTALL')
@@ -240,6 +299,8 @@ def install(subscription,account,key_file,home,mappings,*,update=False,max_paral
 
 
 def main():
+    if sys.platform == 'win32':
+        sys.stdout.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser(description='订阅DevFlow并初始化本人暂停配置；不自动启用任务')
     parser.add_argument('--subscription',required=True);parser.add_argument('--account')
     parser.add_argument('--key-file');parser.add_argument('--projects',help='平台项目ID到本机目录/Codex项目ID的JSON文件')
@@ -251,9 +312,11 @@ def main():
         previous={}
         marker=Path(args.home).expanduser()/'devflow-subscription/.subscription.json'
         if args.update and marker.exists():
-            previous=json.loads(Path(json.loads(marker.read_text())['config']).read_text())
+            previous=json.loads(Path(json.loads(marker.read_text(encoding='utf-8-sig'))['config']).read_text(encoding='utf-8-sig'))
+            if origin(args.subscription)!=origin(previous['mcp_url']):
+                raise SetupError('INSTALL_IDENTITY_CONFLICT')
         account=args.account or previous.get('account_name');key_file=args.key_file or previous.get('token_file')
-        mappings=json.loads(Path(args.projects).read_text()) if args.projects else previous.get('projects')
+        mappings=json.loads(Path(args.projects).read_text(encoding='utf-8-sig')) if args.projects else previous.get('projects')
         if not account or not key_file or not mappings:raise SetupError('PERSONAL_SETUP_REQUIRED')
         result=install(args.subscription,account,key_file,args.home,mappings,update=args.update,max_parallel_tasks=args.max_parallel_tasks)
         print(json.dumps(result,ensure_ascii=False));return 0

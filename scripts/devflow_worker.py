@@ -11,6 +11,8 @@ from task_center.agent_runner.worker import check_assignment, WorkerStopped
 
 
 def main():
+    if sys.platform == 'win32':
+        sys.stdout.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description='只读本地任务与授权检查点，不连接平台')
     parser.add_argument('--assignment', required=True)
     parser.add_argument('--thread', default=os.environ.get('CODEX_THREAD_ID', ''))
