@@ -626,6 +626,15 @@ def _execute(db, credential, actor, name, a):
         data = {key: value for key, value in a.items() if key not in ('request_id', 'task_id', 'lease_id')}
         if name == 'update_progress':
             return _result_task(service.action(task.id, 'progress', data))
+        if task.type == 'document':
+            from pathlib import Path
+            from task_center.files import OFFICE_EXTENSIONS, validate_agent_filename
+            filenames = db.scalars(select(File.filename).where(File.task_id==task.id, File.kind=='output',
+                File.ready.is_(True), File.id.in_(data.get('file_ids') or []))).all()
+            for filename in filenames:
+                validate_agent_filename(task, filename)
+            if not any(Path(filename).suffix.lower() in OFFICE_EXTENSIONS for filename in filenames):
+                raise AppError('OFFICE_DOCUMENT_REQUIRED','文档任务至少需要一份可编辑的 Word、Excel 或 PowerPoint 原件')
         result = _result_task(service.action(task.id, 'submit', data))
         lease.active = False
         deliveries = service.list_deliveries(task.id)
@@ -647,9 +656,10 @@ def _execute(db, credential, actor, name, a):
         text = file.text or ''
         return {'file_id': file.id, 'text': text[offset:offset+limit], 'evidence': file.evidence, 'parse_status': file.parse_status, 'next_cursor': str(offset+limit) if len(text) > offset+limit else None}
     if name == 'prepare_upload':
-        from task_center.files import validate_agent_filename
+        from task_center.files import validate_agent_filename, check_upload_size
         task, _ = valid_lease(db, credential, actor, a['task_id'], a['lease_id'])
         validate_agent_filename(task, a['filename'])
+        check_upload_size(a['filename'], a['size'])
         upload = AgentUpload(id=new_id(), credential_id=credential.id, task_id=a['task_id'], lease_id=a['lease_id'], filename=a['filename'], size=a['size'], sha256=a['sha256'].lower(), content_type=a['content_type'], expires_at=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat())
         db.add(upload)
         db.flush()

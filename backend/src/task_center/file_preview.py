@@ -24,6 +24,7 @@ def read_file(db,actor,ident):
     if not record or not record.ready or not TaskService(db,actor).file_access(record):raise AppError('NOT_FOUND','附件不存在或无权访问',404)
     root=(files.DATA_DIR/'files').resolve();path=(root/record.storage_key).resolve()
     if not path.is_relative_to(root) or not path.is_file():raise AppError('NOT_FOUND','文件暂不可用',404)
+    if Path(record.filename).suffix.lower()=='.pptx':raise AppError('PREVIEW_UNAVAILABLE','演示文稿请下载原件查看',422)
     if path.stat().st_size>files.MAX_FILE:raise AppError('PREVIEW_LIMIT','附件过大，请下载原件查看',422)
     return record,path.read_bytes()
 

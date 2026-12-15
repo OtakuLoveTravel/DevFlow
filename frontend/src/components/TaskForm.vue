@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t as tr } from '../i18n'
 
-import type {PendingAttachment} from '../composables/useDraftAttachments'
+import {exceedsAttachmentLimit,type PendingAttachment} from '../composables/useDraftAttachments'
 import {newRequestId} from '../browserCrypto'
 import {computed,reactive,ref,watch} from 'vue';import {ElMessage} from 'element-plus';import {useWorkspace} from '../stores/workspace';import {type Row,types,taskGuides,taskFieldDefinitions,applyRecommendationBatch,applyTaskTemplate,systemTaskFieldKeys} from '../domain'
 import PrioritySelect from './PrioritySelect.vue'
@@ -9,13 +9,13 @@ const props=defineProps<{initial?:Row;busy?:boolean;savedDraftId?:string}>(),emi
 const form=reactive<Row>({title:'',execution_mode:'standard',type:'development',priority:'normal',...(props.initial?{customer_id:null,project_id:props.initial.project_id||store.projectId||store.projects[0]?.id||''}:store.taskDefaults),owner_team_id:store.teamId||store.teams[0]?.id||'',owner_ids:store.user?.id?[store.user.id]:[],assignee_id:'',acceptor_id:'',description:'',deliverable:'',acceptance_criteria:'',estimated_minutes:0,start_date:'',due_date:'',test_date:'',review_date:'',release_date:'',require_file:false,fields:{},collaborator_ids:[],milestone_id:''})
 watch(()=>props.initial,value=>{if(value)Object.assign(form,JSON.parse(JSON.stringify(value)));if(!form.fields)form.fields={}},{immediate:true})
 const attachments=ref<PendingAttachment[]>([]),attachmentInput=ref<HTMLInputElement>()
-const attachmentAccept='.txt,.md,.csv,.json,.docx,.xlsx,.pdf,.png,.jpg,.jpeg'
+const attachmentAccept='.txt,.md,.csv,.json,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg'
 function addAttachments(files:File[]){
  if(props.busy)return
  for(const file of files){
   if(!file.size){ElMessage.warning(file.name+tr('：不能上传空文件'));continue}
   if(!attachmentAccept.split(',').includes('.'+file.name.split('.').at(-1)?.toLowerCase())){ElMessage.warning(file.name+tr('：不支持该文件类型'));continue}
-  if(file.size>20*1024*1024){ElMessage.warning(file.name+tr('：单文件不能超过20 MiB'));continue}
+  if(exceedsAttachmentLimit(file)){ElMessage.warning(file.name+tr('：单文件不能超过20 MiB'));continue}
   if(attachments.value.some(row=>row.file.name===file.name&&row.file.size===file.size&&row.file.lastModified===file.lastModified))continue
   if(attachments.value.length>=20){ElMessage.warning(tr('每个任务最多选择20个附件'));break}
   attachments.value.push({uid:newRequestId(),file,status:'pending',error:''})
@@ -113,7 +113,7 @@ function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warn
   <el-select v-model="form.execution_mode" :aria-label="tr('执行方式')"><el-option :label="tr('常规任务')" value="standard"/><el-option :label="tr('需远程人工处理')" value="remote"/></el-select>
   <span class="muted small">{{ tr('常规任务不会自动交给AI，需在详情单独确认。远程任务由人员处理。') }}</span>
  </div>
- <section v-if="!initial?.id" class="task-attachment-picker" @dragover.prevent @drop="dropAttachments"><div class="attachment-heading"><b>{{ tr('任务附件') }}</b><el-button :disabled="busy||attachments.length>=20" @click="attachmentInput?.click()">{{ tr('选择附件') }}</el-button><span class="muted small">{{ tr('可多选，每个不超过20 MiB，最多20个') }}</span><input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :aria-label="tr('选择任务附件')" :disabled="busy" @change="selectAttachments"/></div><p class="muted small">{{ tr('支持文档、表格、PDF、文本和图片；可直接粘贴截图或文件，也可拖到这里。保存草稿时上传，按任务权限提供给参与成员。') }}</p><ul v-if="attachments.length" class="attachment-list"><li v-for="item in attachments" :key="item.uid"><span class="attachment-name" :title="item.file.name">{{item.file.name}}</span><span class="muted small">{{(item.file.size/1024).toFixed(1)}} KB</span><span :class="{'attachment-error':item.status==='failed'}">{{{pending:tr('待上传'),uploading:tr('上传中'),uploaded:tr('已上传'),failed:tr('上传失败')}[item.status]}}</span><span v-if="item.error" class="attachment-error">{{item.error}}</span><el-button text :disabled="busy||item.status==='uploaded'||item.status==='uploading'" @click="removeAttachment(item.uid)">{{ tr('移除') }}</el-button></li></ul><el-alert v-if="savedDraftId" :title="tr('草稿已保存。上传失败的附件可以重试，成功的不会重复上传；关闭后可在任务详情继续添加。')" type="info" :closable="false"/></section><div class="dialog-actions compact-form-footer"><el-button  :disabled="busy" @click="emit('cancel')">{{ tr('取消') }}</el-button><el-button type="primary" native-type="submit" :disabled="!store.projects.length" :loading="busy">{{initial?.staged?tr('保存建议'):tr('保存草稿')}}</el-button></div></el-form></template>
+ <section v-if="!initial?.id" class="task-attachment-picker" @dragover.prevent @drop="dropAttachments"><div class="attachment-heading"><b>{{ tr('任务附件') }}</b><el-button :disabled="busy||attachments.length>=20" @click="attachmentInput?.click()">{{ tr('选择附件') }}</el-button><span class="muted small">{{ tr('最多20个附件，DOCX、XLSX、PPTX 和 PDF 可超过20 MiB，其他文件每个不超过20 MiB') }}</span><input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :aria-label="tr('选择任务附件')" :disabled="busy" @change="selectAttachments"/></div><p class="muted small">{{ tr('支持文档、表格、PDF、文本和图片；可直接粘贴截图或文件，也可拖到这里。保存草稿时上传，按任务权限提供给参与成员。') }}</p><ul v-if="attachments.length" class="attachment-list"><li v-for="item in attachments" :key="item.uid"><span class="attachment-name" :title="item.file.name">{{item.file.name}}</span><span class="muted small">{{(item.file.size/1024).toFixed(1)}} KB</span><span :class="{'attachment-error':item.status==='failed'}">{{{pending:tr('待上传'),uploading:tr('上传中'),uploaded:tr('已上传'),failed:tr('上传失败')}[item.status]}}</span><span v-if="item.error" class="attachment-error">{{item.error}}</span><el-button text :disabled="busy||item.status==='uploaded'||item.status==='uploading'" @click="removeAttachment(item.uid)">{{ tr('移除') }}</el-button></li></ul><el-alert v-if="savedDraftId" :title="tr('草稿已保存。上传失败的附件可以重试，成功的不会重复上传；关闭后可在任务详情继续添加。')" type="info" :closable="false"/></section><div class="dialog-actions compact-form-footer"><el-button  :disabled="busy" @click="emit('cancel')">{{ tr('取消') }}</el-button><el-button type="primary" native-type="submit" :disabled="!store.projects.length" :loading="busy">{{initial?.staged?tr('保存建议'):tr('保存草稿')}}</el-button></div></el-form></template>
 
 <style scoped>
 .task-title-input{grid-column:span 3}

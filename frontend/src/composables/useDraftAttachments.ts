@@ -3,6 +3,9 @@ import {api,query} from '../api/client'
 import {sha256Hex} from '../browserCrypto'
 import type {Row} from '../domain'
 
+export function exceedsAttachmentLimit(file:File){
+ return file.size>20*1024*1024&&!/\.(docx|xlsx|pptx|pdf)$/i.test(file.name)
+}
 export interface PendingAttachment {
  uid:string
  file:File

@@ -64,3 +64,26 @@ def test_docx_only_allows_passive_https_hyperlinks(target, tag, allowed):
     else:
         with pytest.raises(AppError, match='外部引用'):
             validate_and_parse('核对表.docx', raw.getvalue())
+
+
+@pytest.mark.parametrize('suffix',['docx','xlsx','pptx','pdf'])
+def test_office_and_pdf_retain_storage_quota_without_20_mib_limit(monkeypatch,suffix):
+    from task_center import files
+    size=80*1024*1024
+    files.check_upload_size('test.'+suffix,size)
+    with pytest.raises(AppError):
+        files.check_upload_size('test.csv',size)
+    monkeypatch.setattr(files,'MAX_STORAGE',size-1)
+    with pytest.raises(AppError):
+        files.check_upload_size('test.'+suffix,size)
+
+
+def test_pptx_rejects_renamed_documents_and_embedded_programs():
+    for payload in ['word/document.xml','ppt/vbaProject.bin']:
+        buf=BytesIO()
+        with ZipFile(buf,'w') as archive:
+            if payload.startswith('ppt/'):
+                archive.writestr('ppt/presentation.xml','<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>')
+            archive.writestr(payload,b'invalid')
+        with pytest.raises(AppError):
+            validate_and_parse('slides.pptx',buf.getvalue())

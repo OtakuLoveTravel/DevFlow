@@ -592,3 +592,11 @@ it('连续建单和新会话带入本人上次选择，原任务和手动输入�
  expect([assistant.state.project,assistant.state.customer]).toEqual(['q','b'])
  assistant.app.unmount()
 })
+
+it('大型 Office 文档与 PDF 可作为附件，其他文件保留原限制',async()=>{
+ const {state,app}=mount(TaskForm)
+ const files=['manual.DOCX','table.xlsx','slides.pptx','extra.pdf','other.txt'].map(name=>({name,size:80*1024*1024,lastModified:0} as File))
+ state.addAttachments(files)
+ expect(state.attachments.map((row:any)=>row.file.name)).toEqual(files.slice(0,4).map(file=>file.name))
+ app.unmount()
+})

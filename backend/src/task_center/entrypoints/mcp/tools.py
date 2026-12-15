@@ -62,7 +62,7 @@ TOOL_SCHEMAS = {
     'change_task_status': write({**CHANGE, 'target_status': {'type': 'string', 'enum': ['in_progress']}}, ['task_id', 'expected_version', 'lease_id', 'target_status']),
     'log_work': write({**LEASE, 'work_date': {'type': 'string', 'pattern': '^\\d{4}-\\d{2}-\\d{2}$'}, 'minutes': {'type': 'integer', 'minimum': 1, 'maximum': 1440}, 'started_at': STRING, 'ended_at': STRING, 'note': STRING}, ['task_id', 'lease_id', 'work_date']),
     'get_file_text': schema({'file_id': TASK_ID, 'cursor': STRING, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50000}}, ['file_id']),
-    'prepare_upload': write({**LEASE, 'filename': {'type': 'string', 'minLength': 1, 'maxLength': 255}, 'size': {'type': 'integer', 'minimum': 1, 'maximum': 20971520}, 'sha256': {'type': 'string', 'pattern': '^[0-9a-fA-F]{64}$'}, 'content_type': STRING}, ['task_id', 'lease_id', 'filename', 'size', 'sha256', 'content_type']),
+    'prepare_upload': write({**LEASE, 'filename': {'type': 'string', 'minLength': 1, 'maxLength': 255}, 'size': {'type': 'integer', 'minimum': 1}, 'sha256': {'type': 'string', 'pattern': '^[0-9a-fA-F]{64}$'}, 'content_type': STRING}, ['task_id', 'lease_id', 'filename', 'size', 'sha256', 'content_type']),
     'complete_upload': write({'upload_id': TASK_ID, 'lease_id': TASK_ID}, ['upload_id', 'lease_id']),
     'submit_result': write({**CHANGE, 'summary': {'type': 'string', 'minLength': 1}, 'file_ids': {'type': 'array', 'items': TASK_ID}, 'links': {'type': 'array', 'items': {'type': 'object'}}, 'test_evidence': STRING, 'worklog_ids': {'type': 'array', 'items': TASK_ID}}, ['task_id', 'expected_version', 'lease_id', 'summary']),
 }

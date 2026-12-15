@@ -74,15 +74,20 @@ def test_documents_share_repo_and_upload_separate_files(setup_runner):
         assert content==b'report'
     p.call=call
     p.put=put
-    assert len(run(r.scan())['dispatches'])==6
+    dispatches=run(r.scan())['dispatches']
+    assert len(dispatches)==6
+    assert all('PowerPoint' in d['prompt'] and '默认 Word' in d['prompt'] for d in dispatches)
     assert not run(r.scan())['dispatches']
     assert r.repository_busy(repo,False)
     first=r.state['jobs']['t1']
     run(r.attach('t1',first['run_id'],'thread'))
     root=r.handoff_root(first)
-    directory=Path(json.loads((root/'assignment.json').read_text())['output_directory'])
+    assignment=json.loads((root/'assignment.json').read_text())
+    assert '默认 Word' in assignment['delivery_instructions']
+    assert set(assignment['allowed_artifact_extensions'])=={'.docx','.xlsx','.pptx','.pdf'}
+    directory=Path(assignment['output_directory'])
     directory.mkdir()
-    path=directory/'report.txt'
+    path=directory/'report.docx'
     path.write_bytes(b'report')
     name=str(path.relative_to(repo))
     record={'path':name,'sha256':hashlib.sha256(b'report').hexdigest(),'size':6}
@@ -154,7 +159,7 @@ def test_document_formats_checked_before_first_upload(handoff):
     p.task['type']='document'
     r.state['jobs']['t1']['snapshot']['type']='document'
     paths=[]
-    for name in ('手册.MD','手册.HTML'):
+    for name in ('手册.DOCX','手册.HTML'):
         path=root/name
         path.write_text('部署说明')
         paths.append(str(path.relative_to(repo)))
@@ -170,8 +175,68 @@ def test_document_mcp_rejects_html_before_allocating_upload(mcp_db):
     task=published_task(mcp_db,type='document',require_file=True)
     lease=dispatch(token,'claim_task',dict(request_id='lease',task_id=task['id'],expected_version=task['version']))['data']
     args=dict(task_id=task['id'],lease_id=lease['lease_id'],size=1,sha256='a'*64,content_type='text/plain')
-    for suffix in ('.HTML','.htm','.png','.json'):
+    for suffix in ('.HTML','.htm','.png','.json','.md','.txt','.csv'):
         with pytest.raises(AppError) as error:
             dispatch(token,'prepare_upload',dict(args,request_id='reject'+suffix,filename='手册'+suffix))
         assert error.value.code=='DOCUMENT_FORMAT_UNSUPPORTED'
-    assert dispatch(token,'prepare_upload',dict(args,request_id='ok',filename='手册.MD'))['data']['upload_id']
+    assert dispatch(token,'prepare_upload',dict(args,request_id='ok',filename='手册.DOCX'))['data']['upload_id']
+
+
+def test_rework_prompt_repeats_office_requirements():
+    from task_center.agent_runner.worker import business_prompt
+    prompt=business_prompt(dict(type='document',title='操作手册',latest_delivery={
+        'reviews':[{'result':'reject','reason':'补充图表'}]}))
+    assert all(text in prompt for text in ('补充图表','.docx','.xlsx','.pptx','不能只交 PDF','Markdown','HTML'))
+
+
+@pytest.mark.asyncio
+async def test_large_document_streaming_delivery(mcp_db,monkeypatch):
+    from fastapi import FastAPI
+    import httpx
+    from task_center import files
+    from task_center.core import database
+    from task_center.entrypoints.mcp.api import router
+    from task_center.entrypoints.mcp.service import dispatch
+    from task_center.agent_runner.runner import file_chunks, file_digest, valid_size
+    from task_center.core.errors import AppError
+    import zipfile
+    base=mcp_db['tmp_path']
+    for directory in ('files','tmp'):
+        (base/directory).mkdir(exist_ok=True)
+    monkeypatch.setattr(files,'DATA_DIR',base)
+    monkeypatch.setattr(database,'DATA_DIR',base)
+    task=published_task(mcp_db,type='document',require_file=True)
+    token=mcp_db['token']
+    claim=dispatch(token,'claim_task',dict(task_id=task['id'],request_id='claim',expected_version=task['version']))['data']
+    common=dict(task_id=task['id'],lease_id=claim['lease_id'])
+    app=FastAPI()
+    app.include_router(router)
+    ids=[]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test',headers={'Authorization':'Bearer '+token}) as client:
+        for path in (base/'手册.pdf',base/'演示.PPTX'):
+            if path.suffix=='.pdf':
+                from pypdf import PdfWriter
+                writer=PdfWriter()
+                writer.add_blank_page(width=100,height=100)
+                with path.open('wb') as stream:
+                    stream.write(b'%PDF-1.4\n')
+                    stream.seek(21*1024*1024)
+                    writer.write(stream)
+            else:
+                with zipfile.ZipFile(path,'w') as archive:
+                    archive.writestr('ppt/presentation.xml','<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>')
+                    archive.writestr('ppt/media/example.bin',bytes(21*1024*1024))
+            assert path.stat().st_size>20*1024*1024 and valid_size(path)
+            prepared=dispatch(token,'prepare_upload',dict(common,request_id=path.name,filename=path.name,
+                size=path.stat().st_size,sha256=file_digest(path),content_type=files.TYPES[path.suffix.lower()]))['data']
+            response=await client.put(prepared['upload_url'],content=file_chunks(path))
+            assert response.status_code==200,response.text
+            completed=dispatch(token,'complete_upload',dict(request_id='finish'+path.name,
+                lease_id=claim['lease_id'],upload_id=prepared['upload_id']))['data']
+            ids.append(completed['file_id'])
+            args=dict(common,expected_version=claim['version'],file_ids=ids.copy(),summary='验证文档交付')
+            if len(ids)==1:
+                with pytest.raises(AppError) as error:
+                    dispatch(token,'submit_result',dict(args,request_id='pdf-only'))
+                assert error.value.code=='OFFICE_DOCUMENT_REQUIRED'
+        assert dispatch(token,'submit_result',dict(args,request_id='final'))['data']['status']=='pending_review'

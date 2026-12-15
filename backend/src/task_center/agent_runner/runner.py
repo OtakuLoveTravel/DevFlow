@@ -23,13 +23,30 @@ from urllib.parse import urlsplit
 
 from .portable import NO_WINDOW, lock_runner, private_key_file
 from .client import PlatformError, normalize_exception
-from .worker import windows_read_fd, project_path, read_json, business_prompt, latest_rejection
+from .worker import windows_read_fd, project_path, read_json, business_prompt, latest_rejection, DOCUMENT_INSTRUCTIONS
 
 RESUME_SNAPSHOT_MAX_BYTES = 256 * 1024 * 1024
 
 # The standalone Runner cannot import server modules. Tests check parity with files.TYPES.
-UPLOAD_EXTENSIONS = frozenset('.txt .md .csv .json .docx .xlsx .pdf .png .jpg .jpeg'.split())
-DOCUMENT_EXTENSIONS = frozenset('.txt .md .docx .xlsx .pdf .csv'.split())
+UPLOAD_EXTENSIONS = frozenset('.txt .md .csv .json .docx .xlsx .pptx .pdf .png .jpg .jpeg'.split())
+OFFICE_EXTENSIONS = frozenset({'.docx','.xlsx','.pptx'})
+DOCUMENT_EXTENSIONS = OFFICE_EXTENSIONS | {'.pdf'}
+
+
+def valid_size(path):
+    size = path.stat().st_size
+    return size > 0 and (path.suffix.lower() in DOCUMENT_EXTENSIONS or size <= 20*1024*1024)
+
+
+def file_digest(path):
+    with path.open('rb') as source:
+        return hashlib.file_digest(source,'sha256').hexdigest()
+
+
+async def file_chunks(path):
+    with path.open('rb') as source:
+        while chunk := source.read(1024*1024):
+            yield chunk
 
 
 def check_artifact_type(job, path):
@@ -219,6 +236,7 @@ class Runner:
             'task':job['snapshot'], 'materials':references,
             **({'resume_context':job['resume_context']} if job.get('resume_context') else {})}
         if job['snapshot'].get('type') == 'document' or job.get('execution_profile') == 'document-output-v1':
+            payload['delivery_instructions'] = DOCUMENT_INSTRUCTIONS
             payload['allowed_artifact_extensions'] = sorted(DOCUMENT_EXTENSIONS)
         if job.get('execution_profile') == 'document-output-v1':
             payload.update(execution_profile='document-output-v1', output_directory=str(self.handoff_root(job)/'artifacts'),
@@ -296,12 +314,15 @@ class Runner:
         paths = []
         for filename in artifacts:
             path = project_path(Path(job['directory'])/filename, job['directory'])
-            if not path.is_file() or not 0 < path.stat().st_size <= 20971520:
+            if not path.is_file() or not valid_size(path):
                 raise RunnerError('UPLOAD_FILE_REJECTED')
             check_artifact_type(job, path)
             paths.append(path)
+        if (job['snapshot'].get('type') == 'document' or job.get('execution_profile') == 'document-output-v1') and not any(
+                path.suffix.lower() in OFFICE_EXTENSIONS for path in paths):
+            raise RunnerError('OFFICE_DOCUMENT_REQUIRED')
         for path in paths:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            digest = file_digest(path)
             key = str(path)+':'+digest
             uploads = job.setdefault('artifact_uploads', {})
             if key not in uploads:
@@ -858,8 +879,8 @@ class Runner:
                 path = project_path(Path(directory)/relative, directory)
                 if (Path(relative).is_absolute() or not path.is_relative_to(output)
                         or not isinstance(record,dict) or record.get('path')!=relative or not path.is_file()
-                        or not 0<path.stat().st_size<=20971520 or record.get('size')!=path.stat().st_size
-                        or record.get('sha256')!=hashlib.sha256(path.read_bytes()).hexdigest()):
+                        or not valid_size(path) or record.get('size')!=path.stat().st_size
+                        or record.get('sha256')!=file_digest(path)):
                     raise RunnerError('DOCUMENT_ARTIFACT_INVALID')
             return ''
         sha = evidence.get('commit_sha', '')
@@ -951,19 +972,19 @@ class Runner:
     async def upload(self, task_id, run_id, directory, thread_id, filename):
         await self.worker_check(task_id, run_id, directory, thread_id)
         path = Path(filename).resolve(strict=True)
-        if not path.is_relative_to(Path(directory).resolve()) or not 0 < path.stat().st_size <= 20971520:
+        if not path.is_relative_to(Path(directory).resolve()) or not valid_size(path):
             raise RunnerError('UPLOAD_FILE_REJECTED')
         job = self.state['jobs'][task_id]
         check_artifact_type(job, path)
-        content = path.read_bytes()
-        digest = hashlib.sha256(content).hexdigest()
+        size = path.stat().st_size
+        digest = file_digest(path)
         prepared = job.get('upload')
         if not prepared or job.get('upload_digest') != digest or job.get('upload_filename') != path.name or datetime.fromisoformat(prepared['expires_at']).timestamp() <= self.now():
             job['upload_digest'] = digest
             job['upload_filename'] = path.name
             prepared = await self.write(job, 'prepare_upload', {'task_id':task_id, 'lease_id':job['lease_id'],
-                'filename':path.name,'size':len(content),'sha256':digest,'content_type':mimetypes.guess_type(path.name)[0] or 'application/octet-stream'})
-        await self.platform.put(prepared['upload_url'], content)
+                'filename':path.name,'size':size,'sha256':digest,'content_type':mimetypes.guess_type(path.name)[0] or 'application/octet-stream'})
+        await self.platform.put(prepared['upload_url'], file_chunks(path) if size > 1024*1024 else path.read_bytes())
         return await self.write(job, 'complete_upload', {'upload_id':prepared['upload_id'], 'lease_id':job['lease_id']})
 
     def public_jobs(self):
@@ -975,7 +996,7 @@ class Runner:
         script = Path(__file__).resolve().parents[4] / 'scripts' / 'codex_runner.py'
         command = shlex.join([sys.executable, str(script), '--config', self.config.get('_config_path', '<配置文件绝对路径>')])
         args = shlex.join(['--task', job['task_id'], '--run', job['run_id']])
-        return f'''你已获授权执行 DevFlow 任务 {job['snapshot'].get('number', job['task_id'])}：{job['snapshot']['title']}。
+        return f'''你已获授权执行 DevFlow 任务 {job['snapshot'].get('number', job['task_id'])}：{job['snapshot']['title']}。{DOCUMENT_INSTRUCTIONS if job['snapshot'].get('type')=='document' else ''}
 本会话必须位于指定项目 {job['project_id']}，工作目录必须是 {job['directory']}。不可换项目、新建 worktree 或使用最近会话。
 Runner需要读取个人配置与Key安全文件、访问平台网络，并读写中央状态目录 {self.config['state_dir']}。先核对会话权限；目录超出可写根或网络受限时，首个Runner命令即按客户端现有审批机制申请所需访问。Codex exec_command使用sandbox_permissions=require_escalated及准确的用途说明，可按客户端规则为上面的Python、Runner脚本和--config个人配置参数申请精确prefix_rule；不得使用宽泛Python或shell前缀，不关闭沙箱、不修改全局权限。审批拒绝则停止并如实报告。
 第一步执行：{command} check {args}，thread 自动读取 CODEX_THREAD_ID；若变量不可用传 --thread <当前真实会话ID>，不能虚构。

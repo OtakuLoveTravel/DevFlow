@@ -25,6 +25,9 @@ def latest_rejection(task):
             'summary':delivery.get('summary') or ''}
 
 
+DOCUMENT_INSTRUCTIONS = '请交付可编辑的 Office 原件。说明书、手册和一般文档用 Word（.docx），数据表用 Excel（.xlsx），演示汇报用 PowerPoint（.pptx）。未指定格式时默认 Word。仅在明确要求时附加 PDF，不能只交 PDF。不要交付 Markdown（.md）、HTML、TXT 或 CSV。'
+
+
 def business_prompt(task):
     parts = ['任务来源：DevFlow', str(task['title']).strip()]
     seen = {parts[-1]}
@@ -40,6 +43,8 @@ def business_prompt(task):
         if isinstance(value, str) and value.strip() and value.strip() not in seen:
             parts.append(label+'：\n'+value.strip())
             seen.add(value.strip())
+    if task.get('type') == 'document':
+        parts.append(DOCUMENT_INSTRUCTIONS)
     return '\n\n'.join(parts)
 
 

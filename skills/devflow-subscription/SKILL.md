@@ -98,7 +98,7 @@ Codex 按更新后的 `schedule.json` 修订原调度，保留原目标会话、
 
 开发会话不读取平台密钥、不访问平台、不写中央状态，也不直接调用 Runner、MCP、`progress`、`block`、`finish`、`upload` 或 `submit`。在授权范围内自行修复命令、补丁、编译及测试错误，记录失败与复验结果。遵守开发技能的轮次与时限。真实业务阻塞才返回 `blocked` 并填写具体 `summary`。
 
-文件任务按任务单 document-output-v1 和开发技能要求提交独立附件，无需 Git 提交。其他任务完成后进行中文 Git 本地提交。按开发技能的 `references/result.md` 生成成果，先在同目录写临时文件，再原子替换 `.agent-tmp/devflow/<run_id>/result.json` 并停止代码操作。成果须含 `status`、`run_id`、`thread_id`、`requirements_sha256`。`completed` 另需 `commit_sha`、`summary`、`test_evidence`、至少两轮 `verification_rounds`、`artifact_paths` 和 `links`。每轮填写真实命令、退出码、结果和时间。
+首次派发和退回返工都须保留任务单中的交付说明。文档任务交付可编辑的 Word（DOCX）、Excel（XLSX）或 PowerPoint（PPTX）原件，说明类默认 Word。PDF 仅按要求附加，不接受 Markdown 或 HTML。文件任务按任务单 document-output-v1 和开发技能要求提交独立附件，无需 Git 提交。其他任务完成后进行中文 Git 本地提交。按开发技能的 `references/result.md` 生成成果，先在同目录写临时文件，再原子替换 `.agent-tmp/devflow/<run_id>/result.json` 并停止代码操作。成果须含 `status`、`run_id`、`thread_id`、`requirements_sha256`。`completed` 另需 `commit_sha`、`summary`、`test_evidence`、至少两轮 `verification_rounds`、`artifact_paths` 和 `links`。每轮填写真实命令、退出码、结果和时间。
 
 监督负责复核授权、续租、本地成果识别和周期回报。按真实工作区变化和完成证据回报，不虚构百分比或测试结论。执行器核对身份、租约、需求摘要、新提交与当前 HEAD、干净工作区和两轮验证，上传附件并在扫描时调用 `submit_result`。自动送验止于 `pending_review`，不自行验收、推送或部署。反馈要区分已读取、已安装且暂停、调度已启用、已绑定会话、代码已提交、待验收等实际状态。
 

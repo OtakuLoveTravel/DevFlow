@@ -10,7 +10,7 @@ const showFilters=ref(false)
 
 import {computed,nextTick,onMounted,ref,watch} from 'vue';import {useRoute,useRouter} from 'vue-router';import {ElMessage,ElMessageBox} from 'element-plus';import {Search,Download,Plus,Refresh} from '@element-plus/icons-vue';import {api,query,download} from '../api/client';import {useWorkspace} from '../stores/workspace';import {editableTaskPatch,sortTasks,type Row,types,statuses,statusLabel,nameOf,isOverdue,hours,canCreateTasks,fmtDate} from '../domain';import StatusBadge from './StatusBadge.vue';import TaskForm from './TaskForm.vue';import TaskDetail from './TaskDetail.vue'
 import PriorityBadge from './PriorityBadge.vue'
-import {uploadDraftAttachments,type PendingAttachment} from '../composables/useDraftAttachments'
+import {uploadDraftAttachments,exceedsAttachmentLimit,type PendingAttachment} from '../composables/useDraftAttachments'
 import {useKeywordPagination} from '../composables/useKeywordFilter'
 import {clampPage} from '../domain'
 const props=defineProps<{mine?:boolean;createKey:number}>(),store=useWorkspace(),route=useRoute(),router=useRouter(),rows=ref<Row[]>([]),loading=ref(true),saving=ref(false),dialog=ref(false),selection=ref<Row[]>([]),selected=ref(''),selectedEdit=ref(false),selectedAction=ref(''),filters=ref({status:'',type:'',q:'',team_id:'',assignee_id:''}),page=ref(1),pageSize=ref(20),unassigned=ref(false)
@@ -196,7 +196,7 @@ async function cancelDraft(){if(saving.value)return;const kept=savedDraft.value;
 function beforeCloseDraft(done:()=>void){if(saving.value)return;void cancelDraft();done()}
 async function save(data:Row,attachments:PendingAttachment[]=[]){
  if(saving.value)return
- if(attachments.length>20||attachments.some(item=>item.file.size>20*1024*1024||!item.file.size)){ElMessage.warning(tr('每个任务最多20个非空附件，单文件不能超过20 MiB'));return}
+ if(attachments.length>20||attachments.some(item=>exceedsAttachmentLimit(item.file)||!item.file.size)){ElMessage.warning(tr('每个任务最多20个非空附件，除 DOCX、XLSX、PPTX 和 PDF 外单文件不能超过20 MiB'));return}
  saving.value=true
  try{
   if(!savedDraft.value){savedDraft.value=await api('/tasks','POST',data);lastDraftPayload.value=JSON.parse(JSON.stringify(data))}

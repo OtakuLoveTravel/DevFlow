@@ -38,7 +38,7 @@ chmod 600 .env
 | `TASK_CENTER_ADMIN_NAME` | 管理员显示名称 |
 | `TASK_CENTER_PUBLIC_URL` | 浏览器和客户端使用的公开地址，例如 `https://tasks.example.org`，不带路径。仅本机体验可用 `http://127.0.0.1:8000` |
 | `TASK_CENTER_DATA_DIR` | 源码运行时指定本地数据目录，Compose 已将持久卷挂到 `/data` |
-| `TASK_CENTER_MAX_FILE_BYTES`、`TASK_CENTER_MAX_STORAGE_BYTES` | 单文件与存储上限，单位为字节 |
+| `TASK_CENTER_MAX_FILE_BYTES`、`TASK_CENTER_MAX_STORAGE_BYTES` | 单文件与总存储上限，单位为字节。DOCX、XLSX、PPTX、PDF 不适用单文件上限，仍受总配额及安全校验限制 |
 
 ```bash
 docker compose -f deploy/compose.yaml up -d --build

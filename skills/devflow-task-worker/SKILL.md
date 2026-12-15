@@ -20,4 +20,4 @@ Windows 原生环境用 PowerShell 在当前业务仓库根执行 `py -3 -X utf8
 
 当 execution_profile 为 document-output-v1 时，以下约定优先于 Git 开发规则。只在当前任务单的 output_directory 下生成文档和临时文件，不修改源码、共享暂存区、服务或其他任务目录，不创建 Git 提交。使用独立浏览器上下文，只读核验。至少完成两轮真实验证，在 result_path 写成果。交付附件由调度器上传。
 
-文档任务仅交付 Markdown、Word（DOCX）、PDF、Excel（XLSX）、CSV 或 TXT。没有指定格式时默认交付一份 Markdown。按任务单 allowed_artifact_extensions 检查全部附件，禁止生成或提交 HTML 交付件，也不得改名绕过校验。明确要求的格式无法满足时，向任务负责人说明原因。调度器在上传前检查整批文件，格式不符时返回 DOCUMENT_FORMAT_UNSUPPORTED，修正成果清单并复验后再送验。
+文档任务交付要求如下。请交付可编辑的 Office 原件。说明书、手册和一般文档用 Word（.docx），数据表用 Excel（.xlsx），演示汇报用 PowerPoint（.pptx）。未指定格式时默认 Word。仅在明确要求时附加 PDF，不能只交 PDF。不要交付 Markdown（.md）、HTML、TXT 或 CSV。禁止仅修改后缀。首次派发及退回返工均包含交付要求。调度器先检查整批文件，格式不符返回 DOCUMENT_FORMAT_UNSUPPORTED，缺少可编辑原件返回 OFFICE_DOCUMENT_REQUIRED。Office 原件及 PDF 不受单文件 20 MiB 限制，仍需通过内容、解压安全和总存储配额检查。

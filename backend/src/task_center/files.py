@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 import zipfile
+import shutil
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 import anyio
@@ -17,15 +18,41 @@ from task_center.services import TaskService, serialize, invalidate_task_leases
 MAX_FILE = int(os.getenv('TASK_CENTER_MAX_FILE_BYTES',20*1024*1024))
 MAX_STORAGE = int(os.getenv('TASK_CENTER_MAX_STORAGE_BYTES',10*1024**3))
 PARSE_LIMITER=anyio.CapacityLimiter(2)
-TYPES={'.txt':'text/plain','.md':'text/plain','.csv':'text/csv','.json':'application/json','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}
+TYPES={'.txt':'text/plain','.md':'text/plain','.csv':'text/csv','.json':'application/json','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.pptx':'application/vnd.openxmlformats-officedocument.presentationml.presentation','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}
 
-DOCUMENT_EXTENSIONS = frozenset('.txt .md .docx .xlsx .pdf .csv'.split())
+OFFICE_EXTENSIONS = frozenset({'.docx','.xlsx','.pptx'})
+DOCUMENT_EXTENSIONS = OFFICE_EXTENSIONS | {'.pdf'}
+LARGE_PARSE_LIMITER = anyio.CapacityLimiter(1)
+
+
+def check_upload_size(filename, size):
+    if size <= 0:
+        raise AppError('FILE_REJECTED','不能上传空文件')
+    if size > MAX_STORAGE:
+        raise AppError('QUOTA_EXCEEDED','总存储容量不足')
+    if Path(filename).suffix.lower() not in DOCUMENT_EXTENSIONS and size > MAX_FILE:
+        raise AppError('QUOTA_EXCEEDED',f'单文件上限 {MAX_FILE//1024//1024} MiB')
+
+
+def pdf_stream(raw):
+    stream = io.BytesIO(raw) if isinstance(raw, bytes) else raw
+    stream.seek(0)
+    if stream.read(5) != b'%PDF-':
+        raise AppError('FILE_REJECTED','PDF 文件签名不匹配')
+    tail = b''
+    while chunk := stream.read(1024*1024):
+        block = tail + chunk
+        if any(x in block for x in (b'/JavaScript',b'/JS ',b'/Launch',b'/EmbeddedFile',b'/OpenAction')):
+            raise AppError('FILE_REJECTED','PDF 含可执行动作或嵌入文件')
+        tail = block[-16:]
+    stream.seek(0)
+    return stream
 
 
 def validate_agent_filename(task, filename):
     suffix = Path(filename).suffix.lower()
     if task.type == 'document' and suffix not in DOCUMENT_EXTENSIONS:
-        raise AppError('DOCUMENT_FORMAT_UNSUPPORTED', '文档任务仅支持 MD、DOCX、PDF、XLSX、CSV 或 TXT')
+        raise AppError('DOCUMENT_FORMAT_UNSUPPORTED', '文档任务须交付 DOCX、XLSX 或 PPTX，PDF 仅作附加件')
     if suffix not in TYPES:
         raise AppError('FILE_REJECTED', '不支持此附件格式')
 
@@ -67,13 +94,14 @@ def _passive_docx_links(archive, relationships):
 
 def validate_and_parse(filename,raw):
     ext=Path(filename).suffix.lower()
-    if ext not in TYPES:raise AppError('FILE_REJECTED','仅支持 DOCX、XLSX、PDF、文本及图片文件')
+    if ext not in TYPES:raise AppError('FILE_REJECTED','仅支持 DOCX、XLSX、PPTX、PDF、文本及图片文件')
     evidence=[];text='';status='parsed'
-    if ext in ('.docx','.xlsx'):
+    if ext in OFFICE_EXTENSIONS:
         try:
-            z=zipfile.ZipFile(io.BytesIO(raw));infos=z.infolist()
+            stream = io.BytesIO(raw) if isinstance(raw, bytes) else raw
+            z=zipfile.ZipFile(stream);infos=z.infolist()
             if len(infos)>3000 or sum(i.file_size for i in infos)>100*1024*1024:raise AppError('FILE_REJECTED','文档解压大小或条目超限')
-            required='word/document.xml' if ext=='.docx' else 'xl/workbook.xml'
+            required={'.docx':'word/document.xml','.xlsx':'xl/workbook.xml','.pptx':'ppt/presentation.xml'}[ext]
             if required not in z.namelist():raise AppError('FILE_REJECTED','扩展名与实际文档类型不符')
             for info in infos:
                 name=info.filename.lower()
@@ -88,7 +116,8 @@ def validate_and_parse(filename,raw):
                         raise AppError('FILE_REJECTED','文档含外部引用')
             if ext=='.docx':
                 from docx import Document
-                doc=Document(io.BytesIO(raw));pieces=[]
+                stream.seek(0)
+                doc=Document(stream);pieces=[]
                 for i,p in enumerate(doc.paragraphs):
                     if p.text:
                         loc=f'段落 {i+1}';pieces.append(f'[{loc}] {p.text}');evidence.append({'location':loc,'text':p.text[:2000]})
@@ -97,16 +126,21 @@ def validate_and_parse(filename,raw):
                         line=' | '.join(c.text for c in row.cells);loc=f'表格 {ti+1} 行 {ri+1}'
                         pieces.append(f'[{loc}] {line}');evidence.append({'location':loc,'text':line[:2000]})
                 text='\n'.join(pieces)
+            elif ext=='.pptx':
+                from lxml import etree
+                root=etree.fromstring(z.read(required),etree.XMLParser(resolve_entities=False,load_dtd=False,no_network=True))
+                if root.getroottree().docinfo.doctype or root.tag!='{http://schemas.openxmlformats.org/presentationml/2006/main}presentation':
+                    raise AppError('FILE_REJECTED','演示文稿类型不符')
+                status='stored';text='PowerPoint 文件已保存，请下载原件查看。'
             else:
                 status='stored';text='Excel 文件已保存，首期不将电子表格单元格作为模型材料自动解析。'
         except AppError:raise
         except Exception:raise AppError('FILE_REJECTED','文档损坏或类型不符')
     elif ext=='.pdf':
-        if not raw.startswith(b'%PDF-'):raise AppError('FILE_REJECTED','PDF 文件签名不匹配')
-        if any(x in raw for x in (b'/JavaScript',b'/JS ',b'/Launch',b'/EmbeddedFile',b'/OpenAction')):raise AppError('FILE_REJECTED','PDF 含可执行动作或嵌入文件')
+        stream=pdf_stream(raw)
         try:
             from pypdf import PdfReader
-            reader=PdfReader(io.BytesIO(raw))
+            reader=PdfReader(stream)
             if reader.is_encrypted or len(reader.pages)>1000:raise AppError('FILE_REJECTED','不支持加密或超大 PDF')
             pieces=[]
             for i,page in enumerate(reader.pages):
@@ -147,24 +181,33 @@ async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',sha
         if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
         if kind=='output' and task.status not in ('todo','in_progress') and not service.manages(task):raise AppError('INVALID_TRANSITION','当前状态不能上传产出')
     elif actor.agent_id or (actor.role not in ('admin','manager') and not any(service.can_create_tasks(p['id']) for p in service.get_visible_projects())):raise AppError('FORBIDDEN','需要已授权项目才能上传任务材料',403)
-    raw=await upload.read(MAX_FILE+1)
-    if not raw:raise AppError('FILE_REJECTED','不能上传空文件')
-    if len(raw)>MAX_FILE:raise AppError('QUOTA_EXCEEDED',f'单文件上限 {MAX_FILE//1024//1024} MiB')
-    used=db.scalar(select(func.sum(File.size))) or 0
-    if used+len(raw)>MAX_STORAGE:raise AppError('QUOTA_EXCEEDED','总存储容量不足')
     filename=Path((upload.filename or 'file').replace('\\','/')).name[:200]
-    content_type,text,status,evidence=await anyio.to_thread.run_sync(validate_and_parse,filename,raw,limiter=PARSE_LIMITER)
+    def inspect_file():
+        stream=upload.file
+        size=stream.seek(0,os.SEEK_END)
+        check_upload_size(filename,size)
+        stream.seek(0)
+        digest=hashlib.file_digest(stream,'sha256').hexdigest()
+        stream.seek(0)
+        source=stream if Path(filename).suffix.lower() in DOCUMENT_EXTENSIONS else stream.read()
+        return size,digest,validate_and_parse(filename,source)
+    limiter=LARGE_PARSE_LIMITER if (upload.size or 0)>MAX_FILE else PARSE_LIMITER
+    size,digest,(content_type,text,status,evidence)=await anyio.to_thread.run_sync(inspect_file,limiter=limiter)
     service.write_lock()
     if task_id:
         task=load_for_upload();db.refresh(task)
         if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
         if len(service.task_files(task_id))>=20:raise AppError('QUOTA_EXCEEDED','单任务最多20个附件')
     used=db.scalar(select(func.sum(File.size))) or 0
-    if used+len(raw)>MAX_STORAGE:raise AppError('QUOTA_EXCEEDED','总存储容量不足')
+    if used+size>MAX_STORAGE:raise AppError('QUOTA_EXCEEDED','总存储容量不足')
     storage_key=uid();path=DATA_DIR/'files'/storage_key
     try:
-        with open(path,'xb') as f:f.write(raw)
-        record=File(id=uid(),task_id=task_id,kind=kind,filename=filename,storage_key=storage_key,sha256=hashlib.sha256(raw).hexdigest(),size=len(raw),content_type=content_type,shared=bool(shared) if kind=='source' else True,sensitive=bool(sensitive),created_by=actor.id,text=text,parse_status=status,evidence=evidence,ready=True)
+        def persist():
+            upload.file.seek(0)
+            with open(path,'xb') as f:
+                shutil.copyfileobj(upload.file,f,1024*1024)
+        await anyio.to_thread.run_sync(persist)
+        record=File(id=uid(),task_id=task_id,kind=kind,filename=filename,storage_key=storage_key,sha256=digest,size=size,content_type=content_type,shared=bool(shared) if kind=='source' else True,sensitive=bool(sensitive),created_by=actor.id,text=text,parse_status=status,evidence=evidence,ready=True)
         if task_id and kind=='source' and shared:
             invalidate_task_leases(db,[task_id])
         db.add(record);db.add(AuditEvent(actor_id=actor.agent_id or actor.id,action='file.upload',details={'file_id':record.id,'task_id':task_id,'kind':kind}));service.finish()

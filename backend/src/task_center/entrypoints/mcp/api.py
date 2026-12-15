@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import hashlib
-import io
+import tempfile
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request, UploadFile
@@ -71,15 +71,22 @@ async def upload_artifact(upload_id: str, request: Request):
         if utc(upload.expires_at) <= datetime.now(timezone.utc):
             raise AppError('LEASE_EXPIRED', '上传已过期', 409)
         expected_size, expected_digest = upload.size, upload.sha256
-    chunks, size = [], 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > expected_size or size > 20 * 1024 * 1024:
-            raise AppError('FILE_REJECTED', '文件大小超出声明或上限', 413)
-        chunks.append(chunk)
-    content = b''.join(chunks)
-    if size != expected_size or hashlib.sha256(content).hexdigest() != expected_digest:
-        raise AppError('FILE_REJECTED', '文件大小或 SHA-256 不匹配')
+    from task_center.files import check_upload_size
+    check_upload_size(upload.filename, expected_size)
+    with tempfile.TemporaryFile(dir=database.DATA_DIR/'tmp') as spool:
+        stream=UploadFile(filename=upload.filename,file=spool,size=0,headers=Headers({'content-type':upload.content_type}))
+        digest=hashlib.sha256()
+        async for chunk in request.stream():
+            if stream.size+len(chunk)>expected_size:
+                raise AppError('FILE_REJECTED','文件大小超出声明',413)
+            digest.update(chunk)
+            await stream.write(chunk)
+        if stream.size!=expected_size or digest.hexdigest()!=expected_digest:
+            raise AppError('FILE_REJECTED','文件大小或 SHA-256 不匹配')
+        return await store_artifact(token,upload_id,stream)
+
+
+async def store_artifact(token,upload_id,stream):
     from task_center.files import save_upload, validate_agent_filename
     with database.SessionLocal() as db:
         try:
@@ -93,7 +100,6 @@ async def upload_artifact(upload_id: str, request: Request):
             if upload.file_id:
                 return {'upload_id': upload.id, 'received': True}
             validate_agent_filename(task, upload.filename)
-            stream = UploadFile(filename=upload.filename, file=io.BytesIO(content), headers=Headers({'content-type': upload.content_type}))
             result = await save_upload(db, actor, stream, upload.task_id, kind='output')
             upload.file_id = result['id'] if isinstance(result, dict) else result.id
             upload.received = True
