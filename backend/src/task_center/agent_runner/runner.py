@@ -79,6 +79,16 @@ class RunnerError(Exception):
     pass
 
 
+PRIORITY_RANK = {'urgent': 0, 'high': 1, 'normal': 2, 'low': 3}
+
+
+def claim_order(row):
+    # MCP pages by updated_at and id. Preserve that stable order for otherwise equal tasks.
+    due = row.get('due_date') or ''
+    return (not row.get('returned_for_changes'), PRIORITY_RANK.get(row.get('priority'), 2),
+            not due, due)
+
+
 def parallel_limit(config):
     limit = config.get('max_parallel_tasks', 6)
     if type(limit) is not int or not 1 <= limit <= 6:
@@ -574,7 +584,8 @@ class Runner:
         result['drafts'] = [{'id': t['id'], 'number': t.get('number'), 'title': t['title']} for t in drafts]
         rows = await self.pages(['todo', 'in_progress', 'pending_review'])
         await self.archive_accepted(reviewed, rows, result)
-        for row in rows:
+        # Rank the full queue before assigning the limited worker slots.
+        for row in sorted(rows, key=claim_order):
             if not allow_dispatch:break
             ident = row['id']
             old = self.state['jobs'].get(ident)

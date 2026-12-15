@@ -311,3 +311,46 @@ def test_same_repo_document_and_one_developer_can_run_together(setup_runner,firs
     assert result['submitted'][0]['task_id']==doc['task_id']
     assert [d['task_id'] for d in result['dispatches']]==['t7']
     assert not result['issues'] and 't2' not in r.state['jobs']
+
+
+@pytest.mark.parametrize('authorized',[True,False])
+def test_claim_order_across_pages_before_slot_limit(setup_runner,authorized):
+    r,p,repo,_=setup_runner
+    (repo/'.git/info/exclude').write_text('.agent-tmp/\n')
+    commit(repo,'文档基线')
+    r.config.update(worker_handoff=True,max_parallel_tasks=6)
+    # Earlier pages contain lower priority work and an urgent but unavailable task.
+    tasks={}
+    for ident,priority,due in [
+        ('low','low','2026-01-01'), ('unavailable','urgent','2026-01-01'),
+        ('undated','high',None), ('later','high','2026-12-20'),
+        ('normal','normal','2026-01-02'), ('urgent','urgent','2026-12-30'),
+        ('earlier','high','2026-12-10'), ('return-low','low','2027-01-01'),
+        ('return-high','high','2027-02-01')]:
+        task=tasks[ident]=dict(copy.deepcopy(p.task),id=ident,type='document',priority=priority,due_date=due)
+        if ident=='unavailable':
+            task['allowed_actions']=[]
+        if ident.startswith('return-'):
+            task.update(status='in_progress',returned_for_changes=True,latest_delivery={
+                'id':ident,'version':1,'reviews':[{'result':'reject','reason':'补充说明'}]})
+            r.state['jobs'][ident]=dict(task_id=ident,state='pending_review',snapshot=task,
+                thread_id='thread-'+ident,run_id='previous',directory=str(repo),
+                project_id='desktop-p1',delivery_id=ident)
+    original=p.call
+    async def call(name,args):
+        if name=='list_my_tasks':
+            rows=[t for t in tasks.values() if t['status'] in args['status']]
+            if args.get('cursor'):
+                return {'items':copy.deepcopy(rows[4:]),'next_cursor':None}
+            return {'items':copy.deepcopy(rows[:4]),'next_cursor':'next' if len(rows)>4 else None}
+        p.task=tasks[args['task_id']]
+        return await original(name,args)
+    p.call=call
+    result=run(r.scan(allow_rework=authorized))
+    assert not result['issues']
+    returns=['return-high','return-low']
+    standard=['urgent','earlier','later','undated','normal','low']
+    expected=(returns+standard)[:6] if authorized else standard
+    assert [d['task_id'] for d in result['dispatches']]==expected
+    assert [a['task_id'] for n,a in p.calls if n=='claim_task']==expected
+    assert result.get('deferred_rework',[])==([] if authorized else returns)

@@ -110,6 +110,8 @@ devflow_runner supervise
 devflow_runner scan
 ```
 
+领取时先排验收退回的任务，再排普通任务。各组均按紧急、高、中、低排序，同级按交付日期从早到晚排列，未设置日期的排在同级最后。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。
+
 1. Runner 分页读取任务，核实当前用户是主执行人或共同执行人、任务为 `todo` 或 `in_progress`、`ai_execution_confirmed` 为真、`ai_instructions` 非空、`allowed_actions` 包含 `claim_task`，并排除远程人工和禁止智能体执行的任务。草稿不自动发布。
 2. 对照 `execution_context.local_directory` 和本机映射，核实仓库根、`origin`、指定分支、工作区和交接目录。未指定分支时不自行切换。预取授权材料并检查任务单大小，材料读取失败时不领取。
 3. 先持久化请求，再以预期任务版本领取 900 秒租约。剩余时间不超过 300 秒时监督尝试续租。仅处理本次响应的 `dispatches`。在客户端项目列表中核对目标目录与 `target.projectId`，仅对 `action=create` 使用本地环境创建单独开发会话。标题用 `dispatch.title`，开场只展示业务信息。对旧长提示词，可在目标项目根运行配套技能的 `scripts/context.py --render <任务单绝对路径>`。
