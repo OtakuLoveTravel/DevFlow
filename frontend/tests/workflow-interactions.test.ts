@@ -549,3 +549,19 @@ it('订阅页维护项目只提交 Git 地址，普通成员不能打开无权�
  expect(JSON.parse(String(init?.body))).toEqual({git_url:'https://example.test/project.git'})
  app.unmount()
 })
+
+it('助手切换模型后仅重试一次，隐藏失败空消息并保留部分回复与附件',async()=>{
+ const {state,app}=mount(AssistantPanel)
+ await flush()
+ const conv={id:'c',provider:'openai',model:'old',runs:[{id:'r',provider:'openai',model:'denied',status:'error'}],
+   messages:[{role:'user',content:'需求'},{role:'assistant',content:' '},{role:'assistant',content:'部分内容'},{role:'assistant',file_ids:['file']}]}
+ vi.mocked(fetch).mockImplementation(async(path)=>new Response(JSON.stringify(String(path).endsWith('/retry')?{run_id:'new'}:conv)))
+ await state.select('c')
+ expect(state.messages).toHaveLength(3)
+ expect(state.model).toBe('denied')
+ state.model='available'
+ await Promise.all([state.retry(),state.retry()])
+ expect(writes()).toHaveLength(1)
+ expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({provider:'openai',model:'available'})
+ app.unmount()
+})

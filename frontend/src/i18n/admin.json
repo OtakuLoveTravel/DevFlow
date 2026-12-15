@@ -72,6 +72,7 @@
   "正在生成": "Generating",
   "正在分析上下文…": "Analyzing context…",
   "会话与已有草稿已保留。": "Conversation and drafts saved.",
+  "模型访问被拒绝，请切换模型后重试": "Model access denied. Select a different model and retry.",
   "重试生成": "Retry",
   "任务建议": "Task suggestions",
   "仅显示待确认建议和待发布草稿；发布后可在任务中心继续跟进。": "Only unconfirmed suggestions and unpublished drafts appear here. Track published tasks in Tasks.",

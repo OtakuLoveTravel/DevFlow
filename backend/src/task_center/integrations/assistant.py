@@ -249,7 +249,7 @@ def _context(db,actor,conversation,run):
     if current_locale.get() == 'en-US':
         prompt += '\nWrite replies and draft text in English. Preserve identifiers, names and tool schemas.'
     normalized=[{'role':'system','content':prompt}]
-    normalized.extend({'role':m.role,'content':m.content or '（上次输出为空）'} for m in messages if m.role in ('user','assistant'))
+    normalized.extend({'role':m.role,'content':m.content} for m in messages if m.role=='user' or (m.role=='assistant' and (m.content or '').strip()))
     return normalized
 
 

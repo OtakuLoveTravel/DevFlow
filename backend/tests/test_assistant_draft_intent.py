@@ -171,3 +171,32 @@ def test_generated_suggestions_do_not_create_task_relations_or_accept_real_task_
     with pytest.raises(AppError) as denied:execute_tool(db,principal_for_user(admin),conv,SimpleNamespace(logical_id='real-task-target'),{'name':'draft_tasks','arguments':{'drafts':[{'task_id':actual['id'],'title':'禁止模型绕过确认'}]}})
     assert denied.value.code=='NOT_FOUND'
     assert db.get(Task,actual['id']).title=='人工真实草稿' and len(list(db.scalars(select(Task))))==1
+
+
+def test_retry_uses_selected_model_preserving_message_and_logical_id(ext_ctx,monkeypatch):
+    from task_center import extended
+    from task_center.integrations.records import GenerationRun
+    db,admin,alice,bob,*_=ext_ctx
+    conv=setup_conversation(db,admin,alice,bob)
+    msg=message(db,conv,'整理需求')
+    output=message(db,conv,'',role='assistant')
+    old=GenerationRun(conversation_id=conv.id,message_id=msg.id,output_message_id=output.id,
+                      logical_id='same-action',provider='openai',model='denied',status='error')
+    db.add(old);db.commit()
+    monkeypatch.setenv('LLM_BASE_URL','https://model.test/v1')
+    monkeypatch.setenv('LLM_API_KEY','test')
+    monkeypatch.setenv('LLM_MODELS','denied,available')
+    monkeypatch.setattr(extended,'start_run',lambda ident:None)
+    def retry(model):
+        return extended.retry_generation(conv.id,old.id,db,principal_for_user(admin),body={'provider':'openai','model':model})
+    with pytest.raises(AppError) as exc:
+        retry('unknown')
+    assert exc.value.code=='MODEL_NOT_ALLOWED'
+    db.rollback()
+    new=db.get(GenerationRun,retry('available')['run_id'])
+    assert new.model=='available' and old.model=='denied'
+    assert new.message_id==msg.id and new.logical_id==old.logical_id
+    assert db.query(Message).count()==3
+    with pytest.raises(AppError) as exc:
+        retry('available')
+    assert exc.value.code=='GENERATION_RUNNING'

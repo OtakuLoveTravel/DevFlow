@@ -629,15 +629,25 @@ def stop_generation(conversation_id:str,run_id:str,db=Depends(get_db),actor=Depe
 
 
 @router.post('/conversations/{conversation_id}/runs/{run_id}/retry')
-def retry_generation(conversation_id:str,run_id:str,db=Depends(get_db),actor=Depends(get_principal)):
+def retry_generation(conversation_id:str,run_id:str,db=Depends(get_db),actor=Depends(get_principal),body:dict|None=None):
+    from task_center.integrations.assistant import write_lock
+    write_lock(db)
     old=run_for(db,actor,conversation_id,run_id)
-    if old.status in ('pending','running'): raise AppError('GENERATION_RUNNING','请先停止正在生成的请求',409)
-    db.execute(text('BEGIN IMMEDIATE'))
+    active=db.scalar(select(GenerationRun.id).where(
+        GenerationRun.conversation_id==conversation_id,GenerationRun.logical_id==old.logical_id,
+        GenerationRun.status.in_(['pending','running'])).limit(1))
+    if active: raise AppError('GENERATION_RUNNING','请先停止正在生成的请求',409)
     config=model_config(db)
+    options=body or {}
+    provider=options.get('provider',old.provider)
+    model=options.get('model',old.model)
+    if not all(isinstance(value,str) and value.strip() for value in (provider,model)):
+        raise AppError('MODEL_NOT_ALLOWED','请选择管理员允许使用的模型',400)
+    resolve_provider(config,provider,model)
     count=db.scalar(select(func.count()).select_from(GenerationRun).where(GenerationRun.status.in_(['pending','running'])))
     if count>=config.get('max_concurrency',2): raise AppError('RATE_LIMITED','当前模型调用已达到并发上限，请稍后重试',429)
     output=Message(conversation_id=conversation_id,role='assistant',content='',file_ids=[]); db.add(output); db.flush()
-    run=GenerationRun(conversation_id=conversation_id,message_id=old.message_id,output_message_id=output.id,logical_id=old.logical_id,provider=old.provider,model=old.model); db.add(run); db.commit(); start_run(run.id); return {'run_id':run.id,'status':'pending'}
+    run=GenerationRun(conversation_id=conversation_id,message_id=old.message_id,output_message_id=output.id,logical_id=old.logical_id,provider=provider,model=model); db.add(run); db.commit(); start_run(run.id); return {'run_id':run.id,'status':'pending'}
 
 
 @router.patch('/drafts/{draft_id}')
