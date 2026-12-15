@@ -1,4 +1,8 @@
 {
+  "本人已授权自主执行，实际接手情况请查看智能订阅。": "You authorized your agent. Check Smart subscriptions for activity.",
+  "本人尚未确认，任务不会下发给本人的 Agent。": "Your agent will not receive this task until you authorize it.",
+  "本人已确认 AI 自主执行": "You authorized AI execution for your agent",
+  "本次授权仅对本人的 Agent 生效，不能代替其他执行人确认。请写清目标、允许修改的范围和验证方式。": "This approval applies only to your agent. Other executors must approve separately. Describe the goal, permitted changes and verification steps.",
   "我执行": "Assigned to me",
   "待我验收": "My reviews",
   "逾期未闭环": "Overdue and open",

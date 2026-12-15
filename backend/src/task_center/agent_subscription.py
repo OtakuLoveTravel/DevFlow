@@ -79,9 +79,9 @@ def subscription():
         'bootstrap_url':base+'/agent-subscription/subscribe.py','bootstrap_sha256':hashlib.sha256(bootstrap).hexdigest(),
         'setup_fields':['account_name','personal_agent_key','local_project_mapping'],
         'clients':{'codex':'heartbeat','claude':'local_supervisor','codebuddy':'local_supervisor'},
-        'task_policy':{'personal_execution_only':True,'human_ai_confirmation_required':True,'instructions_field':'ai_instructions','unconfirmed_tasks_excluded':True},
+        'task_policy':{'personal_execution_only':True,'human_ai_confirmation_required':True,'confirmation_scope':'task_and_user','instructions_field':'ai_instructions','unconfirmed_tasks_excluded':True},
         'schedule':{'status':'ACTIVE','kind':'heartbeat','single_controller_thread':True,'scan_interval_seconds':1800,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'reconcile_local_completion':True,'worker_protocol':'local-files-v1','scan_project_bound':False,'worker_instructions':'skill'},
-        'instructions':'先下载并校验同源 skill_url 和 bootstrap_url。根据当前客户端使用 --client codex、claude 或 codebuddy。Codex 更新原心跳，Claude Code 和 CodeBuddy Code 运行个人监督服务，使用客户端对应的 schedule.json。重新订阅使用 --update 保留配置和启停状态。首次订阅自动安装依赖、自检并注册本机服务，立即启用，无需再次确认。更新保留原暂停选择。Codex 绑定唯一心跳并执行首轮扫描，check_client.py 核验真实扫描。只执行人工确认并填写 ai_instructions 的本人任务。'}
+        'instructions':'先下载并校验同源 skill_url 和 bootstrap_url。根据当前客户端使用 --client codex、claude 或 codebuddy。Codex 更新原心跳，Claude Code 和 CodeBuddy Code 运行个人监督服务，使用客户端对应的 schedule.json。重新订阅使用 --update 保留配置和启停状态。首次订阅自动安装依赖、自检并注册本机服务，立即启用，无需再次确认。更新保留原暂停选择。Codex 绑定唯一心跳并执行首轮扫描，check_client.py 核验真实扫描。每位执行人需逐项确认，仅执行本人确认并填写 ai_instructions 的任务。'}
 
 
 @router.get('/agent-subscription/SKILL.md')

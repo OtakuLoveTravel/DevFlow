@@ -87,6 +87,9 @@ def test_secondary_executor_can_claim_progress_and_submit_without_reassignment(m
         db.get(User,'alice').role=role
         db.get(Task,shared['id']).assignee_id='admin'
         db.add(TaskCollaborator(task_id=shared['id'],user_id='alice'));db.commit()
+        from task_center.services import TaskService
+        TaskService(db,mcp_db['admin']).action(shared['id'],'set_ai_execution',{
+            'expected_version':shared['version'],'ai_execution_confirmed':True,'ai_instructions':'主执行人独立授权'})
         main_token=issue_credential(db,mcp_db['admin'],{'name':'主执行人凭证','user_id':'admin','project_ids':['p1'],'scopes':['tasks:read','tasks:claim']})['token']
     token=mcp_db['token'];detail=dispatch(token,'get_task',{'task_id':shared['id']})['data']
     assert 'claim_task' in detail['allowed_actions']

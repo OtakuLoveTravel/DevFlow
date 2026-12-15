@@ -140,8 +140,9 @@ def subscription(api_ctx, monkeypatch):
     with factory() as db:
         actor = principal_for_user(db.get(User, 'admin'))
         service = TaskService(db, actor)
-        task = act(service, draft, 'set_ai_execution', ai_execution_confirmed=True, ai_instructions='修复导出并对账')
-        task = act(service, task, 'publish')
+        task = act(service, draft, 'publish')
+        executor = TaskService(db, principal_for_user(db.get(User, 'alice')))
+        task = act(executor, task, 'set_ai_execution', ai_execution_confirmed=True, ai_instructions='修复导出并对账')
         db.get(Project, 'project').git_url = 'https://example.test/repo.git'
         db.add(UserWorkspace(user_id='alice', project_id='project', local_directory='/secret/alice'))
         key = issue_credential(db, actor, dict(name='甲的执行器', user_id='alice', project_ids=['project'],
@@ -212,7 +213,7 @@ def test_old_lease_and_progress_do_not_imply_client_running_after_revocation(sub
     client, factory, task, key = subscription
     claim = dispatch(key['token'], 'claim_task', dict(task_id=task['id'], expected_version=task['version'], request_id='take'))['data']
     with factory() as db:
-        service = TaskService(db, principal_for_user(db.get(User, 'admin')))
+        service = TaskService(db, principal_for_user(db.get(User, 'alice')))
         act(service, claim, 'set_ai_execution', ai_execution_confirmed=False)
         assert not db.get(TaskLease, claim['lease_id']).active
     response = client.get('/api/v1/automation')

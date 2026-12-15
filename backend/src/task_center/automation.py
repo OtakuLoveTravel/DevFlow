@@ -96,7 +96,7 @@ def _credential_issue(task, keys, lease, missing_input_access):
     return '单个凭证还需授权' + '、'.join(missing) if missing else ''
 
 
-def _task_gaps(task, project, configured, branch, dependency_blocked, keys, lease, missing_input_access):
+def _task_gaps(task, user_id, project, configured, branch, dependency_blocked, keys, lease, missing_input_access):
     gaps = []
     if task.status == 'paused':
         gaps.append(('resume', '任务已暂停'))
@@ -106,8 +106,8 @@ def _task_gaps(task, project, configured, branch, dependency_blocked, keys, leas
         gaps.append(('set_execution_mode', '远程任务需人工处理'))
     elif not agent_executable(task):
         gaps.append(('edit', '任务禁止智能执行'))
-    elif not ai_execution_ready(task):
-        gaps.append(('set_ai_execution', '等待人工确认自主执行' if not task.ai_execution_confirmed else '缺少执行说明'))
+    elif not ai_execution_ready(task, user_id):
+        gaps.append(('set_ai_execution', '请本人确认 AI 自主执行'))
     if dependency_blocked:
         gaps.append(('detail', '前置任务尚未验收'))
     if not project.git_url:
@@ -193,11 +193,11 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
         event = reports.get(task.id)
         configured = ((project.id, task.customer_id or '') in directories or (project.id, '') in directories)
         gaps = [] if task.status == 'pending_review' else _task_gaps(
-            task, project, configured, (project.id, task.customer_id) in branches, task.id in dependencies, keys, None if peer else lease, missing_input_access)
+            task, actor.id, project, configured, (project.id, task.customer_id) in branches, task.id in dependencies, keys, None if peer else lease, missing_input_access)
         items.append(dict(
             id=task.id, number=task.number, title=task.title, type=task.type, project=project.name, project_id=project.id, customer_id=task.customer_id,
             customer=customer_name, due_date=task.due_date, status=task.status, progress=task.progress,
-            can_edit=service.manages(task), confirmed=ai_execution_ready(task), blocked_reason=task.blocked_reason,
+            can_edit=service.manages(task), confirmed=ai_execution_ready(task, actor.id), blocked_reason=task.blocked_reason,
             phase=_phase(task, gaps, lease, peer, event), gaps=[label for _, label in gaps],
             remedies=[dict(action=action, label=label) for action,label in gaps],
             lease_expires_at=lease.expires_at if lease and not peer else None,

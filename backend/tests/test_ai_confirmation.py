@@ -65,3 +65,29 @@ def test_formal_edit_rejects_deadline_before_existing_start(ext_ctx):
     svc=TaskService(db,principal_for_user(admin));t=svc.action(row.id,'publish',{'expected_version':row.version})
     with pytest.raises(AppError) as error:svc.update_task(row.id,{'expected_version':t['version'],'due_date':'2026-12-10'})
     assert error.value.code=='VALIDATION_ERROR'
+
+
+def test_personal_confirmation_and_revocation_are_isolated(ext_ctx):
+    from task_center.automation import automation
+    db,admin,alice,bob,*_=ext_ctx
+    manager,first,second=[TaskService(db,principal_for_user(u)) for u in (admin,alice,bob)]
+    draft=ext_draft(db,admin)
+    draft=manager.update_task(draft['id'],{'expected_version':draft['version'],'collaborator_ids':[bob.id]})
+    tid=draft['id']
+    task=manager.action(tid,'publish',{'expected_version':draft['version']})
+    task=authorize(db,admin,task)
+    for service in (first,second):
+        view=service.get_task(tid)
+        assert not view['ai_execution_confirmed'] and 'set_ai_execution' in view['allowed_actions']
+    task=authorize(db,alice,task)
+    assert first.get_task(tid)['agent_executable']
+    assert not second.get_task(tid)['agent_executable']
+    assert not automation(db=db,actor=principal_for_user(bob))['tasks'][0]['confirmed']
+    task=authorize(db,bob,task,ai_instructions='独立验证接口')
+    assert first.get_task(tid)['ai_instructions']==INSTRUCTIONS
+    assert second.get_task(tid)['ai_confirmed_by']==bob.id
+    task=authorize(db,alice,task,ai_execution_confirmed=False)
+    assert not first.get_task(tid)['agent_executable']
+    assert second.get_task(tid)['agent_executable']
+    manager.update_task(tid,{'title':'执行目标变化','expected_version':task['version']})
+    assert not second.get_task(tid)['agent_executable']

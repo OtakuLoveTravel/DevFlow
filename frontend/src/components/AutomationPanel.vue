@@ -116,7 +116,7 @@ async function copyPrompt() {
     <section class="intro box">
       <div>
         <h2>{{ t('我的智能订阅') }}</h2>
-        <p>{{ t('只跟踪我执行或共同执行的任务。客户端领取后回报进展，送验后由人确认。') }}</p>
+        <p>{{ t('每位执行人都需单独确认 AI 权限。确认和撤销仅影响本人的订阅，送验后由人验收。') }}</p>
       </div>
       <div class="actions">
         <button type="button" :disabled="loading" @click="refresh">{{ t('刷新') }}</button>
@@ -199,6 +199,7 @@ async function copyPrompt() {
           <p v-else-if="task.phase !== 'peer'">{{ t('暂无本人客户端回报') }}</p>
           <div class="actions task-actions">
             <button class="link" type="button" @click="showTask(task.id)">{{ t('任务操作') }}</button>
+            <button v-if="writable && task.confirmed" class="link" type="button" @click="showTask(task.id,'set_ai_execution')">{{ t('本人已确认 · 管理 AI 授权') }}</button>
             <button v-if="task.can_edit" class="link" type="button" @click="showTask(task.id,'edit')">{{ t('编辑任务') }}</button>
           </div>
         </article>

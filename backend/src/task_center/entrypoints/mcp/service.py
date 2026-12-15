@@ -135,7 +135,7 @@ def _visible_file_contexts(db, file, actor, projects, credential=None, require_r
     for task in file_contexts(db, file):
         if task.project_id not in projects or not service.can_access(task):
             continue
-        if actor.agent_id and not delegated and (not personally_assigned_task(db, actor, task) or (not ai_execution_ready(task) and not (draft_creation and task.status=='draft' and task.created_by==actor.id))):
+        if actor.agent_id and not delegated and (not personally_assigned_task(db, actor, task) or (not ai_execution_ready(task, actor.id) and not (draft_creation and task.status=='draft' and task.created_by==actor.id))):
             continue
         if credential and credential.task_types and task.type not in credential.task_types:
             continue
@@ -275,7 +275,7 @@ def ensure_scope(credential, scope):
 
 def scoped_task(db, credential, actor, task_id, write=False, require_confirmation=True):
     task = db.get(Task, task_id)
-    if not task or task.project_id not in credential.project_ids or not personally_assigned_task(db, actor, task) or (require_confirmation and not ai_execution_ready(task)):
+    if not task or task.project_id not in credential.project_ids or not personally_assigned_task(db, actor, task) or (require_confirmation and not ai_execution_ready(task, actor.id)):
         raise AppError('NOT_FOUND', '任务不存在或未授权', 404)
     if credential.task_types and task.type not in credential.task_types:
         raise AppError('NOT_FOUND', '任务不存在或未授权', 404)
@@ -318,7 +318,7 @@ def authorized_file(db, credential, actor, file_id, draft_creation=False):
 def lease_is_current(db, lease, task):
     if not lease or not lease.active or utc(lease.expires_at) <= datetime.now(timezone.utc):
         return False
-    if not task_executor(db, task, lease.assignee_id) or task.status not in ('todo', 'in_progress') or not ai_execution_ready(task) or db.get(Project,task.project_id).status=='paused':
+    if not task_executor(db, task, lease.assignee_id) or task.status not in ('todo', 'in_progress') or not ai_execution_ready(task, lease.assignee_id) or db.get(Project,task.project_id).status=='paused':
         return False
     owner = db.get(AgentCredential, lease.credential_id)
     user = db.get(User, lease.assignee_id)
@@ -472,7 +472,7 @@ def _execute(db, credential, actor, name, a):
         return _page(sorted(projects, key=lambda row: (row.get('updated_at', row.get('created_at', '')), row['id'])), a)
     if name == 'list_my_tasks':
         rows = service.list_tasks({'mine': False, 'project_id': a.get('project_id'), 'customer_id': a.get('customer_id'), 'status':a.get('status') or ['draft','todo','in_progress','pending_review']})
-        rows = [row for row in rows if row['project_id'] in credential.project_ids and personally_assigned_task(db, actor, db.get(Task, row['id'])) and ai_execution_ready(db.get(Task,row['id'])) and (not credential.task_types or row['type'] in credential.task_types)]
+        rows = [row for row in rows if row['project_id'] in credential.project_ids and personally_assigned_task(db, actor, db.get(Task, row['id'])) and row['agent_executable'] and (not credential.task_types or row['type'] in credential.task_types)]
         if a.get('status'):
             rows = [row for row in rows if row['status'] in a['status']]
         if a.get('updated_since'):
@@ -508,9 +508,9 @@ def _execute(db, credential, actor, name, a):
         actions = []
         if delegated:
             actions.extend(member_task_actions(service,task))
-        if task.status == 'draft' and task.created_by == actor.id and ai_execution_ready(task) and db.get(Project,task.project_id).status!='paused' and 'tasks:write' in credential.scopes:
+        if task.status == 'draft' and task.created_by == actor.id and ai_execution_ready(task, actor.id) and db.get(Project,task.project_id).status!='paused' and 'tasks:write' in credential.scopes:
             actions.append('update_task')
-        if task_executor(db, task, actor.id) and task.status in ('todo', 'in_progress') and ai_execution_ready(task) and db.get(Project,task.project_id).status!='paused':
+        if task_executor(db, task, actor.id) and task.status in ('todo', 'in_progress') and ai_execution_ready(task, actor.id) and db.get(Project,task.project_id).status!='paused':
             held = result['execution_lease']
             if not held and 'tasks:claim' in credential.scopes:
                 actions.append('claim_task')

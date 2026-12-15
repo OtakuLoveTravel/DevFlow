@@ -99,6 +99,7 @@ class Task(Base):
     type = Column(String, default="development"); priority = Column(String, default="normal")
     project_id = fk("projects"); owner_team_id = fk("teams"); assignee_id = fk("users", True); acceptor_id = fk("users", True)
     execution_mode = Column(String, nullable=False, default="standard")
+    ai_confirmations = Column(JSON, nullable=False, default=dict, server_default="{}")
     ai_execution_confirmed = Column(Boolean, nullable=False, default=False, server_default="0")
     ai_instructions = Column(Text, nullable=False, default="", server_default="")
     ai_confirmed_by = Column(String, nullable=True)

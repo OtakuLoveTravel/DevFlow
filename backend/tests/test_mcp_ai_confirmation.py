@@ -10,7 +10,7 @@ INSTRUCTIONS='修复登录问题，仅改登录模块，完成自动化和手工
 
 def confirm(context,task,confirmed=True):
     with context['factory']() as db:
-        return TaskService(db,context['admin']).action(task['id'],'set_ai_execution',{'expected_version':db.get(Task,task['id']).version,'ai_execution_confirmed':confirmed,'ai_instructions':INSTRUCTIONS})
+        return TaskService(db,context['alice']).action(task['id'],'set_ai_execution',{'expected_version':db.get(Task,task['id']).version,'ai_execution_confirmed':confirmed,'ai_instructions':INSTRUCTIONS})
 
 
 def test_subscription_only_returns_confirmed_tasks_and_cannot_guess_unconfirmed(mcp_db):
@@ -58,3 +58,29 @@ def test_explicit_file_grant_does_not_bypass_unconfirmed_task_gate(mcp_db):
         credential=issue_credential(db,mcp_db['admin'],{'name':'显式文件授权仍受任务确认限制','user_id':'alice','project_ids':['p1'],'scopes':['files:read','tasks:read'],'source_file_ids':['unconfirmed-source']})
     with pytest.raises(AppError) as error:dispatch(credential['token'],'get_file_text',{'file_id':'unconfirmed-source'})
     assert error.value.code=='NOT_FOUND'
+
+
+def test_personal_opt_in_does_not_unlock_peer_or_interrupt_their_lease(mcp_db):
+    from task_center.models import ProjectMember
+    from task_center.core.security import Principal
+    from task_center.entrypoints.mcp.service import issue_credential, lease_is_current
+    from task_center.entrypoints.mcp.models import TaskLease
+    with mcp_db['factory']() as db:
+        db.add(ProjectMember(project_id='p1', user_id='bob', role='member'))
+        db.commit()
+        key=issue_credential(db,mcp_db['admin'],dict(name='乙',user_id='bob',project_ids=['p1'],
+                                                   scopes=['tasks:read','tasks:claim','tasks:write']))
+    task=published_task(mcp_db,collaborator_ids=['bob'])
+    tid=task['id']
+    assert not dispatch(key['token'],'list_my_tasks',{})['data']['items']
+    with pytest.raises(AppError):
+        dispatch(key['token'],'get_task',{'task_id':tid})
+    result=dispatch(mcp_db['token'],'claim_task',dict(task_id=tid,request_id='take',expected_version=task['version']))['data']
+    with mcp_db['factory']() as db:
+        service=TaskService(db,Principal('bob','member','乙'))
+        for enabled in (True,False):
+            service.action(tid,'set_ai_execution',dict(ai_execution_confirmed=enabled,ai_instructions='本人核对数据',
+                                                        expected_version=db.get(Task,tid).version))
+            assert lease_is_current(db,db.get(TaskLease,result['lease_id']),db.get(Task,tid))
+            assert bool(dispatch(key['token'],'list_my_tasks',{})['data']['items']) == enabled
+    assert dispatch(mcp_db['token'],'get_task',{'task_id':tid})['data']['ai_instructions']!='本人核对数据'

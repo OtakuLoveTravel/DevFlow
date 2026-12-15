@@ -621,7 +621,7 @@ _MESSAGES = {
     '只读成员无权执行该操作': 'Viewers cannot perform this action.',
     '无验收权限': 'You cannot review this task.',
     '无任务执行权限': 'You cannot execute this task.',
-    'AI自主执行只能由有管理权限的人员确认': 'Only a human manager can authorize AI execution.',
+    'AI自主执行必须由本人确认': 'You must authorize AI execution yourself.',
     'AI确认包含不支持的字段': 'Unsupported AI confirmation fields.',
     '已关闭任务不能调整AI执行确认': 'Closed tasks cannot change AI authorization.',
     'AI确认须为布尔值，执行说明须为不超过30000字的文本': 'AI confirmation must be a boolean. Instructions must be text of up to 30,000 characters.',

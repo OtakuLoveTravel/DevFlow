@@ -61,3 +61,23 @@ def test_0018_existing_task_authorization_is_not_inferred_and_downgrade_preserve
     with engine.connect() as c:
         assert c.exec_driver_sql('SELECT id,number,title,status,version,fields FROM tasks').all()==before
     engine.dispose()
+
+
+def test_0025_only_migrates_identifiable_personal_consent(tmp_path):
+    root=Path(__file__).resolve().parents[1]
+    cfg=Config(str(root/'alembic.ini'));cfg.set_main_option('script_location',str(root/'migrations'));cfg.set_main_option('sqlalchemy.url',f'sqlite:///{tmp_path}/ai-confirmation.sqlite3')
+    command.upgrade(cfg,'0024');engine=create_engine(cfg.get_main_option('sqlalchemy.url'))
+    with engine.begin() as c:
+        c.exec_driver_sql("INSERT INTO users(id,name,password_hash,role,active) VALUES('old-user','原负责人','hash','admin',1)")
+        c.exec_driver_sql("INSERT INTO teams(id,name,manager_id) VALUES('old-team','原团队','old-user')")
+        c.exec_driver_sql("INSERT INTO projects(id,name) VALUES('old-project','原项目')")
+        c.exec_driver_sql('INSERT INTO tasks(id,number,title,project_id,owner_team_id,created_by,status,version,fields) VALUES(?,?,?,?,?,?,?,?,?)',('old-task','OLD-1','必须保留的真实历史任务','old-project','old-team','old-user','todo',8,'{"agent_execution_allowed":true}'))
+        c.exec_driver_sql("UPDATE tasks SET ai_execution_confirmed=1, ai_confirmed_by='old-user', ai_confirmed_at='2026-12-14', ai_instructions='执行验证'")
+        c.exec_driver_sql("INSERT INTO tasks(id,number,title,project_id,owner_team_id,created_by,status,version,fields,ai_execution_confirmed,ai_instructions) VALUES('unknown','OLD-2','无确认人','old-project','old-team','old-user','todo',1,'{}',1,'执行验证')")
+    command.upgrade(cfg,'0025')
+    with engine.connect() as c:
+        import json
+        rows=dict(c.exec_driver_sql('SELECT id,ai_confirmations FROM tasks').all())
+        assert json.loads(rows['old-task'])=={'old-user':{'at':'2026-12-14','instructions':'执行验证'}}
+        assert json.loads(rows['unknown'])=={}
+    engine.dispose()

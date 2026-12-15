@@ -200,7 +200,7 @@ def test_member_edit_respects_human_rights_but_execution_keeps_draft_lock(mcp_db
     grant(mcp_db);t=new_draft(mcp_db)
     with mcp_db['factory']() as db:
         t=TaskService(db,Principal('alice','member','成员甲')).update_task(t['id'],{'expected_version':t['version'],'title':'人工锁定标题'})
-        t=TaskService(db,mcp_db['admin']).action(t['id'],'set_ai_execution',{'expected_version':t['version'],'ai_execution_confirmed':True,'ai_instructions':'依据人工确认要求实现并验证。'})
+        t=TaskService(db,mcp_db['alice']).action(t['id'],'set_ai_execution',{'expected_version':t['version'],'ai_execution_confirmed':True,'ai_instructions':'依据人工确认要求实现并验证。'})
     with pytest.raises(AppError) as e:
         call(mcp_db,'update_task',request_id='execution-lock',task_id=t['id'],expected_version=t['version'],patch={'title':'执行入口不可覆盖'})
     assert e.value.code=='FIELD_LOCKED'

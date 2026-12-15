@@ -55,6 +55,7 @@ def mcp_db(tmp_path, monkeypatch):
     monkeypatch.setattr(database, 'SessionLocal', factory)
     database.Base.metadata.create_all(engine)
     admin = Principal('admin', 'admin', '管理员')
+    alice = Principal('alice', 'member', '成员甲')
     with factory() as db:
         db.add_all([User(id='admin', email='admin@test.local', name='管理员', password_hash=hash_password('Admin123!'), role='admin'), User(id='alice', email='alice@test.local', name='成员甲', password_hash=hash_password('Member123!'), role='member'), User(id='bob', email='bob@test.local', name='成员乙', password_hash=hash_password('Member123!'), role='member')])
         db.flush()
@@ -63,7 +64,7 @@ def mcp_db(tmp_path, monkeypatch):
         db.add_all([TeamMember(team_id='team1', user_id='alice', role='member'), TeamMember(team_id='team2', user_id='bob', role='member'), ProjectMember(project_id='p1', user_id='admin', role='manager'), ProjectMember(project_id='p2', user_id='admin', role='manager'), ProjectMember(project_id='p1', user_id='alice', role='member'), ProjectMember(project_id='p2', user_id='bob', role='member'), ProjectTeam(project_id='p1', team_id='team1'), ProjectTeam(project_id='p2', team_id='team2')])
         db.commit()
         credential = issue_credential(db, admin, {'name': '测试执行Agent', 'user_id': 'alice', 'project_ids': ['p1'], 'scopes': ['tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'worklogs:write', 'files:read', 'files:write', 'results:submit', 'recommendations:read']})
-    yield {'factory': factory, 'token': credential['token'], 'credential_id': credential['id'], 'admin': admin, 'tmp_path': tmp_path}
+    yield {'factory': factory, 'token': credential['token'], 'credential_id': credential['id'], 'admin': admin, 'alice': alice, 'tmp_path': tmp_path}
     engine.dispose()
 
 
@@ -77,7 +78,7 @@ def new_draft(context, title='MCP 新增任务', human_confirm=True, **overrides
         from task_center.services import TaskService
         from task_center.models import Task
         with context['factory']() as db:
-            service=TaskService(db,context['admin']);task=db.get(Task,created['id'])
+            service=TaskService(db,context['alice']);task=db.get(Task,created['id'])
             if not task.ai_execution_confirmed:
                 return service.action(task.id,'set_ai_execution',{'expected_version':task.version,'ai_execution_confirmed':True,'ai_instructions':'依据测试任务要求修复指定业务模块，执行完整验证并提交可复核成果。'})
             return service.get_task(task.id)
@@ -402,7 +403,7 @@ def test_token_rotation_preserves_identity_and_idempotency_history(mcp_db):
     assert replay['id'] == original['id']
 
 
-def test_reassignment_invalidates_old_lease_and_allows_new_owner_immediately(mcp_db):
+def test_reassignment_invalidates_old_lease_and_requires_new_executor_confirmation(mcp_db):
     from sqlalchemy import select
     from task_center.entrypoints.mcp.service import dispatch, issue_credential
     from task_center.core.errors import AppError
@@ -418,6 +419,13 @@ def test_reassignment_invalidates_old_lease_and_allows_new_owner_immediately(mcp
     with pytest.raises(AppError) as denied:
         dispatch(mcp_db['token'], 'update_progress', {'request_id': 'old-owner-write', 'task_id': task['id'], 'expected_version': reassigned['version'], 'lease_id': claimed['lease_id'], 'progress': 20})
     assert denied.value.code in ('NOT_FOUND', 'LEASE_EXPIRED')
+    with pytest.raises(AppError) as denied:
+        dispatch(bob['token'], 'claim_task', {'request_id':'before-confirm','task_id':task['id'],'expected_version':reassigned['version']})
+    assert denied.value.status == 404
+    from task_center.core.security import Principal
+    with mcp_db['factory']() as db:
+        reassigned = TaskService(db, Principal('bob','member','乙')).action(task['id'],'set_ai_execution',{
+            'expected_version':reassigned['version'],'ai_execution_confirmed':True,'ai_instructions':'乙本人确认后领取'})
     claim_b = dispatch(bob['token'], 'claim_task', {'request_id': 'claim-b', 'task_id': task['id'], 'expected_version': reassigned['version']})['data']
     assert claim_b['lease_id'] != claimed['lease_id']
 
@@ -659,7 +667,7 @@ def test_mcp_recommendation_selection_keeps_recommendation_audit(mcp_db):
     draft = dispatch(mcp_db['token'], 'create_task', {'request_id': 'recommended-draft', 'task': {'title': '带推荐依据的草稿', 'project_id': 'p1', 'owner_team_id': 'team1', 'type': 'development', 'assignee_id': 'alice', 'recommendation_id': recommendation_id}})['data']
     assert draft['recommendation_id'] == recommendation_id
     with mcp_db['factory']() as db:
-        TaskService(db,mcp_db['admin']).action(draft['id'],'set_ai_execution',{'expected_version':draft['version'],'ai_execution_confirmed':True,'ai_instructions':'按推荐任务范围实施，运行测试并提交完整验证记录。'})
+        TaskService(db,mcp_db['alice']).action(draft['id'],'set_ai_execution',{'expected_version':draft['version'],'ai_execution_confirmed':True,'ai_instructions':'按推荐任务范围实施，运行测试并提交完整验证记录。'})
     events = dispatch(mcp_db['token'], 'list_task_events', {'task_id': draft['id']})['data']['items']
     chosen = next(event for event in events if event['action'] == 'recommendation_selection')
     assert chosen['details']['recommendation_id'] == recommendation_id

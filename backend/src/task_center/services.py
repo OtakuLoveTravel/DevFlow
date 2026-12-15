@@ -23,14 +23,20 @@ def recycled(task):
 def agent_executable(task):
     return task.execution_mode!="remote" and (task.fields or {}).get("agent_execution_allowed") is not False
 
-def ai_execution_ready(task):
-    return bool(agent_executable(task) and task.ai_execution_confirmed is True and (task.ai_instructions or '').strip())
+def ai_execution_ready(task, user_id):
+    entry = (task.ai_confirmations or {}).get(user_id, {})
+    return bool(agent_executable(task) and entry.get('at') and entry.get('instructions', '').strip())
+
+
+def clear_ai_confirmations(task):
+    # Keep the instructions for each person to review before opting in again.
+    return {user: dict(entry, at=None) for user, entry in (task.ai_confirmations or {}).items()}
 
 
 def serialize(model):
     if isinstance(model,dict):return dict(model)
     if not hasattr(model,"__table__"):return vars(model).copy()
-    return {c.name: getattr(model, c.name) for c in model.__table__.columns}
+    return {c.name: getattr(model, c.name) for c in model.__table__.columns if c.name != 'ai_confirmations'}
 
 def check_date(value, name):
     if value:
@@ -272,6 +278,11 @@ class TaskService:
 
     def task_dict(self, task):
         data=self._display_fields(task)
+        personal = (task.ai_confirmations or {}).get(self.actor.id, {})
+        data.update(ai_execution_confirmed=bool(personal.get('at')),
+                    ai_confirmed_at=personal.get('at'),
+                    ai_confirmed_by=self.actor.id if personal.get('at') else None,
+                    ai_instructions=personal.get('instructions', ''))
         deliveries = self._view_cache["delivery_summary"] if self._view_cache is not None else self._delivery_summary([task.id])
         count, submitted, rejected = deliveries.get(task.id, (0, None, False))
         data.update(delivery_count=count, latest_delivery_at=submitted,
@@ -280,7 +291,7 @@ class TaskService:
         effort_logs=self._view_cache['effort_logs'].get(task.id,[]) if self._view_cache is not None else effective_worklogs(self.db,[task.id])
         if not self.reads_work(task):effort_logs=[w for w in effort_logs if w.user_id==self.actor.id]
         data.update(effort_fields(self.db,task,effort_logs,self._view_cache["efforts"].get(task.id) if self._view_cache is not None else None,cached=self._view_cache is not None))
-        data.update(agent_executable=ai_execution_ready(task),agent_execution_reason="remote_requires_human" if task.execution_mode=="remote" else ("execution_disabled" if not agent_executable(task) else ("ai_confirmation_required" if not ai_execution_ready(task) else "")))
+        data.update(agent_executable=ai_execution_ready(task, self.actor.id),agent_execution_reason="remote_requires_human" if task.execution_mode=="remote" else ("execution_disabled" if not agent_executable(task) else ("ai_confirmation_required" if not ai_execution_ready(task, self.actor.id) else "")))
         data['project_status']=(self._view_cache['project_statuses'].get(task.project_id,'active') if self._view_cache is not None else self.db.get(Project,task.project_id).status)
         if data['project_status']=='paused':data.update(agent_executable=False,agent_execution_reason='project_paused')
         data['owner_ids']=self.owner_ids(task)
@@ -303,11 +314,15 @@ class TaskService:
             actions.append('set_owners')
             if task.status!='cancelled':actions.append('set_execution_mode')
             if task.status=='accepted':actions+=['correct_effort_dates']
-            if task.status not in ('accepted','cancelled'):actions+=['edit','set_ai_execution']
+            if task.status not in ('accepted','cancelled'):actions+=['edit']
             if task.status=='draft': actions+=['publish']
             if task.status in ('todo','in_progress','pending_review'): actions+=['pause']
             if task.status=='paused': actions+=['resume']
             if task.status not in ('accepted','cancelled'): actions+=['reassign','reschedule','cancel']
+        if (not self.actor.agent_id and task.status not in ('accepted','cancelled')
+                and (self.manages(task) or (task.status != 'draft' and
+                     (task.assignee_id == self.actor.id or self.actor.id in data['collaborator_ids'])))):
+            actions.append('set_ai_execution')
         if task.status=='todo' and task.assignee_id is None and self.project_access(task.project_id):actions+=['claim']
         if self.can_access(task,True) and task.status!='draft' and task.assignee_id is not None:
             if task.status=='todo':actions+=['start']
@@ -561,6 +576,8 @@ class TaskService:
 
     def _mutate(self, task, version, values):
         if not isinstance(version,int) or isinstance(version,bool):raise AppError('VALIDATION_ERROR','必须提供 expected_version')
+        if values.get('ai_execution_confirmed') is False and 'ai_confirmations' not in values:
+            values['ai_confirmations'] = clear_ai_confirmations(task)
         old=self.task_dict(task)
         result=self.db.execute(update(Task).where(Task.id==task.id,Task.version==version).values(**values,version=version+1,updated_at=now()).execution_options(synchronize_session=False))
         if result.rowcount!=1:
@@ -657,7 +674,7 @@ class TaskService:
             raise AppError('FORBIDDEN','只读成员只能编辑自己创建的未关闭任务',403)
         self._validate(data)
         if 'owner_ids' in data and (self.actor.agent_id or not (self.manages(task) or (author and task.status=='draft'))):raise AppError('FORBIDDEN','无任务负责人管理权限',403)
-        if self.actor.agent_id and not self.member_operations and not ai_execution_ready(task):raise AppError('AGENT_EXECUTION_FORBIDDEN','任务尚未由人工确认AI自主执行',403)
+        if self.actor.agent_id and not self.member_operations and not ai_execution_ready(task, self.actor.id):raise AppError('AGENT_EXECUTION_FORBIDDEN','任务尚未由人工确认AI自主执行',403)
         previous_recommendation=task.recommendation_id
         if ((self.actor.agent_id and not self.member_operations) or self.db.info.get('draft_write_source')=='model') and (not agent_executable(task) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
         if self.actor.agent_id and 'fields' in data and data['fields'].get('agent_execution_allowed') != (task.fields or {}).get('agent_execution_allowed'):raise AppError('FORBIDDEN','Agent不可调整执行授权',403)
@@ -686,11 +703,11 @@ class TaskService:
             if meta and ((self.actor.agent_id and not self.member_operations) or self.db.info.get('draft_write_source') in ('model','conversation_context')) and set(changed)&set(meta.locked_fields):raise AppError('FIELD_LOCKED','不能覆盖已人工确认的草稿字段',409,{'fields':sorted(set(changed)&set(meta.locked_fields))})
         self._members(task,data,editing=True)
         values={k:v for k,v in data.items() if k in permitted}
-        scope_fields={'title','type','customer_id','description','acceptance_criteria','deliverable','dependency_ids','source_file_ids','template_file_ids','fields','require_file'}
+        scope_fields={'assignee_id','collaborator_ids','title','type','customer_id','description','acceptance_criteria','deliverable','dependency_ids','source_file_ids','template_file_ids','fields','require_file'}
         previous=self.task_dict(task)
         scope_changed=any(key in data and data[key]!=previous.get(key) for key in scope_fields)
         if self.actor.agent_id and not self.member_operations and scope_changed:raise AppError('FORBIDDEN','Agent不能改写已确认的执行范围，请由人员编辑后重新确认',403)
-        invalidate_ai=task.ai_execution_confirmed and scope_changed
+        invalidate_ai=bool(task.ai_confirmations) and (scope_changed or values.get('execution_mode')=='remote')
         if invalidate_ai:values.update(ai_execution_confirmed=False,ai_confirmed_by=None,ai_confirmed_at=None)
         if task.status!='draft' and data.get('due_date') and task.start_date and data['due_date']<task.start_date:raise AppError('VALIDATION_ERROR','截止日期不能早于任务开始日期')
         old_due=task.due_date
@@ -793,26 +810,35 @@ class TaskService:
             raise AppError('FORBIDDEN','无权恢复此任务',403)
         if (task.fields or {}).get('_discarded_task') and action != 'restore_task':
             raise AppError('INVALID_TRANSITION','任务已删除，请先恢复',409)
-        manage_actions={'discard_task','restore_task','set_ai_execution','discard_draft','restore_draft','correct_effort_dates','set_execution_mode','set_owners','publish','reassign','reschedule','cancel','release','pause','resume'}
+        manage_actions={'discard_task','restore_task','discard_draft','restore_draft','correct_effort_dates','set_execution_mode','set_owners','publish','reassign','reschedule','cancel','release','pause','resume'}
         if action in manage_actions and not manager:raise AppError('FORBIDDEN','无管理操作权限',403)
         if action in {'accept','reject'}:
             if (self.actor.agent_id and not self.member_operations) or not (manager or task.acceptor_id==self.actor.id):raise AppError('FORBIDDEN','无验收权限',403)
         elif action!='claim' and action not in manage_actions and not self.can_access(task,True):raise AppError('FORBIDDEN','无任务执行权限',403)
         if action in ('discard_draft','restore_draft') and not self.manages_drafts(task):raise AppError('FORBIDDEN','仅项目负责人可管理草稿回收站',403)
         current=task.status;values={};details={};delivery=None
-        if self.actor.agent_id and not self.member_operations and (not ai_execution_ready(task) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
+        if self.actor.agent_id and not self.member_operations and (not ai_execution_ready(task, self.actor.id) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
         if action=='set_ai_execution':
-            if self.actor.agent_id or self.db.info.get('draft_write_source') in ('model','conversation_context'):raise AppError('FORBIDDEN','AI自主执行只能由有管理权限的人员确认',403)
+            if self.actor.agent_id or self.db.info.get('draft_write_source') in ('model','conversation_context'):raise AppError('FORBIDDEN','AI自主执行必须由本人确认',403)
             if set(data)-{'expected_version','ai_execution_confirmed','ai_instructions'}:raise AppError('VALIDATION_ERROR','AI确认包含不支持的字段')
             if task.status in ('accepted','cancelled'):raise AppError('INVALID_TRANSITION','已关闭任务不能调整AI执行确认',409)
             confirmed=data.get('ai_execution_confirmed')
-            instructions=data.get('ai_instructions',task.ai_instructions)
+            confirmations = dict(task.ai_confirmations or {})
+            previous = confirmations.get(self.actor.id, {})
+            instructions = data.get('ai_instructions', previous.get('instructions', ''))
             if not isinstance(confirmed,bool) or not isinstance(instructions,str) or len(instructions)>30000:raise AppError('VALIDATION_ERROR','AI确认须为布尔值，执行说明须为不超过30000字的文本')
             instructions=instructions.strip()
             if confirmed and not instructions:raise AppError('VALIDATION_ERROR','请补充给第三方Agent的详细执行说明')
             if confirmed and (not agent_executable(task) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程人工任务、暂停项目或禁止Agent执行的任务不能确认AI自主执行',403)
-            values={'ai_execution_confirmed':confirmed,'ai_instructions':instructions,'ai_confirmed_by':self.actor.id if confirmed else None,'ai_confirmed_at':now() if confirmed else None}
-            details={'ai_execution_confirmed':confirmed,'ai_instructions':instructions,'previous_confirmed':bool(task.ai_execution_confirmed)}
+            stamp = now() if confirmed else None
+            confirmations[self.actor.id] = dict(at=stamp, instructions=instructions)
+            # The legacy summary never grants access. All execution checks use the caller's entry.
+            latest = max((user for user, item in confirmations.items() if item.get('at')),
+                         key=lambda user: confirmations[user]['at'], default=None)
+            values = dict(ai_confirmations=confirmations, ai_execution_confirmed=bool(latest),
+                          ai_confirmed_by=latest, ai_confirmed_at=confirmations[latest]['at'] if latest else None,
+                          ai_instructions=confirmations[latest]['instructions'] if latest else instructions)
+            details = dict(ai_execution_confirmed=confirmed, previous_confirmed=bool(previous.get('at')))
         elif action=='discard_task':
             if current not in ('todo','in_progress','pending_review','paused'):
                 raise AppError('INVALID_TRANSITION','只可删除未关闭任务',409)
@@ -948,10 +974,16 @@ class TaskService:
             except (ValueError,AttributeError,TypeError):raise AppError('VALIDATION_ERROR','实际上线时间格式无效')
             values={'actual_release_at':actual};details={'note':data.get('note','')}
         else:raise AppError('VALIDATION_ERROR','未知操作')
+        if action in ('reassign','discard_draft') and task.ai_confirmations:
+            values.update(ai_execution_confirmed=False,ai_confirmed_by=None,ai_confirmed_at=None)
         old=self._mutate(task,data.get('expected_version'),values)
+        if action=='set_ai_execution':
+            from task_center.entrypoints.mcp.models import TaskLease
+            self.db.execute(update(TaskLease).where(TaskLease.task_id==task.id,
+                TaskLease.assignee_id==self.actor.id, TaskLease.active.is_(True)).values(active=False))
         if action=='set_owners':self._relations(task,{'owner_ids':data['owner_ids']})
         if action=='reassign' and 'collaborator_ids' in data:self._relations(task,{'collaborator_ids':data['collaborator_ids']})
-        if action in ('discard_task','restore_task','set_ai_execution','discard_draft','restore_draft','reassign','cancel','pause','claim','set_execution_mode','submit'):
+        if action in ('discard_task','restore_task','discard_draft','restore_draft','reassign','cancel','pause','claim','set_execution_mode','submit'):
             invalidate_task_leases(self.db, [task.id])
         if action in ('publish','reschedule','resume'):
             seq=(self.db.scalar(select(func.max(PlanVersion.version)).where(PlanVersion.task_id==task.id)) or 0)+1
