@@ -78,7 +78,7 @@ def test_documents_share_repo_and_upload_separate_files(setup_runner):
     assert len(dispatches)==6
     assert all('PowerPoint' in d['prompt'] and '默认 Word' in d['prompt'] for d in dispatches)
     assert not run(r.scan())['dispatches']
-    assert r.repository_busy(repo,False)
+    assert not r.non_document_busy()
     first=r.state['jobs']['t1']
     run(r.attach('t1',first['run_id'],'thread'))
     root=r.handoff_root(first)
@@ -146,7 +146,9 @@ def test_platform_reject_resume_and_resubmit_with_persisted_runner(mcp_db,setup_
             service.action(ident,'reject' if index<2 else 'accept',dict(
                 expected_version=db.get(Task,ident).version,delivery_id=latest['id'],
                 delivery_version=latest['version'],reason=f'补充第{index+1}项'))
-    assert not run(r.scan())['dispatches']
+    final=run(r.scan())
+    assert not final['dispatches'] and final['archived']==[ident]
+    assert ident not in r.state['jobs'] and r.state['history'][-1]['state']=='accepted'
 
 
 def test_document_formats_checked_before_first_upload(handoff):
@@ -240,3 +242,72 @@ async def test_large_document_streaming_delivery(mcp_db,monkeypatch):
                     dispatch(token,'submit_result',dict(args,request_id='pdf-only'))
                 assert error.value.code=='OFFICE_DOCUMENT_REQUIRED'
         assert dispatch(token,'submit_result',dict(args,request_id='final'))['data']['status']=='pending_review'
+
+
+def test_recovered_rework_uses_history_for_same_rejected_delivery(handoff):
+    from task_center.agent_runner.runner import Runner
+    r,p,repo,clock,root=handoff
+    outcome(root,commit(repo))
+    assert run(r.scan())['submitted']
+    p.task.update(status='in_progress',execution_lease=None,returned_for_changes=True,
+                  latest_delivery={'id':'d1','version':2,'created_by':'u1',
+                                   'reviews':[{'result':'reject','reason':'请补充部署说明'}]})
+    d=run(r.scan())['dispatches'][0]
+    run(r.attach('t1',d['run_id'],'thread'))
+    run(r.recover('t1',d['run_id'],True))
+    p.task['execution_lease']=None
+    r=Runner(r.config,p)
+    for field,value in [('version',3),('id','other'),('created_by','another')]:
+        old=p.task['latest_delivery'][field]
+        p.task['latest_delivery'][field]=value
+        assert run(r.scan())['issues'][0]['code']=='REWORK_ORIGINAL_SESSION_REQUIRED'
+        p.task['latest_delivery'][field]=old
+    assert run(r.scan(allow_rework=False))['deferred_rework']==['t1']
+    p.task['type']='document'
+    dispatch=run(r.scan())['dispatches'][0]
+    assert dispatch['action']=='resume' and dispatch['thread_id']=='thread'
+    assert dispatch['run_id']!=d['run_id'] and '请补充部署说明' in dispatch['prompt']
+    assert r.state['jobs']['t1']['execution_profile']=='document-output-v1'
+    assert not run(r.scan())['dispatches']
+
+
+@pytest.mark.parametrize('first',['document','development'])
+def test_same_repo_document_and_one_developer_can_run_together(setup_runner,first):
+    r,p,repo,clock=setup_runner
+    (repo/'.git/info/exclude').write_text('.agent-tmp/\n')
+    commit(repo,'基线')
+    r.config['worker_handoff']=True
+    kinds=[first,'development' if first=='document' else 'document','development']+['document']*5
+    tasks={f't{i}':dict(copy.deepcopy(p.task),type=kind,id=f't{i}') for i,kind in enumerate(kinds)}
+    original=p.call
+    async def call(name,args):
+        if name=='list_my_tasks':
+            return {'items':[copy.deepcopy(t) for t in tasks.values() if t['status'] in args['status']],'next_cursor':None}
+        if name=='prepare_upload':
+            return dict(upload_id='u1',upload_url='/u1',expires_at='2099-01-01T00:00:00+00:00')
+        if name=='complete_upload':return {'file_id':'file1'}
+        p.task=tasks[args['task_id']]
+        return await original(name,args)
+    async def put(url,content):
+        assert content==b'report'
+    p.call=call
+    p.put=put
+    dispatched=run(r.scan())['dispatches']
+    assert len(dispatched)==6 and 't2' not in r.state['jobs']
+    assert sum(j.get('execution_profile')=='document-output-v1' for j in r.state['jobs'].values())==5
+    doc=r.state['jobs']['t0' if first=='document' else 't1']
+    run(r.attach(doc['task_id'],doc['run_id'],'thread'))
+    root=r.handoff_root(doc)
+    directory=root/'artifacts'
+    directory.mkdir()
+    path=directory/'report.docx'
+    path.write_bytes(b'report')
+    name=str(path.relative_to(repo))
+    record={'path':name,'sha256':hashlib.sha256(b'report').hexdigest(),'size':6}
+    commit(repo,'开发任务提交')
+    (repo/'developer.txt').write_text('开发中的未提交内容')
+    outcome(root,'',artifact_paths=[name],document_artifacts=[record])
+    result=run(r.scan())
+    assert result['submitted'][0]['task_id']==doc['task_id']
+    assert [d['task_id'] for d in result['dispatches']]==['t7']
+    assert not result['issues'] and 't2' not in r.state['jobs']

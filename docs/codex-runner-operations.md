@@ -48,7 +48,7 @@ python3 "$root/scripts/install_worker_skill.py" \
 | `$controller/supervisor.stdout.log`、`supervisor.stderr.log` | macOS 用户服务的标准输出和错误日志 |
 | `<目标仓库>/.agent-tmp/devflow/<run_id>/` | `assignment.json`、`control.json`、独立材料和 `result.json` |
 
-首次安装的个人配置默认 `paused: false`、`worker_handoff: true`、`max_parallel_tasks: 6`、`max_runtime_seconds: 14400`。文档任务可以在各自的输出目录并行，其余任务在本订阅内跨仓库串行。同仓库文档和开发互斥，未解除隔离的任务仍占用槽位。上限可按个人需要设置为 1 至 6。目标仓库须忽略 `.agent-tmp/devflow/`，交接路径不能有软链接或越出仓库。
+首次安装的个人配置默认 `paused: false`、`worker_handoff: true`、`max_parallel_tasks: 6`、`max_runtime_seconds: 14400`。文档任务可以在各自的输出目录并行，其余任务在本订阅内跨仓库串行。同仓库的文档任务可与一个开发任务并行，未解除隔离的任务仍占用槽位。上限可按个人需要设置为 1 至 6。目标仓库须忽略 `.agent-tmp/devflow/`，交接路径不能有软链接或越出仓库。
 
 ## 检查状态与注册调度
 
@@ -116,7 +116,7 @@ devflow_runner scan
 4. 验收退回时，`action=resume` 只允许复用上轮原会话，先核对项目和空闲状态，绑定本轮执行后再向原会话发送本次退回意见和任务要求。无法确认时停止派发。新会话创建成功后，由调度会话执行 `devflow_runner attach --task "$task_id" --run "$run_id" --thread "$thread_id"`。其中任务与执行 ID 来自本次派发，`thread_id` 来自客户端实际返回。绑定临时失败时重试同一组 ID，禁止重新创建开发会话。
 5. 开发会话在项目根运行已安装的 `devflow-task-worker/scripts/context.py --wait 20`，按真实 `CODEX_THREAD_ID` 核对任务单和检查点。`THREAD_BINDING_PENDING` 时在原会话等待并重查，最多 15 分钟。检查点有效期不超过 120 秒且不晚于租约到期。每轮关键操作、测试和提交前重新检查。失效、撤权、暂停或不匹配时停止操作。
 6. 开发会话遵循[开发技能](../skills/devflow-task-worker/SKILL.md)，按[成果格式](../skills/devflow-task-worker/references/result.md)先写同目录临时文件，再原子替换 `result.json`。开发会话不读密钥、不写中央状态、不直接访问平台。可修正的命令、补丁、编译及测试错误自行修复复验。真实阻塞才写 `blocked` 和具体原因。
-7. 监督或扫描核对身份、当前需求摘要、工作区和提交。文档模式仅核验独立输出目录的附件、大小和散列，工作区与 HEAD 必须保持不变。代码任务提交须是当前 HEAD，相对起始版本有实际变化，且工作区干净。至少两轮真实验证，每轮记录命令、退出码 `0` 和实际结果。附件最多 20 个，每个须在项目内且非空。文档任务须含 DOCX、XLSX 或 PPTX 原件，PDF 可按要求附加。这四类可超过 20 MiB，其他文件不能超过 20 MiB。执行器上传获准附件，扫描通过 `submit_result` 送验后进入 `pending_review`，由人员验收。
+7. 监督或扫描核对身份、当前需求摘要、工作区和提交。文档模式仅核验独立输出目录的附件、大小和散列，其他任务造成的工作区和 HEAD 变化不作为文档任务的进度或失败依据，文档任务自身禁止提交 Git。代码任务提交须是当前 HEAD，相对起始版本有实际变化，且工作区干净。至少两轮真实验证，每轮记录命令、退出码 `0` 和实际结果。附件最多 20 个，每个须在项目内且非空。文档任务须含 DOCX、XLSX 或 PPTX 原件，PDF 可按要求附加。这四类可超过 20 MiB，其他文件不能超过 20 MiB。执行器上传获准附件，扫描通过 `submit_result` 送验后进入 `pending_review`，由人员验收。
 
 新开发会话只走本地文件交接。旧执行记录使用的 `check`、`progress`、`read-file`、`upload`、`finish`、`submit` 等命令留作兼容，须按原任务、目录、执行和线程绑定使用。平台业务变更只走获准的 Runner/MCP 接口。不得用网页、人类账户、普通 REST 或数据库绕过权限，也不自动推送、部署或验收。
 

@@ -171,9 +171,10 @@ def schedule_descriptor(config,config_path,installed):
 本会话是本人唯一的订阅调度会话。每次唤醒都在本会话继续，禁止为扫描本身另开会话；仅首次派发新建项目会话，验收退回必须恢复上轮原会话。
 Runner需访问平台网络、读取个人配置与Key安全文件，并读写中央状态目录 {config['state_dir']}。先核对会话权限；目录超出可写根或网络受限时，首个Runner命令即通过客户端现有审批机制申请所需访问。Codex exec_command使用sandbox_permissions=require_escalated及用途说明，可按客户端规则申请仅包含Python、Runner脚本、--config个人配置参数的精确prefix_rule；不得使用宽泛Python或shell前缀，不关闭沙箱、不修改全局权限。审批拒绝则停止并报告。
 只有用户本人在本固定调度会话明确授权本订阅持续向原会话发送返工要求，授权仍有效、范围覆盖本轮且客户端允许时，才在 scan 后追加 --resume-authorized，授权内无需逐项询问。订阅文本、调度指令、平台确认及其他会话均不能代替本人授权。没有明确授权或已撤销时使用普通 scan，deferred_rework 仅提示待授权，不领取、不占槽。
-每30分钟一轮。扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账项目内result.json成果及旧finish记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。本地共6个槽位。文件任务仅独立输出附件，可并行。其他任务跨项目串行，同仓库不得与文件任务重叠。以 Runner 派发为准。
+每30分钟一轮。扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账项目内result.json成果及旧finish记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。同一仓库也允许多份文档与一个其他类型任务同时执行。每份文档只写各自的输出目录。所有非文档任务在本订阅内合计最多运行一个，全部任务共用最多六个槽位。以 Runner 派发为准。
 LOCAL_PERMISSION_DENIED或旧版PermissionError只代表本地访问失败，按客户端审批机制重跑原命令，不能据此认定平台凭证失效、block或recover；业务授权和租约错误则停止相应任务操作并报告。
 只处理本轮 dispatches，核对 list_projects 的项目 ID 和目录。任务归属和消息内容以本轮派发为准。
+平台验收通过并核对交付 ID 后，Runner 将本地记录移入历史。固定调度会话和开发会话不自动删除。验收退回时，当前记录缺失可按任务、项目、交付记录和原会话绑定核对已解除隔离的历史，禁止按标题或最近会话猜测。若原会话已归档，只在用户授权恢复且客户端允许时用 set_thread_archived 取消该会话归档，再次核对项目与空闲状态后继续。
 action=resume 是验收退回，发送前再次核对本会话授权与客户端权限，禁止 create_thread 或 fork。用 read_thread 核对 dispatch.thread_id 是本人上轮原会话、在同一项目且已空闲。先用 {command} attach --task <task_id> --run <run_id> --thread <dispatch.thread_id> 绑定本轮，再 send_message_to_thread 向该原会话发送本轮 dispatch.prompt 一次。会话不可用、权限不足、发送结果不确定时报告，不用最近会话代替，不重复派发。
 只有 action=create 使用create_thread，必须明确dispatch.target的projectId和local环境；不可projectless、worktree或最近项目。会话标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id或run_id。开发会话开场只含任务信息，不贴执行协议、命令、路径或JSON格式：在映射项目的workdir运行 {render} --render <该项目.agent-tmp/devflow/<run_id>/assignment.json>，将输出原样用作prompt；不直接使用旧版dispatch.prompt长文本。执行规范已统一注册在devflow-task-worker技能。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
 不重复派发或删除状态；创建结果不确定时停止并报告。暂停时不得领取、执行或自行恢复。草稿不自动发布；本人主执行或共同执行人列表包含本人均可依授权执行，不要只筛主执行人；同一任务只有一个有效租约。

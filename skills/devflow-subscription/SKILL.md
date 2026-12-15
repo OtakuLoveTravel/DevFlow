@@ -77,13 +77,15 @@ py -3 -X utf8 .\subscribe.py --subscription https://tasks.example.org/agent-subs
 python3 subscribe.py --subscription https://tasks.example.org/agent-subscription --update
 ```
 
-沿用本人账户、密钥文件引用、项目映射、状态、虚拟环境和并发上限。自定义安装目录传原 `--home`。只有明确需要更改容量时才传 `--max-parallel-tasks`，上限 1 至 6，默认 6。文件任务可在同仓库独立输出目录并行，其余任务在本订阅内跨仓库串行，开发期间同仓库不派文档。未解除隔离的任务仍占槽，不自行创建 worktree。
+沿用本人账户、密钥文件引用、项目映射、状态、虚拟环境和并发上限。自定义安装目录传原 `--home`。只有明确需要更改容量时才传 `--max-parallel-tasks`，上限 1 至 6，默认 6。同一仓库也允许多份文档与一个其他类型任务同时执行。每份文档只写各自的输出目录。所有非文档任务在本订阅内合计最多运行一个，全部任务共用最多六个槽位。未解除隔离的任务仍占槽，不自行创建 worktree。
 
 同版重订先直接运行安装器。返回 unchanged 且 STARTUP_OK 时回读调度，已匹配则结束，不重建、不重复首扫。仅在确需替换 CLI 运行包时等待在途任务结束并停掉旧监督进程，遇到 SUPERVISOR_RUNNING 时核实原进程。遇到 `RUNNER_BUSY` 时等待持锁操作结束。`UPDATE_TASKS_ACTIVE` 或 `WORKER_SKILL_UPDATE_REQUIRES_IDLE` 表示仍有活动、隔离、待送验或未决写入，先核对原任务，不为更新删除状态。成功后保留旧安装以便回退，检查运行依赖并同步配套开发技能。
 
 Codex 按更新后的 `schedule.json` 修订原调度，保留原目标会话、模型、通知和启停偏好。如客户端不支持直接将旧 cron 转为 heartbeat，先建立暂停的新任务并核验目标，确认旧调度已停用后再按本人意图切换。回读真实配置，避免同时运行两份扫描。只有下载或安装成功时，不声称客户端调度已更新。
 
 ## 自动执行范围与派发
+
+平台验收通过并核对交付 ID 后，Runner 将本地记录移入历史。固定调度会话和开发会话不自动删除。验收退回时，当前记录缺失可按任务、项目、交付记录和原会话绑定核对已解除隔离的历史，禁止按标题或最近会话猜测。若原会话已归档，只在用户授权恢复且客户端允许时用 set_thread_archived 取消该会话归档，再次核对项目与空闲状态后继续。
 
 1. Codex 固定调度会话运行 `scan`，核对已交回的本地成果及旧 `finish` 记录，再处理本次派发。业务写入只走授权的 Runner/MCP，不能用浏览器、人类会话、普通 REST 或 SQL 绕过限制。
 2. 只对 `list_my_tasks` 中本人主执行或 `collaborator_ids` 包含本人的任务评估领取。任务须处于 `todo` 或 `in_progress`，`ai_execution_confirmed` 为真、`ai_instructions` 非空，且凭证范围、项目权限和 `allowed_actions` 允许 `claim_task`。先读取人工确认的说明。未授权、远程人工、草稿、只读或已失去执行关系的任务不启动开发。仅有管理权不能代替执行关系。领取不修改主执行人，同任务只有一个有效租约。
