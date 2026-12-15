@@ -183,7 +183,7 @@ async function confirmCleanup(){
 
 <style scoped>
 :global(.el-overlay-dialog>.el-dialog.retention-dialog){margin:auto!important}
-.retention{margin-top:20px}
+.retention{margin-top:12px}
 header,form,.policy{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 header{justify-content:space-between}
 h3{margin:0;font-size:16px;color:#203d32}

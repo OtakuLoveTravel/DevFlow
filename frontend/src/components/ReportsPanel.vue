@@ -434,8 +434,8 @@ onBeforeUnmount(()=>{
  </div>
 </template>
 <style scoped>
-.report-workspace{height:100%;min-height:0;display:flex;flex-direction:column;gap:10px}
-.report-controls{border:1px solid #dee8e2;background:white;border-radius:11px;padding:0 18px;flex:none;container:report-tools / inline-size}
+.report-workspace{height:100%;min-height:0;display:flex;flex-direction:column;gap:6px}
+.report-controls{border:1px solid #dee8e2;background:white;border-radius:11px;padding:0 12px;flex:none;container:report-tools / inline-size}
 .scope-line,.report-tabs,.subjects,.period-line,.navigator,.report-actions,.period,.paper-links{display:flex;align-items:center;gap:10px}
 .scope-line,.period-line{flex-wrap:wrap}
 .scope-line{justify-content:space-between}
@@ -449,7 +449,7 @@ nav button:hover,.navigator button:hover,.period button:hover,.version:hover,.pe
 nav .el-icon{font-size:16px}
 .subjects{justify-content:flex-end;max-width:100%;min-width:0}
 .subjects .el-select{width:168px;min-width:0}.team-name{font-size:13px;color:#536c62;max-width:205px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.period-line{border-top:1px solid #e8eeeb;padding:7px 0}
+.period-line{border-top:1px solid #e8eeeb;padding:5px 0}
 .period{background:#edf3f0;border-radius:8px;padding:3px;gap:1px}
 .period button{height:27px;width:54px;border-radius:6px}
 .period button[aria-pressed=true]{color:#fff;background:#176955;font-weight:550}

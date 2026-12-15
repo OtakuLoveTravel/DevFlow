@@ -370,7 +370,7 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
 .role-board .el-icon{vertical-align:middle}
 .perspectives,.role-switch,.board-tools,.card-title,.list-controls,.task-state,.item-main,.progress-label,.item-copy small,.project-link,.project-status,.queue-footer,.current-filter,.notices,.chips,.context-control label,.recent,.member{display:flex;align-items:center}
 .perspectives,.queue-footer,.card-title,.project-link{justify-content:space-between}
-.perspectives{gap:8px;margin:0 0 14px;border-bottom:1px solid #dae5dd}
+.perspectives{gap:8px;margin:0 0 8px;border-bottom:1px solid #dae5dd}
 .role-switch{gap:21px;min-width:0}
 .role-switch button{position:relative;white-space:nowrap;color:#53695f;font-size:14px;padding:11px 0 14px;line-height:1.4}
 .role-switch button:hover,.role-switch button[aria-pressed=true]{color:var(--main);font-weight:600}
@@ -385,8 +385,8 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
 .notices{flex-wrap:wrap;font-size:12px;gap:5px 12px;border:1px solid #f2dfc0;color:#935319;background:#fff9e9;border-radius:9px;padding:10px 12px;margin-bottom:12px}
 .notices a{color:inherit;text-decoration:none}
 .focus-strip,.board-card{background:#fff;border:1px solid var(--line);border-radius:12px;min-width:0}
-.focus-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px;padding:6px;gap:5px}
-.focus-strip button{display:flex;position:relative;align-items:center;gap:11px;padding:12px 15px;border-radius:8px;white-space:nowrap;font-size:14px;color:#476157;min-width:0}
+.focus-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:8px;padding:4px;gap:5px}
+.focus-strip button{display:flex;position:relative;align-items:center;gap:11px;padding:7px 12px;border-radius:8px;white-space:nowrap;font-size:14px;color:#476157;min-width:0}
 .focus-strip button+button::before{position:absolute;content:"";height:28px;left:-3px;width:1px;background:var(--line)}
 .focus-strip button:hover,.focus-strip button[aria-pressed=true]{background:var(--tint)}
 .focus-strip button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--tone)}
@@ -396,17 +396,17 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
 .focus-strip .go{font-size:12px;color:#95a89f}
 .green{--tone:#17745e;--tint:#e5f5ed}.red{--tone:#bf4c38;--tint:#fff0ec}.amber{--tone:#a9600f;--tint:#fff4df}.blue{--tone:#3c69a5;--tint:#ecf3ff}
 .board-layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(311px,31%,398px);gap:14px;align-items:start}
-.card-title{min-height:48px;padding:15px 17px 11px;gap:8px}
+.card-title{min-height:42px;padding:8px 12px;gap:8px}
 .card-title h3{margin:0;font-size:15px;line-height:1.45;font-weight:650;white-space:nowrap}
 .card-title h3 span{font-size:12px;padding:2px 7px;background:#ecf4ef;border-radius:6px;color:#456659;vertical-align:middle;margin-left:4px}
 .card-title button,.more{font-size:12px;color:var(--main)}
-.priority-card .card-title{padding-bottom:14px}
+.priority-card .card-title{padding-bottom:8px}
 .list-controls{min-width:0;gap:9px;width:min(60%,342px)}
 .list-controls .el-input{min-width:0;flex:1}
 .current-filter{padding:0 17px 12px;gap:12px;font-size:12px;color:var(--main)}
 .current-filter button:first-child{padding:6px 9px;background:#e6f4ee;border-radius:7px}
 .current-filter .el-icon{margin-left:6px}
-.work-item{display:grid;grid-template-columns:minmax(0,1fr) 83px 85px;align-items:center;gap:10px;border-top:1px solid #edf2ee;padding:14px 12px 14px 17px}
+.work-item{display:grid;grid-template-columns:minmax(0,1fr) 83px 85px;align-items:center;gap:10px;border-top:1px solid #edf2ee;padding:9px 12px}
 .work-item:hover,.member:hover,.recent:hover{background:#f8fbf9}
 .item-main{gap:10px;align-items:flex-start;min-width:0;width:100%;text-align:left}
 .item-main:hover b,.project-link:hover span,.recent:hover span{color:var(--main);text-decoration:underline;text-underline-offset:3px}
@@ -489,7 +489,7 @@ progress::-moz-progress-bar{background:#43a187}
 }
 @container (max-width:1050px){
  .role-switch{gap:15px}.role-switch button{font-size:13px}
- .board-layout{gap:12px}.focus-strip button{padding:11px 12px;gap:8px}
+ .board-layout{gap:12px}.focus-strip button{padding:7px 10px;gap:8px}
  .work-item{grid-template-columns:minmax(0,1fr) 77px 75px;gap:5px;padding-left:14px}
  .type{padding:0 5px}.item-main{gap:7px}.refreshed{display:none}
 }

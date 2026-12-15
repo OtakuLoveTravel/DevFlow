@@ -94,7 +94,7 @@ onMounted(load)
    </template>
    <QuickFilters v-model="quick" :options="quickOptions" :label="t('实施快捷筛选')"/>
   </ListPageHeader>
-  <el-table :data="pagedRows" :default-sort="tableSort" @sort-change="onSortChange" v-loading="loading" height="100%">
+  <el-table :data="pagedRows" :empty-text="keyword?t('没有匹配的实施档案'):t('暂无可见实施档案')" :default-sort="tableSort" @sort-change="onSortChange" v-loading="loading" height="100%">
  <el-table-column :label="t('项目 / 客户')" min-width="190"><template #default="{row}"><strong>{{nameOf(store.projects,row.project_id)}}</strong><div class="muted small">{{row.customer_id?nameOf(store.customers,row.customer_id):t('未关联客户')}}</div></template></el-table-column>
  <el-table-column prop="environment_label" :label="t('环境')" min-width="100" show-overflow-tooltip/>
  <el-table-column prop="status_label" :label="t('整体部署状态')" min-width="160" show-overflow-tooltip/>
@@ -103,7 +103,6 @@ onMounted(load)
  <el-table-column :label="t('组件 / 服务器')" width="120"><template #default="{row}">{{row.components.length}} / {{row.server_count}}</template></el-table-column>
  <el-table-column prop="updated_at" :label="t('最近维护')" sortable="custom" min-width="175"><template #default="{row}">{{fmtDate(row.updated_at)}}</template></el-table-column>
  <el-table-column :label="t('操作')" width="100"><template #default="{row}"><el-button text @click="openGroup(row)">{{ t('查看档案') }}</el-button></template></el-table-column></el-table>
- <el-empty v-if="!loading&&!filteredGroups.length" :description="keyword?t('没有匹配的实施档案'):t('暂无可见实施档案')"/>
  <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="filteredGroups.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper"/></div>
  <el-dialog v-model="groupOpen" :title="activeGroup?nameOf(store.projects,activeGroup.project_id)+' / '+nameOf(store.customers,activeGroup.customer_id)+t(' · 实施档案'):t('实施档案')" width="min(1180px,96vw)" align-center append-to-body destroy-on-close>
  <template v-if="activeGroup"><div class="section-toolbar"><span class="muted">{{activeGroup.components.length}} {{ t('个配置组件 ·') }} {{activeGroup.server_count}} {{ t('台服务器 ·') }} {{activeGroup.status_label}}</span><el-button v-if="canEdit&&managedProjects.some(p=>p.id===activeGroup?.project_id)" type="primary" @click="open(undefined,activeGroup)">{{ t('新增服务器 / 组件') }}</el-button></div>

@@ -423,13 +423,13 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 </style>
 
 <style scoped>
-.task-tools{padding:14px 14px 4px;display:grid;gap:10px;flex:none}
+.task-tools{padding:9px 12px 3px;display:grid;gap:6px;flex:none}
 .search-line,.task-extra,.task-batch,.mobile-heading,.mobile-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .task-extra{background:#f7f9f8;border-radius:9px;padding:10px}
 .tool-spacer{flex:1}
 .task-batch{font-size:13px;color:#22634f}
 .tasks-panel .el-button+.el-button{margin-left:0}
-.tasks-panel .task-scope-controls,.tasks-panel .chips{padding:8px 14px;margin:0;justify-content:flex-start;gap:10px}
+.tasks-panel .task-scope-controls,.tasks-panel .chips{padding:4px 12px;margin:0;justify-content:flex-start;gap:10px}
 .tasks-panel .task-scope-controls{border:0;gap:10px}
 .tasks-panel .task-scope-controls .recycle-entry{margin-left:auto}
 .tasks-panel .chips{padding:6px 14px 12px;gap:6px}

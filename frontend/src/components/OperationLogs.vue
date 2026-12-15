@@ -100,17 +100,17 @@ onBeforeUnmount(()=>controller?.abort())
 </template>
 
 <style scoped>
-.activity{display:flex;flex-direction:column;min-height:0;flex:1;gap:12px;padding:6px 0;font-size:13px}
+.activity{display:flex;flex-direction:column;min-height:0;flex:1;gap:8px;padding:2px 0;font-size:13px}
 header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 h3,p{margin:0}
 p,header span{color:var(--el-text-color-secondary);line-height:1.6}
 form{display:flex;gap:10px;align-items:end;flex-wrap:wrap}
-label{display:grid;gap:6px;flex:1 1 150px;min-width:0}
+label{display:grid;gap:4px;flex:1 1 150px;min-width:0}
 input,select{box-sizing:border-box;width:100%;min-width:0;height:32px;border:1px solid var(--el-border-color);background:white;border-radius:6px;padding:0 8px;color:inherit;font:inherit}
 input:focus,select:focus{outline:2px solid var(--el-color-primary)}
 .log-list{min-height:160px;overflow:auto;flex:1;border-block:1px solid var(--el-border-color-lighter)}
 table{border-spacing:0;width:100%;table-layout:fixed;text-align:left}
-th,td{padding:11px 9px;overflow-wrap:anywhere;line-height:1.55}
+th,td{padding:7px 9px;overflow-wrap:anywhere;line-height:1.55}
 th{position:sticky;top:0;background:#f4f8f6;color:#496358;font-size:12px}
 th:first-child{width:158px}
 th:last-child{width:32%}

@@ -145,4 +145,8 @@ function viewTasks(key:SectionKey,group:ProjectSection){
  .stage-paper button,.stage-paper button:focus-visible,.stage-paper button:hover{outline:none!important;color:inherit;text-decoration:none}
  .project .el-icon,.stage-paper a{display:none}
 }
+@media screen and (min-width:961px){
+ .stage-paper{padding:22px clamp(28px,4vw,60px);line-height:1.75}
+ .stage-paper header{margin-bottom:14px}
+}
 </style>

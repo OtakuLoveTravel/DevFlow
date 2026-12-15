@@ -98,8 +98,8 @@ async function changePassword(){
 
 <style scoped>
 .account-body{max-width:960px;padding:3px 0 12px;overflow-wrap:anywhere}
-.account-body section+section{border-top:1px solid #e6ede8;margin-top:23px;padding-top:20px}
-.account-body h3{font-size:15px;margin:0 0 15px;color:#223d35}
+.account-body section+section{border-top:1px solid #e6ede8;margin-top:14px;padding-top:12px}
+.account-body h3{font-size:15px;margin:0 0 10px;color:#223d35}
 .account-body p{color:#64766e;font-size:13px;margin:-6px 0 16px;line-height:1.55}
 .account-body :deep(.el-descriptions__label){width:120px}
 .account-body :deep(.el-descriptions__content){word-break:break-word}

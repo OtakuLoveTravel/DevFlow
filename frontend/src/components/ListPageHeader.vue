@@ -21,11 +21,11 @@ defineProps<{title?:string;description?:string}>()
 .list-page-header{
  container-type:inline-size;
  display:flex;flex-direction:column;flex:none;min-width:0;
- gap:10px;padding:12px 10px 10px;
+ gap:6px;padding:8px 12px;
 }
 .list-page-toolbar,.list-page-actions{display:flex;align-items:center;flex-wrap:wrap;min-width:0;gap:8px}
 .list-page-toolbar{justify-content:space-between;column-gap:16px}
-.list-page-intro{display:grid;gap:4px;min-width:0}
+.list-page-intro{display:grid;gap:2px;min-width:0}
 .list-page-intro h3,.list-page-intro p{margin:0}
 .list-page-intro h3{font-size:14px;line-height:20px}
 .list-page-intro p{font-size:12px;line-height:18px}

@@ -266,8 +266,8 @@ async function copyPrompt() {
 
 <style scoped>
 .automation{font-size:13px;line-height:1.6;color:#263e36;overflow-wrap:anywhere}
-.automation,aside{display:grid;gap:12px;align-content:start}
-.box{padding:16px;border:1px solid #dce6e1;background:white;border-radius:10px;min-width:0}
+.automation,aside{display:grid;gap:8px;align-content:start}
+.box{padding:10px 12px;border:1px solid #dce6e1;background:white;border-radius:10px;min-width:0}
 .intro,.actions,.headline,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .intro,.headline{justify-content:space-between}
 h2,h3,p{margin:0}h2{font-size:18px}h3{font-size:15px}
@@ -277,7 +277,7 @@ button:hover,button[aria-pressed=true]{background:#e3f2ec;border-color:#bddbce}
 button.primary{color:white;background:#176955;border-color:#176955}button:disabled{opacity:.6;cursor:wait}
 a,summary{color:#176955;text-decoration:none;cursor:pointer}a:hover,summary:hover{text-decoration:underline}
 .choices,.guide details{margin:12px 0}.guide summary{cursor:pointer;font-weight:600}.guide{overflow-wrap:anywhere}.guide ol{padding-left:20px}.guide li{margin:4px 0}.guide a{margin:0 6px}.prompt,.evidence{background:#f5f8f7;padding:10px;border-radius:6px;white-space:pre-wrap;margin:8px 0;user-select:text}
-.columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(252px,28%);align-items:start;gap:12px}
+.columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(252px,28%);align-items:start;gap:8px}
 nav{flex-direction:row;justify-content:flex-start;gap:5px;padding:0 0 12px}nav button{padding:4px 8px;font-size:12px;border-color:transparent;color:#536c62}
 nav button[aria-pressed=true]{color:#176955;font-weight:600}nav b{font-variant-numeric:tabular-nums}
 .empty{padding:32px 4px;text-align:center;border-top:1px solid #e3ece8}
@@ -298,7 +298,8 @@ details{font-size:12px;margin-top:6px}.scope .actions{margin:9px 0;font-size:12p
  .guide{flex:none;max-height:55%;overflow:auto;overscroll-behavior:contain}
  .columns{flex:1 1 0;min-height:0;grid-template-rows:minmax(0,1fr);container:automation-lists / size}
  .tasks,aside{min-height:0;max-height:100%}
- .tasks{display:flex;flex-direction:column}
+ .tasks{display:flex;flex-direction:column;align-self:stretch}
+ .task-list{flex:1}
  .task-list,aside{min-height:0;overflow:auto;overscroll-behavior:contain}
  aside{grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content}
 }

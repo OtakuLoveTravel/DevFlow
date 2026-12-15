@@ -70,7 +70,8 @@ html,body,#app{height:100%;width:100%;min-width:0;overflow:hidden}
 /* 真实剩余高度链：外壳不滚动，列表占剩余空间，内容页内部滚动。 */
 .page-content{overflow:hidden}.page-content>.page-body{flex:1 1 0;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}.page-body>*{min-width:0;flex-shrink:0}.page-body.page-body--list{overflow:hidden}.page-body--list>.list-workspace,.page-body--list>.tasks-panel,.page-body--list>.settings-workspace,.page-body--list>.organization-panel{flex:1 1 0;min-height:0;display:flex;flex-direction:column;overflow:hidden}.page-body>.tasks-panel{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}.list-workspace>.el-table{flex:1 1 0;min-height:0;width:100%}.list-workspace>.section-toolbar,.list-workspace>.toolbar,.list-workspace>.el-pagination,.list-workspace>.list-footer{flex-shrink:0}.list-workspace>.el-empty{min-height:0;flex-shrink:1}.list-workspace .list-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;flex-wrap:wrap;flex-shrink:0}.list-keyword{width:min(330px,100%)}.list-workspace .el-table__body-wrapper{min-height:0}.list-workspace>.el-pagination,.list-workspace>.list-footer{padding-right:150px;border-top:1px solid #edf0e8}.page-body--list .settings-panel{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}.settings-panel>.el-tabs{flex-shrink:0}.settings-panel>.settings-content{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}.settings-content>.list-workspace{flex:1;min-height:0;display:flex;flex-direction:column}.page-body>.report-workspace{min-height:0}.page-body .dashboard-columns{align-items:start}.list-toolbar .el-input{min-width:160px}.page-body--list .el-table .el-scrollbar__wrap{overscroll-behavior:contain}@media(max-width:640px){.list-workspace>.el-pagination,.list-workspace>.list-footer{padding-right:66px}.list-keyword{width:100%}.list-toolbar .el-input{width:100%}.page-content>.page-body{scrollbar-gutter:auto}}
 
-.list-workspace>.list-cards{flex:1 1 0;min-height:0;overflow:auto;align-content:start}.page-body--list>.dual-list-workspace{overflow:auto}.el-dialog__body>.list-workspace,.el-dialog__body .panel.list-workspace{height:min(62dvh,620px);min-height:240px;display:flex;flex-direction:column;overflow:hidden}.imports-workspace{min-height:0}.imports-workspace>.el-table{flex:none}
+.list-workspace>.list-cards{flex:1 1 0;min-height:0;overflow:auto;align-content:start}.page-body--list>.dual-list-workspace{overflow:auto}.el-dialog__body>.list-workspace,.el-dialog__body .panel.list-workspace{height:min(62dvh,620px);min-height:240px;display:flex;flex-direction:column;overflow:hidden}.imports-workspace{display:flex;flex-direction:column;flex:1 0 auto;gap:8px;min-width:0}
+.imports-workspace.inspecting .settings-list-table{flex:none;height:clamp(180px,30vh,340px)}
 
 /* 小团队工作区。顶部固定保留范围和操作，内容区独立滚动。 */
 :root{
@@ -146,4 +147,42 @@ body{background:#f4f7f6;color:#20372f;font-family:-apple-system,BlinkMacSystemFo
   .el-overlay-dialog{padding:6px}
   .el-overlay-dialog>.el-dialog:not(.is-fullscreen){max-height:calc(100dvh - 22px);padding:14px}
   .main .page-body--list .section-toolbar{flex-wrap:wrap}
+}
+
+/* 设置列表只让表体伸缩，工具栏换行时保留可滚动的最小表高。 */
+.settings-content .settings-list-table{flex:1 0 200px;min-height:200px;position:relative}
+.settings-list-table>.el-table{position:absolute;inset:0}
+.settings-content>.section-toolbar,.imports-workspace>.section-toolbar,.organization-panel>.section-toolbar{margin:4px 0}
+.settings-content .list-search-toolbar>.quick-filters,.imports-workspace>.list-toolbar>.quick-filters{padding:0;max-width:100%}
+.imports-workspace>.list-toolbar{padding:0;justify-content:flex-start}
+.imports-workspace>.list-toolbar .el-input{flex:1 1 240px;max-width:380px}
+.settings-content>.el-alert{flex:none;margin:0}
+.settings-content .provider-grid{gap:12px}
+.provider-grid>.provider-card{padding:12px}
+.provider-grid .section-toolbar{margin:0 0 8px}
+.provider-grid .el-form-item,.settings-content .settings-form .el-form-item{margin-bottom:10px}
+.settings-content .settings-form{padding:8px 0 0;row-gap:0}
+.settings-form .el-checkbox{height:auto;white-space:normal;max-width:100%}
+.settings-form .el-checkbox__label{line-height:1.4;overflow-wrap:anywhere}
+.settings-form .el-form-item .el-form-item__label,.provider-grid .el-form-item .el-form-item__label{margin-bottom:4px}
+
+@media screen and (min-width:961px){
+ .main .topbar{min-height:52px;padding:8px 16px}
+ .main .page-content{padding:10px 9px 10px 16px}
+ .main .organization-panel,.main .settings-panel{padding:0 14px 10px}
+ .organization-panel>.el-tabs,.settings-panel>.el-tabs{padding-top:2px}
+ .organization-panel>.el-tabs>.el-tabs__header,.settings-panel>.el-tabs>.el-tabs__header{margin-bottom:6px}
+ .organization-panel>.entity-grid{gap:10px}
+ .organization-panel .entity-card{padding:14px}
+ .organization-panel .entity-card h3{margin:10px 0 6px}
+ .page-body--list .el-table td.el-table__cell{padding:4px 0}
+ .page-body--list .el-pagination{padding:5px 10px;min-height:42px}
+ .tasks-panel>.table-footer{padding:0 12px}
+ .tasks-panel>.table-footer .el-pagination{padding-inline:0}
+}
+.page-body--list .el-table__empty-text{line-height:1.6;padding:10px 0}
+@media screen and (max-width:640px){
+ .page-body--list .el-pagination{padding:5px 4px;min-height:42px}
+ .page-body--list .el-pagination__jump,.page-body--list .el-pagination__sizes{display:none}
+ .page-body--list .el-pagination__total{margin-right:auto}
 }

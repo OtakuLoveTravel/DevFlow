@@ -179,7 +179,7 @@ onMounted(refresh)
 :global(.el-overlay-dialog>.el-dialog.backup-files-dialog){margin:auto!important}
 .file-link{font:inherit;color:#126c54;text-decoration:underline;text-underline-offset:3px;border:none;background:none;padding:3px 8px;margin:-3px -8px;cursor:pointer}
 .file-link:disabled{cursor:default;color:#64786e}
-.backup-settings{flex:none;min-width:0;padding:16px 0;color:#233d34}
+.backup-settings{flex:none;min-width:0;padding:4px 0;color:#233d34}
 .backup-heading,.backup-buttons,.backup-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .backup-heading,.backup-summary{justify-content:space-between}
 .backup-buttons .el-button{margin:0}
