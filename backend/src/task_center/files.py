@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 import zipfile
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 import anyio
 from pathlib import Path
@@ -17,6 +18,41 @@ MAX_FILE = int(os.getenv('TASK_CENTER_MAX_FILE_BYTES',20*1024*1024))
 MAX_STORAGE = int(os.getenv('TASK_CENTER_MAX_STORAGE_BYTES',10*1024**3))
 PARSE_LIMITER=anyio.CapacityLimiter(2)
 TYPES={'.txt':'text/plain','.md':'text/plain','.csv':'text/csv','.json':'application/json','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}
+
+def _passive_docx_links(archive, relationships):
+    """Only allow explicit, click-only HTTPS links in the main Word document."""
+    rel_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    link_tag = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}hyperlink'
+    ids = set()
+    for rel in relationships:
+        target = rel.get('Target', '')
+        rid = rel.get('Id')
+        if (rel.tag != '{http://schemas.openxmlformats.org/package/2006/relationships}Relationship'
+                or rel.get('Type') != rel_ns + '/hyperlink' or not rid or rid in ids
+                or rel.get('TargetMode') != 'External' or '\\' in target
+                or any(ord(c) < 32 for c in target)):
+            return False
+        try:
+            url = urlsplit(target)
+            if url.scheme != 'https' or not url.hostname or url.username is not None:
+                return False
+        except ValueError:
+            return False
+        ids.add(rid)
+    from lxml import etree
+    root = etree.fromstring(archive.read('word/document.xml'),
+                            etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True))
+    if root.getroottree().docinfo.doctype:
+        return False
+    used = set()
+    for node in root.iter():
+        for attr, value in node.attrib.items():
+            if value in ids and attr.startswith('{' + rel_ns + '}'):
+                if node.tag != link_tag or attr != '{' + rel_ns + '}id':
+                    return False
+                used.add(value)
+    return used == ids
+
 
 def validate_and_parse(filename,raw):
     ext=Path(filename).suffix.lower()
@@ -35,7 +71,10 @@ def validate_and_parse(filename,raw):
                     rels=z.read(info)
                     if b'<!DOCTYPE' in rels.upper() or b'<!ENTITY' in rels.upper():raise AppError('FILE_REJECTED','文档关系含禁止的实体声明')
                     root=ElementTree.fromstring(rels)
-                    if any(str(r.attrib.get('TargetMode','')).lower()=='external' for r in root.iter()):raise AppError('FILE_REJECTED','文档含外部引用')
+                    external = [r for r in root.iter() if r.get('TargetMode','').strip().lower() == 'external']
+                    if external and not (ext == '.docx' and info.filename == 'word/_rels/document.xml.rels'
+                                         and _passive_docx_links(z, external)):
+                        raise AppError('FILE_REJECTED','文档含外部引用')
             if ext=='.docx':
                 from docx import Document
                 doc=Document(io.BytesIO(raw));pieces=[]

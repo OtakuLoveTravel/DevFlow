@@ -604,3 +604,20 @@ def test_customer_without_branch_is_not_claimed(setup_runner):
     result=run(r.scan())
     assert result['issues']==[{'task_id':'t1','code':'CUSTOMER_BRANCH_MISSING'}]
     assert not result['dispatches'] and not any(n=='claim_task' for n,_ in p.calls)
+
+
+@pytest.mark.parametrize('status,body,expected,retry', [
+    (400, {'code':'FILE_REJECTED'}, 'FILE_REJECTED', False),
+    (429, {}, 'RATE_LIMITED', True),
+    (503, {'code':'private response body'}, 'HTTP_503', True),
+])
+def test_upload_error_exposes_only_safe_code(status, body, expected, retry):
+    import httpx2
+    from task_center.agent_runner.client import MCPClient, PlatformError
+    class Transport:
+        async def put(self, url, content):
+            return httpx2.Response(status, json=body)
+    client = MCPClient(None, Transport(), 'https://example.org/mcp')
+    with pytest.raises(PlatformError) as error:
+        run(client.put('/api/v1/agent/uploads/id', b'evidence'))
+    assert error.value.code == expected and error.value.retryable == retry

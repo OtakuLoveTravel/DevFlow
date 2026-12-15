@@ -44,7 +44,7 @@ class MCPClient:
         origin = urlsplit(self.url)
         response = await self.http.put(f'{origin.scheme}://{origin.netloc}{path}', content=content)
         if response.status_code >= 400:
-            raise PlatformError('UPLOAD_HTTP_ERROR', response.status_code >= 500)
+            raise http_error(response)
 
     async def call(self, name, arguments):
         result = await self.session.call_tool(name, arguments)
