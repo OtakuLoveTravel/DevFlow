@@ -83,3 +83,40 @@ describe('登录和退出时的请求隔离',()=>{
   expect(store.projectId).toBe('')
  })
 })
+
+describe('项目和客户的个人常用选择',()=>{
+ beforeEach(()=>{setActivePinia(createPinia());vi.restoreAllMocks()})
+ it('最近一次在最前，其余按频次和最近使用排序，原始列表与全局筛选不变',()=>{
+  const store=useWorkspace()
+  store.user={id:'u'}
+  store.projects=['a','b','c','d','e'].map(id=>({id}))
+  store.customers=['1','2','3'].map(id=>({id}))
+  for(const [i,project] of ['b','b','b','a','d','c'].entries()){
+   store.rememberTask({id:String(i),created_by:'u',project_id:project,customer_id:project==='c'?'3':project==='b'?'2':'1'})
+  }
+  expect(store.projectOptions.map(p=>p.id)).toEqual(['c','b','d','a','e'])
+  expect(store.customerOptions.map(c=>c.id)).toEqual(['3','2','1'])
+  expect(store.projects[0].id).toBe('a')
+  expect([store.projectId,store.customerId]).toEqual(['',''])
+  expect(store.taskDefaults).toEqual({project_id:'c',customer_id:'3'})
+  store.projectId='b'
+  expect(store.taskDefaults).toEqual({project_id:'b',customer_id:'2'})
+  store.projectId='';store.customerId='1'
+  expect(store.taskDefaults).toEqual({project_id:'d',customer_id:'1'})
+  store.clearSession()
+  expect(store.recentTaskChoices).toEqual([])
+ })
+ it('刷新后从本人历史回填，重复保存不计两次，过期权限和其他账号不影响默认值',async()=>{
+  const store=useWorkspace()
+  const recent={id:'t',project_id:'q',customer_id:'c'}
+  const data={user:{id:'u'},projects:[{id:'p'},{id:'q'}],customers:[{id:'c'}],recent_task_choices:[recent]}
+  vi.spyOn(globalThis,'fetch').mockImplementation(async path=>new Response(JSON.stringify(String(path).endsWith('/bootstrap')?data:[])))
+  await store.refresh()
+  store.rememberTask({...recent,created_by:'u'})
+  store.rememberTask({id:'other',project_id:'p',created_by:'other'})
+  expect(store.recentTaskChoices).toHaveLength(1)
+  expect(store.taskDefaults).toEqual({project_id:'q',customer_id:'c'})
+  store.projects=[{id:'p'}]
+  expect(store.taskDefaults).toEqual({project_id:'p',customer_id:null})
+ })
+})

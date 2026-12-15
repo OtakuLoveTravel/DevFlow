@@ -243,3 +243,26 @@ def test_initial_email_concurrent_assignment_cannot_overwrite(api_ctx):
     assert sorted(results)==['IDENTITY_CONFLICT','ok']
     with factory() as db:
         assert len(list(db.scalars(select(AuditEvent).where(AuditEvent.action=='user.email.initial'))))==1
+
+
+def test_bootstrap_recent_choices_are_personal_visible_and_not_imported(api_ctx):
+    from task_center.models import Customer, ProjectCustomer, Task
+    c, login, factory, _ = api_ctx
+    with factory() as db:
+        db.add_all([Customer(id='a',name='客户甲'),Customer(id='b',name='客户乙')])
+        db.flush()
+        db.add(ProjectCustomer(project_id='project',customer_id='a'))
+        def add(name, day, project='project', customer='a', creator='alice', **kwargs):
+            db.add(Task(id=name,number=name,title=name,created_by=creator,project_id=project,
+                        owner_team_id='team',customer_id=customer,created_at=f'2026-12-{day:02d}T00:00:00+00:00',**kwargs))
+        add('first',1,customer='b')
+        add('latest',2)
+        add('deleted',3,fields={'_discarded_draft': True})
+        add('import',4,source_row=10)
+        add('inaccessible',5,project='secret')
+        add('other',6,creator='admin')
+        db.commit()
+    login('alice')
+    choices=c.get('/api/v1/bootstrap').json()['recent_task_choices']
+    assert choices==[{'id':'latest','project_id':'project','customer_id':'a'},
+                     {'id':'first','project_id':'project','customer_id':None}]

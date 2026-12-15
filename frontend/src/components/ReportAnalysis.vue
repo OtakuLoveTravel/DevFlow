@@ -11,7 +11,7 @@ import TaskClosureStats from './TaskClosureStats.vue'
 import MetricDetails from './MetricDetails.vue'
 const store=useWorkspace(),loading=ref(true),analysisReady=ref(false),analysisError=ref(''),exporting=ref(false)
 const summary=shallowRef<Row>({}),period=ref('month'),range=ref<string[]>([]),team=ref(''),project=ref(''),customer=ref('')
-const customers=computed(()=>store.customers.filter(c=>!project.value||
+const customers=computed(()=>store.customerOptions.filter(c=>!project.value||
  store.projectCustomers.some(link=>link.project_id===project.value&&link.customer_id===c.id)))
 watch(project,()=>{if(!customers.value.some(c=>c.id===customer.value))customer.value=''})
 function setPeriod(){const t=today(),monday=weekStartDate(t);if(period.value==='week')range.value=[monday,t];else if(period.value==='previous_week'){const start=new Date(monday+'T12:00:00Z'),end=new Date(start);start.setUTCDate(start.getUTCDate()-7);end.setUTCDate(end.getUTCDate()-1);range.value=[start.toISOString().slice(0,10),end.toISOString().slice(0,10)]}else range.value=period.value==='year'?[t.slice(0,4)+'-01-01',t]:period.value==='month'?[t.slice(0,7)+'-01',t]:range.value}
@@ -86,7 +86,7 @@ onBeforeUnmount(()=>analysisRequest++)
      <el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/>
     </el-select>
     <el-select class="report-control-team" filterable v-model="project" clearable :placeholder="t('全部项目')" :aria-label="t('分析项目')">
-     <el-option v-for="p in store.projects" :key="p.id" :label="p.name" :value="p.id"/>
+     <el-option v-for="p in store.projectOptions" :key="p.id" :label="p.name" :value="p.id"/>
     </el-select>
     <el-select class="report-control-team" filterable v-model="customer" clearable :placeholder="t('全部客户')" :aria-label="t('分析客户')">
      <el-option v-for="c in customers" :key="c.id" :label="c.name" :value="c.id"/>

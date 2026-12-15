@@ -6,10 +6,12 @@ import {ElMessage} from 'element-plus'
 import {api} from '../api/client'
 import {relatedDraft,type Row} from '../domain'
 import {uploadDraftAttachments,type PendingAttachment} from '../composables/useDraftAttachments'
+import {useWorkspace} from '../stores/workspace'
 import TaskForm from './TaskForm.vue'
 
 const props=defineProps<{task:Row}>()
 const emit=defineEmits(['close','changed'])
+const store=useWorkspace()
 const initial=relatedDraft(props.task)
 const busy=ref(false),saved=ref<Row|null>(null),attachments=ref<PendingAttachment[]>([])
 let disposed=false
@@ -26,6 +28,7 @@ async function save(data?:Row,queue:PendingAttachment[]=[]){
   if(!saved.value){
    const draft=await api('/tasks','POST',data)
    if(disposed)return
+   store.rememberTask(draft)
    saved.value=draft
    attachments.value=queue
   }

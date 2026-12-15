@@ -40,7 +40,7 @@ async function batchDrafts(action:'discard'|'restore',items:Row[]){
  if(batchBusy.value||!items.length||items.length>100||!items.every(row=>canRecycle(row,action)))return
  const captured=items.map(row=>({id:row.id,expected_version:row.version}));batchBusy.value=true
  if(action==='discard'){try{await ElMessageBox.confirm(tr('将所选 {v0} 份未发布草稿移入任务回收站？附件保留，之后可以恢复。', {v0: captured.length}),tr('删除所选草稿'),{confirmButtonText:tr('移入回收站'),cancelButtonText:tr('取消'),type:'warning'})}catch{batchBusy.value=false;return}}
- try{await api('/tasks/batch-drafts','POST',{action,tasks:captured});selection.value=[];recycleSelection.value=[];ElMessage.success(action==='discard'?tr('草稿已移入回收站，可恢复'):tr('草稿已恢复到任务列表'));await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}catch(error){selection.value=[];recycleSelection.value=[];ElMessage.error((error as Error).message);await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}finally{batchBusy.value=false}
+ try{await api('/tasks/batch-drafts','POST',{action,tasks:captured});if(action==='discard')store.forgetTasks(captured.map(item=>item.id));selection.value=[];recycleSelection.value=[];ElMessage.success(action==='discard'?tr('草稿已移入回收站，可恢复'):tr('草稿已恢复到任务列表'));await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}catch(error){selection.value=[];recycleSelection.value=[];ElMessage.error((error as Error).message);await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}finally{batchBusy.value=false}
 }
 const sortField=ref('risk'),sortDirection=ref('desc'),quickFilter=ref('all'),taskScope=ref('all'),mineView=ref('pending')
 function isExecuting(row:Row){return row.assignee_id===store.user?.id||row.collaborator_ids?.includes(store.user?.id)}
@@ -131,6 +131,7 @@ async function changeRecycledTask(row:Row,action:'discard_task'|'restore_task'){
  batchBusy.value=true
  try{
   if(!await changeTaskRecycle(row,action))return
+  if(action==='discard_task')store.forgetTasks([row.id])
   await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])
  }catch(error){
   ElMessage.error((error as Error).message)
@@ -207,6 +208,7 @@ async function save(data:Row,attachments:PendingAttachment[]=[]){
    if(Object.keys(changes).length)current=await api('/tasks/'+current.id,'PATCH',{...changes,expected_version:current.version})
    savedDraft.value=current;lastDraftPayload.value=JSON.parse(JSON.stringify(data))
   }
+  store.rememberTask(savedDraft.value!)
   const result=await uploadDraftAttachments(savedDraft.value!.id,attachments)
   if(result.failed){ElMessage.warning(tr('草稿已保存，{v0}个附件尚未上传成功；可重试失败项，成功附件不会重复上传', {v0: result.failed}));await load(false);return}
   const ident=savedDraft.value!.id;dialog.value=false;resetDraft();ElMessage.success(tr('草稿和附件已保存，确认后即可发布'));await load();selected.value=ident;await router.push('/tasks/'+ident)

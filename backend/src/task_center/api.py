@@ -4,7 +4,7 @@ import os
 from datetime import datetime,timedelta,timezone
 from fastapi import APIRouter,Depends,Request,Response,UploadFile,File as Upload,Form
 from fastapi.responses import FileResponse
-from sqlalchemy import select,or_
+from sqlalchemy import select,or_,func
 from task_center.core.database import get_db,DATA_DIR
 from task_center.core.security import get_principal,principal_for_user,hash_password,verify_password,require_manager,reads_organization
 from task_center.core.errors import AppError
@@ -112,6 +112,18 @@ def teams_with_members(db, actor):
     return list(rows.values())
 
 
+def recent_task_choices(db, actor, project_ids, customer_ids):
+    """Only the caller's own choices, newest first. Never include imported rows."""
+    query = select(Task.id, Task.project_id, Task.customer_id).where(
+        Task.created_by == actor.id, Task.project_id.in_(project_ids),
+        Task.source_batch_id.is_(None), Task.source_row.is_(None),
+        func.json_extract(Task.fields, '$._discarded_task').is_(None),
+        func.json_extract(Task.fields, '$._discarded_draft').is_(None),
+    ).order_by(Task.created_at.desc(), Task.id.desc()).limit(100)
+    return [dict(id=tid, project_id=pid, customer_id=cid if cid in customer_ids else None)
+            for tid, pid, cid in db.execute(query)]
+
+
 @router.get('/bootstrap')
 def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
     projects = TaskService(db,actor).get_visible_projects(with_relations=True)
@@ -127,8 +139,10 @@ def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
                                    if actor.role == 'admin' or (actor.role != 'viewer' and actor.id in p['manager_ids'])]
     user['managed_team_ids'] = [t['id'] for t in teams if actor.role == 'admin' or (actor.role != 'viewer' and any(
         m['user_id'] == actor.id and m['role'] == 'manager' for m in t['members']))]
+    customers = [serialize(c) for c in db.scalars(customer_query)]
     return {
-        'customers': [serialize(c) for c in db.scalars(customer_query)],
+        'customers': customers,
+        'recent_task_choices': recent_task_choices(db, actor, ids, {c['id'] for c in customers}),
         'project_customers': links, 'user': user, 'teams': teams, 'projects': projects,
         'users': [user_public(u) for u in allowed_users(db, actor, ids)],
         'templates': [serialize(t) for t in db.scalars(select(FieldTemplate))],

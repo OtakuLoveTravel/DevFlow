@@ -21,8 +21,9 @@ vi.mock('element-plus',()=>({ElMessage:{success:vi.fn(),error:vi.fn(),warning:vi
 vi.mock('vue-router',()=>({useRoute:()=>({params:{}}),useRouter:()=>({push:vi.fn()})}))
 type Node={children:Node[];parent?:Node;text?:string}
 const renderer=createRenderer<Node,Node>({createElement:()=>({children:[]}),createText:text=>({children:[],text}),createComment:()=>({children:[]}),setText:(n,t)=>{n.text=t},setElementText:(n,t)=>{n.text=t},parentNode:n=>n.parent||null,nextSibling:()=>null,insert:(n,p)=>{n.parent=p;p.children.push(n)},remove:()=>{},patchProp:()=>{}})
-function mount(component:any,props:Record<string,any>={},role='member'){
+function mount(component:any,props:Record<string,any>={},role='member',setupStore?:(store:ReturnType<typeof useWorkspace>)=>void){
  const pinia=createPinia(),store=useWorkspace(pinia);store.user={id:'u',name:'张三',role,managed_project_ids:role==='manager'?['p']:[]};store.projects=[{id:'p',name:'项目',manager_ids:['u']},{id:'q',name:'项目二'}];store.teams=[{id:'t',name:'团队'}];store.users=[{id:'u',name:'张三'},{id:'v',name:'李四'}]
+ setupStore?.(store)
  const app=renderer.createApp(component.__keepRender?component:{...component,render:()=>h('div')},props);app.provide(ssrContextKey,{modules:new Set()});app.use(pinia);app.directive('loading',{});app.mount({children:[]});return {state:(app as any)._instance.setupState,app,store}
 }
 const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await nextTick()}
@@ -564,4 +565,30 @@ it('助手切换模型后仅重试一次，隐藏失败空消息并保留部分�
  expect(writes()).toHaveLength(1)
  expect(JSON.parse(String(writes()[0][1]?.body))).toEqual({provider:'openai',model:'available'})
  app.unmount()
+})
+
+it('连续建单和新会话带入本人上次选择，原任务和手动输入保持不变',async()=>{
+ const setup=(store:ReturnType<typeof useWorkspace>)=>{
+  store.customers=[{id:'a'},{id:'b'}]
+  store.rememberTask({id:'first',created_by:'u',project_id:'p',customer_id:'a'})
+  store.rememberTask({id:'second',created_by:'u',project_id:'q',customer_id:'b'})
+ }
+ const task=mount(TaskForm,{},'member',setup)
+ expect(task.state.form).toMatchObject({project_id:'q',customer_id:'b',title:''})
+ task.state.form.customer_id='a'
+ task.store.forgetTasks(['second'])
+ await flush()
+ expect(task.state.form).toMatchObject({project_id:'q',customer_id:'a'})
+ expect(task.store.taskDefaults).toEqual({project_id:'p',customer_id:'a'})
+ task.app.unmount()
+ const edit=mount(TaskForm,{initial:{id:'edit',project_id:'p',customer_id:null}},'member',setup)
+ expect(edit.state.form).toMatchObject({project_id:'p',customer_id:null})
+ edit.app.unmount()
+ const assistant=mount(AssistantPanel,{},'member',setup)
+ await flush()
+ expect([assistant.state.project,assistant.state.customer]).toEqual(['q','b'])
+ assistant.state.project='p';assistant.state.customer='a'
+ assistant.state.newConversation()
+ expect([assistant.state.project,assistant.state.customer]).toEqual(['q','b'])
+ assistant.app.unmount()
 })

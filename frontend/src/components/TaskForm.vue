@@ -6,7 +6,7 @@ import {newRequestId} from '../browserCrypto'
 import {computed,reactive,ref,watch} from 'vue';import {ElMessage} from 'element-plus';import {useWorkspace} from '../stores/workspace';import {type Row,types,taskGuides,taskFieldDefinitions,applyRecommendationBatch,applyTaskTemplate,systemTaskFieldKeys} from '../domain'
 import PrioritySelect from './PrioritySelect.vue'
 const props=defineProps<{initial?:Row;busy?:boolean;savedDraftId?:string}>(),emit=defineEmits(['save','cancel']);const store=useWorkspace()
-const form=reactive<Row>({title:'',execution_mode:'standard',type:'development',priority:'normal',customer_id:store.customerId||null,project_id:store.projectId||store.projects[0]?.id||'',owner_team_id:store.teamId||store.teams[0]?.id||'',owner_ids:store.user?.id?[store.user.id]:[],assignee_id:'',acceptor_id:'',description:'',deliverable:'',acceptance_criteria:'',estimated_minutes:0,start_date:'',due_date:'',test_date:'',review_date:'',release_date:'',require_file:false,fields:{},collaborator_ids:[],milestone_id:''})
+const form=reactive<Row>({title:'',execution_mode:'standard',type:'development',priority:'normal',...(props.initial?{customer_id:null,project_id:props.initial.project_id||store.projectId||store.projects[0]?.id||''}:store.taskDefaults),owner_team_id:store.teamId||store.teams[0]?.id||'',owner_ids:store.user?.id?[store.user.id]:[],assignee_id:'',acceptor_id:'',description:'',deliverable:'',acceptance_criteria:'',estimated_minutes:0,start_date:'',due_date:'',test_date:'',review_date:'',release_date:'',require_file:false,fields:{},collaborator_ids:[],milestone_id:''})
 watch(()=>props.initial,value=>{if(value)Object.assign(form,JSON.parse(JSON.stringify(value)));if(!form.fields)form.fields={}},{immediate:true})
 const attachments=ref<PendingAttachment[]>([]),attachmentInput=ref<HTMLInputElement>()
 const attachmentAccept='.txt,.md,.csv,.json,.docx,.xlsx,.pdf,.png,.jpg,.jpeg'
@@ -43,7 +43,7 @@ watch(()=>form.type,(current,previous)=>{
 const availableTemplates=computed(()=>store.templates.filter(t=>t.type===form.type))
 const editableFields=computed(()=>taskFieldDefinitions(form.type,form.fields||{}).filter(field=>!systemTaskFieldKeys.includes(field.key)&&['string','undefined'].includes(typeof form.fields[field.key])))
 function applyTemplate(){const template=store.templates.find(t=>t.id===templateId.value);if(!template)return;form.fields={...form.fields,...applyTaskTemplate(form.fields||{},template.fields||{})}}
-const projectCustomers=computed(()=>store.customers)
+const projectCustomers=computed(()=>store.customerOptions)
 
 const selectedProject=computed(()=>store.projects.find(p=>p.id===form.project_id))
 const projectTeams=computed(()=>store.teams.filter(t=>!selectedProject.value?.team_ids||selectedProject.value.team_ids.includes(t.id)))
@@ -86,7 +86,7 @@ function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warn
  <div class="simple-task-grid">
   <el-form-item :label="tr('任务类型')"><el-select v-model="form.type"><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select></el-form-item>
   <el-form-item :label="tr('任务标题 *')" class="task-title-input"><el-input v-model="form.title" maxlength="200" show-word-limit :placeholder="tr('用一句话描述要交付的结果')"/></el-form-item>
-  <el-form-item :label="tr('所属项目 *')"><el-select filterable v-model="form.project_id" :disabled="!!(savedDraftId||initial?.id||form.related_task_id)"><el-option v-for="p in store.projects" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item>
+  <el-form-item :label="tr('所属项目 *')"><el-select filterable v-model="form.project_id" :disabled="!!(savedDraftId||initial?.id||form.related_task_id)"><el-option v-for="p in store.projectOptions" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item>
   <el-form-item :label="tr('主责团队 *')"><el-select filterable v-model="form.owner_team_id" :disabled="!!(savedDraftId||initial?.id)"><el-option v-for="t in projectTeams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item>
   <el-form-item :label="tr('所属客户')" :required="!initial?.id"><el-select filterable v-model="form.customer_id" clearable :placeholder="tr('请选择所属客户')"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
   <el-form-item :label="tr('优先级')"><PrioritySelect v-model="form.priority"/></el-form-item>

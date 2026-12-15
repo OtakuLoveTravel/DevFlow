@@ -43,7 +43,7 @@ function mayManage(row:Row,project:boolean){
  if(project&&row.manager_ids?.includes(id))return true
  return !!row.members?.some((m:Row)=>m.user_id===id&&m.role==='manager')
 }
-const managedProjects=computed(()=>store.projects.filter(p=>mayManage(p,true)))
+const managedProjects=computed(()=>store.projectOptions.filter(p=>mayManage(p,true)))
 const managedTeams=computed(()=>store.teams.filter(t=>mayManage(t,false)))
 const editableUsers=computed(()=>{
  const ids=new Set([store.user?.id])

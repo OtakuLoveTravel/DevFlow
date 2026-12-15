@@ -3,18 +3,59 @@ import { defineStore } from 'pinia'
 import { api, setCsrfToken } from '../api/client'
 import type { Row } from '../domain'
 
+type Choice = {id:string; project_id:string; customer_id:string|null}
+
+// The latest choice comes first, then frequency, then recency. Keep unused options stable.
+function rankedOptions(rows:Row[], choices:Choice[], field:'project_id'|'customer_id'){
+  const counts=new Map<string,number>()
+  for(const item of choices){
+    const id=item[field]
+    if(id)counts.set(id,(counts.get(id)||0)+1)
+  }
+  if(!counts.size)return rows
+  const [latest,...others]=counts.keys()
+  others.sort((a,b)=>counts.get(b)!-counts.get(a)!)
+  const rank=new Map([latest,...others].map((id,index)=>[id,index]))
+  return [...rows].sort((a,b)=>(rank.get(a.id)??rank.size)-(rank.get(b.id)??rank.size))
+}
+
 export const useWorkspace=defineStore('workspace',{
  state:()=>({
    user:null as Row|null,workspaces:[] as Row[],teams:[] as Row[],projects:[] as Row[],users:[] as Row[],
    templates:[] as Row[],milestones:[] as Row[],customers:[] as Row[],projectCustomers:[] as Row[],
+   recentTaskChoices:[] as Choice[],
    projectId:'',customerId:'',teamId:'',ready:false,requestId:0
  }),
+ getters:{
+  projectOptions:state=>rankedOptions(state.projects,state.recentTaskChoices,'project_id'),
+  customerOptions:state=>rankedOptions(state.customers,state.recentTaskChoices,'customer_id'),
+  taskDefaults(state){
+    const project=state.projects.find(p=>p.id===state.projectId)
+    const customer=state.customers.find(c=>c.id===state.customerId)
+    const match=state.recentTaskChoices.find(item=>
+      (!project||item.project_id===project.id)&&(!customer||item.customer_id===customer.id)
+      &&state.projects.some(p=>p.id===item.project_id))
+    return {
+      project_id:project?.id||match?.project_id||state.projects[0]?.id||'',
+      customer_id:customer?.id||state.customers.find(c=>c.id===match?.customer_id)?.id||null
+    }
+  }
+ },
  actions:{
+  rememberTask(task:Row){
+    if(!task?.id||!task.project_id||!this.user||task.created_by!==this.user.id)return
+    const choice={id:task.id,project_id:task.project_id,customer_id:task.customer_id||null}
+    this.recentTaskChoices=[choice,...this.recentTaskChoices.filter(c=>c.id!==task.id)].slice(0,100)
+  },
   clearSession(){
     const next=this.requestId+1
     this.$reset()
     this.requestId=next
     setCsrfToken('')
+  },
+  forgetTasks(ids:string[]){
+    const removed=new Set(ids)
+    this.recentTaskChoices=this.recentTaskChoices.filter(item=>!removed.has(item.id))
   },
   async refresh(){
     const request=++this.requestId
@@ -29,7 +70,7 @@ export const useWorkspace=defineStore('workspace',{
     this.$patch({
       user:data.user,teams,projects,workspaces,users:data.users||[],templates:data.templates||[],
       milestones:data.milestones||[],customers:data.customers||[],projectCustomers:data.project_customers||[],
-      ready:true
+      recentTaskChoices:data.recent_task_choices||[],ready:true
     })
     if(data.csrf_token)setCsrfToken(data.csrf_token)
   },

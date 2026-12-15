@@ -33,6 +33,7 @@ watch(views,options=>{
   initialized.value=true
 },{immediate:true})
 watch(validTeams,teams=>{if(!teams.some(t=>t.id===chosenTeam.value))chosenTeam.value=teams[0]?.id||''},{immediate:true})
+const projectOptions=computed(()=>store.projectOptions.filter(p=>validProjects.value.includes(p)))
 watch(validProjects,projects=>{
   if(chosenProject.value&&!projects.some(p=>p.id===chosenProject.value))chosenProject.value=''
 })
@@ -207,7 +208,7 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
    </label>
    <label v-else>{{ tr('项目') }}
     <el-select v-model="chosenProject" filterable clearable :aria-label="tr('选择分析项目')" :placeholder="tr('全部项目')" style="width:200px">
-     <el-option v-for="p in validProjects" :key="p.id" :label="p.name" :value="p.id"/>
+     <el-option v-for="p in projectOptions" :key="p.id" :label="p.name" :value="p.id"/>
     </el-select>
    </label>
   </div>
