@@ -1,0 +1,139 @@
+import copy
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from task_center.agent_runner.runner import RunnerError
+from test_agent_runner import setup_runner, run, commit
+from test_worker_handoff import handoff, outcome
+
+
+def test_rework_reuses_thread_and_rejects_missing_response(handoff):
+    r,p,repo,clock,old_root=handoff
+    outcome(old_root,commit(repo))
+    assert run(r.scan())['submitted']
+    clock[0]=time.time()
+    p.task.update(status='in_progress',returned_for_changes=True,execution_lease=None,
+                  latest_delivery={'id':'d1','version':1,'summary':'上次已完成导出',
+                                   'reviews':[{'id':'r1','result':'reject','reason':'补齐日期筛选'}]})
+    dispatch=run(r.scan())['dispatches'][0]
+    assert dispatch['action']=='resume' and dispatch['thread_id']=='thread'
+    assert '补齐日期筛选' in dispatch['prompt'] and '上次已完成导出' in dispatch['prompt']
+    assert dispatch['run_id']!=old_root.name and not run(r.scan())['dispatches']
+    with pytest.raises(RunnerError,match='THREAD_MISMATCH'):
+        run(r.attach('t1',dispatch['run_id'],'different'))
+    run(r.attach('t1',dispatch['run_id'],'thread'))
+    root=r.handoff_root(r.state['jobs']['t1'])
+    script=Path(__file__).resolve().parents[2]/'skills/devflow-task-worker/scripts/context.py'
+    result=subprocess.check_output([sys.executable,str(script)],cwd=repo,env={**os.environ,'DEVFLOW_WORKER_ID':'thread'})
+    assert json.loads(result)['assignment']['run_id']==root.name
+    sha=commit(repo,'补齐日期')
+    outcome(root,sha)
+    assert run(r.scan())['issues'][0]['code']=='REWORK_RESPONSE_REQUIRED'
+    outcome(root,sha,rework_response='已补齐日期筛选并验证边界日期')
+    assert run(r.scan())['submitted']
+    assert '已补齐日期筛选' in [args for name,args in p.calls if name=='submit_result'][-1]['summary']
+
+
+def test_missing_original_never_opens_replacement(setup_runner):
+    r,p,_,_=setup_runner
+    p.task.update(status='in_progress',returned_for_changes=True,latest_delivery={
+        'id':'d1','reviews':[{'result':'reject','reason':'重做'}]})
+    result=run(r.scan())
+    assert not result['dispatches'] and result['issues'][0]['code']=='REWORK_ORIGINAL_SESSION_REQUIRED'
+    assert not any(n=='claim_task' for n,_ in p.calls)
+
+
+def test_documents_share_repo_and_upload_separate_files(setup_runner):
+    r,p,repo,clock=setup_runner
+    (repo/'.git/info/exclude').write_text('.agent-tmp/\n')
+    head=commit(repo,'文档基线')
+    r.config['worker_handoff']=True
+    tasks={f't{i}':dict(copy.deepcopy(p.task),type='document',id=f't{i}') for i in range(1,8)}
+    original=p.call
+    async def call(name,args):
+        if name=='list_my_tasks':
+            return {'items':[copy.deepcopy(t) for t in tasks.values() if t['status'] in args['status']],'next_cursor':None}
+        if name=='prepare_upload':
+            return dict(upload_id='u1',upload_url='/u1',expires_at='2099-01-01T00:00:00+00:00')
+        if name=='complete_upload':return {'file_id':'file1'}
+        p.task=tasks[args['task_id']]
+        return await original(name,args)
+    async def put(url,content):
+        assert content==b'report'
+    p.call=call
+    p.put=put
+    assert len(run(r.scan())['dispatches'])==6
+    assert not run(r.scan())['dispatches']
+    assert r.repository_busy(repo,False)
+    first=r.state['jobs']['t1']
+    run(r.attach('t1',first['run_id'],'thread'))
+    root=r.handoff_root(first)
+    directory=Path(json.loads((root/'assignment.json').read_text())['output_directory'])
+    directory.mkdir()
+    path=directory/'report.txt'
+    path.write_bytes(b'report')
+    name=str(path.relative_to(repo))
+    record={'path':name,'sha256':hashlib.sha256(b'report').hexdigest(),'size':6}
+    outcome(root,'',artifact_paths=[name],document_artifacts=[dict(record,sha256='0'*64)])
+    assert run(r.scan())['issues'][0]['code']=='DOCUMENT_ARTIFACT_INVALID'
+    assert not any(n=='prepare_upload' for n,_ in p.calls)
+    outcome(root,'',artifact_paths=[name],document_artifacts=[record])
+    assert run(r.scan())['submitted']
+    report=next(a for n,a in p.calls if n=='submit_result')
+    assert report['file_ids']==['file1'] and '本地提交' not in report['summary']
+    assert subprocess.check_output(['git','rev-parse','HEAD'],cwd=repo,text=True).strip()==head
+
+
+from test_mcp import mcp_db, published_task
+
+
+def test_platform_reject_resume_and_resubmit_with_persisted_runner(mcp_db,setup_runner):
+    from task_center.agent_runner.runner import Runner
+    from task_center.models import Project, UserWorkspace, Task
+    from task_center.services import TaskService
+    from task_center.entrypoints.mcp.service import dispatch
+
+    class Platform:
+        async def call(self,name,args):
+            return dispatch(mcp_db['token'], name,args)['data']
+
+    r,_,repo,_=setup_runner
+    (repo/'.git/info/exclude').write_text('.agent-tmp/\n')
+    commit(repo,'基线')
+    with mcp_db['factory']() as db:
+        db.get(Project,'p1').git_url='https://git.example/repo.git'
+        db.add(UserWorkspace(user_id='alice',project_id='p1',local_directory=str(repo)))
+        db.commit()
+    task=published_task(mcp_db,title='返工验证')
+    ident=task['id']
+    r.config.update(worker_handoff=True,user_id='alice')
+    thread='original-thread'
+    for index in range(3):
+        r=Runner(r.config,Platform())
+        result=run(r.scan())
+        assert result['dispatches'],result['issues']
+        d=result['dispatches'][0]
+        assert d['action']==('resume' if index else 'create')
+        if index:
+            assert d['thread_id']==thread and f'补充第{index}项' in d['prompt']
+        run(r.attach(ident,d['run_id'],thread))
+        root=r.handoff_root(r.state['jobs'][ident])
+        outcome(root,commit(repo,f'交付第{index}轮'),thread_id=thread,rework_response=f'第{index}项已验证')
+        result=run(r.scan())
+        assert len(result['submitted'])==1,result['issues']
+        assert not run(r.scan())['dispatches']
+        with mcp_db['factory']() as db:
+            service=TaskService(db,mcp_db['admin'])
+            latest=service.list_deliveries(ident)[0]
+            assert latest['version']==index+1
+            service.action(ident,'reject' if index<2 else 'accept',dict(
+                expected_version=db.get(Task,ident).version,delivery_id=latest['id'],
+                delivery_version=latest['version'],reason=f'补充第{index+1}项'))
+    assert not run(r.scan())['dispatches']

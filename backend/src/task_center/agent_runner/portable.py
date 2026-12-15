@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 
 def lock_runner(stream):
     """Lock byte zero until close, including on an initially empty file."""
@@ -43,5 +45,5 @@ exit 0
 """
     shell = Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
     return subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-Command', check],
-                          env={**os.environ, 'DEVFLOW_ACL_FILE':str(path)},
+                          creationflags=NO_WINDOW, env={**os.environ, 'DEVFLOW_ACL_FILE':str(path)},
                           capture_output=True, timeout=15).returncode == 0

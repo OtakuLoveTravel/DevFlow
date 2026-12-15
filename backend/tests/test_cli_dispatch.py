@@ -32,11 +32,12 @@ def test_schedule_and_worker(setup_runner, tmp_path, monkeypatch, client):
 import json, os, sys, subprocess
 from pathlib import Path
 if '--help' in sys.argv:
-    print('--print --append-system-prompt --name --session-id')
+    print('--print --append-system-prompt --name --session-id --resume -r --output-format')
     sys.exit()
 assert 'DEVFLOW_KEY' not in os.environ
 context = json.loads(subprocess.check_output([os.environ['DEVFLOW_PYTHON'],os.environ['DEVFLOW_CONTEXT']]))
 assert context['assigned']
+print(json.dumps({'session_id':'actual-codebuddy-session'}))
 Path('.agent-tmp/seen.json').write_text(json.dumps([sys.stdin.read(),sys.argv,os.environ['DEVFLOW_WORKER_ID']]))
 """)
     tool.chmod(0o755)
@@ -56,6 +57,21 @@ Path('.agent-tmp/seen.json').write_text(json.dumps([sys.stdin.read(),sys.argv,os
     assert not children and job['state']=='pending_review'
     assert not run(tick(r,children,True))['dispatches']
     assert sum(name=='submit_result' for name,_ in platform.calls)==1
+    platform.task.update(status='in_progress',returned_for_changes=True,execution_lease=None,
+                         latest_delivery={'id':'d1','reviews':[{'result':'reject','reason':'日期格式需调整'}]})
+    result=run(tick(r,children,True))
+    assert not result['issues']
+    second=r.state['jobs']['t1']
+    assert children[second['run_id']].wait(timeout=10)==0
+    message,args,actual=json.loads((repo/'.agent-tmp/seen.json').read_text())
+    assert actual==binding and '日期格式需调整' in message
+    assert '--session-id' not in args
+    if client=='claude':
+        assert args[args.index('--resume')+1]==binding
+    else:
+        assert args[args.index('-r')+1]=='actual-codebuddy-session'
+    outcome(r.handoff_root(second),commit(repo,'修正日期'),thread_id=binding,rework_response='已按要求调整并复验')
+    assert run(tick(r,children,True))['submitted']
 
 
 def test_missing_cli_never_claims(setup_runner,monkeypatch):

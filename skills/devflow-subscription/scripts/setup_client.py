@@ -1,5 +1,6 @@
 """Set up one personal installation. No credentials or task content on stdout."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,7 @@ $principal=New-ScheduledTaskPrincipal -UserId $who -LogonType Interactive -RunLe
 $settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 $old=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
 if ($old) {
-    if ($old.Actions.Execute -ne $env:DEVFLOW_EXE -or $old.Actions.Arguments -ne $env:DEVFLOW_ARGS) {throw 'Unexpected existing task'}
+    if (@($old.Actions).Count -ne 1 -or $old.Actions.Execute -notin @($env:DEVFLOW_EXE,$env:DEVFLOW_LEGACY_EXE) -or $old.Actions.Arguments -ne $env:DEVFLOW_ARGS -or $old.Actions.WorkingDirectory -ne $env:DEVFLOW_CWD) {throw 'Unexpected existing task'}
     Stop-ScheduledTask -TaskName $name
 }
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
@@ -46,11 +47,14 @@ def register(python, supervisor, config):
     service=plistlib.loads(run([str(python),str(supervisor),'--config',str(config),'--print-plist'],'SERVICE_DESCRIPTOR_FAILED'))
     label=service['Label']
     if sys.platform=='win32':
-        env=dict(os.environ,DEVFLOW_LABEL=label,DEVFLOW_EXE=str(python),
+        background=python.with_name('pythonw.exe')
+        if not background.is_file():
+            raise SetupFailure('PYTHONW_MISSING')
+        env=dict(os.environ,DEVFLOW_LABEL=label,DEVFLOW_EXE=str(background),DEVFLOW_LEGACY_EXE=str(python),
                  DEVFLOW_ARGS=subprocess.list2cmdline(['-X','utf8',str(supervisor),'--config',str(config)]),
                  DEVFLOW_CWD=service['WorkingDirectory'])
         shell=Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
-        run([str(shell),'-NoProfile','-NonInteractive','-Command',WINDOWS_SERVICE],'TASK_SCHEDULER_FAILED',env=env)
+        run([str(shell),'-NoProfile','-NonInteractive','-Command',WINDOWS_SERVICE],'TASK_SCHEDULER_FAILED',env=env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     elif sys.platform=='darwin':
         domain=f'gui/{os.getuid()}'
         target=domain+'/'+label
@@ -71,7 +75,7 @@ def register(python, supervisor, config):
         raise SetupFailure('MANUAL_SERVICE_REQUIRED')
 
 
-def setup(root,enable=False):
+def setup(root,enable=False,reuse=False):
     if sys.version_info<(3,12):
         raise SetupFailure('PYTHON_3_12_REQUIRED')
     if not shutil.which('git'):
@@ -85,10 +89,23 @@ def setup(root,enable=False):
     codex=settings.get('client','codex')=='codex'
     runtime=root/'runtime'
     python=runtime/'.venv'/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
+    requirements=runtime/'requirements.txt'
+    stamp=runtime/'.venv/.requirements-sha256'
+    digest=hashlib.sha256(requirements.read_bytes()).hexdigest()
+    cached=python.is_file() and stamp.is_file() and stamp.read_text().strip()==digest
+    if reuse and cached:
+        # The installer already checked account, credential, mapping and every packaged file.
+        current=check(root)
+        if current in ('STARTUP_OK','STARTUP_OK_PAUSED'):
+            return current
+        if current in ('RUNNER_BUSY','SCAN_HAS_ISSUES'):
+            raise SetupFailure(current)
     if not enable:
         if not python.is_file():
             run([sys.executable,'-m','venv',str(runtime/'.venv')],'VENV_CREATE_FAILED')
-        run([str(python),'-m','pip','install','-r',str(runtime/'requirements.txt')],'DEPENDENCY_INSTALL_FAILED',timeout=600)
+        if not cached or subprocess.run([str(python),'-c','import mcp'],capture_output=True,timeout=15).returncode:
+            run([str(python),'-m','pip','install','--disable-pip-version-check','-r',str(requirements)],'DEPENDENCY_INSTALL_FAILED',timeout=600)
+            stamp.write_text(digest)
         if codex:
             run([str(python),str(root/'scripts/install_worker_skill.py'),'--source',str(root/'worker-skill'),
                  '--skills-home',str(root.parent)],'WORKER_INSTALL_FAILED')
@@ -96,7 +113,7 @@ def setup(root,enable=False):
     code=check(root,preflight=True)
     if code!='PREFLIGHT_OK':
         raise SetupFailure(code)
-    run([*args,'inspect'],'MCP_INSPECT_FAILED',cwd=config.parent)
+    run([*args,'probe'],'MCP_INSPECT_FAILED',cwd=config.parent)
     paused=settings.get('paused',True) or (state/'PAUSED').exists()
     if paused and not enable:
         return 'STARTUP_OK_PAUSED'
@@ -126,10 +143,11 @@ def setup(root,enable=False):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
+    parser.add_argument('--reuse',action='store_true')
     parser.add_argument('--enable',action='store_true',help='仅在本人明确要求启用时使用')
     args=parser.parse_args()
     try:
-        print(setup(Path(__file__).resolve().parents[1],args.enable))
+        print(setup(Path(__file__).resolve().parents[1],args.enable,args.reuse))
     except Exception as error:
         print(str(error) if isinstance(error,SetupFailure) else type(error).__name__)
         sys.exit(1)

@@ -23,15 +23,16 @@ def test_bootstrap_is_standalone_and_matches_installed_copy(tmp_path):
     subprocess.run([sys.executable,'-I','-S',str(path),'--help'],check=True,capture_output=True)
 
 
-def test_windows_schedule_uses_powershell_for_all_three_commands(tmp_path,monkeypatch):
+def test_windows_schedule_uses_powershell_for_scan_render_and_both_bindings(tmp_path,monkeypatch):
     m=module()
     key,manifest,profile=resources(tmp_path)
     target=tmp_path/"研发 O'Brien"/'devflow-subscription'
     c=m.personal_config(manifest,profile,'成员甲',key,target,{'p1':{'directory':str(tmp_path),'codex_project_id':'desktop'}})
     monkeypatch.setattr(m.sys,'platform','win32')
     prompt=m.schedule_descriptor(c,target/'config.json',target)['prompt'].replace('\\','/')
-    assert prompt.count("Scripts/python.exe'") == 3
-    assert prompt.count("& '") == 3 and "O''Brien" in prompt
+    assert prompt.count("Scripts/python.exe'") == 4
+    assert prompt.count("& '") == 4 and "O''Brien" in prompt
+    assert prompt.count('attach --task') == 2 and 'send_message_to_thread' in prompt
     assert "context.py' --render" in prompt and 'bin/python' not in prompt
 
 

@@ -512,7 +512,7 @@ def test_submit_timeout_is_replayed_by_next_scan_with_same_id(setup_runner):
     assert [a for n,a in p.calls if n=='submit_result'][1]==first
 
 
-def test_seventh_distinct_repository_waits_for_six_slots(setup_runner):
+def test_non_documents_serialize_across_repositories(setup_runner):
     r,p,repo,_=setup_runner
     tasks={}
     for i in range(7):
@@ -533,9 +533,9 @@ def test_seventh_distinct_repository_waits_for_six_slots(setup_runner):
             return {**t['execution_lease'],'version':2,'status':'in_progress'}
         raise AssertionError(name)
     p.call=multiple
-    assert len(run(r.scan())['dispatches'])==6
+    assert len(run(r.scan())['dispatches'])==1
     assert run(r.scan())['dispatches']==[]
-    assert len([1 for n,a in p.calls if n=='claim_task'])==6
+    assert len([1 for n,a in p.calls if n=='claim_task'])==1
 
 
 def test_quarantined_tasks_still_count_toward_capacity(setup_runner):

@@ -84,7 +84,7 @@ def _credential_issue(task, keys, lease, missing_input_access):
         if not eligible:
             return '领取凭证已失效'
     required = dict(REQUIRED_SCOPES)
-    if task.require_file:
+    if task.require_file or task.type == 'document':
         required['files:write'] = '上传产出'
     def gaps(key):
         missing = [label for scope, label in required.items() if scope not in key.scopes]

@@ -69,6 +69,10 @@ def test_offline_check_requires_repo_schedule_and_actual_fresh_scan(installed,tm
     for age,code in [(2200,'SCAN_STALE'),(2,'STARTUP_OK')]:
         state.write_text(json.dumps(dict(schema=1,jobs={},last_scan_at=time.time()-age,observed={'issues':[]})))
         assert setup.check(root)==code
+    with monkeypatch.context() as mp:
+        mp.setattr(setup,'run',lambda *a,**kw:pytest.fail('unnecessary reinstall or inspect'))
+        assert setup.setup(root,reuse=True)=='STARTUP_OK'
+        assert len(registered)==1
     config['paused']=True
     path.write_text(json.dumps(config))
     assert setup.setup(root)=='STARTUP_OK_PAUSED' and len(registered)==1
@@ -84,7 +88,72 @@ def test_windows_registration_uses_user_logon_and_literal_paths(installed,monkey
     monkeypatch.setattr(sys,'platform','win32')
     monkeypatch.setenv('SystemRoot',str(root))
     script=root/"研发 O'Brien"/'supervisor.py'
+    (root/'pythonw.exe').touch()
     setup.register(root/'python.exe',script,root/'config.json')
     args,kwargs=calls[-1]
+    assert kwargs['env']['DEVFLOW_EXE']==str(root/'pythonw.exe')
+    assert kwargs['env']['DEVFLOW_LEGACY_EXE']==str(root/'python.exe')
+    assert 'DEVFLOW_LEGACY_EXE' in args[-1] and 'Actions.Arguments' in args[-1]
     assert 'Register-ScheduledTask' in args[-1] and '-AtLogOn' in args[-1] and '-RunLevel Limited' in args[-1]
     assert str(script) not in args[-1] and str(script) in kwargs['env']['DEVFLOW_ARGS']
+
+
+@pytest.mark.skipif(os.name=='nt',reason='LaunchAgents are macOS only')
+def test_mac_register_updates_one_launch_agent(installed,monkeypatch,tmp_path):
+    root,setup=installed
+    monkeypatch.setattr(sys,'platform','darwin')
+    monkeypatch.setenv('HOME',str(tmp_path))
+    script=root/'runtime/scripts/codex_supervisor.py'
+    config=root/'config.json'
+    config.write_text(json.dumps(dict(controller_directory=str(root),credential_id='test')))
+    calls=[]
+    real_run=setup.run
+    def invoke(args,code,**kwargs):
+        if args[0]=='/bin/launchctl':
+            calls.append(args)
+            return b''
+        return real_run(args,code,**kwargs)
+    # Build the real descriptor with the test interpreter, simulate only launchctl.
+    monkeypatch.setattr(setup,'run',invoke)
+    original=subprocess.run
+    def fake_ctl(args,**kwargs):
+        if args[0]=='/bin/launchctl':
+            return subprocess.CompletedProcess(args,0 if calls else 1)
+        return original(args,**kwargs)
+    monkeypatch.setattr(subprocess,'run',fake_ctl)
+    for _ in range(2):
+        setup.register(Path(sys.executable),script,config)
+    plist,=(tmp_path/'Library/LaunchAgents').glob('*.plist')
+    service=plistlib.loads(plist.read_bytes())
+    assert service['WorkingDirectory']==str(root)
+    assert service['ProgramArguments'][-1]==str(config)
+    assert [call[1] for call in calls]==['bootstrap','print','bootout','bootstrap','print']
+    assert calls[0]==calls[3]
+
+
+def test_windows_background_supervisor_captures_runner_without_console(installed,monkeypatch):
+    root,_=installed
+    script=root/'runtime/scripts/codex_supervisor.py'
+    spec=importlib.util.spec_from_file_location('supervisor',script)
+    supervisor=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(supervisor)
+    config=root/'config.json'
+    config.write_text(json.dumps(dict(controller_directory=str(root))))
+    calls=[]
+    def simulate(args,**kwargs):
+        calls.append((args,kwargs))
+        return subprocess.CompletedProcess(args,0,'{"issues":[]}')
+    with monkeypatch.context() as mp:
+        mp.setattr(sys,'argv',[str(script),'--config',str(config)])
+        mp.setattr(sys,'platform','win32')
+        mp.setattr(sys,'executable',str(root/'pythonw.exe'))
+        mp.setattr(sys,'stdout',None)
+        mp.setattr(subprocess,'CREATE_NO_WINDOW',0x08000000,raising=False)
+        mp.setattr(subprocess,'run',simulate)
+        mp.setattr(supervisor.signal,'signal',lambda *args:None)
+        mp.setattr(supervisor.threading.Event,'wait',lambda self,seconds:self.set())
+        supervisor.main()
+    (args,kwargs),=calls
+    assert args[0]==str(root/'python.exe') and args[-1]=='supervise'
+    assert kwargs['creationflags']==0x08000000 and kwargs['capture_output']
+    assert json.loads((root/'supervisor-health.json').read_bytes())['ok']

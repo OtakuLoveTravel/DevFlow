@@ -126,6 +126,12 @@ def test_install_is_personal_idempotent_and_preserves_pause_choice(tmp_path,mcp_
     assert Path(first['installed'],'runtime/scripts/codex_runner.py').is_file()
     assert config.stat().st_mode & 0o077==0
     assert mcp_db['token'] not in Path(first['schedule']).read_text()
+    def no_download(url,*args,**kwargs):
+        assert not url.endswith('bundle.zip')
+        return fetch(url,*args,**kwargs)
+    monkeypatch.setattr(m,'fetch',no_download)
+    repeated=m.install('http://127.0.0.1:8000/agent-subscription','成员甲',key,tmp_path/'skills',mapping,update=True)
+    assert repeated['unchanged'] and 'send_message_to_thread' in Path(first['schedule']).read_text()
 
 
 def test_personal_supervisor_labels_are_distinct(tmp_path):

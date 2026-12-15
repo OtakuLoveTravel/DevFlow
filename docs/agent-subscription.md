@@ -101,7 +101,7 @@ python3 subscribe.py --subscription "$base/agent-subscription" \
 
 安装成功后，返回的 `installed`、`config` 和 `schedule` 分别指向安装目录、个人配置和调度描述。默认安装目录是 `~/.agents/skills/devflow-subscription`。配置只保存密钥文件引用。其他账户或平台请使用独立的 `--home` 技能父目录或独立系统账户，避免覆盖现有配置。
 
-安装器使用 Python 3.12+，自动配置虚拟环境和依赖，检查 Git 根目录、远端、当前分支、客户端及平台连接。macOS 注册 LaunchAgent，Windows 注册用户登录计划任务。Codex 由桌面客户端绑定唯一心跳并立即执行第一轮，CLI 服务直接消费扫描请求。见[统一安装和启用步骤](../skills/devflow-subscription/SKILL.md)。检查 `scripts/check_client.py` 输出，只有服务健康、调度配置齐全、最近 35 分钟内完成扫描且无扫描问题才返回 STARTUP_OK。仍须在客户端回读真实心跳。
+安装器使用 Python 3.12+，自动配置虚拟环境和依赖，检查 Git 根目录、远端、当前分支、客户端及平台连接。macOS 注册 LaunchAgent，Windows 注册用户登录计划任务，使用虚拟环境中的 `pythonw.exe` 在后台运行监督程序。重新订阅时只迁移同一配置、同一工作目录和参数匹配的旧任务。每分钟的检查结果写入个人配置旁的 `supervisor-health.json`。Codex 由桌面客户端绑定唯一心跳并立即执行第一轮，CLI 服务直接消费扫描请求。见[统一安装和启用步骤](../skills/devflow-subscription/SKILL.md)。检查 `scripts/check_client.py` 输出，只有服务健康、调度配置齐全、最近 35 分钟内完成扫描且无扫描问题才返回 STARTUP_OK。仍须在客户端回读真实心跳。
 
 ## 智能订阅页面内处理
 
@@ -110,7 +110,7 @@ python3 subscribe.py --subscription "$base/agent-subscription" \
 ## 4. 领取、交付与人工验收
 
 1. **扫描本人获准执行的任务。** 本人为主执行人或在 `collaborator_ids` 中，且任务处于待开始或进行中、人工确认有效、说明非空、允许 `claim_task` 时，才可能领取。仅有管理权或负责人身份不能代替执行关系。草稿不自动发布，远程人工任务不启动开发。
-2. **核对本机环境再领取。** 客户端检查目录、仓库根、`origin`、指定分支、干净工作区和可用槽位。平台显示「可执行」只说明平台已知条件齐备。一个任务同时只有一个有效租约，领取不改变主执行人。默认最多 6 个任务，可设 1 至 6 个，同一仓库目录串行。
+2. **核对本机环境再领取。** 客户端检查目录、仓库根、`origin`、指定分支、干净工作区和可用槽位。平台显示「可执行」只说明平台已知条件齐备。一个任务同时只有一个有效租约，领取不改变主执行人。默认最多 6 个任务，可设 1 至 6 个，文件任务可并行，其他任务在本订阅内跨仓库串行。
 3. **在指定项目开发并回报。** 固定调度会话每 30 分钟扫描，只有本次领取的任务才新建对应项目的开发会话。监督服务约每分钟复核授权与租约，每 30 分钟按实际观察回报进展。开发会话通过项目内任务单、授权检查点和成果文件交接。
 4. **提交证据，等待人工验收。** 开发会话完成分析、开发、至少两轮验证和中文 Git 本地提交。执行器核对当前需求、提交、工作区和验证记录，上传交付材料并通过 MCP 送验。`pending_review` 表示等待人员验收。订阅不自动验收、推送或部署。
 
@@ -151,6 +151,7 @@ py -3 -X utf8 "$r\scripts\check_client.py" --root $r
 
 | 结果 | 下一步 |
 | --- | --- |
+| PYTHONW_MISSING | 核对 Windows Python 安装与虚拟环境中的 Scripts/pythonw.exe，修复后重新订阅 |
 | INSTALL_RECORD_MISSING | 核对安装目录和当前 Windows 用户。只有网页订阅记录时须完成本机安装 |
 | WINDOWS_INCOMPATIBLE_RUNNER | 老版 Runner 依赖 Unix fcntl。使用修复版安装器更新原订阅和心跳 |
 | VENV_PYTHON_MISSING / RUNTIME_DEPENDENCY_MISSING | 检查 runtime\.venv\Scripts\python.exe，使用同一个解释器安装 runtime\requirements.txt |
@@ -166,3 +167,11 @@ Windows 更新在持有本人状态锁且无在途任务时逐文件替换，保
 ### Word 附件上传校验
 
 DOCX 正文可以包含点击后打开的 HTTPS 超链接。平台只解析文档内容，不访问链接。外部图片、外部模板、本地文件链接、嵌入程序和宏仍会被拒绝。遇到 `FILE_REJECTED` 时，请检查文件类型、内容和外部引用。旧版执行器可能统一显示 `UPLOAD_HTTP_ERROR`，更新订阅客户端后可看到服务端错误码。
+
+## 订阅、交付和退回
+
+首次订阅注册唯一调度，立即扫描，之后按 30 分钟周期扫描。相同版本重新订阅会核对身份、项目映射和包文件摘要。运行环境和最近扫描健康时跳过下载、安装及服务重启，保留原调度。发生变更时仍按原升级流程检查在途任务。
+
+文件任务使用各自的 `.agent-tmp/devflow/<run_id>/artifacts`，可以同时制作文档，不写共享源码或 Git。调度器验证附件摘要、大小、基线和验证记录后上传。其余任务在同一订阅中串行，且与同仓库文件任务互斥。所有任务合计最多六项。
+
+验收退回后，下一轮扫描重新核实执行人、个人授权、项目与最新交付 ID。匹配成功时沿用原开发会话，更新运行编号、检查点和任务单。按当轮退回意见逐项复验、填写返工说明，再次送验。验收通过后停止。缺少原会话或交付不匹配时报告 REWORK_ORIGINAL_SESSION_REQUIRED，不自动改派。旧版 CodeBuddy 未记录真实会话 ID 的任务无法自动恢复。

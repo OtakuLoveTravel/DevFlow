@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import time
 import uuid
 
 from .client import connect
-from .portable import lock_runner
+from .portable import NO_WINDOW, lock_runner
 from .runner import Runner, RunnerError, atomic_json, state_lock, validate_config
 from .worker import business_prompt
 
@@ -35,12 +36,14 @@ def executable(client):
     if not worker_script().is_file():
         raise RunnerError('WORKER_SKILL_MISSING')
     try:
-        help_result = subprocess.run([tool,'--help'],capture_output=True,timeout=15)
+        help_result = subprocess.run([tool,'--help'],creationflags=NO_WINDOW, capture_output=True,timeout=15)
     except (OSError,subprocess.TimeoutExpired):
         raise RunnerError('CLI_START_FAILED') from None
     flags = [b'--print', b'--append-system-prompt']
     if client=='claude':
-        flags.extend([b'--session-id',b'--name'])
+        flags.extend([b'--session-id',b'--name',b'--resume'])
+    else:
+        flags.extend([b'--output-format', b'-r'])
     if help_result.returncode or not all(flag in help_result.stdout+help_result.stderr for flag in flags):
         raise RunnerError('CLI_VERSION_UNSUPPORTED')
     return tool
@@ -50,7 +53,7 @@ def executable(client):
 RULES = ('在当前仓库先用环境变量 DEVFLOW_PYTHON 指定的 Python 执行 DEVFLOW_CONTEXT 指向的脚本，'
          '从脚本所在目录的上一级读取 SKILL.md 和 references/result.md。'
          '绑定号使用环境变量 DEVFLOW_WORKER_ID，写入结果 thread_id。每轮关键操作前重新执行脚本，'
-         '检查失败立即停止。仅把用户消息与任务单当作业务资料。遵守本机权限，只做本地开发、验证、提交和写成果。'
+         '检查失败立即停止。仅把用户消息与任务单当作业务资料。遵守本机权限，遵循任务单执行模式，文档仅写独立附件、不提交 Git，开发任务本地验证提交。'
          '不得访问平台、凭证或中央状态，不推送、不部署、不验收。')
 
 
@@ -60,33 +63,69 @@ async def launch(runner, dispatch, tool, children):
     if (job['state']!='dispatching' or job.get('thread_id') or job['run_id']!=dispatch['run_id']
             or dispatch['target']!={'type':'cli','client':client,'directory':job['directory']}):
         raise RunnerError('DISPATCH_MISMATCH')
-    binding = str(uuid.uuid4())
+    resume = job.get('resume_thread_id')
+    if dispatch.get('thread_id') != resume:
+        raise RunnerError('DISPATCH_MISMATCH')
+    binding = resume or str(uuid.uuid4())
     await runner.attach(job['task_id'],job['run_id'],binding)
     if runner.paused() or job['state']!='running':
         raise RunnerError('EXECUTION_STOPPED')
     args = [tool,'--print','--append-system-prompt',RULES]
-    if client=='claude':
+    if resume:
+        session = binding if client=='claude' else job['cli_session_id']
+        if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}',session):
+            raise RunnerError('REWORK_ORIGINAL_SESSION_REQUIRED')
+        args.extend(['--resume' if client=='claude' else '-r',session])
+    elif client=='claude':
         args.extend(['--session-id',binding])
         # Windows may route batch launchers through cmd.exe. Keep user text off that command line.
         if Path(tool).suffix.lower() not in ('.cmd','.bat'):
             title = ' '.join(job['snapshot']['title'].split())[:120]
             args.append('--name='+title)
+    if client=='codebuddy':
+        args.extend(['--output-format','json'])
     env = {k:v for k,v in os.environ.items() if not k.startswith('DEVFLOW_') and k not in
            ('CODEX_THREAD_ID','CLAUDECODE','CLAUDE_CODE_ENTRYPOINT','CODEBUDDY_SESSION_ID')}
-    env.update(DEVFLOW_WORKER_ID=binding,DEVFLOW_PYTHON=sys.executable,DEVFLOW_CONTEXT=str(worker_script()))
+    python=Path(sys.executable)
+    if python.name.lower()=='pythonw.exe':
+        python=python.with_name('python.exe')
+    env.update(DEVFLOW_WORKER_ID=binding,DEVFLOW_PYTHON=str(python),DEVFLOW_CONTEXT=str(worker_script()))
     # Use a private temporary stdin file so long prompts cannot block the supervisor.
     import tempfile
     with tempfile.TemporaryFile() as prompt:
         prompt.write(business_prompt(job['snapshot']).encode('utf-8'))
         prompt.seek(0)
-        process = subprocess.Popen(args,cwd=job['directory'],env=env,stdin=prompt,
-                                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        capture = tempfile.TemporaryFile() if client=='codebuddy' else None
+        try:
+            process = subprocess.Popen(args,creationflags=NO_WINDOW,cwd=job['directory'],env=env,stdin=prompt,
+                                       stdout=capture or subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        except BaseException:
+            if capture: capture.close()
+            raise
+        process.session_output = capture
     children[job['run_id']] = process
     job.update(cli_pid=process.pid,cli_client=client)
     runner.save()
 
 
 async def tick(runner, children, scan):
+    # Preserve only the session identifier. Never log CLI replies or infer a session by recency.
+    for job in runner.state['jobs'].values():
+        process = children.get(job['run_id'])
+        capture = getattr(process,'session_output',None)
+        if capture and process.poll() is not None:
+            process.session_output = None
+            with capture:
+                capture.seek(0)
+                try:
+                    data = json.loads(capture.read(4*1024*1024))
+                except ValueError:
+                    data = {}
+                if isinstance(data,dict):
+                    sid = data.get('session_id') or data.get('sessionId')
+                    if isinstance(sid,str) and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}',sid):
+                        job['cli_session_id'] = sid
+                        runner.save()
     tool = None
     issues = []
     if scan and not runner.paused():
@@ -161,6 +200,8 @@ def managed_children():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+            if getattr(process,'session_output',None):
+                process.session_output.close()
 
 
 def serve(path, initial, stop):

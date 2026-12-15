@@ -21,9 +21,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .portable import lock_runner, private_key_file
+from .portable import NO_WINDOW, lock_runner, private_key_file
 from .client import PlatformError, normalize_exception
-from .worker import windows_read_fd, project_path, read_json, business_prompt
+from .worker import windows_read_fd, project_path, read_json, business_prompt, latest_rejection
 
 RESUME_SNAPSHOT_MAX_BYTES = 256 * 1024 * 1024
 
@@ -35,6 +35,9 @@ def requirements(task):
     value = {key: task.get(key) for key in ('title', 'description', 'acceptance_criteria', 'deliverable', 'require_file', 'fields', 'execution_context', 'files', 'dependency_ids', 'ai_execution_confirmed', 'ai_instructions')}
     # Uploaded deliverables are outputs, not a change to the human requirements.
     value['files'] = [f for f in (task.get('files') or []) if f.get('kind') != 'output']
+    rejection = latest_rejection(task)
+    if rejection:
+        value['rework'] = rejection
     return value
 
 
@@ -103,7 +106,7 @@ def validate_config(config):
 
 
 def git(directory, *arguments, optional=False):
-    result = subprocess.run(['git', '--no-optional-locks', '-C', str(directory), *arguments], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+    result = subprocess.run(['git', '--no-optional-locks', '-C', str(directory), *arguments], creationflags=NO_WINDOW, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
     if result.returncode and not optional:
         raise RunnerError('GIT_CHECK_FAILED')
     return result.stdout.strip() if result.returncode == 0 else ''
@@ -132,6 +135,27 @@ class Runner:
 
     def paused(self):
         return self.config.get('paused', False) or (self.root / 'PAUSED').exists()
+
+    def document_task(self, task):
+        if not self.config.get('worker_handoff'):
+            return False
+        if task.get('type'):
+            return task['type'] == 'document'
+        # Older subscriptions can explicitly pin a reviewed document-only assignment.
+        return self.config.get('document_tasks', {}).get(task['id']) == self.requirement_digest(task)
+
+    def repository_busy(self, directory, document):
+        directory = Path(directory).resolve()
+        for job in self.state['jobs'].values():
+            if not (job.get('quarantined') or job['state'] in ACTIVE):
+                continue
+            other_document = job.get('execution_profile') == 'document-output-v1'
+            if not document and not other_document:
+                return True
+            if Path(job['directory']).resolve() == directory:
+                if not (document and other_document and job['state'] in ACTIVE):
+                    return True
+        return False
 
     def handoff_root(self, job):
         if not re.fullmatch(r'[a-f0-9-]{36}', job['run_id']):
@@ -181,6 +205,11 @@ class Runner:
             'requirements_sha256':self.requirement_digest(job['snapshot']),
             'task':job['snapshot'], 'materials':references,
             **({'resume_context':job['resume_context']} if job.get('resume_context') else {})}
+        if job.get('execution_profile') == 'document-output-v1':
+            payload.update(execution_profile='document-output-v1', output_directory=str(self.handoff_root(job)/'artifacts'),
+                           base_head=job['base_head'], document_rules='只写本人任务的 artifacts 目录，禁止修改共享仓库或 Git 提交。')
+        if rejection := latest_rejection(job['snapshot']):
+            payload['rework'] = rejection
         if len(json.dumps(payload, ensure_ascii=False, indent=2).encode()) > 2097152:
             raise RunnerError('LOCAL_FILE_TOO_LARGE')
         return payload
@@ -204,6 +233,8 @@ class Runner:
         job = self.state['jobs'].get(task_id)
         if not job or job['run_id'] != run_id or not thread_id:
             raise RunnerError('RUN_MISMATCH')
+        if job.get('resume_thread_id') and job['resume_thread_id'] != thread_id:
+            raise RunnerError('THREAD_MISMATCH')
         if job.get('thread_id') and job['thread_id'] != thread_id:
             raise RunnerError('THREAD_MISMATCH')
         if job['state'] not in {'dispatching','dispatch_uncertain','running'}:
@@ -259,6 +290,10 @@ class Runner:
             file_ids.append(uploads[key])
         evidence = {key:result.get(key) for key in ('commit_sha','summary','test_evidence','verification_rounds')}
         evidence.update(file_ids=file_ids, links=result.get('links', []))
+        if job.get('execution_profile') == 'document-output-v1':
+            evidence.update(artifact_paths=artifacts, document_artifacts=result.get('document_artifacts'))
+        if 'rework_response' in result:
+            evidence['rework_response'] = result['rework_response']
         await self.current(job)
         if result['requirements_sha256'] != self.requirement_digest(job['snapshot']):
             raise RunnerError('REQUIREMENTS_CHANGED_REVERIFY')
@@ -363,7 +398,7 @@ class Runner:
         directory = Path(directory).resolve(strict=True)
         def raw(*args):
             result = subprocess.run(['git', '--no-optional-locks', '-C', str(directory), *args],
-                capture_output=True, timeout=20)
+                creationflags=NO_WINDOW, capture_output=True, timeout=20)
             if result.returncode:
                 raise RunnerError('GIT_CHECK_FAILED')
             return result.stdout
@@ -446,13 +481,8 @@ class Runner:
         reviewed = {ident for ident,job in self.state['jobs'].items() if job['state']=='pending_review'}
         supervision = await self.supervise()
         result = {'dispatches': [], 'submitted':[], 'drafts': [], 'issues': list(supervision['issues'])}
+        # supervise() already reconciled each result. Never retry a failed upload twice in one scan.
         for job in list(self.state['jobs'].values()):
-            try:
-                await self.reconcile_worker(job)
-            except Exception as error:
-                job['last_error'] = self.error_code(error)
-                result['issues'].append({'task_id':job['task_id'], 'code':job['last_error']})
-                self.save()
             if job['state'] == 'ready_to_submit':
                 try:
                     await self.submit_ready(job)
@@ -480,6 +510,10 @@ class Runner:
             if sum(j['state'] in ACTIVE or bool(j.get('quarantined')) for j in self.state['jobs'].values()) >= limit:
                 break
             try:
+                # Skip queued jobs before fetching details or invoking Git. Recheck the full task below.
+                mapped = self.config['projects'][row['project_id']]['directory']
+                if row.get('type') and ident not in self.config.get('document_tasks', {}) and self.repository_busy(mapped, self.document_task(row)):
+                    continue
                 task = await self.platform.call('get_task', {'task_id': ident})
                 if (task.get('id') != ident or task.get('status') not in {'todo','in_progress'}
                         or not includes_executor(task, self.config['user_id'])
@@ -490,17 +524,35 @@ class Runner:
                         or 'claim_task' not in task.get('allowed_actions', [])):
                     continue
                 resumption = self.state.get('resumptions', {}).get(ident)
+                document = self.document_task(task)
+                if task.get('returned_for_changes') and not latest_rejection(task):
+                    raise RunnerError('RETURN_FEEDBACK_MISSING')
+                if self.repository_busy(mapped, document):
+                    continue
                 directory, mapping = self.workspace(task, allow_dirty=bool(resumption))
                 if resumption:
                     self.validate_resumption(task, resumption, directory)
                 protocol = 'local-files-v1' if self.config.get('worker_handoff', False) else None
                 if protocol:
                     project_path(directory/'.agent-tmp/devflow', directory)
-                    ignored = subprocess.run(['git','-C',str(directory),'check-ignore','-q','.agent-tmp/devflow/'], capture_output=True)
+                    ignored = subprocess.run(['git','-C',str(directory),'check-ignore','-q','.agent-tmp/devflow/'], creationflags=NO_WINDOW, capture_output=True)
                     if ignored.returncode != 0:
                         raise RunnerError('HANDOFF_DIRECTORY_NOT_IGNORED')
-                if any((j.get('quarantined') or j['state'] in ACTIVE) and Path(j['directory']) == directory for j in self.state['jobs'].values()):
-                    continue
+                resume_thread = None
+                if latest_rejection(task):
+                    delivery = task['latest_delivery']
+                    client = self.config.get('client','codex')
+                    if (not old or not old.get('thread_id') or not old.get('delivery_id')
+                            or old['delivery_id'] != delivery.get('id')
+                            or old['snapshot']['project_id'] != task['project_id']
+                            or Path(old['directory']).resolve() != directory
+                            or old.get('cli_client','codex') != client
+                            or (client=='codex' and old['project_id']!=mapping['codex_project_id'])
+                            or (client=='codebuddy' and not old.get('cli_session_id'))):
+                        raise RunnerError('REWORK_ORIGINAL_SESSION_REQUIRED')
+                    resume_thread = old['thread_id']
+                elif old:
+                    raise RunnerError('RETURN_FEEDBACK_MISSING')
                 materials = await self.assignment_materials(task) if protocol else None
                 if resumption:
                     self.validate_resumption(task, resumption, directory)
@@ -513,6 +565,11 @@ class Runner:
                        'progress': task.get('progress', 0), 'note': '已领取，等待指定项目会话启动',
                        'base_head': resumption['base_head'] if resumption else git(directory, 'rev-parse', 'HEAD', optional=True),
                        'branch': git(directory, 'branch', '--show-current'), 'intent': None}
+                if document:
+                    job['execution_profile'] = 'document-output-v1'
+                if resume_thread:
+                    job.update(resume_thread_id=resume_thread, previous_run_id=old['run_id'],
+                               cli_session_id=old.get('cli_session_id'))
                 if protocol:
                     job['worker_protocol'] = protocol
                 if resumption:
@@ -542,6 +599,8 @@ class Runner:
                 result['dispatches'].append({'task_id': ident, 'run_id': job['run_id'], 'title': task['title'],
                     'target': ({'type':'project','projectId':project_id,'environment':{'type':'local'}} if client=='codex'
                                else {'type':'cli','client':client,'directory':str(directory)}),
+                    'action':'resume' if resume_thread else 'create',
+                    **({'thread_id':resume_thread} if resume_thread else {}),
                     'prompt': self.prompt(job)})
             except Exception as error:
                 result['issues'].append({'task_id': ident, 'code': self.error_code(error)})
@@ -582,6 +641,11 @@ class Runner:
                 or context.get('git_branch') != job['snapshot'].get('execution_context', {}).get('git_branch') or not local_valid):
             job['state'] = 'lost'; self.save()
             raise RunnerError('EXECUTION_STOPPED')
+        if task.get('returned_for_changes') and not latest_rejection(task):
+            raise RunnerError('RETURN_FEEDBACK_MISSING')
+        if job.get('execution_profile') == 'document-output-v1' and (
+                not self.document_task(task) or requirements(task) != requirements(job['snapshot'])):
+            raise RunnerError('DOCUMENT_REQUIREMENTS_RECONFIRM_REQUIRED')
         # A version change needs the worker to re-read the requirements before proceeding.
         if requirements(job['snapshot']) != requirements(task):
             job['requirements_changed'] = True
@@ -657,6 +721,8 @@ class Runner:
             raise RunnerError('WORKSPACE_PROJECT_MISMATCH')
         if not thread_id:
             raise RunnerError('THREAD_ID_REQUIRED')
+        if job.get('resume_thread_id') and job['resume_thread_id'] != thread_id:
+            raise RunnerError('THREAD_MISMATCH')
         if job.get('thread_id') and job['thread_id'] != thread_id:
             raise RunnerError('THREAD_MISMATCH')
         if job['state'] not in ACTIVE or job['state']=='ready_to_submit':
@@ -744,7 +810,35 @@ class Runner:
         return hashlib.sha256(json.dumps(requirements(task),sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
     def validate_evidence(self, job, evidence):
+        if latest_rejection(job['snapshot']):
+            response = evidence.get('rework_response')
+            if not isinstance(response, str) or not response.strip():
+                raise RunnerError('REWORK_RESPONSE_REQUIRED')
         directory = job['directory']
+        def verify_rounds():
+            if not evidence.get('summary', '').strip() or not evidence.get('test_evidence', '').strip():
+                raise RunnerError('EVIDENCE_REQUIRED')
+            rounds = evidence.get('verification_rounds', [])
+            if len(rounds) < 2 or any(not v.get('command') or v.get('exit_code') != 0 or not v.get('result') for v in rounds):
+                raise RunnerError('VERIFICATION_REQUIRED')
+        if job.get('execution_profile') == 'document-output-v1':
+            verify_rounds()
+            if evidence.get('commit_sha') or git(directory,'rev-parse','HEAD') != job['base_head'] or git(directory,'status','--porcelain'):
+                raise RunnerError('DOCUMENT_SHARED_WORKSPACE_CHANGED')
+            paths = evidence.get('artifact_paths')
+            records = evidence.get('document_artifacts')
+            if (not isinstance(paths,list) or not 1<=len(paths)<=20 or any(not isinstance(p,str) for p in paths)
+                    or len(set(paths))!=len(paths) or not isinstance(records,list) or len(paths)!=len(records)):
+                raise RunnerError('DOCUMENT_ARTIFACTS_REQUIRED')
+            output = self.handoff_root(job)/'artifacts'
+            for relative, record in zip(paths, records):
+                path = project_path(Path(directory)/relative, directory)
+                if (Path(relative).is_absolute() or not path.is_relative_to(output)
+                        or not isinstance(record,dict) or record.get('path')!=relative or not path.is_file()
+                        or not 0<path.stat().st_size<=20971520 or record.get('size')!=path.stat().st_size
+                        or record.get('sha256')!=hashlib.sha256(path.read_bytes()).hexdigest()):
+                    raise RunnerError('DOCUMENT_ARTIFACT_INVALID')
+            return ''
         sha = evidence.get('commit_sha', '')
         actual = git(directory, 'rev-parse', '--verify', sha + '^{commit}', optional=True) if re.fullmatch(r'[a-fA-F0-9]{40,64}', sha) else ''
         if not actual or actual != git(directory, 'rev-parse', 'HEAD', optional=True) or actual == job['base_head']:
@@ -754,12 +848,8 @@ class Runner:
         if job['base_head']:
             if not git(directory, 'diff', '--name-only', job['base_head'], actual):
                 raise RunnerError('COMMIT_EMPTY')
-            subprocess.run(['git', '-C', str(directory), 'merge-base', '--is-ancestor', job['base_head'], actual], check=True, capture_output=True)
-        if not evidence.get('summary', '').strip() or not evidence.get('test_evidence', '').strip():
-            raise RunnerError('EVIDENCE_REQUIRED')
-        rounds = evidence.get('verification_rounds', [])
-        if len(rounds) < 2 or any(not v.get('command') or v.get('exit_code') != 0 or not v.get('result') for v in rounds):
-            raise RunnerError('VERIFICATION_REQUIRED')
+            subprocess.run(['git', '-C', str(directory), 'merge-base', '--is-ancestor', job['base_head'], actual], check=True, creationflags=NO_WINDOW, capture_output=True)
+        verify_rounds()
         return actual
 
     async def finish(self, task_id, run_id, directory, thread_id, evidence):
@@ -799,8 +889,17 @@ class Runner:
         actual = self.validate_evidence(job,evidence)
         job['commit_sha'] = actual
         self.save()
+        summary = evidence['summary']
+        if latest_rejection(task):
+            summary += '\n本轮退回处理说明\n' + evidence['rework_response'].strip()
+        if job.get('execution_profile') == 'document-output-v1':
+            if len(evidence.get('file_ids', []))!=len(evidence['artifact_paths']):
+                raise RunnerError('DOCUMENT_UPLOAD_REQUIRED')
+            summary += '\n文档附件独立交付\n' + json.dumps(evidence['document_artifacts'],ensure_ascii=False)
+        else:
+            summary += f"\n本地提交：{actual}；分支：{git(job['directory'], 'branch', '--show-current')}；未授权自动推送。"
         result = await self.write(job, 'submit_result', {'task_id': job['task_id'], 'expected_version': job['version'], 'lease_id': job['lease_id'],
-            'summary': evidence['summary'] + f"\n本地提交：{actual}；分支：{git(job['directory'], 'branch', '--show-current')}；未授权自动推送。",
+            'summary': summary,
             'test_evidence': evidence['test_evidence'] + '\n' + json.dumps(evidence['verification_rounds'], ensure_ascii=False),
             'file_ids': evidence.get('file_ids', []), 'links': evidence.get('links', [])})
         return result

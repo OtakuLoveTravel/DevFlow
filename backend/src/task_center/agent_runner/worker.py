@@ -10,9 +10,31 @@ class WorkerStopped(Exception):
     pass
 
 
+def latest_rejection(task):
+    """Only the latest delivery and its final decision can define this round."""
+    delivery = task.get('latest_delivery') or {}
+    reviews = delivery.get('reviews') or []
+    if not reviews or reviews[-1].get('result') != 'reject':
+        return None
+    review = reviews[-1]
+    reason = (review.get('reason') or '').strip()
+    if not reason:
+        return None
+    return {'delivery_id':delivery.get('id'), 'version':delivery.get('version'),
+            'review_id':review.get('id'), 'reason':reason,
+            'summary':delivery.get('summary') or ''}
+
+
 def business_prompt(task):
     parts = ['任务来源：DevFlow', str(task['title']).strip()]
     seen = {parts[-1]}
+    rejection = latest_rejection(task)
+    if rejection:
+        parts.append('本轮退回意见\n' + rejection['reason'])
+        summary = rejection['summary'].split('\n本地提交：')[0].split('\n文档附件独立交付')[0].strip()
+        if summary:
+            parts.append('上次交付摘要\n' + summary[:1200])
+        parts.append('按最新要求逐项修正并复验，在交付时说明每项调整和验证结果。')
     for field, label in [('ai_instructions','任务要求'), ('description','任务说明'), ('acceptance_criteria','验收要求'), ('deliverable','交付内容')]:
         value = task.get(field)
         if isinstance(value, str) and value.strip() and value.strip() not in seen:

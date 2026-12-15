@@ -28,6 +28,8 @@ def context(directory, thread_id, wait=0):
     deadline = time.monotonic()+wait
     while True:
         pending = False
+        matched = None
+        stopped = False
         candidates = list((directory/'.agent-tmp/devflow').glob('*/control.json'))
         for path in candidates:
             try:
@@ -36,11 +38,21 @@ def context(directory, thread_id, wait=0):
             except (OSError,ValueError,worker.WorkerStopped):
                 continue  # Unrelated damaged history cannot block a valid binding.
             if control.get('thread_id') == thread_id:
+                # Rework keeps the same conversation but always gets a new run and checkpoint.
+                if not control.get('allowed') or control.get('valid_until',0)<=time.time():
+                    stopped = True
+                    continue
+                if matched:
+                    raise ValueError('AMBIGUOUS_THREAD_BINDING')
                 assignment = worker.check_assignment(path.parent/'assignment.json', directory, thread_id)
-                return {'assigned':True, 'assignment':assignment, 'assignment_path':str(path.parent/'assignment.json'), 'result_path':str(path.parent/'result.json')}
+                matched = {'assigned':True, 'assignment':assignment, 'assignment_path':str(path.parent/'assignment.json'), 'result_path':str(path.parent/'result.json')}
             if not control.get('thread_id'):
                 try:pending=pending or time.time()-(path.parent/'assignment.json').stat().st_mtime<900
                 except OSError:pass
+        if matched:
+            return matched
+        if stopped and not pending:
+            raise worker.WorkerStopped('LOCAL_EXECUTION_STOPPED')
         if not pending or time.monotonic()>=deadline:
             raise ValueError('THREAD_BINDING_PENDING' if pending else 'THREAD_ASSIGNMENT_NOT_FOUND')
         time.sleep(0.25)

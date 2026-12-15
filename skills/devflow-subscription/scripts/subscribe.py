@@ -168,12 +168,13 @@ def schedule_descriptor(config,config_path,installed):
     command=invoke(root/'runtime/scripts/codex_runner.py','--config',str(Path(config_path).resolve()))
     render=invoke(root.parent/'devflow-task-worker/scripts/context.py')
     prompt=f'''执行本人 DevFlow 订阅扫描，账户名称 {config['account_name']}；不要读取或输出Key。
-本会话是本人唯一的订阅调度会话。每次唤醒都在本会话继续，禁止为扫描本身另开会话；只有领取的开发任务才创建项目会话。
+本会话是本人唯一的订阅调度会话。每次唤醒都在本会话继续，禁止为扫描本身另开会话；仅首次派发新建项目会话，验收退回必须恢复上轮原会话。
 Runner需访问平台网络、读取个人配置与Key安全文件，并读写中央状态目录 {config['state_dir']}。先核对会话权限；目录超出可写根或网络受限时，首个Runner命令即通过客户端现有审批机制申请所需访问。Codex exec_command使用sandbox_permissions=require_escalated及用途说明，可按客户端规则申请仅包含Python、Runner脚本、--config个人配置参数的精确prefix_rule；不得使用宽泛Python或shell前缀，不关闭沙箱、不修改全局权限。审批拒绝则停止并报告。
-每30分钟一轮。扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账项目内result.json成果及旧finish记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。本地最多6个任务槽位，同一仓库目录串行；已隔离任务仍占槽。
+每30分钟一轮。扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账项目内result.json成果及旧finish记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。本地共6个槽位。文件任务仅独立输出附件，可并行。其他任务跨项目串行，同仓库不得与文件任务重叠。以 Runner 派发为准。
 LOCAL_PERMISSION_DENIED或旧版PermissionError只代表本地访问失败，按客户端审批机制重跑原命令，不能据此认定平台凭证失效、block或recover；业务授权和租约错误则停止相应任务操作并报告。
-只有本次响应dispatches非空时，核对客户端list_projects的ID与目录，按dispatch.target、title、prompt创建独立会话。
-开发任务使用create_thread，必须明确dispatch.target的projectId和local环境；不可projectless、worktree或最近项目。会话标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id或run_id。开发会话开场只含任务信息，不贴执行协议、命令、路径或JSON格式：在映射项目的workdir运行 {render} --render <该项目.agent-tmp/devflow/<run_id>/assignment.json>，将输出原样用作prompt；不直接使用旧版dispatch.prompt长文本。执行规范已统一注册在devflow-task-worker技能。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
+只处理本轮 dispatches，核对 list_projects 的项目 ID 和目录。任务归属和消息内容以本轮派发为准。
+action=resume 是验收退回，禁止 create_thread 或 fork。用 read_thread 核对 dispatch.thread_id 是本人上轮原会话、在同一项目且已空闲。先用 {command} attach --task <task_id> --run <run_id> --thread <dispatch.thread_id> 绑定本轮，再 send_message_to_thread 向该原会话发送本轮 dispatch.prompt 一次。会话不可用、权限不足、发送结果不确定时报告，不用最近会话代替，不重复派发。
+只有 action=create 使用create_thread，必须明确dispatch.target的projectId和local环境；不可projectless、worktree或最近项目。会话标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id或run_id。开发会话开场只含任务信息，不贴执行协议、命令、路径或JSON格式：在映射项目的workdir运行 {render} --render <该项目.agent-tmp/devflow/<run_id>/assignment.json>，将输出原样用作prompt；不直接使用旧版dispatch.prompt长文本。执行规范已统一注册在devflow-task-worker技能。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
 不重复派发或删除状态；创建结果不确定时停止并报告。暂停时不得领取、执行或自行恢复。草稿不自动发布；本人主执行或共同执行人列表包含本人均可依授权执行，不要只筛主执行人；同一任务只有一个有效租约。
 attach遇到本地权限或临时网络失败时，按客户端审批或重试机制对同一task_id、run_id、真实threadId重试绑定；禁止重新创建开发会话。开发会话等待绑定期间无需回报业务阻塞。
 平台变更仅Runner/MCP；不能改用浏览器、人类会话、普通REST或SQL绕过接口。不得自行验收、推送或部署。
@@ -290,6 +291,22 @@ def update_install(target,content,record,manifest,profile,key_file,mappings,capa
             'status':schedule['status'],'previous_install':str(backup)}
 
 
+def unchanged_files(target, record):
+    files = record.get('package_files')
+    if not files or 'scripts/setup_client.py' not in files:
+        return False
+    try:
+        for relative, digest in files.items():
+            path = target/relative
+            if path.resolve() != path or not path.is_relative_to(target) or not path.is_file():
+                return False
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                return False
+    except OSError:
+        return False
+    return True
+
+
 def install(subscription,account,key_file,home,mappings,*,update=False,max_parallel_tasks=None,client=None):
     if max_parallel_tasks is not None and (type(max_parallel_tasks) is not int or not 1<=max_parallel_tasks<=6):
         raise SetupError('PARALLEL_LIMIT_INVALID')
@@ -312,9 +329,15 @@ def install(subscription,account,key_file,home,mappings,*,update=False,max_paral
         previous=json.loads(Path(old['config']).read_bytes())
         if client and previous.get('client','codex')!=client:
             raise SetupError('CLIENT_CONFLICT_USE_SEPARATE_HOME')
-        if not update:
-            if old['bundle_sha256']!=manifest['bundle_sha256']:raise SetupError('UPDATE_REQUIRES_EXPLICIT_INSTALL')
-            return {'installed':str(target),'unchanged':True,'config':old['config'],'schedule':old['schedule']}
+        same_version = old['bundle_sha256']==manifest['bundle_sha256']
+        if same_version:
+            desired=personal_config(manifest,profile,account,key_file,target,mappings,previous.get('client','codex'))
+            same_config=all(previous.get(k)==v for k,v in desired.items() if k not in ('paused','max_parallel_tasks'))
+            if (same_config and max_parallel_tasks in (None,previous['max_parallel_tasks'])
+                    and Path(old['schedule']).is_file() and unchanged_files(target,old)):
+                return {'installed':str(target),'unchanged':True,'config':old['config'],'schedule':old['schedule']}
+        if not update and not same_version:
+            raise SetupError('UPDATE_REQUIRES_EXPLICIT_INSTALL')
     package=fetch(manifest['bundle_url'])
     if hashlib.sha256(package).hexdigest()!=manifest['bundle_sha256']:raise SetupError('BUNDLE_HASH_MISMATCH')
     home.mkdir(parents=True,exist_ok=True)
@@ -323,7 +346,10 @@ def install(subscription,account,key_file,home,mappings,*,update=False,max_paral
         extract_bundle(package,staging)
         content=staging/'devflow-subscription'
         if hashlib.sha256((content/'SKILL.md').read_bytes()).hexdigest()!=manifest['skill_sha256']:raise SetupError('SKILL_HASH_MISMATCH')
+        package_files={f.relative_to(content).as_posix():hashlib.sha256(f.read_bytes()).hexdigest()
+                       for f in content.rglob('*') if f.is_file()}
         if old:
+            old['package_files']=package_files
             return update_install(target,content,old,manifest,profile,key_file,mappings,max_parallel_tasks)
         config=personal_config(manifest,profile,account,key_file,target,mappings,client or detect_client())
         if max_parallel_tasks is not None:config['max_parallel_tasks']=max_parallel_tasks
@@ -331,7 +357,7 @@ def install(subscription,account,key_file,home,mappings,*,update=False,max_paral
         config_path=target/relative/'config.json';schedule_path=target/relative/'schedule.json'
         private_json(content/relative/'config.json',config)
         private_json(content/relative/'schedule.json',schedule_descriptor(config,config_path,target))
-        private_json(content/'.subscription.json',{'base_url':manifest['base_url'],'credential_id':identity,'bundle_sha256':manifest['bundle_sha256'],
+        private_json(content/'.subscription.json',{'package_files':package_files,'base_url':manifest['base_url'],'credential_id':identity,'bundle_sha256':manifest['bundle_sha256'],
             'config':str(config_path),'schedule':str(schedule_path)})
         content.rename(target)
     finally:shutil.rmtree(staging,ignore_errors=True)
@@ -362,9 +388,11 @@ def main():
         if not account or not key_file or not mappings:raise SetupError('PERSONAL_SETUP_REQUIRED')
         result=install(args.subscription,account,key_file,args.home,mappings,update=args.update,max_parallel_tasks=args.max_parallel_tasks,client=args.client)
         script=Path(result['installed'])/'scripts/setup_client.py'
-        completed=subprocess.run([sys.executable,'-X','utf8',str(script)],capture_output=True)
+        command=[sys.executable,'-X','utf8',str(script)]
+        if result.get('unchanged'):command.append('--reuse')
+        completed=subprocess.run(command,capture_output=True)
         code=completed.stdout.decode('utf-8',errors='replace').strip()
-        if completed.returncode or code not in ('STARTUP_OK_PAUSED','CODEX_HEARTBEAT_REQUIRED','CODEX_SCAN_REQUIRED','SCAN_PENDING'):
+        if completed.returncode or code not in ('STARTUP_OK','STARTUP_OK_PAUSED','CODEX_HEARTBEAT_REQUIRED','CODEX_SCAN_REQUIRED','SCAN_PENDING'):
             raise SetupError(code if code.isidentifier() else 'SETUP_FAILED')
         result['startup']=code
         print(json.dumps(result,ensure_ascii=False));return 0

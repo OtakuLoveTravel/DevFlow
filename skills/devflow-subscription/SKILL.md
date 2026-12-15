@@ -71,9 +71,9 @@ py -3 -X utf8 .\subscribe.py --subscription https://tasks.example.org/agent-subs
 python3 subscribe.py --subscription https://tasks.example.org/agent-subscription --update
 ```
 
-沿用本人账户、密钥文件引用、项目映射、状态、虚拟环境和并发上限。自定义安装目录传原 `--home`。只有明确需要更改容量时才传 `--max-parallel-tasks`，上限 1 至 6，默认 6。同一仓库目录串行，未解除隔离的任务仍占槽，不自行创建 worktree。
+沿用本人账户、密钥文件引用、项目映射、状态、虚拟环境和并发上限。自定义安装目录传原 `--home`。只有明确需要更改容量时才传 `--max-parallel-tasks`，上限 1 至 6，默认 6。文件任务可在同仓库独立输出目录并行，其余任务在本订阅内跨仓库串行，开发期间同仓库不派文档。未解除隔离的任务仍占槽，不自行创建 worktree。
 
-更新 CLI 客户端前先等待在途任务结束并停掉旧监督进程，遇到 SUPERVISOR_RUNNING 时核实原进程。遇到 `RUNNER_BUSY` 时等待持锁操作结束。`UPDATE_TASKS_ACTIVE` 或 `WORKER_SKILL_UPDATE_REQUIRES_IDLE` 表示仍有活动、隔离、待送验或未决写入，先核对原任务，不为更新删除状态。成功后保留旧安装以便回退，检查运行依赖并同步配套开发技能。
+同版重订先直接运行安装器。返回 unchanged 且 STARTUP_OK 时回读调度，已匹配则结束，不重建、不重复首扫。仅在确需替换 CLI 运行包时等待在途任务结束并停掉旧监督进程，遇到 SUPERVISOR_RUNNING 时核实原进程。遇到 `RUNNER_BUSY` 时等待持锁操作结束。`UPDATE_TASKS_ACTIVE` 或 `WORKER_SKILL_UPDATE_REQUIRES_IDLE` 表示仍有活动、隔离、待送验或未决写入，先核对原任务，不为更新删除状态。成功后保留旧安装以便回退，检查运行依赖并同步配套开发技能。
 
 Codex 按更新后的 `schedule.json` 修订原调度，保留原目标会话、模型、通知和启停偏好。如客户端不支持直接将旧 cron 转为 heartbeat，先建立暂停的新任务并核验目标，确认旧调度已停用后再按本人意图切换。回读真实配置，避免同时运行两份扫描。只有下载或安装成功时，不声称客户端调度已更新。
 
@@ -82,8 +82,9 @@ Codex 按更新后的 `schedule.json` 修订原调度，保留原目标会话、
 1. Codex 固定调度会话运行 `scan`，核对已交回的本地成果及旧 `finish` 记录，再处理本次派发。业务写入只走授权的 Runner/MCP，不能用浏览器、人类会话、普通 REST 或 SQL 绕过限制。
 2. 只对 `list_my_tasks` 中本人主执行或 `collaborator_ids` 包含本人的任务评估领取。任务须处于 `todo` 或 `in_progress`，`ai_execution_confirmed` 为真、`ai_instructions` 非空，且凭证范围、项目权限和 `allowed_actions` 允许 `claim_task`。先读取人工确认的说明。未授权、远程人工、草稿、只读或已失去执行关系的任务不启动开发。仅有管理权不能代替执行关系。领取不修改主执行人，同任务只有一个有效租约。
 3. 核对个人映射、仓库根、远端、分支、工作区和获准输入材料。材料由调度器预取为单独的文本文件，任务单保存路径和摘要。材料读取失败先排查，不带缺失材料启动。交接目录 `.agent-tmp/devflow/` 须由 Git 忽略，禁止软链接和路径越界。
-4. 以下手动创建和绑定步骤仅用于 Codex。仅处理本次 `dispatches`。再次核对客户端项目 ID 和目录，以 `dispatch.target.projectId` 和本地环境创建独立开发会话，标题直接使用 `dispatch.title`。在目标项目根用已安装的 `devflow-task-worker/scripts/context.py --render <任务单绝对路径>` 渲染开场信息，将输出原样作为提示词。开场只显示任务来源、功能、人工说明、业务描述和验收要求，不拼接任务编号、命令、路径或成果协议。开发会话必须绑定映射项目。
-5. 获得真实 `threadId` 后执行 `attach --task <任务ID> --run <执行ID> --thread <真实线程ID>`。遇到临时网络或权限问题，只重试同一组 ID 的绑定。创建结果不确定时保持隔离并核对原会话，不重复派发。
+4. 仅处理本次 `dispatches`。Codex 遇到 `action=resume` 必须复用原开发会话。用 read_thread 验证 thread_id、项目和空闲状态。先 attach 绑定本轮 run_id 到该 thread_id，再用 send_message_to_thread 发送本轮 prompt 一次。禁止新建、分叉或选择最近会话。会话不可用、权限不足或结果不确定时报告，不能重复投递。CLI 由监督进程按原会话 ID 恢复。
+5. 只有 Codex 的 `action=create` 才按以下步骤新建。再次核对客户端项目 ID 和目录，以 `dispatch.target.projectId` 和本地环境创建独立开发会话，标题直接使用 `dispatch.title`。在目标项目根用已安装的 `devflow-task-worker/scripts/context.py --render <任务单绝对路径>` 渲染开场信息，将输出原样作为提示词。开场只显示任务来源、功能、人工说明、业务描述和验收要求，不拼接任务编号、命令、路径或成果协议。开发会话必须绑定映射项目。
+6. 获得真实 `threadId` 后执行 `attach --task <任务ID> --run <执行ID> --thread <真实线程ID>`。遇到临时网络或权限问题，只重试同一组 ID 的绑定。创建结果不确定时保持隔离并核对原会话，不重复派发。
 
 ## 开发交接、验证与送验
 
@@ -91,7 +92,7 @@ Codex 按更新后的 `schedule.json` 修订原调度，保留原目标会话、
 
 开发会话不读取平台密钥、不访问平台、不写中央状态，也不直接调用 Runner、MCP、`progress`、`block`、`finish`、`upload` 或 `submit`。在授权范围内自行修复命令、补丁、编译及测试错误，记录失败与复验结果。遵守开发技能的轮次与时限。真实业务阻塞才返回 `blocked` 并填写具体 `summary`。
 
-开发完成后进行中文 Git 本地提交。按开发技能的 `references/result.md` 生成成果，先在同目录写临时文件，再原子替换 `.agent-tmp/devflow/<run_id>/result.json` 并停止代码操作。成果须含 `status`、`run_id`、`thread_id`、`requirements_sha256`。`completed` 另需 `commit_sha`、`summary`、`test_evidence`、至少两轮 `verification_rounds`、`artifact_paths` 和 `links`。每轮填写真实命令、退出码、结果和时间。
+文件任务按任务单 document-output-v1 和开发技能要求提交独立附件，无需 Git 提交。其他任务完成后进行中文 Git 本地提交。按开发技能的 `references/result.md` 生成成果，先在同目录写临时文件，再原子替换 `.agent-tmp/devflow/<run_id>/result.json` 并停止代码操作。成果须含 `status`、`run_id`、`thread_id`、`requirements_sha256`。`completed` 另需 `commit_sha`、`summary`、`test_evidence`、至少两轮 `verification_rounds`、`artifact_paths` 和 `links`。每轮填写真实命令、退出码、结果和时间。
 
 监督负责复核授权、续租、本地成果识别和周期回报。按真实工作区变化和完成证据回报，不虚构百分比或测试结论。执行器核对身份、租约、需求摘要、新提交与当前 HEAD、干净工作区和两轮验证，上传附件并在扫描时调用 `submit_result`。自动送验止于 `pending_review`，不自行验收、推送或部署。反馈要区分已读取、已安装且暂停、调度已启用、已绑定会话、代码已提交、待验收等实际状态。
 

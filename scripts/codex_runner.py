@@ -17,7 +17,7 @@ def parser():
     p = argparse.ArgumentParser(description='Codex 本地任务调度与状态回填')
     p.add_argument('--config', required=True)
     commands = p.add_subparsers(dest='command', required=True)
-    for name in ('scan', 'supervise', 'status', 'inspect', 'doctor'):
+    for name in ('scan', 'supervise', 'status', 'inspect', 'probe', 'doctor'):
         commands.add_parser(name)
     for name in ('check', 'progress', 'block', 'submit', 'finish', 'attach', 'read-file', 'upload', 'recover'):
         command = commands.add_parser(name)
@@ -70,7 +70,7 @@ async def execute(args, config):
         if args.command == 'supervise':
             return await Runner(config, None).supervise()
         return {'paused':True, 'dispatches':[], 'issues':[]}
-    if paused and args.command != 'inspect':
+    if paused and args.command not in ('inspect','probe'):
         raise RunnerError('RUNNER_PAUSED')
     if args.command=='scan' and config.get('client','codex')!='codex':
         if Path.cwd().resolve()!=Path(config['controller_directory']).resolve():
@@ -83,6 +83,9 @@ async def execute(args, config):
     token = Path(config['token_file']).read_text(encoding='utf-8-sig').strip()
     async with connect(config['mcp_url'], token, account_name=config.get('account_name')) as platform:
         runner = Runner(config, platform)
+        if args.command == 'probe':
+            await platform.call('list_my_tasks', {'status':['todo'], 'limit':1})
+            return {'ok':True}
         if args.command == 'inspect':
             rows = await runner.pages(['draft','todo','in_progress','pending_review'])
             return {'tasks': [{'id': r['id'], 'number':r.get('number'), 'title':r['title'], 'status':r['status'], 'assignee_id':r.get('assignee_id'), 'project_id':r['project_id']} for r in rows]}
