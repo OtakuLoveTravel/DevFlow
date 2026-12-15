@@ -34,7 +34,7 @@ export type Client = keyof typeof clients
 export function subscriptionPrompt(url:string|null, client:Client='codex') {
   if (!url) return ''
   const setup = client==='codex'
-    ? t('绑定 Codex 项目 ID，复用一个不归属项目的调度会话。')
+    ? t('绑定 Codex 项目 ID，复用一个不归属项目的调度会话。请引导我在固定调度会话中单独授权验收退回后向原开发会话发送返工要求。')
     : t('使用独立目录 --home {v0}，核对 CLI 登录和权限，按 schedule.json 配置单个常驻监督进程。',{v0:'~/.'+client+'/skills'})
   return t('请订阅 {v0}，校验来源和安装包，使用本人账号和安全文件中的个人 Key 接入。核对授权项目和本机目录，已有订阅请更新并保留启停状态。首次订阅直接启用，自动注册本机服务，执行并核验首轮扫描。',{v0:url}) + ' ' + clients[client] + ' (--client ' + client + ') · ' + setup
 }

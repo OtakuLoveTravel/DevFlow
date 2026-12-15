@@ -22,7 +22,12 @@ def test_rework_reuses_thread_and_rejects_missing_response(handoff):
     p.task.update(status='in_progress',returned_for_changes=True,execution_lease=None,
                   latest_delivery={'id':'d1','version':1,'summary':'上次已完成导出',
                                    'reviews':[{'id':'r1','result':'reject','reason':'补齐日期筛选'}]})
-    dispatch=run(r.scan())['dispatches'][0]
+    before=len(p.calls)
+    deferred=run(r.scan(allow_rework=False))
+    assert deferred['deferred_rework']==['t1'] and not deferred['dispatches']
+    assert not any(n=='claim_task' for n,_ in p.calls[before:])
+    assert r.state['jobs']['t1']['state']=='pending_review'
+    dispatch=run(r.scan(allow_rework=True))['dispatches'][0]
     assert dispatch['action']=='resume' and dispatch['thread_id']=='thread'
     assert '补齐日期筛选' in dispatch['prompt'] and '上次已完成导出' in dispatch['prompt']
     assert dispatch['run_id']!=old_root.name and not run(r.scan())['dispatches']

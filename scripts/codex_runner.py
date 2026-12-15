@@ -18,7 +18,10 @@ def parser():
     p.add_argument('--config', required=True)
     commands = p.add_subparsers(dest='command', required=True)
     for name in ('scan', 'supervise', 'status', 'inspect', 'probe', 'doctor'):
-        commands.add_parser(name)
+        command = commands.add_parser(name)
+        if name == 'scan':
+            command.add_argument('--resume-authorized', action='store_true',
+                                 help='仅在固定调度会话中已获本人明确授权且客户端允许时领取返工任务')
     for name in ('check', 'progress', 'block', 'submit', 'finish', 'attach', 'read-file', 'upload', 'recover'):
         command = commands.add_parser(name)
         command.add_argument('--task', required=True)
@@ -92,7 +95,7 @@ async def execute(args, config):
         if args.command == 'scan':
             if Path.cwd().resolve() != Path(config['controller_directory']).resolve():
                 raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
-            result = await runner.scan()
+            result = await runner.scan(allow_rework=args.resume_authorized)
             # Recover the exact dispatch payload after output loss without re-dispatching it.
             atomic_json(Path(config['state_dir'])/'last-scan.json',result)
             return result

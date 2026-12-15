@@ -17,6 +17,8 @@ it('只输出已配置的订阅地址，要求本人启用且不带入凭证', (
   expect(prompt).toContain('https://devflow.test/agent-subscription')
   expect(prompt).toContain('首次订阅直接启用')
   expect(prompt).toContain('本人')
+  expect(prompt).toContain('固定调度会话中单独授权')
+  expect(subscriptionPrompt('https://devflow.test/agent-subscription','claude')).not.toContain('单独授权')
 })
 
 it('投递提示区分缺配置、未验证、重试、结果未知和已发送', () => {

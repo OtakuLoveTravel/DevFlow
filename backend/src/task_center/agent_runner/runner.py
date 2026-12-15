@@ -494,7 +494,7 @@ class Runner:
         if record['fingerprint'] != self.worktree_fingerprint(directory):
             raise RunnerError('RESUME_WORKTREE_CHANGED')
 
-    async def scan(self, *, allow_dispatch=True):
+    async def scan(self, *, allow_dispatch=True, allow_rework=True):
         if self.paused():
             return {'paused':True, 'dispatches':[], 'submitted':[], 'drafts':[], 'issues':[]}
         limit = parallel_limit(self.config)
@@ -570,6 +570,9 @@ class Runner:
                             or (client=='codex' and old['project_id']!=mapping['codex_project_id'])
                             or (client=='codebuddy' and not old.get('cli_session_id'))):
                         raise RunnerError('REWORK_ORIGINAL_SESSION_REQUIRED')
+                    if not allow_rework:
+                        result.setdefault('deferred_rework', []).append(ident)
+                        continue
                     resume_thread = old['thread_id']
                 elif old:
                     raise RunnerError('RETURN_FEEDBACK_MISSING')

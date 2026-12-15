@@ -131,7 +131,9 @@ def test_install_is_personal_idempotent_and_preserves_pause_choice(tmp_path,mcp_
         return fetch(url,*args,**kwargs)
     monkeypatch.setattr(m,'fetch',no_download)
     repeated=m.install('http://127.0.0.1:8000/agent-subscription','成员甲',key,tmp_path/'skills',mapping,update=True)
-    assert repeated['unchanged'] and 'send_message_to_thread' in Path(first['schedule']).read_text()
+    prompt=json.loads(Path(first['schedule']).read_bytes())['prompt']
+    assert repeated['unchanged'] and 'send_message_to_thread' in prompt
+    assert '--resume-authorized' in prompt and '不能代替本人授权' in prompt
 
 
 def test_personal_supervisor_labels_are_distinct(tmp_path):
