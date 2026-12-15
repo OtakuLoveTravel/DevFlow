@@ -647,7 +647,9 @@ def _execute(db, credential, actor, name, a):
         text = file.text or ''
         return {'file_id': file.id, 'text': text[offset:offset+limit], 'evidence': file.evidence, 'parse_status': file.parse_status, 'next_cursor': str(offset+limit) if len(text) > offset+limit else None}
     if name == 'prepare_upload':
-        valid_lease(db, credential, actor, a['task_id'], a['lease_id'])
+        from task_center.files import validate_agent_filename
+        task, _ = valid_lease(db, credential, actor, a['task_id'], a['lease_id'])
+        validate_agent_filename(task, a['filename'])
         upload = AgentUpload(id=new_id(), credential_id=credential.id, task_id=a['task_id'], lease_id=a['lease_id'], filename=a['filename'], size=a['size'], sha256=a['sha256'].lower(), content_type=a['content_type'], expires_at=(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat())
         db.add(upload)
         db.flush()

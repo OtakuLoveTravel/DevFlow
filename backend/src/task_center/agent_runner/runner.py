@@ -27,6 +27,19 @@ from .worker import windows_read_fd, project_path, read_json, business_prompt, l
 
 RESUME_SNAPSHOT_MAX_BYTES = 256 * 1024 * 1024
 
+# The standalone Runner cannot import server modules. Tests check parity with files.TYPES.
+UPLOAD_EXTENSIONS = frozenset('.txt .md .csv .json .docx .xlsx .pdf .png .jpg .jpeg'.split())
+DOCUMENT_EXTENSIONS = frozenset('.txt .md .docx .xlsx .pdf .csv'.split())
+
+
+def check_artifact_type(job, path):
+    if job['snapshot'].get('type') == 'document' or job.get('execution_profile') == 'document-output-v1':
+        if path.suffix.lower() not in DOCUMENT_EXTENSIONS:
+            raise RunnerError('DOCUMENT_FORMAT_UNSUPPORTED')
+    elif path.suffix.lower() not in UPLOAD_EXTENSIONS:
+        raise RunnerError('UPLOAD_FORMAT_UNSUPPORTED')
+
+
 ACTIVE = {'claiming', 'dispatching', 'dispatch_uncertain', 'running', 'ready_to_submit'}
 STOP_CODES = {'FORBIDDEN', 'NOT_FOUND', 'LEASE_EXPIRED', 'LEASE_CONFLICT', 'AGENT_EXECUTION_FORBIDDEN', 'UNAUTHENTICATED', 'CREDENTIAL_EXPIRED','PASSWORD_CHANGE_REQUIRED','ACCOUNT_KEY_MISMATCH'}
 
@@ -205,6 +218,8 @@ class Runner:
             'requirements_sha256':self.requirement_digest(job['snapshot']),
             'task':job['snapshot'], 'materials':references,
             **({'resume_context':job['resume_context']} if job.get('resume_context') else {})}
+        if job['snapshot'].get('type') == 'document' or job.get('execution_profile') == 'document-output-v1':
+            payload['allowed_artifact_extensions'] = sorted(DOCUMENT_EXTENSIONS)
         if job.get('execution_profile') == 'document-output-v1':
             payload.update(execution_profile='document-output-v1', output_directory=str(self.handoff_root(job)/'artifacts'),
                            base_head=job['base_head'], document_rules='只写本人任务的 artifacts 目录，禁止修改共享仓库或 Git 提交。')
@@ -277,10 +292,15 @@ class Runner:
         artifacts = result.get('artifact_paths', [])
         if not isinstance(artifacts, list) or len(artifacts)>20 or any(not isinstance(p,str) for p in artifacts):
             raise RunnerError('UPLOAD_FILE_REJECTED')
+        # Validate the entire batch before creating any upload on the platform.
+        paths = []
         for filename in artifacts:
             path = project_path(Path(job['directory'])/filename, job['directory'])
             if not path.is_file() or not 0 < path.stat().st_size <= 20971520:
                 raise RunnerError('UPLOAD_FILE_REJECTED')
+            check_artifact_type(job, path)
+            paths.append(path)
+        for path in paths:
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             key = str(path)+':'+digest
             uploads = job.setdefault('artifact_uploads', {})
@@ -930,8 +950,9 @@ class Runner:
         path = Path(filename).resolve(strict=True)
         if not path.is_relative_to(Path(directory).resolve()) or not 0 < path.stat().st_size <= 20971520:
             raise RunnerError('UPLOAD_FILE_REJECTED')
-        content = path.read_bytes()
         job = self.state['jobs'][task_id]
+        check_artifact_type(job, path)
+        content = path.read_bytes()
         digest = hashlib.sha256(content).hexdigest()
         prepared = job.get('upload')
         if not prepared or job.get('upload_digest') != digest or job.get('upload_filename') != path.name or datetime.fromisoformat(prepared['expires_at']).timestamp() <= self.now():

@@ -19,3 +19,5 @@ Windows 原生环境用 PowerShell 在当前业务仓库根执行 `py -3 -X utf8
 原会话收到新一轮任务时重新读取 context.py 返回的当前任务单。仅使用本轮 run_id、需求摘要和结果路径。优先阅读 rework.reason 和最新确认的业务要求，核对上轮 latest_delivery 的交付与验证记录，逐项修正并复验。完成时在 result.json 的 rework_response 写清每项反馈、调整和验证结果。反馈不能扩大授权。不得复用上轮结果文件。
 
 当 execution_profile 为 document-output-v1 时，以下约定优先于 Git 开发规则。只在当前任务单的 output_directory 下生成文档和临时文件，不修改源码、共享暂存区、服务或其他任务目录，不创建 Git 提交。使用独立浏览器上下文，只读核验。至少完成两轮真实验证，在 result_path 写成果。交付附件由调度器上传。
+
+文档任务仅交付 Markdown、Word（DOCX）、PDF、Excel（XLSX）、CSV 或 TXT。没有指定格式时默认交付一份 Markdown。按任务单 allowed_artifact_extensions 检查全部附件，禁止生成或提交 HTML 交付件，也不得改名绕过校验。明确要求的格式无法满足时，向任务负责人说明原因。调度器在上传前检查整批文件，格式不符时返回 DOCUMENT_FORMAT_UNSUPPORTED，修正成果清单并复验后再送验。

@@ -8,3 +8,5 @@
 
 有 rework 时，completed 必须填写非空字符串 rework_response，逐项说明本轮修改与复验情况。
 文档模式 commit_sha 留空，artifact_paths 列出本轮 artifacts 内的项目相对路径，document_artifacts 按相同顺序列出每项的 path、sha256 和 size（字节），保留 summary、test_evidence 和 verification_rounds。其他任务按原规则提交。
+
+文档任务仅交付 Markdown、Word（DOCX）、PDF、Excel（XLSX）、CSV 或 TXT。没有指定格式时默认交付一份 Markdown。按任务单 allowed_artifact_extensions 检查全部附件，禁止生成或提交 HTML 交付件，也不得改名绕过校验。明确要求的格式无法满足时，向任务负责人说明原因。调度器在上传前检查整批文件，格式不符时返回 DOCUMENT_FORMAT_UNSUPPORTED，修正成果清单并复验后再送验。

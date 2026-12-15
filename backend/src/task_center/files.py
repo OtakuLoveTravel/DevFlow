@@ -19,6 +19,17 @@ MAX_STORAGE = int(os.getenv('TASK_CENTER_MAX_STORAGE_BYTES',10*1024**3))
 PARSE_LIMITER=anyio.CapacityLimiter(2)
 TYPES={'.txt':'text/plain','.md':'text/plain','.csv':'text/csv','.json':'application/json','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}
 
+DOCUMENT_EXTENSIONS = frozenset('.txt .md .docx .xlsx .pdf .csv'.split())
+
+
+def validate_agent_filename(task, filename):
+    suffix = Path(filename).suffix.lower()
+    if task.type == 'document' and suffix not in DOCUMENT_EXTENSIONS:
+        raise AppError('DOCUMENT_FORMAT_UNSUPPORTED', '文档任务仅支持 MD、DOCX、PDF、XLSX、CSV 或 TXT')
+    if suffix not in TYPES:
+        raise AppError('FILE_REJECTED', '不支持此附件格式')
+
+
 def _passive_docx_links(archive, relationships):
     """Only allow explicit, click-only HTTPS links in the main Word document."""
     rel_ns = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'

@@ -80,7 +80,7 @@ async def upload_artifact(upload_id: str, request: Request):
     content = b''.join(chunks)
     if size != expected_size or hashlib.sha256(content).hexdigest() != expected_digest:
         raise AppError('FILE_REJECTED', '文件大小或 SHA-256 不匹配')
-    from task_center.files import save_upload
+    from task_center.files import save_upload, validate_agent_filename
     with database.SessionLocal() as db:
         try:
             db.connection().exec_driver_sql('BEGIN IMMEDIATE')
@@ -89,9 +89,10 @@ async def upload_artifact(upload_id: str, request: Request):
             upload = db.get(AgentUpload, upload_id)
             if not upload or upload.credential_id != credential.id:
                 raise AppError('NOT_FOUND', '上传不存在', 404)
-            valid_lease(db, credential, actor, upload.task_id, upload.lease_id)
+            task, _ = valid_lease(db, credential, actor, upload.task_id, upload.lease_id)
             if upload.file_id:
                 return {'upload_id': upload.id, 'received': True}
+            validate_agent_filename(task, upload.filename)
             stream = UploadFile(filename=upload.filename, file=io.BytesIO(content), headers=Headers({'content-type': upload.content_type}))
             result = await save_upload(db, actor, stream, upload.task_id, kind='output')
             upload.file_id = result['id'] if isinstance(result, dict) else result.id

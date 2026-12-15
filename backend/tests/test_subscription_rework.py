@@ -137,3 +137,36 @@ def test_platform_reject_resume_and_resubmit_with_persisted_runner(mcp_db,setup_
                 expected_version=db.get(Task,ident).version,delivery_id=latest['id'],
                 delivery_version=latest['version'],reason=f'补充第{index+1}项'))
     assert not run(r.scan())['dispatches']
+
+
+def test_document_formats_checked_before_first_upload(handoff):
+    from task_center.agent_runner.runner import UPLOAD_EXTENSIONS, DOCUMENT_EXTENSIONS
+    from task_center.files import TYPES, DOCUMENT_EXTENSIONS as server_documents
+    assert DOCUMENT_EXTENSIONS == server_documents
+    assert UPLOAD_EXTENSIONS == set(TYPES)
+    assert DOCUMENT_EXTENSIONS <= UPLOAD_EXTENSIONS
+    r,p,repo,_,root=handoff
+    p.task['type']='document'
+    r.state['jobs']['t1']['snapshot']['type']='document'
+    paths=[]
+    for name in ('手册.MD','手册.HTML'):
+        path=root/name
+        path.write_text('部署说明')
+        paths.append(str(path.relative_to(repo)))
+    outcome(root,commit(repo),artifact_paths=paths)
+    assert run(r.scan())['issues'][0]['code']=='DOCUMENT_FORMAT_UNSUPPORTED'
+    assert not any(n in ('prepare_upload','submit_result') for n,_ in p.calls)
+
+
+def test_document_mcp_rejects_html_before_allocating_upload(mcp_db):
+    from task_center.core.errors import AppError
+    from task_center.entrypoints.mcp.service import dispatch
+    token=mcp_db['token']
+    task=published_task(mcp_db,type='document',require_file=True)
+    lease=dispatch(token,'claim_task',dict(request_id='lease',task_id=task['id'],expected_version=task['version']))['data']
+    args=dict(task_id=task['id'],lease_id=lease['lease_id'],size=1,sha256='a'*64,content_type='text/plain')
+    for suffix in ('.HTML','.htm','.png','.json'):
+        with pytest.raises(AppError) as error:
+            dispatch(token,'prepare_upload',dict(args,request_id='reject'+suffix,filename='手册'+suffix))
+        assert error.value.code=='DOCUMENT_FORMAT_UNSUPPORTED'
+    assert dispatch(token,'prepare_upload',dict(args,request_id='ok',filename='手册.MD'))['data']['upload_id']
