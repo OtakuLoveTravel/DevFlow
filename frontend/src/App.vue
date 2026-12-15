@@ -4,13 +4,14 @@ import LanguageSwitch from './components/LanguageSwitch.vue'
 import {computed,onMounted,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
-import {Grid,List,User,Calendar,DataAnalysis,ChatDotRound,Setting,SwitchButton,Plus,ArrowRight,Connection,Loading,Menu,Close,OfficeBuilding,Share,Operation,Monitor} from '@element-plus/icons-vue'
+import {Grid,List,User,Calendar,DataAnalysis,ChatDotRound,Setting,SwitchButton,Plus,ArrowRight,Connection,Loading,Menu,Close,OfficeBuilding,Share,Operation,Monitor,Document} from '@element-plus/icons-vue'
 import {useWorkspace} from './stores/workspace'
 import {useAssistantLauncher} from './composables/useAssistantLauncher'
 import {isManager,canCreateTasks,today} from './domain'
 import AutomationPanel from './components/AutomationPanel.vue'
 import DeploymentsPanel from './components/DeploymentsPanel.vue'
 import CustomersPanel from './components/CustomersPanel.vue'
+import DocumentsPanel from './components/DocumentsPanel.vue'
 import Dashboard from './components/Dashboard.vue'
 import TasksPanel from './components/TasksPanel.vue'
 import TimelinePanel from './components/TimelinePanel.vue'
@@ -28,6 +29,7 @@ const groups=computed(()=>[
   {path:'/tasks',label:t('任务中心'),icon:List},{path:'/timeline',label:t('计划与甘特'),icon:Calendar}]},
  {title:t('协作'),items:[
   {path:'/organization',label:t('团队与项目'),icon:Connection,restricted:true},
+  {path:'/documents',label:t('文档管理'),icon:Document},
   {path:'/reports',label:t('报告中心'),icon:DataAnalysis},{path:'/automation',label:t('智能订阅'),icon:Operation}]},
  {title:t('管理'),items:[
   {path:'/deployments',label:t('实施管理'),icon:Monitor},
@@ -41,7 +43,7 @@ const visibleGroups=computed(()=>groups.value.map(group=>({...group,items:group.
 const nav=computed(()=>visibleGroups.value.flatMap(group=>group.items))
 const activePath=computed(()=>route.path==='/assistant'?'/':route.path.startsWith('/tasks/')?'/tasks':route.path)
 const current=computed(()=>nav.value.find(n=>n.path===activePath.value))
-const controls=computed(()=>!['/settings','/assistant','/organization','/reports'].includes(activePath.value))
+const controls=computed(()=>!['/settings','/assistant','/organization','/reports','/documents'].includes(activePath.value))
 const workspaceRole=computed(()=>viewer.value?t('只读成员'):store.user?.role==='admin'?t('组织管理员'):isManager(store.user!)?t('主管工作台'):t('成员工作台'))
 watch(()=>route.fullPath,()=>{menu.value=false})
 const dateText=today()
@@ -106,10 +108,11 @@ onMounted(()=>store.restore())
     </div>
    </header>
    <section class="page-content" :class="{'task-workspace':['/tasks','/mine'].includes(activePath)}">
-    <div class="page-body" :class="{'page-body--list':['/tasks','/mine','/customers','/branches','/deployments','/organization','/settings'].includes(activePath)}">
+    <div class="page-body" :class="{'page-body--list':['/tasks','/mine','/customers','/branches','/deployments','/organization','/settings','/documents'].includes(activePath)}">
     <Dashboard v-if="activePath==='/'"/>
     <TasksPanel v-else-if="activePath==='/tasks'||activePath==='/mine'" :mine="activePath==='/mine'" :create-key="createKey"/>
     <TimelinePanel v-else-if="activePath==='/timeline'"/>
+    <DocumentsPanel v-else-if="activePath==='/documents'"/>
     <ReportsPanel v-else-if="activePath==='/reports'" :query="route.query"/>
     <OrganizationPanel v-else-if="current && activePath==='/organization'"/>
     <DeploymentsPanel v-else-if="activePath==='/deployments'"/>

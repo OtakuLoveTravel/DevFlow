@@ -1,0 +1,14 @@
+{
+  "文档管理": "Documents",
+  "文档名称": "Document name",
+  "文档列表": "Documents",
+  "项目列表": "Projects",
+  "搜索项目": "Search projects",
+  "搜索文档名称、任务编号或标题": "Search files, task IDs or titles",
+  "文件大小": "File size",
+  "更新时间": "Updated",
+  "模板文件": "Template",
+  "暂无可见文档": "No documents available",
+  "共 {count} 份文档": "{count} documents",
+  "按上传时间从新到旧排列": "Sorted by upload time, newest first"
+}

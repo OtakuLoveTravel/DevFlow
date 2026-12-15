@@ -473,6 +473,10 @@ def recommend(data:dict,actor=Depends(get_principal),db=Depends(get_db)):return 
 async def upload_file(file:UploadFile=Upload(...),task_id:str|None=Form(None),kind:str=Form('output'),shared:bool=Form(False),sensitive:bool=Form(False),actor=Depends(get_principal),db=Depends(get_db)):
     return await save_upload(db,actor,file,task_id,kind,shared,sensitive)
 
+@router.get('/documents')
+def list_documents(actor=Depends(get_principal), db=Depends(get_db)):
+    return TaskService(db, actor).list_documents()
+
 @router.get('/files')
 def list_files(task_id:str|None=None,actor=Depends(get_principal),db=Depends(get_db)):
     service=TaskService(db,actor)

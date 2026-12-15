@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 from urllib.parse import urlparse
 from collections import defaultdict
 from zoneinfo import ZoneInfo
+from sqlalchemy.orm import load_only
 from sqlalchemy import select, update, func, or_, literal_column
 from task_center.models import (User, Team, TeamMember, Project, ProjectMember, ProjectTeam, Task,
     TaskOwner, TaskCollaborator, TaskLink, TaskDependency, WorkLog, Delivery, TaskReview, TaskEvent, PlanVersion,
@@ -390,12 +391,16 @@ class TaskService:
         finally:
             self._view_cache = previous
 
-    def _list_file_cache(self, rows: list[Task], project_ids: list[str]) -> dict:
+    def _list_file_cache(self, rows: list[Task], project_ids: list[str], *, metadata_only=False) -> dict:
         """共享范围按文件的全部任务关系核对，关联任务未命中筛选时也要检查其真实权限。"""
         tasks = {row.id: row for row in rows}
         linked_ids = select(TaskFile.file_id).where(TaskFile.task_id.in_(tasks))
         attached = or_(File.task_id.in_(tasks), File.id.in_(linked_ids))
-        by_id = {f.id: f for f in self.db.scalars(select(File).where(attached))}
+        query = select(File).where(attached)
+        if metadata_only:
+            query = query.options(load_only(File.id, File.task_id, File.kind, File.filename, File.size,
+                                           File.created_at, File.created_by, File.shared, File.sensitive, File.ready))
+        by_id = {f.id: f for f in self.db.scalars(query)}
         files = defaultdict(list)
         contexts = {ident: [] for ident in by_id}
         for f in by_id.values():
@@ -1048,7 +1053,45 @@ class TaskService:
         deliveries = self.db.scalars(select(Delivery).where(Delivery.task_id == task_id).order_by(Delivery.version.desc()))
         return [{**serialize(row), 'reviews': reviews[row.id]} for row in deliveries]
 
-    def file_access(self,file,write=False):
+    def list_documents(self):
+        """按文件去重，逐任务检查共享权限，不返回正文、存储位置或其他任务的关联信息。"""
+        projects = dict(self.db.execute(self._visible_projects_query().with_only_columns(
+            Project.id, Project.name).order_by(Project.name, Project.id)).all())
+        attached = select(File.task_id).where(File.task_id.is_not(None)).union(select(TaskFile.task_id))
+        tasks = list(self.db.scalars(select(Task).where(
+            Task.project_id.in_(projects), Task.id.in_(attached)).order_by(Task.number, Task.id)))
+        items = {}
+
+        def document(f):
+            if f.id not in items:
+                # 原件不可覆盖，每次上传生成独立文件。
+                items[f.id] = dict(id=f.id, filename=f.filename, size=f.size, kind=f.kind,
+                                   updated_at=f.created_at, tasks=[])
+            return items[f.id]
+
+        previous = self._view_cache
+        cache = self._list_file_cache(tasks, list(projects), metadata_only=True)
+        self._view_cache = dict(projects=projects, **cache)
+        try:
+            for task in tasks:
+                if recycled(task):
+                    continue
+                for f in cache['files'][task.id]:
+                    if f.ready and self.file_access(f, context_task_id=task.id):
+                        document(f)['tasks'].append(dict(id=task.id, project_id=task.project_id,
+                                                         number=task.number, title=task.title))
+        finally:
+            self._view_cache = previous
+
+        unlinked = select(File).where(File.created_by == self.actor.id, File.ready.is_(True),
+            File.task_id.is_(None), ~File.id.in_(select(TaskFile.file_id))).options(
+                load_only(File.id, File.filename, File.size, File.kind, File.created_at))
+        for f in self.db.scalars(unlinked):
+            document(f)
+        return dict(projects=[dict(id=k, name=v) for k, v in projects.items()],
+                    documents=sorted(items.values(), key=lambda d: (d['updated_at'], d['id']), reverse=True))
+
+    def file_access(self,file,write=False,*,context_task_id=None):
         if not file:return False
         cache = self._view_cache
         cached = not write and cache is not None and file.id in cache.get('file_contexts', {})
@@ -1060,6 +1103,8 @@ class TaskService:
             contexts.extend((link.task_id, link.shared) for link in links)
         if not contexts:return file.created_by==self.actor.id
         for task_id,shared in contexts:
+            if context_task_id is not None and task_id != context_task_id:
+                continue
             task = cache['file_tasks'].get(task_id) if cached else self.db.get(Task, task_id)
             if not self.can_access(task,write):continue
             if self.actor.role == 'viewer':

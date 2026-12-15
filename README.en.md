@@ -10,6 +10,12 @@ DevFlow is a self-hosted task manager for small software teams. Track a request 
 
 These screenshots use a fresh English demo database. You can switch languages in the top bar. Your account remembers the choice. Task titles, notes and attachments keep their original content.
 
+### Find documents by project
+
+Open **Collaboration → Documents** and select a project on the left, or use the picker on mobile. Search source files, templates and deliverables by filename, task ID or title. Click a filename to preview it or **Download** to save the original.
+
+You see only authorized files and task links. A file linked to several tasks appears once. Tasks in the recycle bin are excluded. **No linked task** lists your own unattached uploads. Each upload creates a separate file, so **Updated** shows its upload time, newest first.
+
 ### Decide what to work on
 
 Start in **Overview**. Select a date under **Next 7 days** to see what is due, or select **Blocked** to find tasks that need help. Open **My reviews** to see deliveries waiting for your decision.
