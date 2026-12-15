@@ -4,23 +4,31 @@
 
 停用成员登录后，已有的 MCP 凭证仍按授权范围和有效期工作。需要停止客户端时，请吊销凭证或撤回项目授权。详见[账号与权限说明](organization-and-login.md)。
 
-本文以 `https://tasks.example.org` 为示例。请替换成自己的平台公开地址。首次接入默认暂停，只有本人明确启用后才允许领取任务。自动调度和新建项目会话的示例适用于 Codex 桌面端，其他客户端需先核实相应能力。
+本文以 `https://tasks.example.org` 为示例。请替换成自己的平台公开地址。首次接入自动启用，重新订阅保留原启停状态。在「智能订阅 → 各 Agent 订阅方式」选择客户端，复制带有当前平台地址的说明。详见[分客户端安装步骤](../skills/devflow-subscription/SKILL.md)。
+
+| 客户端 | 项目绑定 | 调度与启动 |
+| --- | --- | --- |
+| Codex 桌面端 | 本地仓库及 Codex 项目 ID | 固定会话心跳扫描，按项目创建开发会话 |
+| Claude Code | 本地仓库 | 常驻服务运行 claude，按任务绑定独立会话 ID |
+| CodeBuddy Code | 本地仓库 | 常驻服务运行 codebuddy，按任务分配独立进程和绑定号 |
+
+两种 CLI 均通过标准输入接收任务，使用现有工具权限。手动 scan 返回 queued 后，在下一轮监督检查实际结果。安装 IDE 插件或下载订阅包后仍需配置运行环境、登录、核对权限并启动调度。CLI 进程交接由模拟客户端测试覆盖，真实账户和 Windows 现场启动需另行验证。
 
 ## 1. 在平台准备个人授权
 
 进入「智能订阅」，按顶部项目、客户范围查看本人主执行或共同执行的在办任务。切换范围后页面重新查询，也可手动刷新。任务详情和系统设置都提供入口。
 
 1. 在「个人工作区」登记本机 Git 仓库根目录。客户没有单独配置目录时继承项目目录。核对项目 Git 地址、客户分支和本机 `origin`。
-2. 在「在线 MCP」准备一份覆盖目标项目、任务类型和所需操作的本人有效凭证。完整执行流程需要 `tasks:read`、`tasks:claim`、`tasks:write` 和 `results:submit`。读取输入材料另需 `files:read`，上传交付文件另需 `files:write`。权限以该凭证和成员当前权限的交集为准。
-3. 由有权管理任务的人员在任务详情确认允许 AI 自主执行，并填写 `ai_instructions`，说明目标、允许修改的范围和验收要求。历史未确认的任务须逐项核对，详见[任务 AI 自主执行确认](task-ai-confirmation.md)。
-4. 在「接入客户端」复制订阅说明。页面只显示由有效 `TASK_CENTER_PUBLIC_URL` 生成的地址。缺少地址时，请管理员核实部署配置。
+2. 在「在线 MCP」准备一份覆盖目标项目、任务类型和所需操作的本人有效凭证。完整执行流程需要 `tasks:read`、`tasks:claim`、`tasks:write` 和 `results:submit`。读取输入材料另需 `files:read`，上传交付文件另需 `files:write`。授权项目留空时，签发范围取签发人可用项目和代表成员权限的交集，后续新增项目需重新签发。权限以该凭证和成员当前权限的交集为准。
+3. 网页创建任务时必须选择所属客户。由有权管理任务的人员在任务详情确认允许 AI 自主执行，并填写 `ai_instructions`，说明目标、允许修改的范围和验收要求。历史未确认的任务须逐项核对，详见[任务 AI 自主执行确认](task-ai-confirmation.md)。
+4. 在「各 Agent 订阅方式」复制订阅说明。页面只显示由有效 `TASK_CENTER_PUBLIC_URL` 生成的地址。缺少地址时，请管理员核实部署配置。
 
 可以把以下说明交给自己的客户端。只告诉客户端本机密钥文件的位置，勿在对话、命令参数、URL、定时任务或日志里粘贴密钥值。
 
 ```text
 订阅 https://tasks.example.org/agent-subscription，检查来源和文件校验值后安装技能。
 使用我的平台账户、个人 Agent Key 安全文件和本机项目映射。
-首次安装保持暂停，等我明确启用后再开始扫描。
+首次安装直接启用并核对首轮扫描，更新时保留原启停状态。
 ```
 
 ## 2. 校验平台与订阅资源
@@ -93,7 +101,11 @@ python3 subscribe.py --subscription "$base/agent-subscription" \
 
 安装成功后，返回的 `installed`、`config` 和 `schedule` 分别指向安装目录、个人配置和调度描述。默认安装目录是 `~/.agents/skills/devflow-subscription`。配置只保存密钥文件引用。其他账户或平台请使用独立的 `--home` 技能父目录或独立系统账户，避免覆盖现有配置。
 
-按[执行器操作说明](codex-runner-operations.md)安装独立 Python 环境与 `devflow-task-worker`，注册一个固定调度会话和半小时扫描任务，回读确认 `PAUSED`。安装脚本只生成配置，客户端负责注册和启停。启用前用 `status`、`inspect` 核对身份、项目映射和可见任务，确认监督服务能持续运行。
+安装器使用 Python 3.12+，自动配置虚拟环境和依赖，检查 Git 根目录、远端、当前分支、客户端及平台连接。macOS 注册 LaunchAgent，Windows 注册用户登录计划任务。Codex 由桌面客户端绑定唯一心跳并立即执行第一轮，CLI 服务直接消费扫描请求。见[统一安装和启用步骤](../skills/devflow-subscription/SKILL.md)。检查 `scripts/check_client.py` 输出，只有服务健康、调度配置齐全、最近 35 分钟内完成扫描且无扫描问题才返回 STARTUP_OK。仍须在客户端回读真实心跳。
+
+## 智能订阅页面内处理
+
+点击任务名称或「任务操作」打开详情抽屉，编辑、执行、回报、送验和验收按同一任务权限处理。点击缺条件提示可直接维护项目 Git 地址、客户分支、本人目录、凭证和 AI 执行说明。共享仓库、分支和项目启停需要项目管理权限。关联客户的任务须配置对应分支才能自动领取。修改仓库、分支或有效工作目录可能使现有租约失效。新增凭证仅展示一次密钥，仍需在客户端安全保存。平台不会直接改写本机目录映射或 Key。
 
 ## 4. 领取、交付与人工验收
 
@@ -124,7 +136,7 @@ python3 subscribe.py --subscription "$base/agent-subscription" \
 
 平台维护者应显式配置无路径、无查询参数、无凭证的 `TASK_CENTER_PUBLIC_URL`。按[订阅资源打包实现](../backend/src/task_center/agent_subscription.py)检查构建上下文和最终镜像，至少应包含后端与 `agent_runner` 模块、`skills/devflow-subscription/`、`skills/devflow-task-worker/`、`scripts/codex_runner.py`、`scripts/codex_supervisor.py` 和 `scripts/devflow_worker.py`。预构建镜像另需 `frontend-dist/`。不要打包密钥、本机配置、业务数据或日志。
 
-发布后先检查 `/health/ready`，再按第 2 节校验订阅资源。固定文件清单、内容和 ZIP 元数据不变时，重复下载的散列值应一致。随后用隔离账户验证个人授权、安装后暂停、启用、派发、提交证据和人工验收。服务健康与订阅可安装需要分别核验。更多接口细节见 [MCP 接口契约](mcp-contract.md)。
+发布后先检查 `/health/ready`，再按第 2 节校验订阅资源。固定文件清单、内容和 ZIP 元数据不变时，重复下载的散列值应一致。随后用隔离账户验证个人授权、首次自动启用、暂停后更新、派发、提交证据和人工验收。服务健康与订阅可安装需要分别核验。更多接口细节见 [MCP 接口契约](mcp-contract.md)。
 
 ## Windows 原生 Codex 启动排查
 

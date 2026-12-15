@@ -219,3 +219,24 @@ def test_member_management_discovery_marks_mutations_as_writes(mcp_db):
     for name in ['publish_task','edit_task','start_task','complete_task']:
         assert rows[name].annotations.read_only_hint is False
     assert 'tasks:manage' in get_mcp_server().instructions
+
+
+@pytest.mark.parametrize('scope', [{}, {'project_ids':[]}])
+def test_default_projects_only_include_current_authorized_memberships(mcp_db,scope):
+    from task_center.entrypoints.mcp.service import issue_credential, authenticate
+    from task_center.models import ProjectMember
+    from task_center.core.security import Principal
+    from task_center.core.errors import AppError
+    with mcp_db['factory']() as db:
+        args={'user_id':'alice','name':'测试','scopes':['tasks:read'],**scope}
+        member=Principal('alice','member','成员甲')
+        for actor in [member,mcp_db['admin']]:
+            result=issue_credential(db,actor,args)
+            assert result['project_ids']==['p1']
+        with pytest.raises(AppError):
+            issue_credential(db,mcp_db['admin'],{**args,'project_ids':['p2']})
+        db.add(ProjectMember(project_id='p2',user_id='alice',role='member'))
+        db.commit()
+        assert authenticate(db,result['token'])[1].project_ids==['p1']
+        assert issue_credential(db,member,args)['project_ids']==['p1','p2']
+        assert issue_credential(db,member,{**args,'project_ids':['p2']})['project_ids']==['p2']

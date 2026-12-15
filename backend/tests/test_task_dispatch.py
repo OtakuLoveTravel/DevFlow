@@ -581,3 +581,22 @@ def test_task_mail_follows_recipient_language(routed):
     assert 'View task: https://test.example/' in notes[0].body
     assert 'no longer' in notes[1].body
     assert '查看任务：' in notes[2].body
+
+
+def test_subscription_inline_remedies_match_customer_and_permissions(subscription):
+    from task_center.models import Customer, ProjectCustomer
+    client, factory, task, _ = subscription
+    with factory() as db:
+        db.add(Customer(id='cust',name='分支测试'))
+        db.flush()
+        db.add(ProjectCustomer(project_id='project',customer_id='cust',git_branch=''))
+        db.get(Task,task['id']).customer_id='cust'
+        db.get(Project,'project').git_url=''
+        db.commit()
+    data=client.get('/api/v1/automation?project_id=project').json()
+    row=data['tasks'][0]
+    assert row['customer_id']=='cust' and row['project_id']=='project'
+    assert row['phase']=='missing'
+    assert {item['action'] for item in row['remedies']}=={'branch','repository'}
+    assert not data['projects'][0]['can_manage']
+    assert client.patch('/api/v1/projects/project/customers/cust',json={'git_branch':'master'}).status_code==403

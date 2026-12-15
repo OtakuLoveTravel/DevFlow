@@ -596,3 +596,11 @@ def test_runner_dispatches_and_keeps_secondary_executor_task(setup_runner):
     from task_center.agent_runner.runner import RunnerError
     with pytest.raises(RunnerError,match='EXECUTION_STOPPED'):
         run(r.worker_check('t1',d['run_id'],repo,'shared-thread'))
+
+
+def test_customer_without_branch_is_not_claimed(setup_runner):
+    r,p,_,_=setup_runner
+    p.task['execution_context'].update(customer_id='c',git_branch='')
+    result=run(r.scan())
+    assert result['issues']==[{'task_id':'t1','code':'CUSTOMER_BRANCH_MISSING'}]
+    assert not result['dispatches'] and not any(n=='claim_task' for n,_ in p.calls)

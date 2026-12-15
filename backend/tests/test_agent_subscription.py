@@ -22,13 +22,15 @@ def test_public_manifest_and_bundle_deploy_without_personal_secrets(monkeypatch)
     response=c.get('/agent-subscription');assert response.status_code==200
     manifest=response.json()
     assert manifest['mcp_url']=='https://tasks.example.org/mcp'
-    assert manifest['schedule']['status']=='PAUSED'
+    assert manifest['clients']=={'codex':'heartbeat','claude':'local_supervisor','codebuddy':'local_supervisor'}
+    assert manifest['schedule']['status']=='ACTIVE'
     assert manifest['schedule']['scan_interval_seconds']==1800
     skill=c.get('/agent-subscription/SKILL.md');assert skill.status_code==200
     assert hashlib.sha256(skill.content).hexdigest()==manifest['skill_sha256']
     bundle=c.get('/agent-subscription/bundle.zip');assert bundle.status_code==200
     assert hashlib.sha256(bundle.content).hexdigest()==manifest['bundle_sha256']
     names=zipfile.ZipFile(io.BytesIO(bundle.content)).namelist()
+    assert 'devflow-subscription/runtime/backend/src/task_center/agent_runner/cli_dispatch.py' in names
     assert 'devflow-subscription/SKILL.md' in names
     assert 'devflow-subscription/runtime/scripts/codex_runner.py' in names
     assert 'devflow-subscription/runtime/scripts/devflow_worker.py' in names

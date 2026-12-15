@@ -6,8 +6,8 @@ import {useWorkspace} from '../stores/workspace'
 import {fmtDate, type Row} from '../domain'
 import {dispatchLabel, useAutomationData} from '../automation'
 
-const props = defineProps<{task:Row}>()
-defineEmits<{navigate:[]}>()
+const props = defineProps<{task:Row;inline?:boolean}>()
+defineEmits<{navigate:[];settings:[string]}>()
 const store = useWorkspace()
 const expanded = ref(false)
 const {value:notes, loading, error, refresh} = useAutomationData<Row[]>(
@@ -24,8 +24,9 @@ watch(() => props.task.id, () => { expanded.value = false })
     <header>
       <strong>{{ tr('任务邮件') }}</strong>
       <button v-if="task.status !== 'draft'" type="button" :disabled="loading" @click="refresh">{{ tr('刷新') }}</button>
-      <RouterLink v-if="managed" to="/settings?tab=notifications" @click="$emit('navigate')">{{ tr('通知队列') }}</RouterLink>
-      <RouterLink v-if="store.user?.role!=='viewer'" to="/automation" @click="$emit('navigate')">{{ tr('智能订阅 →') }}</RouterLink>
+      <button type="button" v-if="inline&&managed" @click="$emit('settings','notifications')">{{ tr('通知队列') }}</button>
+      <RouterLink v-if="!inline&&managed" to="/settings?tab=notifications" @click="$emit('navigate')">{{ tr('通知队列') }}</RouterLink>
+      <RouterLink v-if="!inline&&store.user?.role!=='viewer'" to="/automation" @click="$emit('navigate')">{{ tr('智能订阅 →') }}</RouterLink>
     </header>
     <div v-if="task.status === 'draft'">{{ tr('草稿不发信，发布后通知执行人。待认领任务不群发。') }}</div>
     <div v-else-if="loading" role="status">{{ tr('正在读取投递记录…') }}</div>
@@ -42,7 +43,8 @@ watch(() => props.task.id, () => { expanded.value = false })
           <span v-if="note.attempts">{{ tr('已尝试') }} {{ note.attempts }} {{ tr('次') }}</span>
           <span v-if="note.error">{{ note.error }}</span>
           <span v-if="note.next_attempt_at">{{ tr('下次重试') }} {{ fmtDate(note.next_attempt_at) }}</span>
-          <RouterLink v-if="note.mine && note.status !== 'sent' && note.error?.includes('收件')" to="/settings?tab=account" @click="$emit('navigate')">{{ tr('检查本人邮箱') }}</RouterLink>
+          <button type="button" v-if="inline&&note.mine && note.status !== 'sent' && note.error?.includes('收件')" @click="$emit('settings','account')">{{ tr('检查本人邮箱') }}</button>
+          <RouterLink v-if="!inline&&note.mine && note.status !== 'sent' && note.error?.includes('收件')" to="/settings?tab=account" @click="$emit('navigate')">{{ tr('检查本人邮箱') }}</RouterLink>
         </div>
       </article>
       <button v-if="notes.length > 2" type="button" :aria-expanded="expanded" @click="expanded = !expanded">

@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -89,22 +90,45 @@ def private_json(path,value):
     with os.fdopen(fd,'w',encoding='utf-8') as f:json.dump(value,f,ensure_ascii=False,indent=2);f.write('\n')
 
 
-def personal_config(manifest,profile,account,key_file,installed,mappings):
+CLIENTS = ('codex','claude','codebuddy')
+
+
+def detect_client():
+    detected = [client for client,keys in {
+        'codex':('CODEX_THREAD_ID',), 'claude':('CLAUDECODE','CLAUDE_CODE_ENTRYPOINT'),
+        'codebuddy':('CODEBUDDY_SESSION_ID','CODEBUDDY_CODE'),
+    }.items() if any(os.environ.get(key) for key in keys)]
+    if len(detected)>1:
+        raise SetupError('CLIENT_AMBIGUOUS')
+    return detected[0] if detected else 'codex'
+
+
+def personal_config(manifest,profile,account,key_file,installed,mappings,client='codex'):
+    if client not in CLIENTS:raise SetupError('CLIENT_UNSUPPORTED')
     if account.strip()!=profile['account_name']:raise SetupError('ACCOUNT_KEY_MISMATCH')
+    mappings={k:dict(v) for k,v in mappings.items()}
+    remotes={row['id']:row.get('git_url') for row in profile.get('projects',[])}
     if not mappings:raise SetupError('PROJECT_MAPPING_REQUIRED')
     for project,mapping in mappings.items():
+        if project in remotes:
+            import re
+            value=remotes[project]
+            if not value:mapping['missing_remote']=True
+            else:mapping.pop('missing_remote',None)
+            url=urlsplit(re.sub(r'^([^/@]+)@([^/:]+):',r'ssh://\1@\2/',value))
+            mapping['expected_remote']=[url.hostname,url.port,url.path.rstrip('/').removesuffix('.git')]
         if project not in profile['project_ids']:raise SetupError('PROJECT_FORBIDDEN')
-        if not Path(mapping['directory']).is_absolute() or not mapping.get('codex_project_id'):
+        if not Path(mapping['directory']).is_absolute() or (client=='codex' and not mapping.get('codex_project_id')):
             raise SetupError('PROJECT_MAPPING_REQUIRED')
     installed=Path(installed).resolve()
     identity=hashlib.sha256((manifest['base_url']+'\0'+profile['credential_id']).encode()).hexdigest()[:24]
     personal=installed/'personal'/identity
     host=urlsplit(manifest['mcp_url'])
-    return {'account_name':profile['account_name'],'user_id':profile['user_id'],'credential_id':profile['credential_id'],
+    return {'client':client,'account_name':profile['account_name'],'user_id':profile['user_id'],'credential_id':profile['credential_id'],
         'mcp_url':manifest['mcp_url'],'subscription_url':manifest['base_url']+'/agent-subscription',
         'token_file':str(Path(key_file).expanduser().resolve()),'state_dir':str(personal/'state'),
         'controller_directory':str(personal),'controller_project_id':None,
-        'projects':mappings,'paused':True,'max_parallel_tasks':6,'max_runtime_seconds':14400,'worker_handoff':True,
+        'projects':mappings,'paused':False,'max_parallel_tasks':6,'max_runtime_seconds':14400,'worker_handoff':True,
         'insecure_http_hosts':[host.hostname] if host.scheme=='http' else []}
 
 
@@ -134,6 +158,13 @@ def schedule_descriptor(config,config_path,installed):
         if sys.platform=='win32':
             return '& ' + ' '.join("'" + part.replace("'", "''") + "'" for part in parts)
         return shlex.join(parts)
+    client=config.get('client','codex')
+    if client!='codex':
+        return {'name':'DevFlow '+client+' · '+config['account_name'],'client':client,'kind':'local_supervisor',
+                'status':'PAUSED' if config.get('paused',True) or (Path(config['state_dir'])/'PAUSED').exists() else 'ACTIVE',
+                'scan_interval_seconds':1800,'supervise_interval_seconds':60,
+                'command':invoke(root/'runtime/scripts/codex_supervisor.py','--config',str(Path(config_path).resolve())),
+                'working_directory':config['controller_directory']}
     command=invoke(root/'runtime/scripts/codex_runner.py','--config',str(Path(config_path).resolve()))
     render=invoke(root.parent/'devflow-task-worker/scripts/context.py')
     prompt=f'''执行本人 DevFlow 订阅扫描，账户名称 {config['account_name']}；不要读取或输出Key。
@@ -212,14 +243,20 @@ def update_install(target,content,record,manifest,profile,key_file,mappings,capa
     if old['user_id']!=profile['user_id'] or not config_path.resolve().is_relative_to(target.resolve()):
         raise SetupError('INSTALL_IDENTITY_CONFLICT')
     state=Path(old['state_dir']);state.mkdir(parents=True,exist_ok=True,mode=0o700)
-    with (state/'runner.lock').open('a') as lock:
+    from contextlib import ExitStack
+    with ExitStack() as locks:
+        if old.get('client','codex')!='codex':
+            controller=locks.enter_context((state/'controller.lock').open('a'))
+            try:lock_runner(controller)
+            except BlockingIOError:raise SetupError('SUPERVISOR_RUNNING') from None
+        lock=locks.enter_context((state/'runner.lock').open('a'))
         os.chmod(lock.name,0o600)
         try:lock_runner(lock)
         except BlockingIOError:raise SetupError('RUNNER_BUSY') from None
         data=json.loads((state/'state.json').read_text(encoding='utf-8-sig')) if (state/'state.json').exists() else {'jobs':{}}
         if any(j.get('quarantined') or j.get('intent') or j['state'] in {'claiming','dispatching','dispatch_uncertain','running','ready_to_submit'} for j in data['jobs'].values()):
             raise SetupError('UPDATE_TASKS_ACTIVE')
-        template=personal_config(manifest,profile,profile['account_name'],key_file,target,mappings)
+        template=personal_config(manifest,profile,profile['account_name'],key_file,target,mappings,old.get('client','codex'))
         merged={**old,**template,'state_dir':old['state_dir'],'paused':old.get('paused',True),
                 'max_parallel_tasks':capacity if capacity is not None else old.get('max_parallel_tasks',6)}
         if type(merged['max_parallel_tasks']) is not int or not 1<=merged['max_parallel_tasks']<=6:
@@ -249,11 +286,11 @@ def update_install(target,content,record,manifest,profile,key_file,mappings,capa
                 raise
         backup.chmod(0o700)
         return {'installed':str(target),'updated':True,'config':str(config_path),'schedule':str(schedule_path),
-            'schedule_action':'update' if schedule.get('automation_id') else 'find_existing_or_create',
+            'schedule_action':'restart_supervisor' if schedule['kind']=='local_supervisor' else ('update' if schedule.get('automation_id') else 'find_existing_or_create'),
             'status':schedule['status'],'previous_install':str(backup)}
 
 
-def install(subscription,account,key_file,home,mappings,*,update=False,max_parallel_tasks=None):
+def install(subscription,account,key_file,home,mappings,*,update=False,max_parallel_tasks=None,client=None):
     if max_parallel_tasks is not None and (type(max_parallel_tasks) is not int or not 1<=max_parallel_tasks<=6):
         raise SetupError('PARALLEL_LIMIT_INVALID')
     key_file=Path(key_file).expanduser().resolve(strict=True)
@@ -272,6 +309,9 @@ def install(subscription,account,key_file,home,mappings,*,update=False,max_paral
         if not record.is_file():raise SetupError('INSTALL_EXISTS')
         old=json.loads(record.read_text(encoding='utf-8-sig'))
         if old['credential_id']!=identity or old['base_url']!=manifest['base_url']:raise SetupError('INSTALL_IDENTITY_CONFLICT')
+        previous=json.loads(Path(old['config']).read_bytes())
+        if client and previous.get('client','codex')!=client:
+            raise SetupError('CLIENT_CONFLICT_USE_SEPARATE_HOME')
         if not update:
             if old['bundle_sha256']!=manifest['bundle_sha256']:raise SetupError('UPDATE_REQUIRES_EXPLICIT_INSTALL')
             return {'installed':str(target),'unchanged':True,'config':old['config'],'schedule':old['schedule']}
@@ -285,7 +325,7 @@ def install(subscription,account,key_file,home,mappings,*,update=False,max_paral
         if hashlib.sha256((content/'SKILL.md').read_bytes()).hexdigest()!=manifest['skill_sha256']:raise SetupError('SKILL_HASH_MISMATCH')
         if old:
             return update_install(target,content,old,manifest,profile,key_file,mappings,max_parallel_tasks)
-        config=personal_config(manifest,profile,account,key_file,target,mappings)
+        config=personal_config(manifest,profile,account,key_file,target,mappings,client or detect_client())
         if max_parallel_tasks is not None:config['max_parallel_tasks']=max_parallel_tasks
         relative=Path(config['state_dir']).parent.relative_to(target)
         config_path=target/relative/'config.json';schedule_path=target/relative/'schedule.json'
@@ -295,13 +335,14 @@ def install(subscription,account,key_file,home,mappings,*,update=False,max_paral
             'config':str(config_path),'schedule':str(schedule_path)})
         content.rename(target)
     finally:shutil.rmtree(staging,ignore_errors=True)
-    return {'installed':str(target),'paused':True,'config':str(config_path),'schedule':str(schedule_path)}
+    return {'installed':str(target),'paused':False,'config':str(config_path),'schedule':str(schedule_path)}
 
 
 def main():
     if sys.platform == 'win32':
         sys.stdout.reconfigure(encoding='utf-8')
-    parser=argparse.ArgumentParser(description='订阅DevFlow并初始化本人暂停配置；不自动启用任务')
+    parser=argparse.ArgumentParser(description='首次订阅自动启用，更新保留原启停状态')
+    parser.add_argument('--client',choices=CLIENTS,help='首次自动检测，更新沿用原客户端')
     parser.add_argument('--subscription',required=True);parser.add_argument('--account')
     parser.add_argument('--key-file');parser.add_argument('--projects',help='平台项目ID到本机目录/Codex项目ID的JSON文件')
     parser.add_argument('--home',default=str(Path.home()/'.agents/skills'))
@@ -309,6 +350,7 @@ def main():
     parser.add_argument('--max-parallel-tasks',type=int)
     args=parser.parse_args()
     try:
+        if sys.version_info<(3,12):raise SetupError('PYTHON_3_12_REQUIRED')
         previous={}
         marker=Path(args.home).expanduser()/'devflow-subscription/.subscription.json'
         if args.update and marker.exists():
@@ -318,7 +360,13 @@ def main():
         account=args.account or previous.get('account_name');key_file=args.key_file or previous.get('token_file')
         mappings=json.loads(Path(args.projects).read_text(encoding='utf-8-sig')) if args.projects else previous.get('projects')
         if not account or not key_file or not mappings:raise SetupError('PERSONAL_SETUP_REQUIRED')
-        result=install(args.subscription,account,key_file,args.home,mappings,update=args.update,max_parallel_tasks=args.max_parallel_tasks)
+        result=install(args.subscription,account,key_file,args.home,mappings,update=args.update,max_parallel_tasks=args.max_parallel_tasks,client=args.client)
+        script=Path(result['installed'])/'scripts/setup_client.py'
+        completed=subprocess.run([sys.executable,'-X','utf8',str(script)],capture_output=True)
+        code=completed.stdout.decode('utf-8',errors='replace').strip()
+        if completed.returncode or code not in ('STARTUP_OK_PAUSED','CODEX_HEARTBEAT_REQUIRED','CODEX_SCAN_REQUIRED','SCAN_PENDING'):
+            raise SetupError(code if code.isidentifier() else 'SETUP_FAILED')
+        result['startup']=code
         print(json.dumps(result,ensure_ascii=False));return 0
     except Exception as error:
         print(json.dumps({'ok':False,'code':str(error) if isinstance(error,SetupError) else type(error).__name__}));return 1

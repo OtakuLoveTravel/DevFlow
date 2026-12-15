@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -20,7 +21,11 @@ def service_plist(python, script, config_path, config):
     label = 'com.devflow.codex-supervisor'
     if identity:
         label += '-' + hashlib.sha256(identity.encode()).hexdigest()[:16]
-    return {'Label':label,
+    paths = [p for p in os.get_exec_path() if Path(p).is_absolute()]
+    extra = {'EnvironmentVariables':{'PATH':os.pathsep.join(paths)}}
+    if config.get('client','codex')!='codex':
+        label += '-'+config['client']
+    return {**extra,'Label':label,
             'ProgramArguments':[str(python),str(script),'--config',str(Path(config_path).resolve())],
             'WorkingDirectory':config['controller_directory'], 'RunAtLoad':True,'KeepAlive':True,'ThrottleInterval':30,
             'StandardOutPath':str(root/'supervisor.stdout.log'),'StandardErrorPath':str(root/'supervisor.stderr.log')}
@@ -29,7 +34,7 @@ def service_plist(python, script, config_path, config):
 def main():
     if sys.platform == 'win32':
         sys.stdout.reconfigure(encoding='utf-8')
-    p=argparse.ArgumentParser(description='独立租约监督；每分钟检查，不启动开发会话')
+    p=argparse.ArgumentParser(description='个人订阅监督及 CLI 客户端定时调度')
     p.add_argument('--config',required=True)
     p.add_argument('--print-plist',action='store_true')
     args=p.parse_args(); path=Path(args.config).resolve();config=json.loads(path.read_text(encoding='utf-8-sig'))
@@ -39,6 +44,9 @@ def main():
         return
     stop=threading.Event()
     for signum in (signal.SIGTERM,signal.SIGINT):signal.signal(signum,lambda *_:stop.set())
+    if config.get('client','codex')!='codex':
+        from task_center.agent_runner.cli_dispatch import serve
+        return serve(path,config,stop)
     runner=Path(__file__).with_name('codex_runner.py')
     while not stop.is_set():
         health={'pid':__import__('os').getpid(),'checked_at':time.time()}

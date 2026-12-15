@@ -83,6 +83,9 @@ def state_lock(directory):
 
 def validate_config(config):
     parallel_limit(config)
+    client=config.get('client','codex')
+    if client not in ('codex','claude','codebuddy') or (client!='codex' and not config.get('worker_handoff')):
+        raise RunnerError('CLIENT_CONFIG_INVALID')
     url = urlsplit(config['mcp_url'])
     allowed_http = {'localhost', '127.0.0.1', '::1', *config.get('insecure_http_hosts', [])}
     if url.scheme != 'https' and not (url.scheme == 'http' and url.hostname in allowed_http):
@@ -95,7 +98,7 @@ def validate_config(config):
     if not key.read_text(encoding='utf-8-sig').strip():
         raise RunnerError('KEY_EMPTY')
     for value in config.get('projects', {}).values():
-        if not Path(value['directory']).is_absolute() or not value.get('codex_project_id'):
+        if not Path(value['directory']).is_absolute() or (client=='codex' and not value.get('codex_project_id')):
             raise RunnerError('PROJECT_MAPPING_REQUIRED')
 
 
@@ -347,6 +350,8 @@ class Runner:
             raise RunnerError('GIT_URL_MISSING')
         if canonical_remote(git(directory, 'remote', 'get-url', 'origin')) != canonical_remote(context['git_url']):
             raise RunnerError('GIT_REMOTE_MISMATCH')
+        if (context.get('customer_id') or task.get('customer_id')) and not context.get('git_branch'):
+            raise RunnerError('CUSTOMER_BRANCH_MISSING')
         if context.get('git_branch') and git(directory, 'branch', '--show-current') != context['git_branch']:
             raise RunnerError('GIT_BRANCH_MISMATCH')
         if not allow_dirty and git(directory, 'status', '--porcelain'):
@@ -434,7 +439,7 @@ class Runner:
         if record['fingerprint'] != self.worktree_fingerprint(directory):
             raise RunnerError('RESUME_WORKTREE_CHANGED')
 
-    async def scan(self):
+    async def scan(self, *, allow_dispatch=True):
         if self.paused():
             return {'paused':True, 'dispatches':[], 'submitted':[], 'drafts':[], 'issues':[]}
         limit = parallel_limit(self.config)
@@ -461,6 +466,7 @@ class Runner:
         result['drafts'] = [{'id': t['id'], 'number': t.get('number'), 'title': t['title']} for t in drafts]
         rows = await self.pages(['todo', 'in_progress', 'pending_review'])
         for row in rows:
+            if not allow_dispatch:break
             ident = row['id']
             old = self.state['jobs'].get(ident)
             if old and old['state'] != 'pending_review':
@@ -499,8 +505,10 @@ class Runner:
                 if resumption:
                     self.validate_resumption(task, resumption, directory)
                 # A pending_review record can be dispatched again only after a real return.
+                client = self.config.get('client','codex')
+                project_id = mapping['codex_project_id'] if client=='codex' else task['project_id']
                 job = {'task_id': ident, 'run_id': str(uuid.uuid4()), 'state': 'claiming', 'directory': str(directory),
-                       'project_id': mapping['codex_project_id'], 'version': task['version'], 'snapshot': task,
+                       'project_id': project_id, 'version': task['version'], 'snapshot': task,
                        'started_at': self.now(), 'last_activity_at': self.now(), 'last_report_at': self.now(),
                        'progress': task.get('progress', 0), 'note': '已领取，等待指定项目会话启动',
                        'base_head': resumption['base_head'] if resumption else git(directory, 'rev-parse', 'HEAD', optional=True),
@@ -532,7 +540,8 @@ class Runner:
                     del self.state['resumptions'][ident]
                     self.save()
                 result['dispatches'].append({'task_id': ident, 'run_id': job['run_id'], 'title': task['title'],
-                    'target': {'type': 'project', 'projectId': mapping['codex_project_id'], 'environment': {'type': 'local'}},
+                    'target': ({'type':'project','projectId':project_id,'environment':{'type':'local'}} if client=='codex'
+                               else {'type':'cli','client':client,'directory':str(directory)}),
                     'prompt': self.prompt(job)})
             except Exception as error:
                 result['issues'].append({'task_id': ident, 'code': self.error_code(error)})

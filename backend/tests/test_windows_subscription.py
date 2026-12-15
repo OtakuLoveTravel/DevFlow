@@ -94,7 +94,7 @@ def test_cli_status_with_bom_and_non_ascii_paths(tmp_path):
     path.write_text(json.dumps(config,ensure_ascii=False),encoding='utf-8-sig')
     result=subprocess.run([sys.executable,str(root/'runtime/scripts/codex_runner.py'),'--config',str(path),'status'],
                           capture_output=True,check=True,cwd=target)
-    assert json.loads(result.stdout)['paused'] and b'test-only' not in result.stdout
+    assert not json.loads(result.stdout)['paused'] and b'test-only' not in result.stdout
 
 
 def test_update_never_sends_existing_key_to_a_different_server(tmp_path,monkeypatch,capsys):

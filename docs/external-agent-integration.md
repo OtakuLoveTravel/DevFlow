@@ -2,7 +2,7 @@
 
 日期：2026-12-11。状态：对接方案；现有 MCP 能力已按当前源码静态核对，自动调度器及三类客户端闭环未实施、未联调。本次仅交付文档，没有安装或启用本机定时任务。
 
-后续实施更新：Codex 本机扫描、指定项目桌面会话和租约监督已启用，实际配置、验收证据及限制见 [Codex 执行器操作说明](codex-runner-operations.md)。本文其余内容保留为通用目标方案，不能据此认定 Claude Code、CodeBuddy 或服务器无桌面适配已完成。
+后续实施更新：Codex 本机扫描、指定项目桌面会话和租约监督已启用，实际配置、验收证据及限制见 [Codex 执行器操作说明](codex-runner-operations.md)。Claude Code 和 CodeBuddy Code 已提供本机 CLI 适配和模拟进程测试，实际接入步骤与验证边界见[个人智能订阅](agent-subscription.md)。本文其余内容保留为通用目标方案。
 
 适用对象：使用 Codex、Claude Code、CodeBuddy Code 等本地编码智能体的研发人员及集成开发者。本文将用户所述“code boddy”按 CodeBuddy 理解。
 

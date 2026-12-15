@@ -15,7 +15,7 @@ it('只输出已配置的订阅地址，要求本人启用且不带入凭证', (
   expect(subscriptionPrompt(null)).toBe('')
   const prompt = subscriptionPrompt('https://devflow.test/agent-subscription')
   expect(prompt).toContain('https://devflow.test/agent-subscription')
-  expect(prompt).toContain('暂停')
+  expect(prompt).toContain('首次订阅直接启用')
   expect(prompt).toContain('本人')
 })
 
@@ -56,4 +56,12 @@ it('切换范围或登录账号立即清空旧数据，旧请求不会覆盖新�
   } finally {
     scope.stop()
   }
+})
+
+it.each(['codex','claude','codebuddy'] as const)('为 %s 生成独立的订阅说明', client => {
+  const prompt = subscriptionPrompt('https://devflow.test/agent-subscription', client)
+  expect(prompt).toContain('--client '+client)
+  expect(prompt).toContain(client==='codex'?'项目 ID':'--home ~/.'+client+'/skills')
+  expect(prompt).toContain('https://devflow.test/agent-subscription')
+  expect(subscriptionPrompt(null,client)).toBe('')
 })

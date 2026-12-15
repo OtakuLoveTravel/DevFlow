@@ -24,14 +24,17 @@ async function save(){
  if(saving.value)return
  if(!form.project_id||!form.local_directory.trim()){ElMessage.warning(t('请选择项目并填写本人本地目录'));return}
  saving.value=true
- try{await api('/workspaces','PUT',{project_id:form.project_id,customer_id:form.customer_id||null,local_directory:form.local_directory});dialog.value=false;await load();ElMessage.success(t('本人工作区已保存'))}
+ try{await api('/workspaces','PUT',{project_id:form.project_id,customer_id:form.customer_id||null,local_directory:form.local_directory});dialog.value=false;await load();emit('saved');ElMessage.success(t('本人工作区已保存'))}
  catch(e){ElMessage.error((e as Error).message)}finally{saving.value=false}
 }
 async function remove(row:Row){if(saving.value)return;saving.value=true;try{await api('/workspaces/'+row.id,'DELETE');await load()}catch(e){ElMessage.error((e as Error).message)}finally{saving.value=false}}
-onMounted(load)
+const props=defineProps<{entry?:Row}>()
+const emit=defineEmits(['saved','dismiss'])
+onMounted(()=>props.entry?edit(props.entry):load())
+watch(dialog,open=>{if(!open&&props.entry&&!saving.value)emit('dismiss')})
 </script>
 <template>
- <div class="workspace-settings settings-workspace list-workspace"><div class="section-toolbar"><div><h3>{{ t('我的本地工作区') }}</h3><p class="muted">{{ t('目录仅本人可见。未指定客户时作为项目默认目录；客户目录优先使用。') }}</p></div><el-button :disabled="saving" @click="editBatch">{{ t('批量配置项目目录') }}</el-button><el-button type="primary" :disabled="saving" @click="edit()">{{ t('新增本人目录') }}</el-button></div>
+ <div v-if="!entry" class="workspace-settings settings-workspace list-workspace"><div class="section-toolbar"><div><h3>{{ t('我的本地工作区') }}</h3><p class="muted">{{ t('目录仅本人可见。未指定客户时作为项目默认目录；客户目录优先使用。') }}</p></div><el-button :disabled="saving" @click="editBatch">{{ t('批量配置项目目录') }}</el-button><el-button type="primary" :disabled="saving" @click="edit()">{{ t('新增本人目录') }}</el-button></div>
  <el-alert :title="t('待配置 {v0} / {v1} 个项目。客户专用目录仅适用于对应客户。',{v0:missing,v1:checklist.length})" :type="missing?'warning':'success'" :closable="false"/>
  <div class="directory-panels"><section class="directory-section"><h4>{{t('授权项目')}}</h4><div class="list-search-toolbar"><el-input v-model="projectKeyword" clearable :placeholder="t('搜索授权项目、目录或配置状态')" :aria-label="t('搜索授权项目、目录或配置状态')"/></div><QuickFilters v-model="projectQuick" :options="projectQuickOptions" :label="t('项目目录快捷筛选')"/><div class="directory-table"><el-table :data="projectRows" v-loading="loading" height="100%" :empty-text="t('暂无匹配项目')"><el-table-column prop="name" :label="t('授权项目')"/><el-table-column :label="t('配置状态')"><template #default="{row}"><el-tag :type="row.configured?'success':'warning'">{{row.configured?t('已配置'):t('待配置')}}</el-tag></template></el-table-column><el-table-column :label="t('本人目录')" min-width="155">
  <template #default="{row}">

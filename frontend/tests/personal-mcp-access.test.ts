@@ -13,3 +13,15 @@ afterEach(()=>vi.unstubAllGlobals())
 it('普通成员仅显示代表自己的凭证，包括管理员代建凭证',async()=>{const {app,state}=mount();await flush();state.credentials=[{id:'own',user_id:'u',created_by:'u'},{id:'delegated',user_id:'u',created_by:'admin'},{id:'other',user_id:'v',created_by:'u'}];expect(state.filteredCredentials.map((r:any)=>r.id)).toEqual(['own','delegated']);expect(state.credentialMembers.map((r:any)=>r.id)).toEqual(['u']);app.unmount()})
 it('管理员显示全部凭证及代表成员选项',async()=>{const {app,state}=mount('admin');await flush();state.credentials=[{id:'own',user_id:'u'},{id:'other',user_id:'v'}];expect(state.filteredCredentials).toHaveLength(2);expect(state.credentialMembers).toHaveLength(2);app.unmount()})
 it('普通成员创建时固定为本人，永久令牌保持原规则',async()=>{const {app,state}=mount();await flush();state.openCredential();Object.assign(state.credential,{name:'本人的Agent',user_id:'v',project_ids:['p'],permanent:true});vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({token:'synthetic-token'})));await state.saveCredential();const request=vi.mocked(fetch).mock.calls.find(([,o])=>o?.method==='POST')!;const body=JSON.parse(String(request[1]!.body));expect(body.user_id).toBe('u');expect(body.permanent).toBe(true);expect(body).not.toHaveProperty('expires_in_days');app.unmount()})
+
+it('留空授权项目时由服务端按代表成员的权限确定范围',async()=>{
+ const {app,state}=mount('admin')
+ await flush()
+ state.openCredential()
+ Object.assign(state.credential,{name:'代理',user_id:'v'})
+ vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({token:'synthetic-token'})))
+ await state.saveCredential()
+ const request=vi.mocked(fetch).mock.calls.find(([,o])=>o?.method==='POST')!
+ expect(JSON.parse(String(request[1]!.body))).toMatchObject({user_id:'v',project_ids:[]})
+ app.unmount()
+})

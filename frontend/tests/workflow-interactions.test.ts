@@ -259,7 +259,7 @@ describe('项目工作流真实组件交互',()=>{
 
 describe('新建任务附件选择',()=>{
  it('多文件选择保留本地队列，移除与保存传递不提前写请求',async()=>{
-  const {state,app}=mount(TaskForm);await flush();const a=new File(['需求内容'],'需求.md',{type:'text/plain',lastModified:1}),b=new File(['说明'],'说明.txt',{type:'text/plain',lastModified:2});state.addAttachments([a,b]);expect(state.attachments).toHaveLength(2);state.addAttachments([a]);expect(state.attachments).toHaveLength(2);expect(writes()).toHaveLength(0);state.removeAttachment(state.attachments[0].uid);expect(state.attachments.map((row:any)=>row.file.name)).toEqual(['说明.txt']);const save=vi.fn();(app as any)._instance.vnode.props={onSave:save};state.form.title='附件任务';state.form.owner_team_id='t';state.submit();expect(save).toHaveBeenCalled();expect(save.mock.calls[0]![1][0].file.name).toBe('说明.txt');app.unmount()
+  const {state,app}=mount(TaskForm);await flush();const a=new File(['需求内容'],'需求.md',{type:'text/plain',lastModified:1}),b=new File(['说明'],'说明.txt',{type:'text/plain',lastModified:2});state.addAttachments([a,b]);expect(state.attachments).toHaveLength(2);state.addAttachments([a]);expect(state.attachments).toHaveLength(2);expect(writes()).toHaveLength(0);state.removeAttachment(state.attachments[0].uid);expect(state.attachments.map((row:any)=>row.file.name)).toEqual(['说明.txt']);const save=vi.fn();(app as any)._instance.vnode.props={onSave:save};state.form.title='附件任务';state.form.customer_id='c';state.form.owner_team_id='t';state.submit();expect(save).toHaveBeenCalled();expect(save.mock.calls[0]![1][0].file.name).toBe('说明.txt');app.unmount()
  })
  it('空文件、非法类型、超限文件不进入队列，忙碌时不改队列',async()=>{
   const {state,app}=mount(TaskForm,{busy:true});await flush();state.addAttachments([new File(['x'],'说明.txt')]);expect(state.attachments).toHaveLength(0);app.unmount();const second=mount(TaskForm);await flush();second.state.addAttachments([new File([],'空.txt'),new File(['x'],'脚本.exe'),new File([new Uint8Array(20*1024*1024+1)],'超大.txt')]);expect(second.state.attachments).toHaveLength(0);second.state.addAttachments(Array.from({length:21},(_,i)=>new File(['x'],i+'.txt')));expect(second.state.attachments).toHaveLength(20);second.app.unmount()
@@ -287,7 +287,7 @@ it('详情编辑草稿只提交实际变化字段，执行方式走专用接口�
 
 it('精简任务可直接确认发布，不要求额外填写验收人与交付验收标准',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'draft',allowed_actions:['publish','edit'],acceptor_id:null,deliverable:'',acceptance_criteria:'',version:7};await state.beginAction('publish');expect(state.edit).toBe(false);expect(state.actionName).toBe('publish');await state.execute('publish',state.actionData);expect(writes().some(([path])=>path==='/api/v1/tasks/task/publish')).toBe(true);app.unmount()})
 
-it('精简表单不回传历史预计日期和手填计划工时',async()=>{let payload:any;const {state,app}=mount(TaskForm,{onSave:(value:any)=>payload=value});await flush();Object.assign(state.form,{title:'精简任务',project_id:'p',owner_team_id:'t',start_date:'2026-01-01',test_date:'2026-01-02',review_date:'2026-01-03',release_date:'2026-01-04',estimated_minutes:240});state.submit();expect(payload).toBeDefined();for(const key of ['start_date','test_date','review_date','release_date','estimated_minutes'])expect(payload).not.toHaveProperty(key);app.unmount()})
+it('精简表单不回传历史预计日期和手填计划工时',async()=>{let payload:any;const {state,app}=mount(TaskForm,{onSave:(value:any)=>payload=value});await flush();Object.assign(state.form,{title:'精简任务',customer_id:'c',project_id:'p',owner_team_id:'t',start_date:'2026-01-01',test_date:'2026-01-02',review_date:'2026-01-03',release_date:'2026-01-04',estimated_minutes:240});state.submit();expect(payload).toBeDefined();for(const key of ['start_date','test_date','review_date','release_date','estimated_minutes'])expect(payload).not.toHaveProperty(key);app.unmount()})
 
 it('普通成员根据后端任务动作显示草稿编辑与发布能力',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'draft',owner_ids:['u'],allowed_actions:['edit','publish','set_owners'],version:1};expect(state.manager).toBe(true);expect(state.actions).toContain('publish');app.unmount()})
 it('执行人筛选带入请求并在筛选变化后回到第一页',async()=>{const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.page=4;state.filters.assignee_id='v';await flush();expect(state.page).toBe(1);expect(vi.mocked(fetch).mock.calls.some(([url])=>String(url).includes('assignee_id=v'))).toBe(true);state.filters.assignee_id='';await flush();expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).not.toContain('assignee_id=');app.unmount()})
@@ -348,7 +348,7 @@ it('建单附件接受20 MiB，拒绝超限文件与第21个附件',async()=>{
 it('切换类型时隔离新建材料，切回工单仍能继续填写',async()=>{
  let saved:any
  const {state,app}=mount(TaskForm,{onSave:(value:any)=>saved=value})
- Object.assign(state.form,{type:'ticket',title:'导出字段缺失',acceptor_id:'v',require_file:true})
+ Object.assign(state.form,{type:'ticket',title:'导出字段缺失',customer_id:'c',acceptor_id:'v',require_file:true})
  await flush()
  state.form.fields.symptom='本月缺列'
  state.form.type='bug'
@@ -456,7 +456,7 @@ it('只读成员跨项目建单，默认由该项目负责人验收，停用登�
  const {state,store,app}=mount(TaskForm,{onSave:(body:any)=>saved=body},'viewer')
  store.users=[store.user!,{id:'v',name:'项目主管',active:false,role:'member'},{id:'outside',name:'组外成员'}]
  store.projects=[{id:'p',members:[]},{id:'q',manager_ids:['v'],members:[{user_id:'v',role:'manager'}],team_ids:['t']}]
- state.form.project_id='q';state.form.title='自建需求';await flush()
+ state.form.project_id='q';state.form.title='自建需求';state.form.customer_id='c';await flush()
  expect(state.projectUsers.map((u:any)=>u.id)).toEqual(['v'])
  expect(state.form.owner_ids).toEqual(['v'])
  state.submit()
@@ -468,7 +468,7 @@ it('验收人排除只读角色、保留停用成员，负责人是只读时默�
  const {state,app,store}=mount(TaskForm,{onSave:(body:any)=>saved=body},'admin')
  store.users=[store.user!,{id:'read',name:'查看人',role:'viewer'},{id:'lead',name:'项目经理',active:false,role:'member'}]
  store.projects=[{id:'q',manager_ids:['read','lead'],members:[{user_id:'read'},{user_id:'lead'}],team_ids:['t']}]
- Object.assign(state.form,{project_id:'q',title:'验收人检查',owner_ids:['read']})
+ Object.assign(state.form,{project_id:'q',title:'验收人检查',customer_id:'c',owner_ids:['read']})
  await flush()
  expect(state.projectOwners.map((u:any)=>u.id)).toContain('u')
  expect(state.acceptors.map((u:any)=>u.id)).toEqual(['u','lead'])
@@ -493,5 +493,59 @@ it('只读成员能在任务中心查看已删除任务，不出现可越权的�
  await state.openRecycled();await flush()
  expect(vi.mocked(fetch).mock.calls.some(([url])=>String(url).includes('include_published=true'))).toBe(true)
  expect(state.moreRowActions({id:'v',status:'todo',allowed_actions:[]})).toEqual([])
+ app.unmount()
+})
+
+it('创建任务须选客户，清空选择后不能保存',async()=>{
+ const save=vi.fn()
+ const {state,app}=mount(TaskForm,{onSave:save})
+ await flush()
+ Object.assign(state.form,{title:'新建任务',project_id:'p',owner_team_id:'t',owner_ids:['u'],customer_id:null})
+ state.submit()
+ expect(save).not.toHaveBeenCalled()
+ state.form.customer_id='c'
+ state.submit()
+ expect(save.mock.calls[0]![0].customer_id).toBe('c')
+ state.form.customer_id=''
+ state.submit()
+ expect(save).toHaveBeenCalledTimes(1)
+ app.unmount()
+})
+
+import AutomationPanel from '../src/components/AutomationPanel.vue'
+it('订阅缺项按原任务打开操作，保留项目、客户与列表筛选',async()=>{
+ const {state,app}=mount(AutomationPanel)
+ await flush()
+ const row={id:'task',project_id:'p',customer_id:'customer',customer:'客户'}
+ state.data={tasks:[],projects:[{id:'p',name:'项目',can_manage:true}]}
+ state.phase='missing'
+ for(const action of ['edit','set_execution_mode','set_ai_execution','resume','deliveries']){
+   state.repair(action,row)
+   expect(state.selection).toEqual({id:'task',action})
+ }
+ state.repair('workspace',row)
+ expect(state.entry).toMatchObject({project_id:'p',customer_id:'customer'})
+ state.repair('credential',row)
+ expect(state.issueFor).toEqual({projectId:'p'})
+ state.repair('branch',row)
+ expect(state.projectEdit).toMatchObject({projectId:'p',customerId:'customer'})
+ expect(state.phase).toBe('missing')
+ expect(writes()).toHaveLength(0)
+ app.unmount()
+})
+it('订阅页维护项目只提交 Git 地址，普通成员不能打开无权维护的分支',async()=>{
+ const {state,app,store}=mount(AutomationPanel)
+ await flush()
+ store.refresh=vi.fn()
+ state.data={tasks:[],projects:[{id:'p',name:'项目',can_manage:false}]}
+ state.repair('branch',{project_id:'p',customer_id:'c'})
+ expect(state.projectEdit).toBeUndefined()
+ state.data={tasks:[],projects:[{id:'p',name:'项目',can_manage:true}]}
+ state.repair('repository',{project_id:'p'})
+ state.projectEdit.value='https://example.test/project.git'
+ await state.saveProject()
+ const [url,init]=writes()[0]!
+ expect(url).toBe('/api/v1/projects/p')
+ expect(JSON.parse(String(init?.body))).toEqual({git_url:'https://example.test/project.git'})
  app.unmount()
 })

@@ -60,7 +60,8 @@ def main():
             assignment=worker.read_json(worker.project_path(Path(args.render),Path.cwd()))
             print(worker.business_prompt(assignment['task']))
         else:
-            print(json.dumps(context(Path.cwd(),os.environ.get('CODEX_THREAD_ID',''),args.wait),ensure_ascii=False))
+            binding = os.environ.get('DEVFLOW_WORKER_ID') or os.environ.get('CODEX_THREAD_ID','')
+            print(json.dumps(context(Path.cwd(),binding,args.wait),ensure_ascii=False))
         return 0
     except Exception as error:
         code=str(error) if isinstance(error,(ValueError,worker_module().WorkerStopped)) else type(error).__name__

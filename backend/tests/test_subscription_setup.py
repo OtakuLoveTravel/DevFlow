@@ -52,11 +52,11 @@ def test_trusted_origin_never_allows_public_plaintext(tmp_path,monkeypatch):
         m.validate_manifest(url+'/agent-subscription',manifest)
 
 
-def test_personal_config_uses_verified_owner_and_stays_paused(tmp_path):
+def test_personal_config_uses_verified_owner_and_starts_active(tmp_path):
     m=module();key,manifest,profile=resources(tmp_path)
     config=m.personal_config(manifest,profile,'成员甲',key,tmp_path/'installed',{'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}})
     assert config['user_id']=='alice' and config['credential_id']=='key1'
-    assert config['account_name']=='成员甲' and config['paused'] is True
+    assert config['account_name']=='成员甲' and config['paused'] is False
     assert config['mcp_url']=='http://127.0.0.1:8000/mcp'
     assert config['insecure_http_hosts']==['127.0.0.1']
     assert 'private-test-value' not in json.dumps(config)
@@ -92,11 +92,11 @@ def test_different_users_have_separate_state_roots(tmp_path):
     assert first['state_dir']!=second['state_dir']
 
 
-def test_schedule_descriptor_is_paused_and_outside_business_project(tmp_path):
+def test_schedule_descriptor_is_active_and_outside_business_project(tmp_path):
     m=module();key,manifest,p=resources(tmp_path)
     c=m.personal_config(manifest,p,'成员甲',key,tmp_path/'installed',{'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}})
     result=m.schedule_descriptor(c,tmp_path/'config.json',tmp_path/'installed')
-    assert result['status']=='PAUSED' and result['projectId'] is None
+    assert result['status']=='ACTIVE' and result['projectId'] is None
     assert c['controller_directory'] == str(tmp_path/'installed/personal'/Path(c['state_dir']).parent.name)
     assert result['rrule']=='FREQ=MINUTELY;INTERVAL=30'
     assert result['kind']=='heartbeat' and result['destination']=='local'
@@ -118,10 +118,10 @@ def test_install_is_personal_idempotent_and_preserves_pause_choice(tmp_path,mcp_
     monkeypatch.setattr(m,'fetch',fetch)
     mapping={'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}}
     first=m.install('http://127.0.0.1:8000/agent-subscription','成员甲',key,tmp_path/'skills',mapping)
-    config=Path(first['config']);data=json.loads(config.read_text());assert data['paused'] is True
-    data['paused']=False;config.write_text(json.dumps(data))
+    config=Path(first['config']);data=json.loads(config.read_text());assert data['paused'] is False
+    data['paused']=True;config.write_text(json.dumps(data))
     again=m.install('http://127.0.0.1:8000/agent-subscription','成员甲',key,tmp_path/'skills',mapping)
-    assert again['unchanged'] and json.loads(config.read_text())['paused'] is False
+    assert again['unchanged'] and json.loads(config.read_text())['paused'] is True
     assert key.read_text()==mcp_db['token']
     assert Path(first['installed'],'runtime/scripts/codex_runner.py').is_file()
     assert config.stat().st_mode & 0o077==0
@@ -144,7 +144,7 @@ def test_new_personal_config_defaults_to_six_slots(tmp_path):
     m=module();key,manifest,profile=resources(tmp_path)
     result=m.personal_config(manifest,profile,'成员甲',key,tmp_path/'installed',{'p1':{'directory':str(tmp_path),'codex_project_id':'desktop1'}})
     assert result['max_parallel_tasks']==6
-    assert result['paused'] is True
+    assert result['paused'] is False
 
 
 @pytest.fixture
@@ -233,3 +233,22 @@ def test_resubscribe_never_exposes_missing_install_or_new_lock(update_subscripti
             with state_lock(c['state_dir']):pass
     monkeypatch.setattr(m,'atomic_exchange',verify_exchange)
     assert m.install(manifest['base_url']+'/agent-subscription','成员甲',key,target.parent,mapping,update=True)['updated']
+
+
+@pytest.mark.parametrize('client',['claude','codebuddy'])
+def test_cli_update_keeps_client_and_never_replaces_running_supervisor(update_subscription,tmp_path,client):
+    m,key,manifest,_,_,_ = update_subscription
+    args = (manifest['base_url']+'/agent-subscription','成员甲',key,tmp_path/client,{'p1':{'directory':str(tmp_path)}})
+    first = m.install(*args,client=client)
+    config = json.loads(Path(first['config']).read_bytes())
+    state = Path(config['state_dir'])
+    state.mkdir()
+    with (state/'controller.lock').open('a') as controller:
+        m.lock_runner(controller)
+        with pytest.raises(m.SetupError,match='SUPERVISOR_RUNNING'):
+            m.install(*args,update=True)
+    with pytest.raises(m.SetupError,match='CLIENT_CONFLICT'):
+        m.install(*args,update=True,client='codex')
+    updated = m.install(*args,update=True)
+    assert updated['status']=='ACTIVE' and updated['schedule_action']=='restart_supervisor'
+    assert json.loads(Path(updated['schedule']).read_bytes())['client']==client

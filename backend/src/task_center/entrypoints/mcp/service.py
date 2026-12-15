@@ -178,14 +178,19 @@ def issue_credential(db, actor: Principal, data: dict) -> dict:
             raise AppError('VALIDATION_ERROR', f'{key} 必须为字符串列表')
     projects = list(dict.fromkeys(data.get('project_ids', [])))
     scopes = list(dict.fromkeys(data.get('scopes', [])))
-    if not name or len(name) > 100 or not projects or not scopes or not set(scopes) <= SCOPES:
-        raise AppError('VALIDATION_ERROR', '请填写名称、授权项目及有效 scope')
+    if not name or len(name) > 100 or not scopes or not set(scopes) <= SCOPES:
+        raise AppError('VALIDATION_ERROR', '请填写名称及有效 scope')
     allowed = {p['id'] for p in TaskService(db, actor).get_visible_projects()}
     if not set(projects) <= allowed:
         raise AppError('FORBIDDEN', '不能授予未获授权的项目', 403)
     # The owner must also hold project membership; an administrator may represent
     # itself but cannot turn a normal member into a cross-project administrator.
     memberships = set(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)).all())
+    if not projects:
+        # Resolve once, so later membership grants never widen an existing key.
+        projects = sorted(allowed if user.role in ('admin','organization_admin') else allowed & memberships)
+        if not projects:
+            raise AppError('FORBIDDEN', '代表成员暂无可授权的项目', 403)
     if user.role not in ('admin', 'organization_admin') and not set(projects) <= memberships:
         raise AppError('FORBIDDEN', '代表成员没有所选项目权限', 403)
     expires_at=credential_expiry(data)

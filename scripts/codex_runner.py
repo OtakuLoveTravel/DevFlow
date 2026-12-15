@@ -17,7 +17,7 @@ def parser():
     p = argparse.ArgumentParser(description='Codex 本地任务调度与状态回填')
     p.add_argument('--config', required=True)
     commands = p.add_subparsers(dest='command', required=True)
-    for name in ('scan', 'supervise', 'status', 'inspect'):
+    for name in ('scan', 'supervise', 'status', 'inspect', 'doctor'):
         commands.add_parser(name)
     for name in ('check', 'progress', 'block', 'submit', 'finish', 'attach', 'read-file', 'upload', 'recover'):
         command = commands.add_parser(name)
@@ -41,7 +41,28 @@ def parser():
 
 
 async def execute(args, config):
-    if args.command == 'status':
+    if args.command=='doctor':
+        from task_center.agent_runner.runner import git,canonical_remote
+        import shutil
+        if sys.version_info<(3,12):raise RunnerError('PYTHON_3_12_REQUIRED')
+        if not shutil.which('git'):raise RunnerError('GIT_MISSING')
+        if not config.get('projects'):raise RunnerError('PROJECT_MAPPING_REQUIRED')
+        for mapping in config['projects'].values():
+            directory=Path(mapping['directory']).resolve()
+            if not directory.is_dir():raise RunnerError('PROJECT_DIRECTORY_MISSING')
+            root=git(directory,'rev-parse','--show-toplevel',optional=True)
+            if not root or Path(root).resolve()!=directory:raise RunnerError('WORKSPACE_NOT_REPO_ROOT')
+            url=git(directory,'remote','get-url','origin',optional=True)
+            if not url:raise RunnerError('GIT_REMOTE_MISSING')
+            if mapping.get('missing_remote'):raise RunnerError('GIT_URL_MISSING')
+            if mapping.get('expected_remote') and list(canonical_remote(url))!=mapping['expected_remote']:
+                raise RunnerError('GIT_REMOTE_MISMATCH')
+            if not git(directory,'branch','--show-current',optional=True):
+                raise RunnerError('GIT_BRANCH_MISSING')
+    if args.command == 'doctor' and config.get('client','codex')!='codex':
+        from task_center.agent_runner.cli_dispatch import executable
+        executable(config['client'])
+    if args.command in ('status','doctor'):
         runner = Runner(config, None)
         return {'paused':runner.paused(), 'jobs': runner.public_jobs(), 'observed': runner.state.get('observed'), 'last_scan_at': runner.state.get('last_scan_at')}
     paused = config.get('paused', False) or (Path(config['state_dir'])/'PAUSED').exists()
@@ -51,6 +72,12 @@ async def execute(args, config):
         return {'paused':True, 'dispatches':[], 'issues':[]}
     if paused and args.command != 'inspect':
         raise RunnerError('RUNNER_PAUSED')
+    if args.command=='scan' and config.get('client','codex')!='codex':
+        if Path.cwd().resolve()!=Path(config['controller_directory']).resolve():
+            raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
+        # Only the persistent supervisor owns CLI processes and reaps their exits.
+        atomic_json(Path(config['state_dir'])/'scan.request',{'client':config['client']})
+        return {'queued':True,'dispatches':[],'issues':[]}
     if args.command == 'finish':
         return await Runner(config, None).finish(args.task,args.run,Path.cwd(),args.thread,json.loads(Path(args.evidence).read_text(encoding='utf-8-sig')))
     token = Path(config['token_file']).read_text(encoding='utf-8-sig').strip()

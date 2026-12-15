@@ -15,7 +15,7 @@ from task_center.entrypoints.mcp.models import AgentCredential, TaskLease
 from task_center.entrypoints.mcp.service import _credential_projects, authorized_file, credential_expired, lease_is_current
 from task_center.integrations.mail import TASK_MAIL_ACTIONS
 from task_center.integrations.records import Notification
-from task_center.models import (Customer, Delivery, File, Project, ProjectMember, Task, TaskCollaborator,
+from task_center.models import (Customer, Delivery, File, Project, ProjectCustomer, ProjectMember, Task, TaskCollaborator,
                                 TaskDependency, TaskEvent, TaskFile, User, UserWorkspace)
 from task_center.services import TaskService, agent_executable, ai_execution_ready
 
@@ -96,27 +96,29 @@ def _credential_issue(task, keys, lease, missing_input_access):
     return '单个凭证还需授权' + '、'.join(missing) if missing else ''
 
 
-def _task_gaps(task, project, configured, dependency_blocked, keys, lease, missing_input_access):
+def _task_gaps(task, project, configured, branch, dependency_blocked, keys, lease, missing_input_access):
     gaps = []
     if task.status == 'paused':
-        gaps.append('任务已暂停')
+        gaps.append(('resume', '任务已暂停'))
     if project.status == 'paused':
-        gaps.append('项目已暂停')
+        gaps.append(('activate', '项目已暂停'))
     if task.execution_mode == 'remote':
-        gaps.append('远程任务需人工处理')
+        gaps.append(('set_execution_mode', '远程任务需人工处理'))
     elif not agent_executable(task):
-        gaps.append('任务禁止智能执行')
+        gaps.append(('edit', '任务禁止智能执行'))
     elif not ai_execution_ready(task):
-        gaps.append('等待人工确认自主执行' if not task.ai_execution_confirmed else '缺少执行说明')
+        gaps.append(('set_ai_execution', '等待人工确认自主执行' if not task.ai_execution_confirmed else '缺少执行说明'))
     if dependency_blocked:
-        gaps.append('前置任务尚未验收')
+        gaps.append(('detail', '前置任务尚未验收'))
     if not project.git_url:
-        gaps.append('项目未配置 Git 地址')
+        gaps.append(('repository', '项目未配置 Git 地址'))
+    if task.customer_id and not branch:
+        gaps.append(('branch', '未配置客户 Git 分支'))
     if not configured:
-        gaps.append('未配置个人工作区')
+        gaps.append(('workspace', '未配置个人工作区'))
     issue = _credential_issue(task, keys, lease, missing_input_access)
     if issue:
-        gaps.append(issue)
+        gaps.append(('credential', issue))
     return gaps
 
 
@@ -171,6 +173,11 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
     tasks = {task.id: task for task, _ in rows}
     if not tasks:
         return []
+    service=TaskService(db,actor)
+    service._view_cache={**service._task_access_cache(list(tasks)), "projects":projects}
+    branches = {(pid, cid) for pid, cid in db.execute(
+        select(ProjectCustomer.project_id, ProjectCustomer.customer_id).where(
+            ProjectCustomer.project_id.in_(projects), ProjectCustomer.git_branch != ''))}
     dependencies = set(db.scalars(select(TaskDependency.task_id).join(
         Task, Task.id == TaskDependency.depends_on_id).where(TaskDependency.task_id.in_(tasks), Task.status != 'accepted')))
     reports = _latest_reports(db, tasks, actor.id)
@@ -186,12 +193,13 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
         event = reports.get(task.id)
         configured = ((project.id, task.customer_id or '') in directories or (project.id, '') in directories)
         gaps = [] if task.status == 'pending_review' else _task_gaps(
-            task, project, configured, task.id in dependencies, keys, None if peer else lease, missing_input_access)
+            task, project, configured, (project.id, task.customer_id) in branches, task.id in dependencies, keys, None if peer else lease, missing_input_access)
         items.append(dict(
-            id=task.id, number=task.number, title=task.title, type=task.type, project=project.name,
+            id=task.id, number=task.number, title=task.title, type=task.type, project=project.name, project_id=project.id, customer_id=task.customer_id,
             customer=customer_name, due_date=task.due_date, status=task.status, progress=task.progress,
-            confirmed=ai_execution_ready(task), blocked_reason=task.blocked_reason,
-            phase=_phase(task, gaps, lease, peer, event), gaps=gaps,
+            can_edit=service.manages(task), confirmed=ai_execution_ready(task), blocked_reason=task.blocked_reason,
+            phase=_phase(task, gaps, lease, peer, event), gaps=[label for _, label in gaps],
+            remedies=[dict(action=action, label=label) for action,label in gaps],
             lease_expires_at=lease.expires_at if lease and not peer else None,
             last_report=dict(action=event.action, note=event.details.get('note', ''),
                              created_at=event.created_at) if event else None,
@@ -222,8 +230,12 @@ def automation(project_id: str | None = None, customer_id: str | None = None, te
             address = public_base() + '/agent-subscription'
         except (AppError, ValueError):
             pass
+    managed = set(db.scalars(select(ProjectMember.project_id).where(
+        ProjectMember.user_id == actor.id, ProjectMember.role == 'manager')))
     return dict(subscription_url=address, projects=[
-        dict(id=p.id, name=p.name, paused=p.status == 'paused', repository=bool(p.git_url),
+        dict(id=p.id, name=p.name,
+             can_manage=not actor.agent_id and actor.role!='viewer' and (actor.role=='admin' or p.id in managed),
+             paused=p.status == 'paused', repository=bool(p.git_url),
              workspace=(p.id, customer_id or '') in directories or (p.id, '') in directories,
              credentials=[dict(name=key.name, task_types=key.task_types, scopes=key.scopes)
                           for key, scope in keys if p.id in scope])
