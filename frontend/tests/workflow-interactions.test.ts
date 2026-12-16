@@ -615,7 +615,7 @@ it('订阅分段按本人完整列表计数，筛选不写入任务或凭证',as
 import PluginPairing from '../src/components/PluginPairing.vue'
 import {verifyManifest,pluginNames} from '../src/pluginInstall'
 
-it('校验四端安装包来源，拒绝重复客户端、跨站链接和无效摘要',()=>{
+it('校验五端安装包来源，拒绝重复客户端、跨站链接和无效摘要',()=>{
  const origin='https://tasks.example.org'
  const plugins=Object.keys(pluginNames).map(client=>({
   client,name:client,url:origin+'/agent-subscription/plugins/'+(client==='claude'?'claude.mcpb':client+'.zip'),
@@ -625,7 +625,8 @@ it('校验四端安装包来源，拒绝重复客户端、跨站链接和无效�
   sha256:'7'.repeat(64),version:'1.1.0',command:'node -e',windows_command:'node -e',prompt:'subscribe'
  }))
  const check=(list:any[])=>verifyManifest({base_url:origin,plugins:list},origin)
- expect(check(plugins).size).toBe(4)
+ expect(check(plugins).size).toBe(5)
+ expect(check(plugins).get('cursor')?.url).toBe(origin+'/agent-subscription/plugins/cursor.zip')
  const ide=plugins.find(item=>item.client==='codebuddy-ide')!
  const sidecar={name:'workbench.vsix',url:origin+'/agent-subscription/plugins/codebuddy-ide/workbench.vsix',
    version:ide.version,sha256:'a'.repeat(64),signature:ide.signature}

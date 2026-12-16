@@ -15,7 +15,7 @@ try {
     throw Error()
   const release = JSON.parse(message)
   const suffix = release.name === 'workbench.vsix' ? 'codebuddy-ide/workbench.vsix' : release.name
-  if (!['claude.mcpb','codex.zip','codebuddy.zip','codebuddy-ide.zip','workbench.vsix'].includes(release.name) ||
+  if (!['claude.mcpb','codex.zip','codebuddy.zip','codebuddy-ide.zip','cursor.zip','workbench.vsix'].includes(release.name) ||
       release.url !== expectedOrigin + '/agent-subscription/plugins/' + suffix ||
       release.version !== expectedVersion || release.sha256 !== digest(fs.readFileSync(artifact)))
     throw Error()

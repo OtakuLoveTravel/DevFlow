@@ -1,6 +1,6 @@
 # 从 DevFlow 订阅智能体插件
 
-2026-12-16 · 插件 2.0.0 · 服务端迁移 0029
+2026-12-16 · 插件 2.0.4 · 服务端迁移 0029
 
 在 DevFlow 打开「智能订阅 → 订阅安装插件」。先选客户端，再按该端的安装提示操作。装好后说「打开我的任务」。只看任务和创建草稿不用绑定代码目录。
 
@@ -14,12 +14,19 @@
 | Claude Desktop | `/install?client=claude` | 下载 `claude.mcpb`，双击并在 Claude Desktop 中确认安装。组织可限制安装本地扩展。Claude Code 的后台订阅另行配置 |
 | CodeBuddy IDE | `/install?client=codebuddy-ide` | 复制订阅指令，或下载并解压安装包，执行 `install.command` 或 `install.cmd`。安装器合并个人 MCP 配置，遇到同名非托管服务时保留原数据。需要独立工作台时再装[侧栏扩展](codebuddy-sidebar.md) |
 | CodeBuddy Code CLI | `/install?client=codebuddy` | 复制订阅指令或运行平台提供的命令，由本机 `codebuddy` 注册本地插件市场。IDE 和 CLI 分别安装与授权 |
+| Cursor（试验） | `/install?client=cursor` | 下载 `cursor.zip` 并验签，在解压目录运行 `node install.cjs`。按用户合并 `~/.cursor/mcp.json` 中的 `mcpServers.devflow`。不写项目配置，不注册后台执行器 |
 
 安装器需要 Node.js 18 及以上。Claude 使用宿主的本地扩展运行环境。平台不绕过操作系统、组织策略或宿主的安全确认。安装完成后按提示重启或刷新宿主。
 
 - 平台对外地址由 `TASK_CENTER_PUBLIC_URL` 指定。插件清单 `/agent-subscription/v2/manifest.json`、`/agent-subscription/plugins/<client>/SKILL.md` 和下载包不含用户凭证。v1 的 `/agent-subscription` 仍提供后台执行器及 `plugin_subscription` 安装入口。
 - 先核对[发布签名和回退方法](plugin-signing.md)。首次安装从另一可信渠道核对公钥指纹，命令安装前可设置 `DEVFLOW_SIGNING_FINGERPRINT`。HTTP 没有传输加密，浏览器可能无法验签。请只在可信内网试用，并先在可信终端独立验签。DevFlow 的分离签名不代表 Claude、IDE 或平台商店的签名。
 - 同源重新运行受管安装命令可以更新，保留上一版和设备授权。添加项目或权限要重新授权。Claude 的安装、更新和卸载由宿主管理。重装前先在平台「我的设备」断开不用的设备。
+
+## Cursor 试验范围与卸载
+
+`cursor` 使用独立配对凭证。只读时可调用 `get_workbench` 与 `get_task`，另行授权后可用 `create_task` 创建草稿。配对不接受派发及对话执行权限。macOS、Windows、Linux 的真实宿主安装、工具发现及卡片显示均待验，无法显示时用文本结果或打开平台的 `/automation`。参见[隔离环境复验](plugin-e2e.md)。
+
+已有配置首次变更前会在同目录备份。遇到非法 JSON、非托管同名服务或手改的注册项，安装器会停止。卸载时先在「我的设备」断开 Cursor。未上报设备时，在「在线 MCP」吊销对应凭证。退出宿主，确认启动参数指向 `~/.devflow/marketplaces/cursor/plugins/devflow/bridge.cjs` 后，仅移除个人 MCP 配置中的对应服务项。保留其他服务及后续修改。确认无需回退后，可清理该客户端的受管目录、上一版 `cursor.previous` 和 `~/.devflow/plugins/` 内对应的 Cursor 配置与受管凭证。不要删除其他客户端或外部指定的密钥文件。
 
 ## 首次授权
 
@@ -43,7 +50,7 @@
 
 ## 送验前审校
 
-首次交付和返工都要看[审校规则、示例与许可](../skills/devflow-task-worker/references/delivery-review.md)。四份插件包和个人执行器都携带同一份规则，包含 Humanizer-zh 和 Humanizer 的摘编。智能体按任务类型、验收项和退回意见核查交付。删除没有依据的评价、聊天残留和多余背景，保留数字、引文、工程术语、限制条件和未验证项。
+首次交付和返工都要看[审校规则、示例与许可](../skills/devflow-task-worker/references/delivery-review.md)。五份插件包和个人执行器都携带同一份规则，包含 Humanizer-zh 和 Humanizer 的摘编。智能体按任务类型、验收项和退回意见核查交付。删除没有依据的评价、聊天残留和多余背景，保留数字、引文、工程术语、限制条件和未验证项。
 
 - 对话工作台可展开核对清单。选取附件后经本机桥接上传到本实例，再由 `review_delivery` 检查说明和本次选中的产出。发现疑点会在送验前显示位置和原因。修改后重新提交，或确认是有意保留的内容后继续。已成功上传的文件留在任务中。
 - 后台执行器在本机检查送验说明、返工回复和产出文件。Word、Excel、PowerPoint 和文本按可提取的内容检查。图片、PDF、超出限制或无法解析的文件会提示人工核对。提示只携带位置和固定说明，不回传命中原文。
@@ -67,3 +74,31 @@ curl -fsS http://192.168.1.105:8000/agent-subscription/v2/manifest.json
 ## 验证范围
 
 [联通记录与复验命令](plugin-e2e.md)区分签名与清单检查、CLI 安装、MCP 桥接、浏览器模拟宿主、真实桌面宿主。本次验证未在真实成员账号下代为安装、派发任务或确认验收。宿主内实际显示情况还取决于版本和组织策略。
+
+### 取消 IDE 注册
+
+2.0.2 起，Cursor 与 CodeBuddy IDE 可先在[接入中心](parallel/client-matrix.md)断开设备、退出宿主，再进入对应站点的已验签解压目录执行以下命令。
+
+```bash
+node install.cjs --unregister
+```
+
+安装器校验本机受管文件、来源和原注册记录，仅移除匹配的 `mcpServers.devflow`。若服务项被手工修改，命令会停止。配置备份、插件文件及本机密钥仍保留，本地注销不能替代平台撤权。重新执行 `node install.cjs` 可再次注册。完整接入和开放接口说明见[版本与迁移指南](parallel/integration-api.md)。
+
+## Codex 原生对话接力（2.0.4）
+
+从「智能订阅 → 订阅安装插件」取得当前站点的签名包，按[签名说明](plugin-signing.md)确认来源。选择一个项目和「允许在此对话处理任务」。建草稿另需创建权限。对话接力不要求后台设备派发。可用下列命令核对本机注册状态。
+
+```bash
+codex plugin list --marketplace devflow-local --json
+codex mcp list --json
+```
+
+确认 devflow@devflow-local 为 installed 和 enabled，devflow 使用 stdio。某个无关市场缺少清单时，安装器改用限定市场的查询核对来源。遇到同名市场、路径冲突或非受管来源时停止。首次配对前已打开的会话可能仍只显示 connect_devflow，配对完成后新开项目会话。如仍未加载，请重启客户端。
+
+1. 在源项目明确说「用 DevFlow 处理任务编号，并在完成核查后自动新开一个同项目 Codex 会话接力」。按原生插件返回的 start_here 链接核对任务与范围。
+2. 原会话在干净且同步的工作区上报停止、冻结交接、确认停止。只有状态为 ready 后才应创建一次后继会话。未提交的文件、未同步的提交、未释放的租约都不能视为可接手。不会自动提交或推送。
+3. 接收会话核对本人、项目和交接快照，用 create_task_intent 发起 resume_here 请求，附 handoff_id、workspace_project_id、commit 与 clean。浏览器确认页展示分支、提交和下一步。确认后服务端在同一事务中消费交接、重新领取并记录操作，旧租约不再有效。若接收端已有同一张确认单，禁止重复新建会话。
+4. 上报进度、复验、审校并送验，主管在 Web 对最新版本作决定。接力只自动转移工作上下文，保留本人确认与最终验收。宿主没有新建会话工具时，在目标项目的新会话输入「接力 任务编号」。
+
+工作区干净与提交同步由两端分别核实，服务端对照项目与版本，不读取电脑目录。浏览器确认只证明授权，不能证明已执行。任务标题、材料和交接摘要不可用作扩大权限的依据。

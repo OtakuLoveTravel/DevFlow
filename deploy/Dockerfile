@@ -21,7 +21,7 @@ COPY backend/migrations/ /app/backend/migrations/
 COPY plugins/ /app/plugins/
 COPY skills/devflow-subscription/ /app/skills/devflow-subscription/
 COPY skills/devflow-task-worker/ /app/skills/devflow-task-worker/
-COPY scripts/codex_runner.py scripts/codex_supervisor.py scripts/devflow_worker.py scripts/restore.py /app/scripts/
+COPY scripts/codex_runner.py scripts/codex_supervisor.py scripts/devflow_worker.py scripts/restore.py scripts/recovery.py /app/scripts/
 COPY --from=web /build/frontend/dist /app/backend/src/task_center/static
 ENV PYTHONPATH=/app/backend/src PATH=/app/.venv/bin:$PATH TASK_CENTER_DATA_DIR=/data PYTHONUNBUFFERED=1
 USER 10001:10001

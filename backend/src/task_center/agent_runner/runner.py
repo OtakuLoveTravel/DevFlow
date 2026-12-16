@@ -17,7 +17,7 @@ import sys
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -266,6 +266,7 @@ class Runner:
         expiry = datetime.fromisoformat(job['expires_at']).timestamp() if job.get('expires_at') else 0
         self.handoff_json(job, 'control.json', {'run_id':job['run_id'], 'thread_id':job.get('thread_id'),
             'requirements_sha256':self.requirement_digest(job['snapshot']),
+            **({'stop_challenge':job['stop_challenge']} if job.get('stop_challenge') and not allowed else {}),
             'allowed':bool(allowed and not self.paused() and job['state']=='running'),
             'valid_until':min(self.now()+120, expiry) if allowed else 0, 'reason':reason})
 
@@ -817,6 +818,63 @@ class Runner:
         self.save()
         return task
 
+    async def request_worker_stop(self, job, binding):
+        """先撤销本地写许可。仅转发本次挑战对应的工作端停机证明。"""
+        if not job.get('stop_challenge'):
+            job['stop_challenge'] = uuid.uuid4().hex
+            self.save()
+        self.worker_control(job, reason='已申请停止，请保存证据并人工核对')
+        if job.get('worker_protocol') != 'local-files-v1' or not job.get('thread_id'):
+            return
+        if job.get('cli_pid'):
+            child = getattr(self, 'managed_processes', {}).get(job['run_id'])
+            if child is None or child.poll() is None or child.pid != job['cli_pid']:
+                return
+        path = project_path(self.handoff_root(job)/'stopped.json', job['directory'])
+        if not path.exists():
+            return
+        receipt = read_json(path)
+        if (receipt.get('run_id') != job['run_id'] or receipt.get('thread_id') != job['thread_id']
+                or receipt.get('stop_challenge') != job['stop_challenge']
+                or receipt.get('stopped') is not True or receipt.get('pushed') is not True):
+            raise RunnerError('STOP_RECEIPT_MISMATCH')
+        directory = job['directory']
+        commit = git(directory, 'rev-parse', 'HEAD')
+        branch = git(directory, 'branch', '--show-current')
+        if (not branch or receipt.get('commit') != commit
+                or git(directory, 'status', '--porcelain', '--ignore-submodules=none')
+                or git(directory, 'rev-parse', '--symbolic-full-name', '@{upstream}') != 'refs/remotes/origin/' + branch
+                or git(directory, 'rev-parse', '@{upstream}') != commit):
+            raise RunnerError('STOP_SYNC_REQUIRED')
+        reply = await self.platform.call('confirm_execution_stop', {
+            'request_id':job['stop_challenge'], 'task_id':job['task_id'], 'lease_id':job['lease_id'],
+            'expected_version':job['version'], 'attempt_id':binding['attempt_id'],
+            'commit':commit, 'stopped':True, 'pushed':True, 'clean':True})
+        if reply.get('state') == 'stopped' and reply.get('attempt') == binding['attempt_id']:
+            job.update(state='stopped', last_error=None)
+            self.save()
+
+    async def step_signal(self, job, *, worker=False):
+        """只有通过绑定检查的工作会话能续报，监督轮询只接收控制信号。"""
+        if self.config.get('report_step_events') is not True:
+            return
+        status = await self.platform.call('get_execution_status', {'task_id':job['task_id']})
+        binding = status.get('binding')
+        if not binding or 'report_step_event' not in status['allowed_actions']:
+            if binding and 'confirm_execution_stop' in status['allowed_actions']:
+                await self.request_worker_stop(job, binding)
+            else:
+                self.worker_control(job, reason='停止写入，核对租约或交接')
+            raise RunnerError('STOP_REQUESTED')
+        if not worker or self.now() - job.get('last_step_at', -30) < 30:
+            return
+        await self.platform.call('report_step_event', {
+            **binding, 'request_id': str(uuid.uuid4()), 'task_id':job['task_id'],
+            'expected_version':job['version'], 'lease_id':job['lease_id'], 'kind':'running',
+            'step_id':'worker', 'summary':'工作会话通过绑定检查',
+            'occurred_at':datetime.fromtimestamp(self.now(), timezone.utc).isoformat()})
+        job['last_step_at'] = self.now()
+
     async def supervise(self):
         if self.paused():
             for job in self.state['jobs'].values():
@@ -836,6 +894,10 @@ class Runner:
                 if job['state'] not in ACTIVE:
                     continue
                 await self.current(job)
+                child = getattr(self, 'managed_processes', {}).get(job['run_id'])
+                live = bool(child and child.pid == job.get('cli_pid') and child.poll() is None
+                            and job.get('thread_id') and job['state'] == 'running')
+                await self.step_signal(job, worker=live)
                 if datetime.fromisoformat(job['expires_at']).timestamp() - self.now() <= 300:
                     await self.write(job, 'renew_claim', {'task_id': job['task_id'], 'lease_id': job['lease_id'], 'lease_version': job['lease_version'], 'lease_seconds': 900})
                 await self.reconcile_worker(job)
@@ -902,6 +964,7 @@ class Runner:
             if job['state'] not in ACTIVE:
                 raise RunnerError('EXECUTION_STOPPED')
         task = await self.current(job)
+        await self.step_signal(job, worker=True)
         job.update(state='running', thread_id=thread_id, last_activity_at=self.now())
         changed = job.pop('requirements_changed', False)
         self.save()
@@ -928,7 +991,7 @@ class Runner:
             raise RunnerError('RUN_MISMATCH')
         if job.get('intent'):
             await self.replay(job)
-        if job['state'] not in {'blocked', 'lost', 'dispatch_uncertain', 'ready_to_submit', 'running'}:
+        if job['state'] not in {'blocked', 'lost', 'stopped', 'dispatch_uncertain', 'ready_to_submit', 'running'}:
             raise RunnerError('RECOVERY_STATE_INVALID')
         try:
             task = await self.platform.call('get_task', {'task_id': task_id})

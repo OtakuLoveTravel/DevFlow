@@ -132,6 +132,8 @@ def create_request(db, actor, args):
             raise AppError('IDEMPOTENCY_KEY_REUSED', '请求编号已用于其他派单', 409)
         return public_request(old, task)
     check_device(device, credential)
+    from task_center.codex_relay import guard_other_claims
+    guard_other_claims(db, task)
     if version != task.version:
         raise AppError('VERSION_CONFLICT', '任务已更新，请重新确认', 409)
     if lease_is_current(db, db.scalar(select(TaskLease).where(TaskLease.task_id == task.id)), task):
@@ -336,6 +338,9 @@ def device_action(device_id:str, action:str, db=Depends(get_db), actor=Depends(g
         device.mode = action
     else:
         raise AppError('VALIDATION_ERROR', '未知设备操作')
+    if action in ('disconnect','pause'):
+        from task_center.codex_relay import cancel_device
+        cancel_device(db, device)
     audit(db, actor, action, device.id)
     db.commit()
     return public_device(device, credential)

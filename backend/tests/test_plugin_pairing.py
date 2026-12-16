@@ -58,7 +58,7 @@ def poll(c, payload):
     return c.post(URL+'/poll',json=payload).json()
 
 
-@pytest.mark.parametrize('client_name,create', [('codex',False),('claude',True),('codebuddy',False),('codebuddy-ide',True)])
+@pytest.mark.parametrize('client_name,create', [('codex',False),('claude',True),('codebuddy',False),('codebuddy-ide',True),('cursor',False)])
 def test_device_single_use_and_scopes(client, client_name, create, mcp_db, caplog):
     path, data, code = start(client, client_name)
     assert client.get(path).status_code == 401
@@ -72,6 +72,9 @@ def test_device_single_use_and_scopes(client, client_name, create, mcp_db, caplo
     for extra in [{'project_ids':[]},{'can_create':'false'},{'scopes':['tasks:manage']},{'user_id':'bob'}]:
         assert client.post(path+'/approve',headers=headers,json={**APPROVAL, **extra}).status_code == 422
     assert client.post(path+'/approve',headers=headers,json=dict(APPROVAL,project_ids=['p2'])).status_code == 403
+    if client_name == 'cursor':
+        for option in ('can_dispatch', 'can_work'):
+            assert client.post(path+'/approve',headers=headers,json={**APPROVAL,option:True}).status_code == 403
     assert client.post(path+'/approve',headers=headers,json=dict(APPROVAL,can_create=create,can_dispatch=client_name=='claude')).json() == {'status':'approved'}
     assert client.post(path+'/approve',headers=headers,json=APPROVAL).status_code == 409
     assert poll(client,dict(data,device_code='incorrect')) == {'status':'expired'}

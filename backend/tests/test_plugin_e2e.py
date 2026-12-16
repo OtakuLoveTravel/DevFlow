@@ -106,7 +106,7 @@ def grant(browser,base,client,prompt,decision):
     path = '/api/v1/plugin-pairing/'+ident
     record = browser.get(path).raise_for_status().json()
     assert record['client']==client and record['user_code']==code and record['status']=='pending'
-    args = {'project_ids':['p1'],'can_create':True,'can_dispatch':True,'trust_http':False,'can_work':client=='codex'}
+    args = {'project_ids':['p1'],'can_create':True,'can_dispatch':client!='cursor','trust_http':False,'can_work':client=='codex'}
     browser.post(path+'/'+decision,json=args if decision=='approve' else {}).raise_for_status()
     return ident
 
@@ -154,6 +154,25 @@ async def upload_fixture(session,browser,task,home):
     assert 'insert title' not in str(check)
     stored, = (home.parent/'files').iterdir()
     assert stored.read_bytes()==data
+    # Exercise the signed stdio package through the browser confirmation boundary.
+    from test_handoff import evidence
+    info = dict(task_id=task_id,expected_version=task_detail['version'])
+    original = dict(**info,lease_id=lease['lease_id'])
+    frozen = await call('save_handoff',**original,evidence=evidence(),request_id='relay-freeze')
+    proof = dict(handoff_id=frozen['handoff_id'],commit=evidence()['commit'],clean=True)
+    await call('confirm_handoff_stop',**original,**proof,stopped=True,pushed=True,request_id='relay-stop')
+    handoff = await call('get_handoff',task_id=task_id)
+    assert handoff['snapshot']['state']=='ready'
+    ticket = await call('create_task_intent',**info,request_id='relay-resume',action='resume_here',
+                        handoff=dict(**proof,workspace_project_id='p1'))
+    browser.post('/api/v1/workbench/intents/'+ticket['id']+'/confirm',json={}).raise_for_status()
+    resumed = await call('get_task',task_id=task_id)
+    renewed = resumed['execution_lease']['lease_id']
+    assert renewed != lease['lease_id']
+    sent = await call('submit_result',**info,request_id='relay-submit',lease_id=renewed,
+                      summary='接力执行核对附件',test_evidence='合成附件回读一致',file_ids=[item['id']],
+                      delivery_review='已核对附件内容，保留示例中的模板提示',quality_warnings=check['quality_warnings'])
+    assert sent['status']=='pending_review'
 
 
 @pytest.mark.asyncio
@@ -203,7 +222,12 @@ async def test_packaged_bridge_grant_and_reconnect(live,isolated,name,protocol):
             await changed()
             async def workbench():
                 tools = {t.name:t for t in (await session.list_tools()).tools}
-                assert {'get_workbench','list_devices','create_task','request_run'} <= tools.keys()
+                assert {'get_workbench','list_devices','create_task','get_integration_capabilities'} <= tools.keys()
+                assert not {'get_team_flow','capture_work','save_knowledge_draft'} & tools.keys()
+                caps = (await session.call_tool('get_integration_capabilities', {})).structured_content['data']
+                assert caps['version'] == 1 and not caps['events']
+                assert 'get_workbench' in caps['tools'] and 'get_team_flow' not in caps['tools']
+                assert ('request_run' in tools) == (client!='cursor')
                 assert not {'device_heartbeat','claim_task','complete_task'} & tools.keys()
                 if client=='codex':
                     assert tools['upload_output'].meta['ui']['visibility']==['app']
@@ -215,12 +239,20 @@ async def test_packaged_bridge_grant_and_reconnect(live,isolated,name,protocol):
                 assert 'ui/initialize' in html and '__DEVFLOW_HOST__' not in html and 'tc_agent_' not in html
                 result = await session.call_tool('get_workbench',{'view':'execute','limit':20})
                 assert result.structured_content['data']['items'][0]['id']==task['id']
+                detail = await session.call_tool('get_task',{'task_id':task['id']})
+                assert detail.structured_content['data']['id']==task['id']
                 return await online(browser,client)
             device = await workbench()
+            if client=='cursor':
+                draft = await session.call_tool('create_task', {'request_id':'cursor-draft','task':{
+                    'title':'本地测试草稿','project_id':'p1','owner_team_id':'team1','type':'development'}})
+                assert draft.structured_content['data']['status']=='draft'
             if client=='codex':
                 await upload_fixture(session,browser,task,home)
             browser.post('/api/v1/devices/'+device+'/disconnect',json={}).raise_for_status()
             assert [t.name for t in (await session.list_tools()).tools]==['connect_devflow']
+            denied = await session.call_tool('get_task',{'task_id':task['id']})
+            assert denied.is_error and not denied.structured_content
             await changed()
             assert await connect('approve') != first
             await changed()
@@ -228,7 +260,7 @@ async def test_packaged_bridge_grant_and_reconnect(live,isolated,name,protocol):
     assert 'tc_agent_' not in (home/'bridge-log').read_text()
 
 
-@pytest.mark.parametrize('name',['codex.zip','codebuddy-ide.zip','codebuddy.zip'])
+@pytest.mark.parametrize('name',['codex.zip','codebuddy-ide.zip','codebuddy.zip','cursor.zip'])
 def test_real_one_command_installer_and_bad_hash(live,isolated,name):
     browser,base,releases,_ = live
     home,env = isolated
@@ -291,8 +323,9 @@ def test_real_one_command_installer_and_bad_hash(live,isolated,name):
     if name=='codex.zip':
         assert 'devflow@devflow-local' in (home/'.codex/config.toml').read_text()
         assert list((home/'.codex/plugins/cache').rglob('bridge.cjs'))
-    if name=='codebuddy-ide.zip':
-        server = json.loads((home/'.codebuddy/mcp.json').read_bytes())['mcpServers']['devflow']
+    if name in ('codebuddy-ide.zip','cursor.zip'):
+        directory = '.cursor' if name=='cursor.zip' else '.codebuddy'
+        server = json.loads((home/directory/'mcp.json').read_bytes())['mcpServers']['devflow']
         assert server['args']==[str(dest/'plugins/devflow/bridge.cjs')]
     if real_buddy:
         installed = subprocess.run(['codebuddy','plugin','list'],env=env,cwd=home,capture_output=True,timeout=30)

@@ -10,7 +10,7 @@ COPY backend/migrations/ /app/backend/migrations/
 COPY plugins/ /app/plugins/
 COPY skills/devflow-subscription/ /app/skills/devflow-subscription/
 COPY skills/devflow-task-worker/ /app/skills/devflow-task-worker/
-COPY scripts/codex_runner.py scripts/codex_supervisor.py scripts/devflow_worker.py scripts/restore.py /app/scripts/
+COPY scripts/codex_runner.py scripts/codex_supervisor.py scripts/devflow_worker.py scripts/restore.py scripts/recovery.py /app/scripts/
 COPY frontend-dist/ /app/backend/src/task_center/static/
 RUN chmod -R a+rX /app/backend /app/plugins /app/skills /app/scripts
 ENV PYTHONPATH=/app/backend/src PATH=/app/.venv/bin:$PATH TASK_CENTER_DATA_DIR=/data PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 MALLOC_ARENA_MAX=2

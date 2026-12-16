@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {t} from '../i18n'
+import Offboarding from './Offboarding.vue'
 import Dashboard from './Dashboard.vue'
 import OrganizationMemberDialog from './OrganizationMemberDialog.vue'
 import OrganizationMailSender from './OrganizationMailSender.vue'
@@ -219,7 +220,7 @@ async function inviteTeam(){
 }
 onMounted(refresh)
 </script>
-<template><div class="panel list-workspace organization-panel"><el-tabs v-model="tab"><el-tab-pane :label="t('协作概览')" name="overview"/><el-tab-pane :label="t('成员档案')" name="users"/><el-tab-pane :label="t('团队')" name="teams"/><el-tab-pane :label="t('项目与授权')" name="projects"/><el-tab-pane :label="t('字段模板')" name="templates"/><el-tab-pane :label="t('里程碑')" name="milestones"/><el-tab-pane :label="t('可用性')" name="availability"/></el-tabs><div v-if="tab==='overview'" style="min-height:0;overflow:auto;flex:1"><Dashboard organization/></div><template v-else><div v-if="tab!=='customers'" class="section-toolbar" :class="{'project-toolbar':tab==='projects'}"><div><h3>{{titles[tab]}}
+<template><div class="panel list-workspace organization-panel"><Offboarding v-if="tab==='users'&&admin" style="max-height:50%;overflow:auto;flex-shrink:0"/><el-tabs v-model="tab"><el-tab-pane :label="t('协作概览')" name="overview"/><el-tab-pane :label="t('成员档案')" name="users"/><el-tab-pane :label="t('团队')" name="teams"/><el-tab-pane :label="t('项目与授权')" name="projects"/><el-tab-pane :label="t('字段模板')" name="templates"/><el-tab-pane :label="t('里程碑')" name="milestones"/><el-tab-pane :label="t('可用性')" name="availability"/></el-tabs><div v-if="tab==='overview'" style="min-height:0;overflow:auto;flex:1"><Dashboard organization/></div><template v-else><div v-if="tab!=='customers'" class="section-toolbar" :class="{'project-toolbar':tab==='projects'}"><div><h3>{{titles[tab]}}
  <button v-if="tab==='projects'" class="creation-sort" type="button" @click="toggleProjectSort"
   :aria-label="projectNewestFirst?t('创建时间降序，切换为升序'):t('创建时间升序，切换为降序')">
   {{ t('创建时间') }} <span aria-hidden="true">{{projectNewestFirst?'↓':'↑'}}</span>

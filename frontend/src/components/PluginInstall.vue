@@ -86,8 +86,9 @@ async function copy(text:string){
     <div class="notice">
       <strong>{{ t('首次连接时核对设备') }}</strong>
       <p>{{ t('打开插件后，浏览器会显示授权页。只授权刚刚发起连接且核对码一致的设备，选择允许访问的项目。无需手动创建密钥。') }}</p>
-      <p>{{t('默认只读。创建草稿、指定设备和在此对话处理任务需分别授权。查询结果可能进入对话，请遵守组织的数据使用要求。')}}</p>
-      <p>{{ t('在对话中处理本人已授权的执行任务，每次都需先在网页确认。后台执行需在智能订阅中另行启用。') }}</p>
+      <p v-if="client==='cursor'">{{t('试验版 · 本地 MCP。仅支持查询与可选的草稿创建。宿主兼容性待验证，无法显示卡片时请打开网页工作台。')}}</p>
+      <p v-else>{{t('默认只读。创建草稿、指定设备和在此对话处理任务需分别授权。查询结果可能进入对话，请遵守组织的数据使用要求。')}}</p>
+      <p v-if="client!=='cursor'">{{ t('在对话中处理本人已授权的执行任务，每次都需先在网页确认。后台执行需在智能订阅中另行启用。') }}</p>
     </div>
     <details>
       <summary>{{ client==='claude'?t('核对安装包'):t('命令安装与离线安装包') }}</summary>
@@ -122,7 +123,7 @@ async function copy(text:string){
     <div class="choices">
       <button type="button" @click="refresh">{{t('刷新')}}</button>
       <RouterLink to="/automation">{{t('打开任务工作台')}}</RouterLink>
-      <RouterLink :to="{path:'/automation',query:{preview:client==='codebuddy-ide'?'codebuddy':client}}">{{t('预览自动执行')}}</RouterLink>
+      <RouterLink v-if="client!=='cursor'" :to="{path:'/automation',query:{preview:client==='codebuddy-ide'?'codebuddy':client}}">{{t('预览自动执行')}}</RouterLink>
     </div>
     <label v-if="manual">{{ t('无法自动复制，请选中下方内容手动复制。') }}
       <textarea readonly rows="4" :value="manual" @focus="($event.target as HTMLTextAreaElement).select()"/>

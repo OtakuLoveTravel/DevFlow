@@ -107,8 +107,9 @@ const send=(method,params={})=>receive({jsonrpc:'2.0',id:42,method,params})
   }
   for(const url of ['command:evil','file:///tmp/test','https://evil.test/automation',
     base+'/automation?intent=bad',base+'/automation?next=evil',base+'/automation@evil',
-    base+'/automation',base+'/automation?intent='+'a'.repeat(64)]) await send('ui/open-link',{url})
-  assert.deepEqual(links,[base+'/automation',base+'/automation?intent='+'a'.repeat(64)])
+    base+'/office?task=',base+'/office?task=a&next=redirect',base+'/office?task=../a',
+    base+'/office?task=TC_1-2',base+'/automation',base+'/automation?intent='+'a'.repeat(64)]) await send('ui/open-link',{url})
+  assert.deepEqual(links,[base+'/office?task=TC_1-2',base+'/automation',base+'/automation?intent='+'a'.repeat(64)])
   assert.deepEqual(calls,['tools/list','get_workbench','list_projects'])
   assert.ok(!JSON.stringify([web.html,replies]).includes('local-test-only'))
   work=true

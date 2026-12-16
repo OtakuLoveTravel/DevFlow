@@ -126,6 +126,8 @@ async def tick(runner, children, scan):
                     if isinstance(sid,str) and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}',sid):
                         job['cli_session_id'] = sid
                         runner.save()
+    # 只持有本监督器创建的进程对象；重启后绝不通过历史 PID 重新接管。
+    runner.managed_processes = children
     tool = None
     issues = []
     if scan and not runner.paused():
@@ -142,10 +144,16 @@ async def tick(runner, children, scan):
             continue
         code = child.poll()
         if code is None:
-            if runner.paused() or job['state'] in ('lost','blocked'):
+            if (runner.paused() or job['state'] in ('lost','blocked')
+                    or (job.get('stop_challenge') and runner.config.get('allow_controlled_stop') is True)):
                 child.terminate()
             continue
         if runner.paused():
+            continue
+        if job.get('stop_challenge'):
+            # 进程退出不证明子进程都已停止，也不证明工作区已同步。
+            if job['state'] == 'stopped':
+                children.pop(job['run_id'],None)
             continue
         if job['state']=='running' and not (runner.handoff_root(job)/'result.json').exists():
             await runner.stop_job(job, f"本机 {runner.config['client']} 已退出（{code}），未生成任务成果，请检查登录和工具权限")
@@ -218,10 +226,13 @@ def serve(path, initial, stop):
         lock_runner(stream)
         while not stop.is_set():
             started = time.monotonic()
+            period = 60
             health = {'pid':os.getpid(),'checked_at':time.time(),'client':initial['client']}
             try:
                 config = json.loads(path.read_bytes())
                 config['_config_path'] = str(path)
+                if config.get('report_step_events') is True:
+                    period = 30
                 if any(config.get(k)!=initial.get(k) for k in ('client','state_dir','credential_id')):
                     raise RunnerError('RESTART_SUPERVISOR')
                 result = asyncio.run(asyncio.wait_for(cycle(config,children),timeout=55))
@@ -230,4 +241,4 @@ def serve(path, initial, stop):
             except Exception as error:
                 health.update(ok=False,code=Runner.error_code(error))
             atomic_json(path.parent/'supervisor-health.json',health)
-            stop.wait(max(1,60-(time.monotonic()-started)))
+            stop.wait(max(1,period-(time.monotonic()-started)))

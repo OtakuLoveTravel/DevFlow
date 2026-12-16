@@ -2,6 +2,8 @@
 
 **简体中文** · [English](README.en.md) · [项目首页](README.md) · [木兰宽松许可证第 2 版](LICENSE)
 
+[团队试用与支持](docs/parallel/pilot.md) · [90 秒模拟演示](docs/parallel/devflow-demo.webm) · [研发与验收进展](docs/parallel/progress.md)
+
 DevFlow 是面向小型研发团队的自托管任务管理工具。团队可以从一张工单追踪到最终验收，把任务交给成员或已获授权的 AI Agent 执行。验收人可以对照历次交付，核查修改说明和测试证据。
 
 [本地体验](README.md#本地体验) · [界面导览](#界面导览) · [使用手册](docs/README.md)

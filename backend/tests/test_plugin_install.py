@@ -118,10 +118,11 @@ esac
     run(home, ok=False)
 
 
-def test_ide_backup_merge_and_reinstall(client_home):
+@pytest.mark.parametrize('client,directory', [('codebuddy-ide','.codebuddy'),('cursor','.cursor')])
+def test_ide_backup_merge_and_reinstall(client_home, client, directory):
     home = client_home
-    target = prepare(home, 'codebuddy-ide')
-    config = home/'.codebuddy/mcp.json'
+    target = prepare(home, client)
+    config = home/directory/'mcp.json'
     config.parent.mkdir()
     original = '{"mcpServers":{"custom":{"command":"keep"}},"extra":true}'
     config.write_text(original)
@@ -295,3 +296,55 @@ def test_upgrade_from_signed_pre_upload_version(client_home):
     assert not (target/module).exists()
     run(home)
     assert (target/module).is_file()
+
+
+@pytest.mark.parametrize('client,directory', [('codebuddy-ide','.codebuddy'),('cursor','.cursor')])
+def test_unregister_only_managed_server(client_home, client, directory):
+    home = client_home
+    prepare(home, client)
+    run(home)
+    config = home/directory/'mcp.json'
+    data = json.loads(config.read_bytes())
+    data['mcpServers']['custom'] = {'command':'keep'}
+    config.write_text(json.dumps(data))
+    env = {'HOME':str(home), 'USERPROFILE':str(home), 'PATH':os.environ['PATH']}
+    cmd = [NODE, str(home/'download/install.cjs'), '--unregister']
+    for _ in range(2):
+        subprocess.run(cmd, cwd=home, env=env, timeout=10, check=True)
+        assert json.loads(config.read_bytes())['mcpServers'] == {'custom':{'command':'keep'}}
+    assert len((home/'paired').read_text().splitlines()) == 1
+    data['mcpServers']['devflow']['command'] = 'changed'
+    config.write_text(json.dumps(data))
+    assert subprocess.run(cmd, cwd=home, env=env, timeout=10).returncode
+    assert json.loads(config.read_bytes()) == data
+
+
+@pytest.mark.skipif(os.name=='nt', reason='POSIX simulated CLI')
+@pytest.mark.parametrize('other', [False,True])
+def test_codex_unrelated_missing_market_does_not_hide_source_conflict(client_home,other):
+    home = client_home
+    target = prepare(home,'codex')
+    binary = home/'bin/codex'
+    binary.parent.mkdir()
+    binary.write_text("""#!/bin/sh
+case "$*" in
+ 'plugin marketplace list --json') echo 'Error: failed to load marketplace(s): unrelated missing manifest' >&2; exit 1 ;;
+ 'plugin list --marketplace devflow-local --available --json') cat "$HOME/scoped" ;;
+ 'plugin marketplace add '*) touch "$HOME/registered" ;;
+ 'plugin add devflow@devflow-local') touch "$HOME/installed" ;;
+ *) exit 1 ;;
+esac
+""")
+    binary.chmod(0o700)
+    def results(entries):
+        (home/'scoped').write_text(json.dumps(dict(installed=entries,available=[])))
+    results([])
+    run(home)
+    assert (home/'registered').exists()
+    (home/'registered').unlink()
+    (home/'installed').unlink()
+    results([dict(marketplaceName='devflow-local',
+                  marketplaceSource=dict(sourceType='local',source=str(home/'other' if other else target)))])
+    run(home,ok=not other)
+    assert (home/'installed').exists() == (not other)
+    assert not (home/'registered').exists()

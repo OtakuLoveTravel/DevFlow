@@ -196,6 +196,8 @@ async def test_mcp_sdk_discovery_and_minimal_scope(client):
                     tools=await session.list_tools()
                     names={tool.name for tool in tools.tools}
                     assert names=={'get_workbench','get_task_form_options','create_task_intent'}
+                    denied=await session.call_tool('get_today_plan',{})
+                    assert denied.is_error and denied.structured_content['code']=='FORBIDDEN'
                     workbench=await session.call_tool('get_workbench',{'view':'execute'})
                     assert not workbench.is_error
                     assert workbench.structured_content['data']['counts']['all']==0

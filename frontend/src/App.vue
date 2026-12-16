@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {t} from './i18n'
+import {locale,t} from './i18n'
+import {desktop,syncDesktopLanguage} from './desktop'
 import DevFlowMark from './components/DevFlowMark.vue'
 import LanguageSwitch from './components/LanguageSwitch.vue'
 import {computed,defineAsyncComponent,onMounted,ref,watch} from 'vue'
@@ -9,6 +10,13 @@ import {Grid,List,User,Calendar,DataAnalysis,ChatDotRound,Setting,SwitchButton,P
 import {useWorkspace} from './stores/workspace'
 import {useAssistantLauncher} from './composables/useAssistantLauncher'
 import {isManager,canCreateTasks,today} from './domain'
+const Feature01=defineAsyncComponent(()=>import('./components/Feature01.vue'))
+const Feature02=defineAsyncComponent(()=>import('./components/Feature02.vue'))
+const Feature03=defineAsyncComponent(()=>import('./components/Feature03.vue'))
+const Feature04=defineAsyncComponent(()=>import('./components/Feature04.vue'))
+const Feature05=defineAsyncComponent(()=>import('./components/Feature05.vue'))
+const Feature06=defineAsyncComponent(()=>import('./components/Feature06.vue'))
+const VirtualOffice=defineAsyncComponent(()=>import('./components/VirtualOffice.vue'))
 const Dashboard=defineAsyncComponent(()=>import('./components/Dashboard.vue'))
 const TasksPanel=defineAsyncComponent(()=>import('./components/TasksPanel.vue'))
 const SettingsPanel=defineAsyncComponent(()=>import('./components/SettingsPanel.vue'))
@@ -24,6 +32,9 @@ const ReportsPanel=defineAsyncComponent(()=>import('./components/ReportsPanel.vu
 const OrganizationPanel=defineAsyncComponent(()=>import('./components/OrganizationPanel.vue'))
 const AssistantPanel=defineAsyncComponent(()=>import('./components/AssistantPanel.vue'))
 const store=useWorkspace(),route=useRoute(),router=useRouter()
+watch(locale,syncDesktopLanguage,{immediate:true})
+const DesktopHome=defineAsyncComponent(()=>import('./components/DesktopHome.vue'))
+const DesktopRelay=defineAsyncComponent(()=>import('./components/DesktopRelay.vue'))
 const {assistantOpen,assistantVisited,openAssistant,closeAssistant}=useAssistantLauncher(()=>store.user,()=>route.path,path=>router.replace(path))
 const loginForm=ref({identifier:'',password:''}),logging=ref(false),createKey=ref(0)
 const menu=ref(false)
@@ -32,9 +43,18 @@ const groups=computed(()=>[
   {path:'/',label:t('工作总览'),icon:Grid},{path:'/mine',label:t('我的任务'),icon:User},
   {path:'/tasks',label:t('任务中心'),icon:List},{path:'/timeline',label:t('计划与甘特'),icon:Calendar}]},
  {title:t('协作'),items:[
+  {path:'/office',label:t('虚拟办公室'),icon:OfficeBuilding},
   {path:'/organization',label:t('团队与项目'),icon:Connection,restricted:true},
   {path:'/documents',label:t('文档管理'),icon:Document},
   {path:'/reports',label:t('报告中心'),icon:DataAnalysis},{path:'/automation',label:t('智能订阅'),icon:Operation}]},
+ {title:t('效率工具'),items:[
+  {path:'/feature-01',label:t('集成与订阅'),icon:Connection},
+  {path:'/feature-02',label:t('今日计划'),icon:Calendar},
+  {path:'/feature-03',label:t('收件箱与规则'),icon:Operation},
+  {path:'/feature-04',label:t('开发活动与风险'),icon:DataAnalysis},
+  {path:'/feature-05',label:t('执行与交接'),icon:Share},
+  {path:'/feature-06',label:t('材料与知识'),icon:Document},
+]},
  {title:t('管理'),items:[
   {path:'/deployments',label:t('实施管理'),icon:Monitor},
   {path:'/customers',label:t('客户档案'),icon:OfficeBuilding,restricted:true},
@@ -50,7 +70,18 @@ const current=computed(()=>nav.value.find(n=>n.path===activePath.value))
 const intent=computed(()=>route.path==='/automation' && 'intent' in route.query ? (typeof route.query.intent==='string'?route.query.intent:'') : null)
 const device=computed(()=>route.path==='/automation' && 'device' in route.query ? (typeof route.query.device==='string'?route.query.device:'') : null)
 const install=computed(()=>route.path==='/automation' && 'install' in route.query ? (typeof route.query.install==='string'?route.query.install:'') : null)
-const controls=computed(()=>intent.value===null && device.value===null && install.value===null && !['/settings','/assistant','/organization','/reports','/documents'].includes(activePath.value))
+const relayPage=computed(()=>desktop && route.path==='/automation' && route.query.relay==='1' &&
+ intent.value===null&&device.value===null&&install.value===null)
+const pageName=computed(()=>{
+ if(desktop){
+  if(relayPage.value)return t('自动接力')
+  if(intent.value!==null)return t('核对任务操作')
+  if(device.value!==null)return t('设备配对')
+  if(activePath.value==='/')return t('个人工作台')
+ }
+ return current.value?.label||t('工作空间')
+})
+const controls=computed(()=>intent.value===null && device.value===null && install.value===null && !activePath.value.startsWith('/feature-') && !['/office','/settings','/assistant','/organization','/reports','/documents'].includes(activePath.value))
 const workspaceRole=computed(()=>viewer.value?t('只读成员'):store.user?.role==='admin'?t('组织管理员'):isManager(store.user!)?t('主管工作台'):t('成员工作台'))
 watch(()=>route.fullPath,()=>{menu.value=false})
 const dateText=today()
@@ -81,9 +112,9 @@ onMounted(()=>store.restore())
   </section>
  </div>
  <div v-else-if="store.user.must_change_password" class="boot-state"><LanguageSwitch/><h2>{{t('首次登录，请修改临时密码')}}</h2><p>{{t('修改后即可进入工作空间。')}}</p><el-form style="width:min(380px,90vw)" label-position="top" @submit.prevent="changePassword"><el-form-item :label="t('当前临时密码')"><el-input v-model="passwordForm.current" type="password" show-password autocomplete="current-password"/></el-form-item><el-form-item :label="t('新密码（至少8位）')"><el-input v-model="passwordForm.next" type="password" show-password autocomplete="new-password"/></el-form-item><el-form-item :label="t('确认新密码')"><el-input v-model="passwordForm.confirm" type="password" show-password autocomplete="new-password"/></el-form-item><el-button native-type="submit" type="primary" :loading="changingPassword">{{t('修改密码并进入')}}</el-button><el-button @click="logout">{{t('退出登录')}}</el-button></el-form></div>
- <div v-else class="app-shell" :class="{'nav-expanded':menu}" @keydown.esc="menu=false">
+ <div v-else class="app-shell" :class="{'nav-expanded':menu,'desktop-shell':desktop}" @keydown.esc="menu=false">
   <button v-if="menu" class="nav-shade" :aria-label="t('收起导航')" @click="menu=false"/>
-  <aside id="workspace-nav" class="sidebar">
+  <aside v-if="!desktop" id="workspace-nav" class="sidebar">
    <RouterLink to="/" class="brand" @click="menu=false">
     <DevFlowMark/>
     <div><strong>DevFlow</strong><span>{{t('研发任务中心')}}</span></div>
@@ -104,11 +135,11 @@ onMounted(()=>store.restore())
   <main class="main">
    <header class="topbar">
     <div class="breadcrumb">
-     <el-button class="menu-toggle" text :icon="menu?Close:Menu" :aria-expanded="menu" aria-controls="workspace-nav" :aria-label="t('打开导航')" @click="menu=!menu"/>
-     <b>{{current?.label||t('工作空间')}}</b>
-     <span class="date-text">{{dateText}}</span>
+     <el-button v-if="!desktop" class="menu-toggle" text :icon="menu?Close:Menu" :aria-expanded="menu" aria-controls="workspace-nav" :aria-label="t('打开导航')" @click="menu=!menu"/>
+     <b>{{pageName}}</b>
+     <span v-if="!desktop" class="date-text">{{dateText}}</span>
     </div>
-    <div v-if="controls" class="page-controls" :aria-label="t('工作区筛选与操作')">
+    <div v-if="controls&&!relayPage&&(!desktop||activePath!=='/')" class="page-controls" :aria-label="t('工作区筛选与操作')">
      <div class="heading-actions">
       <el-select v-model="store.projectId" :aria-label="t('筛选项目')" filterable clearable :placeholder="t('全部项目')">
        <el-option v-for="p in store.projectOptions" :key="p.id" :label="p.name" :value="p.id"/>
@@ -119,16 +150,28 @@ onMounted(()=>store.restore())
      </div>
     </div>
     <div class="topbar-right">
+     <template v-if="desktop">
+      <span>{{store.user.name}}</span>
+      <el-button text :icon="SwitchButton" :title="t('退出登录')" :aria-label="t('退出登录')" @click="logout"/>
+     </template>
      <LanguageSwitch/>
      <button v-if="!viewer" class="assistant-trigger" :aria-label="t('打开智能助手')" :aria-expanded="assistantOpen" aria-controls="intelligent-assistant" @click="openAssistant">
       <el-icon><ChatDotRound/></el-icon><span>{{t('智能助手')}}</span>
      </button>
-     <el-button v-if="intent===null && device===null && install===null && canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine','/automation'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">{{t('新建任务')}}</el-button>
+     <el-button v-if="!relayPage&&intent===null && device===null && install===null && canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine','/automation'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">{{t('新建任务')}}</el-button>
     </div>
    </header>
    <section class="page-content" :class="{'task-workspace':['/tasks','/mine'].includes(activePath)}">
     <div class="page-body" :class="{'page-body--list':['/tasks','/mine','/customers','/branches','/deployments','/organization','/settings','/documents'].includes(activePath)}">
-    <Dashboard v-if="activePath==='/'"/>
+    <DesktopHome v-if="desktop&&activePath==='/'" :key="store.user.id"/>
+    <Dashboard v-else-if="activePath==='/'"/>
+    <Feature01 v-else-if="current && activePath==='/feature-01'" :key="store.user.id"/>
+    <Feature02 v-else-if="current && activePath==='/feature-02'" :key="store.user.id"/>
+    <Feature03 v-else-if="current && activePath==='/feature-03'" :key="store.user.id"/>
+    <Feature04 v-else-if="current && activePath==='/feature-04'" :key="store.user.id"/>
+    <Feature05 v-else-if="current && activePath==='/feature-05'" :key="store.user.id"/>
+    <Feature06 v-else-if="current && activePath==='/feature-06'" :key="store.user.id"/>
+    <VirtualOffice v-else-if="activePath==='/office'" :key="store.user.id"/>
     <TasksPanel v-else-if="activePath==='/tasks'||activePath==='/mine'" :mine="activePath==='/mine'" :create-key="createKey"/>
     <TimelinePanel v-else-if="activePath==='/timeline'"/>
     <DocumentsPanel v-else-if="activePath==='/documents'"/>
@@ -139,6 +182,7 @@ onMounted(()=>store.restore())
     <IntentConfirmation v-else-if="current && intent!==null" :key="store.user.id+':'+intent" :intent="intent"/>
     <PluginPairing v-else-if="current && device!==null" :key="store.user.id+':'+device" :device="device"/>
     <PluginInstall v-else-if="current && install!==null" :key="store.user.id+':'+install" :client="install"/>
+    <DesktopRelay v-else-if="current&&relayPage" :key="store.user.id"/>
     <AutomationPanel v-else-if="current&&activePath==='/automation'" :preview="typeof route.query.preview==='string'?route.query.preview:undefined"/>
     <SettingsPanel v-else-if="activePath==='/settings'" :initial-tab="String(route.query.tab||'')"/>
     <el-empty v-else :description="t('当前账号无权查看此页面')"><RouterLink to="/" class="text-link">{{t('返回工作总览')}}</RouterLink></el-empty>
@@ -148,3 +192,14 @@ onMounted(()=>store.restore())
   <el-dialog v-if="!viewer" v-model="assistantOpen" :title="t('智能助手')" width="min(1100px,96vw)" align-center class="assistant-floating assistant-dialog" :destroy-on-close="false" :close-on-click-modal="false" :close-on-press-escape="true" @close="closeAssistant"><div id="intelligent-assistant" class="assistant-dialog-content"><AssistantPanel v-if="assistantVisited"/></div></el-dialog>
  </div>
 </template>
+<style>
+.app-shell.desktop-shell .main{margin-left:0;width:100%}
+.app-shell.desktop-shell .main .topbar{padding:10px 22px;min-height:56px;gap:12px}
+.app-shell.desktop-shell .main .page-content{padding:16px 15px 20px 22px}
+.app-shell.desktop-shell .main .breadcrumb b{font-size:18px;letter-spacing:0;color:#1d302c}
+.app-shell.desktop-shell .main .topbar-right{gap:8px}
+@media (max-width:850px){
+ .app-shell.desktop-shell .main .topbar{padding:9px 14px}
+ .app-shell.desktop-shell .main .page-content{padding:12px 7px 16px 14px}
+}
+</style>

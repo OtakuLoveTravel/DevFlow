@@ -29,7 +29,7 @@ def test_plugin_archive(name, tmp_path):
         manifest = json.loads((tmp_path/'manifest.json').read_bytes())
         assert manifest['server']['entry_point'] == 'bridge.cjs'
         root = tmp_path
-    elif client == 'codebuddy-ide':
+    elif client in ('codebuddy-ide', 'cursor'):
         root = tmp_path/'plugins/devflow'
         assert not (root/'.mcp.json').exists()
         assert (tmp_path/'install.cmd').is_file()

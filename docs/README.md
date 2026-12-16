@@ -6,6 +6,14 @@
 
 [语言设置、英文演示与升级](internationalization.md)
 
+## 产品设计与开发计划
+
+- [并行开发任务书、启动提示词](parallel/README.md)与[实现及评审记录](parallel/progress.md)。
+
+- [DevFlow 产品设计文档](devflow-product-design.md)区分已有能力、在研实现与目标体验，列出 20 项功能及智能体接入规则。
+- [分阶段开发与验收计划](superpowers/plans/2026-12-16-devflow-product-roadmap.md)列出阶段依赖、工作包、回退方式和四类客户端验收单。规划项不代表已发布。
+- [虚拟办公室动画原型](prototypes/virtual-team.html)用合成事件演示多任务排队、送件后接下一单、队列清空后摸鱼和新单唤醒。
+
 ## 从日常工作开始
 
 | 想做的事 | 阅读入口 |

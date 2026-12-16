@@ -1,0 +1,35 @@
+import {createSSRApp, h, shallowRef, defineComponent, type PropType} from 'vue'
+import {renderToString} from 'vue/server-renderer'
+import {expect,it,vi} from 'vitest'
+import {locale} from '../src/i18n'
+import Feature01 from '../src/components/Feature01.vue'
+
+vi.mock('../src/stores/workspace',()=>({useWorkspace:()=>({user:{name:'Demo',id:'alice'}})}))
+vi.mock('../src/automation',()=>({
+  useAutomationData:(path:()=>string)=>({
+    value:shallowRef(path()==='/devices'
+      ? {devices:[{id:'test',name:'Cursor Demo',version:'2.0.2',online:true,last_seen_at:'2026-12-13T16:01:02Z',capabilities:['workbench','execute']}]}
+      : {options:[{name:'Test key',credential_id:'a',project:'Demo',project_id:'p'}],
+         subscriptions:[{id:'example',credential_id:'a',project_id:'p'}]}),
+    error:shallowRef('')
+  })
+}))
+
+it.each(['zh-CN','en-US'] as const)('接入状态、订阅地址与五个安装入口 %s',async language=>{
+  locale.value=language
+  const app=createSSRApp(Feature01)
+  app.component('RouterLink',defineComponent({
+    props:{to:{type:[String,Object] as PropType<string|{query:{install:string}}>,required:true}},
+    setup:(props,{slots})=>()=>h('a',{href:typeof props.to==='string'?props.to:props.to.query.install},slots.default?.())
+  }))
+  const html=await renderToString(app)
+  for(const name of ['codex','claude','codebuddy','codebuddy-ide','cursor'])expect(html).toContain('href="'+name+'"')
+  expect(html).toContain(language==='zh-CN'?'试验':'Experimental')
+  expect(html).toContain(language==='zh-CN'?'断开设备':'Disconnect')
+  expect(html).toContain(language==='zh-CN'?'取消订阅':'Unsubscribe')
+  expect(html).toContain('Test key / Demo')
+  expect(html).toContain('2026-12-14 00:01:02')
+  expect(html).toContain(language==='zh-CN'?'最近上报版本':'Last reported version')
+  expect(html).toContain(language==='zh-CN'?'工作台查询 / 任务执行':'Workbench / Task execution')
+  expect(html).toContain('/api/v1/integrations/example/events/{event_id}/ack')
+})

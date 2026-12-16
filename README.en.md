@@ -2,6 +2,8 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Project home](README.md) · [MulanPSL-2.0](LICENSE)
 
+[Team pilot and support (Chinese)](docs/parallel/pilot.md) · [90-second simulation](docs/parallel/devflow-demo.webm) · [Implementation and validation](docs/parallel/progress.md)
+
 DevFlow is a self-hosted task manager for small software teams. Track a request from the first support ticket to the final review, whether a teammate or an authorized AI agent does the work. Reviewers can compare successive deliveries and check the evidence behind each change.
 
 [Try the English demo](README.md#try-devflow) · [Product tour](#product-tour) · [Documentation in Chinese](docs/README.md)

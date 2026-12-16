@@ -791,3 +791,20 @@ async def test_workbench_rechecks_permissions_for_cached_uri(mcp_db):
     readonly = (await _list_resources(ctx, None)).resources[0]
     assert readonly.uri.endswith('/read')
     assert '||!false' in (await _read_resource(ctx, readonly)).contents[0].text
+
+
+def test_legacy_key_can_ignore_new_tools_and_reject_unknown_parameters(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch
+    from task_center.core.errors import AppError
+
+    task = published_task(mcp_db)
+    args = {'task_id': task['id']}
+    original = dispatch(mcp_db['token'], 'get_task', args)['data']
+    assert original['id'] == task['id']
+    with pytest.raises(AppError) as exc:
+        dispatch(mcp_db['token'], 'get_task', {**args, 'organization_id': 'unrelated'})
+    assert exc.value.code == 'VALIDATION_ERROR'
+    with pytest.raises(AppError) as exc:
+        dispatch(mcp_db['token'], 'future_tool', {})
+    assert exc.value.code == 'VALIDATION_ERROR'
+    assert dispatch(mcp_db['token'], 'get_task', args)['data']['version'] == original['version']

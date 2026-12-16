@@ -1,6 +1,6 @@
 export const pluginNames = {
   codex: 'Codex', claude: 'Claude Desktop',
-  'codebuddy-ide': 'CodeBuddy IDE', codebuddy: 'CodeBuddy Code CLI'
+  'codebuddy-ide': 'CodeBuddy IDE', codebuddy: 'CodeBuddy Code CLI', cursor: 'Cursor'
 } as const
 export type PluginClient = keyof typeof pluginNames
 export const knownClient = (value:unknown): value is PluginClient =>

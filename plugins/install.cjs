@@ -131,8 +131,8 @@ function persist(target, files, state, old, register) {
     if (exists(temp)) fs.rmSync(temp, {recursive:true})
   }
 }
-function ideRegistration(target, old, state) {
-  const dir = privateDir(path.join(home, '.codebuddy'))
+function ideRegistration(target, old, state, unregister = false) {
+  const dir = privateDir(path.join(home, state.platform.client === 'cursor' ? '.cursor' : '.codebuddy'))
   const file = path.join(dir, 'mcp.json')
   const before = exists(file) ? read(file) : null
   const data = before ? parse(before) : {}
@@ -142,9 +142,16 @@ function ideRegistration(target, old, state) {
   state.server = {command:process.execPath, args:[path.join(target, 'plugins/devflow/bridge.cjs')]}
   if (Object.hasOwn(servers, 'devflow')) {
     check(old && same(servers.devflow, old.server), '已有非自管或已修改的 devflow MCP 配置，未覆盖。')
-    if (same(servers.devflow, state.server)) return () => {}
+    if (!unregister && same(servers.devflow, state.server)) return () => {}
+  } else if (unregister) {
+    return () => {}
   }
-  servers.devflow = state.server
+  if (unregister) {
+    check(same(servers.devflow.args, state.server.args), '注册路径不匹配，未修改。')
+    delete servers.devflow
+  } else {
+    servers.devflow = state.server
+  }
   return () => {
     const temp = file + '.tmp-' + randomUUID()
     fs.writeFileSync(temp, JSON.stringify(data,null,2) + '\n', mode)
@@ -198,6 +205,19 @@ function cliRegistration(client, target, old) {
     }
     const result = spawnSync(exe, argv, {cwd:home, timeout:60000, encoding:'utf8',
       windowsVerbatimArguments:batch, stdio:['ignore','pipe','pipe']})
+    if (codex && args.join(' ') === 'marketplace list --json' && result.status !== 0 &&
+        /failed to load marketplace/.test(result.stderr || '') && !result.stderr.includes('devflow-local')) {
+      // 一个无关市场缺失时只查询本市场，仍要核对已注册的来源。
+      const scoped = parse(call('list','--marketplace','devflow-local','--available','--json'))
+      check(Array.isArray(scoped.installed) && Array.isArray(scoped.available), conflict)
+      const entries = [...scoped.installed, ...scoped.available]
+      for (const item of entries) {
+        const src = item.marketplaceSource
+        check(item.marketplaceName === 'devflow-local' && src?.sourceType === 'local' &&
+          typeof src.source === 'string' && path.resolve(src.source) === path.resolve(target), conflict)
+      }
+      return JSON.stringify({marketplaces:entries.length ? [{name:'devflow-local',root:target}] : []})
+    }
     check(result.status === 0, client + ' plugin ' + args.join(' ') + ' 失败，请检查 CLI 版本和本地市场设置。')
     return result.stdout
   }
@@ -226,10 +246,10 @@ function install() {
   const names = [prefix + 'platform.json',prefix + 'bridge.cjs',prefix + 'instructions.md',prefix + 'pairing.cjs',...additions]
   const platform = parse(collect(__dirname, [names[0]])[names[0]])
   const {client,base_url} = platform
-  check(['codex','codebuddy','codebuddy-ide'].includes(client), '未知客户端。')
+  check(['codex','codebuddy','codebuddy-ide', 'cursor'].includes(client), '未知客户端。')
   check(typeof base_url === 'string' && /^https?:\/\//.test(base_url) &&
     new URL(base_url).origin === base_url, '平台地址不合法。')
-  const ide = client === 'codebuddy-ide'
+  const ide = client === 'codebuddy-ide' || client === 'cursor'
   if (!ide) {
     names.push(prefix + '.mcp.json', prefix + 'skills/devflow/SKILL.md',
       prefix + '.' + client + '-plugin/plugin.json',
@@ -237,13 +257,20 @@ function install() {
   }
   names.push('install.cjs')
   const rollback = process.argv[2] === '--rollback'
-  check(process.argv.length === (rollback ? 3 : 2), '仅支持 --rollback 参数。')
+  const unregister = ide && process.argv[2] === '--unregister'
+  check(process.argv.length === (rollback || unregister ? 3 : 2), '不支持此安装参数。')
   const root = privateDir(path.join(privateDir(path.join(home,'.devflow')), 'marketplaces'))
   const target = path.join(root,client)
   const lock = target + '.lock'
   fs.mkdirSync(lock, {mode:0o700})
   try {
     const old = priorState(target, platform, names)
+    if (unregister) {
+      check(old, '未找到可验证的受管版本，不改动配置。')
+      ideRegistration(target, old, {platform}, true)()
+      console.log('已取消本机 MCP 注册，保留插件文件与备份。请在平台核对设备凭证已吊销，并重启宿主。')
+      return
+    }
     const previous = priorState(target + '.previous', platform, names)
     check(!previous || (old && previous.fingerprint === old.fingerprint), '旧版本来源冲突。')
     if (rollback) check(previous, '没有可回退的已验证版本。')

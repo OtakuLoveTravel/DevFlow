@@ -11,13 +11,15 @@ import TaskDetail from './TaskDetail.vue'
 import QuickFilters from './QuickFilters.vue'
 import ListPageHeader from './ListPageHeader.vue'
 import {useQuickFilter} from '../composables/useQuickFilters'
+const props=defineProps<{embeddedProject?:string}>()
+const activeProject=computed(()=>props.embeddedProject||store.projectId)
 const store=useWorkspace(),rows=ref<Row[]>([]),loading=ref(false),selected=ref(''),scale=ref(36),team=ref(''),keyword=ref(''),dimension=ref('projects'),expanded=ref(new Set<string>()),collaborationMode=ref(!isManager(store.user!))
 const range=ref<[string,string]>([new Date(Date.now()-7*86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'}),new Date(Date.now()+35*86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})])
 const DAY=86400000
 function validDay(value?:string){const day=businessDate(value);if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return '';const stamp=new Date(day+'T00:00:00+08:00');return Number.isFinite(stamp.getTime())&&stamp.toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})===day?day:''}
 function dayStamp(value:string){return new Date(value+'T00:00:00+08:00').getTime()}
 function projectName(task:Row){return task.project_name||nameOf(store.projects,task.project_id)}
-const keywordRows=computed<Row[]>(()=>statisticalTasks(rows.value,store.projects).filter(task=>!['draft','cancelled'].includes(task.status)&&(!store.projectId||task.project_id===store.projectId)&&(!store.customerId||task.customer_id===store.customerId)&&(!team.value||task.owner_team_id===team.value)&&matchesKeyword(keyword.value,projectName(task),task.number,task.title,task.assignee_name||nameOf(store.users,task.assignee_id))))
+const keywordRows=computed<Row[]>(()=>statisticalTasks(rows.value,store.projects).filter(task=>!['draft','cancelled'].includes(task.status)&&(!activeProject.value||task.project_id===activeProject.value)&&(!store.customerId||task.customer_id===store.customerId)&&(!team.value||task.owner_team_id===team.value)&&matchesKeyword(keyword.value,projectName(task),task.number,task.title,task.assignee_name||nameOf(store.users,task.assignee_id))))
 const {quick,quickOptions,filteredRows}=useQuickFilter(keywordRows,()=>[
  {value:'pending',label:tr('未闭环'),matches:(row:Row)=>['todo','in_progress','pending_review'].includes(row.status)},
  {value:'review',label:tr('待验收'),matches:(row:Row)=>row.status==='pending_review'},
@@ -52,8 +54,8 @@ async function load(){
  const request=++loadRequest;loading.value=true
  try{
   let result:Row[]
-  if(collaborationMode.value){const ids=store.projectId?[store.projectId]:store.projects.map(project=>project.id);const results=await Promise.all(ids.map(id=>api('/projects/'+id+'/progress'+query({customer_id:store.customerId}))));result=results.flatMap(project=>project.tasks||[])}
-  else result=await api('/tasks'+query({customer_id:store.customerId,project_id:store.projectId,team_id:team.value}))
+  if(collaborationMode.value){const ids=activeProject.value?[activeProject.value]:store.projects.map(project=>project.id);const results=await Promise.all(ids.map(id=>api('/projects/'+id+'/progress'+query({customer_id:store.customerId}))));result=results.flatMap(project=>project.tasks||[])}
+  else result=await api('/tasks'+query({customer_id:store.customerId,project_id:activeProject.value,team_id:team.value}))
   if(request===loadRequest)rows.value=result
  }catch(error){if(request===loadRequest){rows.value=[];ElMessage.error((error as Error).message)}}finally{if(request===loadRequest)loading.value=false}
 }
@@ -67,7 +69,7 @@ function bar(entry:Row){
 }
 function hasBar(entry:Row){return parseFloat(bar(entry).width)>0}
 function tooltip(entry:Row){const dates=entry.scheduled?tr('{v0} 至 {v1}', {v0: entry.display_start_date, v1: entry.display_due_date}):entry.date_issue;return entry.kind==='project'?tr('{v0} · {v1}/{v2} 已完成 · {v3}% · {v4}', {v0: entry.title, v1: entry.completed, v2: entry.total, v3: entry.progress, v4: dates}):`${entry.title} · ${dates} · ${statusLabel(entry.task.status)} · ${entry.progress}%${entry.inferred_start?tr('（显示开始取创建日或截止日）'):''}`}
-watch(()=>[store.projectId,store.customerId,team.value,collaborationMode.value],()=>{selected.value='';load()});onMounted(load)
+watch(()=>[activeProject.value,store.customerId,team.value,collaborationMode.value],()=>{selected.value='';load()});onMounted(load)
 </script>
 <template><div class="panel list-workspace timeline-workspace" v-loading="loading">
  <ListPageHeader>
@@ -80,6 +82,7 @@ watch(()=>[store.projectId,store.customerId,team.value,collaborationMode.value],
    </div>
   </template>
   <template #actions>
+   <el-button v-if="embeddedProject===undefined" @click="$router.push({path:'/feature-03',query:{project:activeProject||'all'}})">{{locale==='en-US'?'Board & calendar':'看板与日历'}}</el-button>
    <el-switch v-model="collaborationMode" :active-text="tr('项目协作进度')"/>
    <div class="timeline-scale"><span class="muted small">{{ tr('缩放') }}</span>
    <el-radio-group v-model="scale" size="small" :aria-label="tr('甘特图缩放')"><el-radio-button :value="24">{{ tr('紧凑') }}</el-radio-button><el-radio-button :value="36">{{ tr('标准') }}</el-radio-button><el-radio-button :value="60">{{ tr('详细') }}</el-radio-button></el-radio-group></div>

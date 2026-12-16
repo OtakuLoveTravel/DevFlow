@@ -30,6 +30,8 @@ from task_center.agent_subscription import router as subscription_router
 from task_center.plugin_pairing import router as pairing_router
 from task_center.workbench import router as workbench_router
 from task_center.devices import router as devices_router
+from task_center.office_api import router as office_router
+from task_center import recovery, offboarding, feature01, feature02, feature03, feature04, feature05, feature06
 from task_center.agent_oauth import router as oauth_router
 from starlette.routing import Route
 from task_center.automation import router as automation_router
@@ -112,6 +114,11 @@ app.include_router(subscription_router)
 app.include_router(pairing_router)
 app.include_router(workbench_router)
 app.include_router(devices_router)
+app.include_router(office_router)
+for module in (feature01, feature02, feature03, feature04, feature05, feature06):
+    app.include_router(module.router)
+app.include_router(recovery.router)
+app.include_router(offboarding.router)
 app.include_router(oauth_router)
 app.include_router(automation_router)
 app.include_router(file_preview_router);app.include_router(dashboard_router);app.include_router(deployment_router);app.include_router(workspace_router);app.include_router(imports_router)

@@ -224,3 +224,55 @@ async def test_interactive_tool_discovery(paired):
                             'update_progress','create_task_intent'} <= tools.keys()
                     assert not {'claim_task','update_task','report_preflight','change_task_status','request_run',
                                 'cancel_run','create_task','complete_task'}.intersection(tools)
+
+
+def test_interactive_relay_requires_matching_snapshot_and_one_confirmation(client, paired, mcp_db):
+    from test_handoff import evidence
+    token, headers = paired
+    task = published_task(mcp_db)
+    assert client.post(here(token,task),headers=headers,json={}).status_code == 200
+    detail = get_task(token,task)
+    args = dict(task_id=task['id'], expected_version=detail['version'])
+    old = dict(**args, lease_id=detail['execution_lease']['lease_id'])
+    frozen = call(token, 'save_handoff', **old, evidence=evidence())
+    assert not set(board(token)['items'][0]['allowed_actions']).intersection(
+        {'renew_claim','submit_result','release_claim','update_progress','start_here','resume_here'})
+    proof = dict(handoff_id=frozen['handoff_id'], commit=evidence()['commit'],
+                 clean=True, workspace_project_id='p1')
+    def request(**overrides):
+        return call(token,'create_task_intent',**args,action='resume_here',handoff={**proof,**overrides})
+    with pytest.raises(AppError):
+        request()
+    call(token,'confirm_handoff_stop',**old, handoff_id=proof['handoff_id'], commit=proof['commit'],
+         pushed=True, stopped=True, clean=True)
+    assert 'resume_here' in board(token)['items'][0]['allowed_actions']
+    for invalid in [dict(commit='b'*40),dict(clean=False),dict(workspace_project_id='p2'),dict(handoff_id='wrong')]:
+        with pytest.raises(AppError):
+            request(**invalid)
+    with pytest.raises(AppError):
+        call(token,'receive_handoff',**args,**proof)
+    with pytest.raises(AppError):
+        here(token,detail)
+    ticket = request()
+    url = BASE+'/intents/'+ticket['id']
+    assert client.get(url).json()['handoff']['commit']==proof['commit']
+    assert client.post(url+'/confirm',json={}).status_code==403
+    assert not get_task(token,task)['execution_lease']
+    other = BASE+'/intents/'+request()['id']
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda u:client.post(u+'/confirm',headers=headers,json={}), [url,other]))
+    assert sorted(r.status_code for r in replies)==[200,409]
+    used = url if replies[0].status_code==200 else other
+    assert client.post(used+'/confirm',headers=headers,json={}).status_code==410
+    with pytest.raises(AppError):
+        call(token,'submit_result',**old,summary='旧会话不可提交')
+    new = get_task(token,task)['execution_lease']
+    assert new['owned_by_me'] and new['lease_id']!=old['lease_id']
+    from task_center.team_flow import build_team_flow
+    with mcp_db['factory']() as db:
+        flow = build_team_flow(db, mcp_db['alice'], 'p1')
+        steps = next(n['steps'] for n in flow['nodes'] if n['id'] == task['id'])
+        relay = [step for step in steps if 'handoff' in step['action']]
+        assert [step['action'] for step in relay] == ['save_handoff','confirm_handoff_stop','receive_handoff']
+        assert all(step['after']['status'] == 'in_progress' for step in relay)
+        assert proof['commit'] not in str(relay) and new['lease_id'] not in str(relay)

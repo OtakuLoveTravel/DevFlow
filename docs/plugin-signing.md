@@ -1,6 +1,6 @@
 # 插件签名、更新与回退
 
-2026-12-16 · 已实现。使用独立密钥和临时用户目录完成自动化验证。Claude 原生扩展安装、CodeBuddy 真实宿主及 Windows 环境仍需现场验收。
+2026-12-16 · 已实现。使用独立密钥和临时用户目录完成自动化验证。Claude 原生扩展安装、Cursor 与 CodeBuddy 真实宿主及 Windows 环境仍需现场验收。
 
 ## 发布方管理
 
@@ -34,7 +34,7 @@ PY
 
 ```bash
 base='https://tasks.example.org'
-version='2.0.0'
+version='2.0.2'
 fingerprint='替换为管理员提供的公钥指纹'
 dir='.agent-tmp/verify-plugin'
 mkdir -p "$dir"

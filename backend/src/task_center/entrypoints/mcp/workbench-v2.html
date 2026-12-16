@@ -70,6 +70,15 @@ label>*{color:var(--ink);font-size:14px}
 footer{justify-content:space-between;padding-top:7px}
 [hidden]{display:none!important}
 @media(max-width:430px){body{padding:9px}header nav button{font-size:14px}nav,header{gap:5px 10px}header{padding-bottom:5px}}
+#shortcuts{gap:5px;margin-bottom:10px}
+#shortcuts button{border:1px solid var(--line);padding:3px 8px;border-radius:14px}
+#shortcuts button[aria-pressed=true]{background:var(--subtle);border-color:var(--accent)}
+#toolbox{padding:10px 12px;background:var(--subtle);border-radius:8px;margin-bottom:12px}
+#toolbox h2{margin-right:auto}
+#toolbox .results{max-height:285px;overflow:auto}
+#toolbox .results p{padding:5px 0;border-bottom:1px solid var(--line)}
+#toolbox .row{margin:4px 0}
+#toolbox select{flex:1;min-width:min(130px,100%)}
 </style>
 </head>
 <body>
@@ -82,6 +91,8 @@ footer{justify-content:space-between;padding-top:7px}
   <button id="reload" hidden>刷新</button>
   <button class="primary" id="add" hidden>新增任务</button>
 </header>
+<nav id="shortcuts" aria-label="工作助手" hidden></nav>
+<section id="toolbox" aria-label="工作助手详情" hidden></section>
 <form id="draft" hidden>
   <h3>新建草稿</h3>
   <fieldset id="fields">
@@ -205,6 +216,200 @@ function options(sel,rows,empty,auto=false){
   sel.replaceChildren(new Option(empty,''))
   for(const item of rows)sel.add(new Option(item.name,item.id))
   if(auto&&rows.length===1)sel.selectedIndex=1
+}
+// Only expose capabilities advertised by this credential. Opening a card is read-only.
+const shortcuts=[
+  ['get_today_plan','今日任务','今天先做哪三件事？含本人私有速记，请勿转发。'],
+  ['get_notifications','收件提醒','哪些任务等我验收，哪些需要协调？'],
+  ['get_handoff','交接状态','查看本机最近 20 张任务的接力回执，或查询我有权查看的交接记录。不会领取任务。'],
+  ['extract_material','材料提取','粘贴获准使用的纪要，提取行动项和依赖。不会创建任务。'],
+  ['get_daily_report','开发活动','按北京时间查看本人当天的活动证据，区分送验与验收。'],
+  ['get_integration_capabilities','集成状态','核对这个插件能帮你做哪些事。每张任务仍按当前授权执行。']
+]
+const relayLabels={authorized:'等待自动领取',running:'执行中',frozen:'等待停机',ready:'等待接力',launching:'等待后继会话领取',submitted:'已送验',released:'已释放',revoked:'已撤销',expired:'已过期',stale:'任务已变更'}
+function relayNext(r){
+  if(r.state==='submitted'){
+    if(r.task_status==='accepted')return '验收已通过，本次接力结束。'
+    if(r.task_status==='pending_review')return '等待验收人核对交付。'
+    return '任务状态已变化，原接力已结束。'
+  }
+  return ({authorized:'由发起会话自动领取。',running:'等待执行会话上报进度。',frozen:'等原会话确认停机和同步。',ready:'等原会话申请启动后继。',launching:'等后继核对工作区并领取，请勿重复启动。'})[r.state]||'本次接力已结束。'
+}
+let panelGeneration=0
+function closePanel(){
+  panelGeneration++
+  $('toolbox').hidden=true
+  $('toolbox').replaceChildren()
+  for(const b of $('shortcuts').children)b.setAttribute('aria-pressed','false')
+}
+function enableShortcuts(tools){
+  const menu=$('shortcuts')
+  menu.replaceChildren()
+  for(const spec of shortcuts){
+    if(!tools.includes(spec[0])||(spec[0]==='extract_material'&&(!config.projects||!tools.includes('list_projects'))))continue
+    const b=button(spec[1],()=>showPanel(spec,b))
+    b.setAttribute('aria-pressed','false')
+    menu.append(b)
+  }
+  menu.hidden=!menu.childElementCount
+}
+async function showPanel([tool,title,hint],trigger){
+  closePanel()
+  trigger.setAttribute('aria-pressed','true')
+  const box=$('toolbox'),header=node('div',null,'row'),controls=node('div',null,'row')
+  const out=node('div',null,'results')
+  out.setAttribute('role','status')
+  box.hidden=false
+  header.append(node('h2',title),button('收起',closePanel))
+  box.append(header,node('p',hint,'quiet'),controls,out)
+  const choice=node('select'),text=node('textarea'),date=node('input')
+  const receipts=new Map()
+  function reset(){
+    ++panelGeneration
+    out.replaceChildren()
+  }
+  for(const el of [choice,text,date])el.oninput=reset
+  const line=(...parts)=>out.append(node('p',parts.filter(Boolean).join(' · ')))
+  function drawReceipt(r){
+    line('Codex 自动接力',relayLabels[r.state]||'待核对',r.session_count+' 个会话已领取','已交接 '+r.handoffs_completed+' 次')
+    line('当前任务',names[r.task_status]||'待核对',r.latest_delivery_version?'最新交付 v'+r.latest_delivery_version:'')
+    line(relayNext(r))
+    if(/^[A-Za-z0-9_-]{1,128}$/.test(r.task_id))out.append(link('在虚拟办公室回放',config.base+'/office?task='+r.task_id))
+  }
+  const args=()=>{
+    if(tool==='get_today_plan')return {limit:10}
+    if(tool==='get_notifications')return {filter:choice.value,limit:20}
+    if(tool==='get_handoff')return {task_id:choice.value}
+    if(tool==='extract_material')return {project_id:choice.value,text:text.value.trim(),source:'minutes'}
+    if(tool==='get_daily_report')return {day:date.value}
+    return {}
+  }
+  async function readCard(){
+    reset()
+    const ticket=panelGeneration
+    if(tool==='get_handoff'&&!choice.value)return line('请选择任务。')
+    const receipt=tool==='get_handoff'&&receipts.get(choice.value)
+    if(receipt&&!['running','frozen','ready','launching','authorized'].includes(receipt.state)){
+      return drawReceipt(receipt)
+    }
+    if(tool==='extract_material'&&(!choice.value||!text.value.trim()))return line('请选择项目并填写纪要。')
+    if(tool==='get_daily_report'&&!date.value)return line('请选择日期。')
+    out.textContent='读取中…'
+    try{
+      const data=await call(tool,args())
+      if(ticket!==panelGeneration)return
+      out.replaceChildren()
+      if(tool==='get_today_plan'){
+        const groups={running:'待办',waiting:'等待',review:'待验收',notes:'私人速记',done:'已完成',later:'稍后'}
+        for(const [key,label] of Object.entries(groups)){
+          const rows=data[key]||[]
+          if(!rows.length)continue
+          out.append(node('h3',label+' · '+(data.counts?.[key]??rows.length)))
+          for(const r of rows)line(data.focus?.includes(r.id)?'★ 重点':'',r.number,r.title||r.text,r.due_date)
+        }
+        if(data.next_offset!=null)line('每组仅展示前 10 条。')
+      }else if(tool==='get_notifications'){
+        const labels={assigned:'待接手',review:'待验收',due:'临期',stale:'待更新',blocked:'受阻',failed:'失败',authorization:'待授权',returned:'退回',unknown:'待核实',following:'关注',reminder:'提醒'}
+        for(const n of data.items)line(n.read?'已读':'未读',labels[n.kind]||n.kind,n.number,n.title,timestamp(n.updated_at))
+        if(data.next_cursor)line('仅展示前 20 条，共 '+data.total+' 条。')
+      }else if(tool==='get_handoff'){
+        if(receipt)drawReceipt(receipt)
+        if(config.tools.includes('get_execution_status')){
+          try{
+            const execution=await call('get_execution_status',args())
+            if(ticket!==panelGeneration)return
+            const states={starting:'正在开始',running:'进行中',waiting:'等待中',stopping:'正在停止',stopped:'已停止',failed:'失败',succeeded:'步骤成功',unknown:'状态未知'}
+            for(const s of (execution.sessions||[]).slice(0,5))line(s.session_alias,s.step_id,states[s.state]||'状态未知',s.summary,timestamp(s.occurred_at))
+          }catch{if(ticket!==panelGeneration)return;line('当前无法读取会话步骤。')}
+        }
+        const h=data.snapshot
+        if(!h)return line('还没有保存交接单。')
+        const states={frozen:'已冻结',received:'已接收',aborted:'已终止',ready:'待接收',stopped:'已停止'}
+        const reasons={stop_and_sync_required:'需停止并同步',version_changed:'任务版本已变化',already_received:'已接收',aborted:'已终止'}
+        line(states[h.state]||h.state,'版本 '+h.version,timestamp(h.created_at))
+        for(const reason of data.blockers)line(reasons[reason]||reason)
+        if(h.evidence?.remaining)line('未完成',h.evidence.remaining)
+        if(h.evidence?.next)line('下一步',h.evidence.next)
+      }else if(tool==='extract_material'){
+        for(const r of data.items)line('#'+r.line,r.title,r.after?.length?'依赖 '+r.after.join('、'):'',r.warnings?.includes('untrusted_instruction')?'可疑指令，请核对':'')
+        if(data.truncated)line('材料已截断，请分段提取。')
+      }else if(tool==='get_daily_report'){
+        for(const p of data.projects)for(const t of p.items){
+          const evidence=t.evidence.map(e=>verbs[e.kind]||e.kind)
+          if(t.accepted_at&&!evidence.includes('验收通过'))evidence.push('验收通过')
+          if(evidence.length)line(t.number,t.title,evidence.join('、'))
+        }
+      }else{
+        const can=name=>data.tools.includes(name)
+        line('已连接',can('get_workbench')?'查看本人任务':'',can('create_task')?'创建草稿':'',can('submit_result')?'执行后送验':'')
+        line(can('claim_codex_relay')?'支持 Codex 单任务授权接力':'此连接未开通 Codex 自动接力',can('request_run')?'可请求设备派单':'未开通后台设备派单')
+        const details=node('details')
+        details.append(node('summary','接口 v'+data.version+' · 查看 '+data.tools.length+' 个工具'),node('p',data.tools.join('、'),'quiet'))
+        out.append(details)
+      }
+      if(!out.childElementCount)line('当前没有符合条件的记录。')
+    }catch{
+      if(ticket===panelGeneration)out.textContent='读取失败，请检查连接、任务授权和当前权限。'
+    }
+  }
+  if(tool==='get_notifications'){
+    choice.setAttribute('aria-label','提醒分类')
+    for(const [id,label] of [['all','全部提醒'],['unread','未读'],['later','稍后处理'],['review','待验收']])choice.add(new Option(label,id))
+    controls.append(choice)
+  }
+  if(tool==='get_daily_report'){
+    date.type='date'
+    date.setAttribute('aria-label','活动日期')
+    date.value=timestamp(new Date()).slice(0,10)
+    controls.append(date)
+  }
+  if(tool==='extract_material'){
+    text.placeholder='例如：前端调整列表，后端增加筛选，测试回归'
+    text.setAttribute('aria-label','会议纪要')
+    text.maxLength=50000
+    choice.setAttribute('aria-label','材料所属项目')
+    options(choice,projects,'选择项目',true)
+    controls.append(choice,text)
+  }
+  if(tool==='get_handoff'){
+    choice.setAttribute('aria-label','交接任务')
+    const find=node('input')
+    find.type='search';find.placeholder='按任务号或标题查交接';find.maxLength=200
+    find.setAttribute('aria-label','查找交接记录')
+    find.oninput=()=>{reset();choice.replaceChildren();receipts.clear()}
+    async function reloadHandoffs(){
+      reset()
+      const ticket=panelGeneration,previous=choice.value
+      out.textContent='正在核对本人执行任务…'
+      choice.disabled=true
+      try{
+        const q=find.value.trim()
+        const page=await call('get_workbench',{view:'execute',limit:100,...(q?{q}:{})})
+        if(ticket!==panelGeneration)return
+        receipts.clear()
+        const eligible=new Map()
+        for(const r of page.relay_receipts||[]){
+          receipts.set(r.task_id,r)
+          eligible.set(r.task_id,{id:r.task_id,name:r.number+' · '+r.title})
+        }
+        for(const t of page.items)if(t.confirmed&&t.status!=='draft')eligible.set(t.id,{id:t.id,name:t.number+' · '+t.title})
+        out.replaceChildren()
+        options(choice,[...eligible.values()],'选择任务')
+        if(!eligible.size)return line('未找到接力回执或有权查看的交接任务，请按任务号查询。')
+        if(eligible.has(previous))choice.value=previous
+        else choice.selectedIndex=1
+        await readCard()
+      }catch{
+        if(ticket===panelGeneration)out.textContent='无法核对本人执行任务，请检查连接和权限。'
+      }finally{choice.disabled=false}
+    }
+    find.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)reloadHandoffs()}
+    choice.onchange=readCard
+    controls.append(find,choice,button('重新读取',reloadHandoffs))
+    return reloadHandoffs()
+  }
+  controls.append(button(tool==='extract_material'?'提取行动项':'重新读取',readCard))
+  if(tool!=='extract_material')await readCard()
 }
 function drawFilters(){
   const filters=$('filters'),chart=$('chart')
@@ -491,6 +696,9 @@ function draw(){
     title.append(node('h2',t.title),node('span',t.status==='paused'?names.paused:names[t.phase]||names[t.status]||t.status,t.phase==='blocked'?'warn':'stage'))
     const meta=[t.number,[t.project,t.customer].filter(Boolean).join(' / '),kinds[t.type]||t.type,t.due_date?t.due_date+' 截止':'']
     row.append(title,node('p',meta.filter(Boolean).join(' · '),'quiet'))
+    if(t.relay){
+      row.append(node('p','Codex 自动接力 · '+(relayLabels[t.relay.state]||'状态待核对')+' · 剩余 '+t.relay.remaining_handoffs+' 次 · '+timestamp(t.relay.expires_at)+' 到期','stage'))
+    }
     if(t.gaps?.length){
       const direct=t.allowed_actions?.includes('start_here')||t.lease_expires_at
       row.append(node('p',(direct?'后台执行缺项 · ':'')+t.gaps.join('，'),'quiet'))
@@ -498,6 +706,8 @@ function draw(){
     }
     if(t.phase==='running'||t.status==='in_progress')row.append(node('p','进度 '+t.progress+'%','quiet'))
     if(t.lease_expires_at)row.append(node('p','当前对话可处理至 '+timestamp(t.lease_expires_at),'quiet'))
+    if(t.allowed_actions?.includes('resume_here'))
+      row.append(node('p','交接已就绪。请在目标对话中说“接力 '+t.number+'”，核对工作区和提交后确认。','quiet'))
     const last=t.delivery?.reviews?.at(-1)
     if(last&&['reject','return_accepted'].includes(last.result))row.append(node('p',verbs[last.result]+' · '+last.reason,'warn'))
     else if(t.return_reason)row.append(node('p','退回原因 · '+t.return_reason,'warn'))
@@ -513,6 +723,8 @@ function draw(){
           actions.append(button(action==='request_run'?'指定设备':'取消派单',()=>chooseDevice(t,action,box)))
       }
     }
+    if(t.status!=='draft'&&typeof t.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(t.id))
+      actions.append(link('虚拟办公室',config.base+'/office?task='+t.id))
     if(t.gaps?.length||t.status==='draft')actions.append(link(t.status==='draft'?'在平台编辑':'查看缺项',config.base+'/automation'))
     row.append(actions,box);list.append(row)
   }
@@ -528,6 +740,7 @@ function apply(page,append=false){
 }
 async function load(args=query,append=false){
   if(!canCall)return
+  closePanel()
   const ticket=++generation
   list.setAttribute('aria-busy','true')
   report('正在刷新…')
@@ -557,6 +770,8 @@ async function fetchProjects(){
     available.push(...page.items);next=page.next_cursor
   }while(next)
   projects=available
+  const current=$('toolbox').querySelector('select[aria-label=材料所属项目]')
+  if(current&&!current.value)options(current,projects,'选择项目',true)
   options($('filterProject'),projects,'全部项目')
   $('filterProject').hidden=false
   reflect()
@@ -666,20 +881,22 @@ window.addEventListener('message',e=>{
     query={...(m.params?.arguments||{})};query.view||='execute';reflect()
   }
   if(m.method==='ui/notifications/tool-result'){
+    closePanel()
     ++generation
     list.removeAttribute('aria-busy')
     try{apply(read(m.params));report('');initialized=true}
     catch(err){list.replaceChildren();report(err.message,true)}
   }
-  if(m.method==='ui/resource-teardown'){++generation;send({id:m.id,result:{}})}
+  if(m.method==='ui/resource-teardown'){closePanel();++generation;send({id:m.id,result:{}})}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.1'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   cap=result.hostCapabilities||{}
   canCall=Boolean(cap.serverTools)
   send({method:'ui/notifications/initialized',params:{}})
   $('add').hidden=!canCall||!config.create||!config.projects
   $('reload').hidden=!canCall;$('search').hidden=!canCall
   if(canCall&&config.projects)fetchProjects().catch(e=>report(e.message,true))
+  if(canCall&&Array.isArray(config.tools)&&!/codebuddy/i.test(result.hostInfo?.name||''))enableShortcuts(config.tools)
   if(initialized)draw()
   new ResizeObserver(()=>send({method:'ui/notifications/size-changed',params:{height:document.body.offsetHeight}})).observe(document.body)
 }).catch(err=>report(err.message,true))

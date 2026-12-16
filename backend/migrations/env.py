@@ -3,6 +3,8 @@ from sqlalchemy import engine_from_config,pool
 from task_center.core.database import Base
 from task_center import deployment_models, devices
 from task_center import models, workbench_models, oauth_models
+from task_center import offboarding, feature01, today_plan, records03, execution_records, content06
+from task_center.integrations import activity_store
 from task_center.integrations import records
 from task_center.entrypoints.mcp import models as mcp_models
 

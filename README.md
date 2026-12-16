@@ -2,6 +2,8 @@
 
 [English](README.en.md) · [简体中文](README.zh-CN.md) · [MulanPSL-2.0](LICENSE)
 
+[团队试用与支持](docs/parallel/pilot.md) · [90 秒模拟演示](docs/parallel/devflow-demo.webm) · [研发与验收进展](docs/parallel/progress.md)
+
 DevFlow is a self-hosted task tracker for small teams working with AI agents. Turn a support ticket into a linked bug, assign the fix, and review each delivery with its test evidence. The same records feed personal and team reports.
 
 ![DevFlow overview with the next seven days, tasks and project progress](docs/assets/overview-en.png)

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
-from task_center import devices
+from task_center import codex_relay, devices, handoff
 from task_center.agent_subscription import public_base
 from task_center.automation import subscription_overview
 from task_center.core.database import get_db
@@ -20,11 +20,11 @@ from task_center.entrypoints.mcp.models import AgentCredential, TaskLease
 from task_center.entrypoints.mcp.service import (_credential_projects, credential_expired, _execute, lease_is_current,
                                                   validate_arguments,
                                                   validate_request_id)
-from task_center.models import (AuditEvent, Customer, Delivery, TaskDependency, ProjectCustomer, ProjectMember, ProjectTeam, Task, TaskReview, Team,
+from task_center.models import (AuditEvent, TaskEvent, Customer, Delivery, TaskDependency, ProjectCustomer, ProjectMember, ProjectTeam, Task, TaskReview, Team,
                                 User, now)
 from task_center.services import TaskService, recycled, serialize
 from task_center.task_types import TASK_TYPES
-from task_center.workbench_models import TaskIntent
+from task_center.workbench_models import CodexRelay, TaskIntent
 
 router = APIRouter(prefix='/api/v1/workbench', tags=['个人任务工作台'])
 REVIEW = ('accept', 'reject', 'return_accepted')
@@ -69,7 +69,7 @@ def _actions(row, uid):
     if _executor(row, uid) and 'set_ai_execution' in actions and row['status'] != 'draft':
         if row['ai_execution_confirmed']:
             yield 'revoke'
-        elif row['status'] != 'paused' and row['agent_execution_reason'] == 'ai_confirmation_required':
+        elif row['status'] in ('todo','in_progress') and row['agent_execution_reason'] == 'ai_confirmation_required':
             yield 'authorize'
     if _reviewer(row, uid):
         for action in REVIEW:
@@ -137,6 +137,52 @@ def _blocked_dependencies(db, ids):
                           .where(TaskDependency.task_id.in_(ids), Task.status != 'accepted')))
 
 
+def _codex_prompt_tasks(db, human, page, stages):
+    """仅提示可复制启动词。设备离线不影响复制，真正发起时仍须重新校验。"""
+    from task_center.execution_records import Handoff
+
+    candidates = {row['id']:row for row,phase in page
+                  if phase in ('ready','missing') and row['status'] in ('todo','in_progress')
+                  and _executor(row,human.id)
+                  and (row['agent_executable'] or row['agent_execution_reason']=='ai_confirmation_required')
+                  and 'set_ai_execution' in row['allowed_actions']
+                  and not stages[row['id']]['blocked_reason'] and not stages[row['id']]['lease_expires_at']}
+    if not candidates:
+        return set()
+    user = db.get(User,human.id)
+    if not user or not user.active or user.must_change_password or user.role == 'viewer':
+        return set()
+    eligible = set()
+    for key, device in db.execute(select(AgentCredential,devices.Device).join(devices.Device).where(
+            AgentCredential.user_id == human.id, AgentCredential.active, devices.Device.client == 'codex',
+            ~devices.Device.paused, ~devices.Device.enabled)):
+        if device.capabilities != ['workbench'] or not codex_relay.paired(key) or credential_expired(key):
+            continue
+        projects = _credential_projects(db,key,user)
+        eligible.update(ident for ident,row in candidates.items() if row['project_id'] in projects
+                        and (not key.task_types or row['type'] in key.task_types))
+    if not eligible:
+        return set()
+    # 预约和交接可能来自同一任务的其他协作者，不能只检查本人的记录。
+    blocked = _blocked_dependencies(db,eligible)
+    blocked.update(db.scalars(select(devices.RunRequest.task_id).where(
+        devices.RunRequest.task_id.in_(eligible), devices.RunRequest.status.in_(['pending','failed']))))
+    blocked.update(db.scalars(select(Handoff.task_id).where(
+        Handoff.task_id.in_(eligible), Handoff.state.in_(['ready','frozen']))))
+    # 执行、冻结和接手阶段已分别由任务租约、交接记录覆盖，额外检查尚未领取的授权。
+    for relay,key in db.execute(select(CodexRelay,AgentCredential)
+            .join(AgentCredential,AgentCredential.id==CodexRelay.credential_id)
+            .join(devices.Device,devices.Device.id==CodexRelay.device_id)
+            .where(CodexRelay.task_id.in_(eligible), CodexRelay.state=='authorized',
+                   CodexRelay.expires_at>now(), AgentCredential.active, ~devices.Device.paused,
+                   devices.Device.credential_id==AgentCredential.id)):
+        row = candidates[relay.task_id]
+        if (relay.version==row['version'] and relay.project_id==row['project_id']
+                and codex_relay.paired(key) and not credential_expired(key)):
+            blocked.add(relay.task_id)
+    return eligible - blocked
+
+
 def _interactive_page(db, credential, page, stages):
     """Reuse the human dashboard's live lease projection, checking ownership by key, not just user."""
     if not credential or 'workbench:execute' not in credential.scopes or not page:
@@ -149,6 +195,10 @@ def _interactive_page(db, credential, page, stages):
     reserved = set(db.scalars(select(devices.RunRequest.task_id).where(
         devices.RunRequest.task_id.in_(ids), devices.RunRequest.status.in_(['pending','failed']))))
     blocked = _blocked_dependencies(db, ids)
+    from task_center.execution_records import Handoff
+    transfers = {r.task_id:r for r in db.execute(select(
+        Handoff.task_id, Handoff.state, Handoff.user_id, Handoff.version
+    ).where(Handoff.task_id.in_(ids), Handoff.state.in_(('ready','frozen'))))}
     owned = set(db.scalars(select(TaskLease.task_id).where(TaskLease.task_id.in_(ids), TaskLease.active,
                                                           TaskLease.credential_id == credential.id)))
     result = {}
@@ -157,12 +207,52 @@ def _interactive_page(db, credential, page, stages):
         stage = stages[ident]
         if not row['agent_executable'] or row['status'] not in ('todo','in_progress') or phase == 'peer':
             continue
+        transfer = transfers.get(ident)
+        if transfer and (transfer.state != 'ready' or transfer.user_id != credential.user_id
+                         or transfer.version != row['version'] or stage['lease_expires_at']):
+            continue
         if stage['lease_expires_at']:
             if ident in owned:
                 result[ident] = (['update_progress','submit_result','renew_claim','release_claim'],stage['lease_expires_at'])
         elif not stage['blocked_reason'] and ident not in reserved and ident not in blocked:
-            result[ident] = (['start_here'],None)
+            result[ident] = (['resume_here' if transfer else 'start_here'],None)
     return result
+
+
+def _relay_receipts(db, actor, key, args):
+    """与待办分开取数，送验或验收后仍能看到本人本设备的接力回执。"""
+    from task_center.models import TaskCollaborator
+    from sqlalchemy import or_
+    project_ids = [args['project_id']] if args.get('project_id') else actor.project_ids
+    # 当前执行归属、范围及可见性仍须成立。不要根据旧授权放宽 get_task / get_handoff。
+    query = select(CodexRelay, Task).join(Task, Task.id == CodexRelay.task_id).where(
+        CodexRelay.credential_id == key.id, CodexRelay.user_id == actor.id, CodexRelay.state != 'pending',
+        Task.project_id == CodexRelay.project_id, Task.project_id.in_(project_ids),
+        Task.status != 'draft', or_(Task.assignee_id == actor.id, Task.id.in_(
+            select(TaskCollaborator.task_id).where(TaskCollaborator.user_id == actor.id))))
+    if key.task_types:
+        query = query.where(Task.type.in_(key.task_types))
+    if args.get('team_id'):
+        query = query.where(Task.owner_team_id == args['team_id'])
+    if args.get('customer_id'):
+        query = query.where(Task.customer_id == args['customer_id'])
+    if args.get('q'):
+        query = query.where(or_(Task.number.contains(args['q'],autoescape=True),
+                                Task.title.contains(args['q'],autoescape=True)))
+    service = TaskService(db, actor)
+    recent = {}
+    for row, task in db.execute(query.order_by(CodexRelay.created_at.desc(), CodexRelay.id.desc())):
+        if task.id in recent or recycled(task) or not service.can_access(task):
+            continue
+        recent[task.id] = dict(codex_relay.receipt(db, row, task), number=task.number, title=task.title)
+        if len(recent) >= 20:
+            break
+    if recent:
+        latest = dict(db.execute(select(Delivery.task_id,func.max(Delivery.version)).where(
+            Delivery.task_id.in_(recent)).group_by(Delivery.task_id)).all())
+        for task_id, item in recent.items():
+            item['latest_delivery_version'] = latest.get(task_id)
+    return list(recent.values())
 
 
 def workbench(db, actor, args, credential=None):
@@ -187,6 +277,13 @@ def workbench(db, actor, args, credential=None):
             db, human, pid, filters['customer_id'], filters['team_id'], project_ids=projects, stages_only=True)['tasks']}
     if view == 'review':
         filters.update(status=['pending_review','accepted'])
+    running_relays = {}
+    if view == 'execute':
+        for relay in db.scalars(select(CodexRelay).where(
+                CodexRelay.user_id == human.id, CodexRelay.task_id.in_(stages),
+                CodexRelay.state.in_(codex_relay.LIVE), CodexRelay.expires_at > now())):
+            if codex_relay.state(db,relay) in codex_relay.LIVE:
+                running_relays[relay.task_id] = relay
     rows = []
     for row in service.list_tasks(filters):
         if view == 'created' and row['created_by'] != human.id:
@@ -199,6 +296,8 @@ def workbench(db, actor, args, credential=None):
             if row['id'] not in stages:
                 continue
             group = stages[row['id']]['phase']
+            if row['id'] in running_relays and group not in ('blocked','peer'):
+                group = 'running' if running_relays[row['id']].state == 'running' else 'claimed'
         else:
             group = row['status']
         rows.append((row,group))
@@ -217,6 +316,7 @@ def workbench(db, actor, args, credential=None):
     interactive = _interactive_page(db,credential,page,stages) if view == 'execute' else {}
     dispatch_options = (devices.workbench_dispatch_options(db,credential,actor,page,stages)
                         if view == 'execute' else {})
+    prompts = _codex_prompt_tasks(db,human,page,stages) if view == 'execute' and not credential else None
     histories, latest = _page_deliveries(db,page,human.id,credential)
     for row,group in page:
         stage = stages.get(row['id'],{})
@@ -233,18 +333,31 @@ def workbench(db, actor, args, credential=None):
                     last_report_at=(stage.get('last_report') or {}).get('created_at'),
                     delivery_version=delivery['version'] if delivery else None,
                     delivery_id=delivery_id, delivery=delivery, deliveries=history, allowed_actions=actions)
-        if row['id'] in dispatch_options:
+        if prompts is not None:
+            item['codex_prompt_available'] = row['id'] in prompts
+        relay = running_relays.get(row['id'])
+        if relay:
+            # 接力中的任务只允许已获得回执的会话写入，不能从普通卡片再次领取。
+            item['relay'] = dict(state=relay.state,expires_at=relay.expires_at,
+                                 remaining_handoffs=relay.max_handoffs+1-len(relay.sessions))
+            item['gaps'] = []
+            if credential:
+                actions.clear()
+        if not relay and row['id'] in dispatch_options:
             extra, item['dispatch_device_ids'] = dispatch_options[row['id']]
             actions.extend(extra)
-        if row['id'] in interactive:
+        if not relay and row['id'] in interactive:
             extra, item['lease_expires_at'] = interactive[row['id']]
             actions.extend(extra)
         if row['return_reason'] and (not credential or (
                 'tasks:read' in credential.scopes and _executor(row,human.id) and row['agent_executable'])):
             item['return_reason'] = row['return_reason']
         items.append(item)
-    return dict(view=view, as_of=now(), counts={'all':len(rows), **{k:counts[k] for k in PHASES[view]}},
-                items=items, next_cursor=items[-1]['id'] if start+limit<len(filtered) else None)
+    result = dict(view=view, as_of=now(), counts={'all':len(rows), **{k:counts[k] for k in PHASES[view]}},
+                  items=items, next_cursor=items[-1]['id'] if start+limit<len(filtered) else None)
+    if view == 'execute' and phase == 'all' and not cursor and credential and codex_relay.paired(credential):
+        result['relay_receipts'] = _relay_receipts(db, actor, credential, args)
+    return result
 
 
 @router.get('')
@@ -258,6 +371,19 @@ def browser_workbench(view: Literal['execute','created','review']='execute', pro
 
 def _hash(value):
     return sha256(value.encode()).hexdigest()
+
+
+def _relay_hash(proof):
+    return _hash(json.dumps(proof, sort_keys=True, separators=(',', ':')))
+
+
+def _relay(db, intent, task):
+    row = handoff.pending(db, task.id)
+    handoff.require(row and row.user_id == intent.user_id and row.state == 'ready'
+                    and row.version == task.version)
+    proof = dict(handoff_id=row.id, commit=row.evidence['commit'], workspace_project_id=task.project_id, clean=True)
+    handoff.require(hmac.compare_digest(intent.parameters_hash, _relay_hash(proof)))
+    return row
 
 
 def _validate(db, intent, actor):
@@ -281,7 +407,12 @@ def _validate(db, intent, actor):
     row = service.get_task(task.id)
     if row['version'] != intent.expected_version:
         raise AppError('VERSION_CONFLICT','任务已更新，请刷新后重新操作',409)
-    if intent.action == 'start_here':
+    if intent.action == 'authorize_relay':
+        codex_relay.validate_target(db,key,actor,task)
+        if 'set_ai_execution' not in row['allowed_actions']:
+            raise AppError('FORBIDDEN','本人不能授权该任务',403)
+    elif intent.action in ('start_here','resume_here'):
+        codex_relay.guard_other_claims(db,task)
         if 'workbench:execute' not in key.scopes or not devices.EXECUTE.issubset(key.scopes):
             raise AppError('FORBIDDEN', '此连接未授权会话执行', 403)
         devices.check_interactive_device(db, key)
@@ -292,6 +423,10 @@ def _validate(db, intent, actor):
             raise AppError('DEPENDENCY_BLOCKED','前置任务尚未验收',409)
         if lease_is_current(db,db.scalar(select(TaskLease).where(TaskLease.task_id==task.id)),task):
             raise AppError('LEASE_CONFLICT', '任务已有有效执行租约', 409)
+        if intent.action == 'resume_here':
+            _relay(db, intent, task)
+        else:
+            handoff.require(not handoff.pending(db, task.id))
     elif intent.action not in _actions(row,user.id):
         raise AppError('FORBIDDEN','当前任务不允许此操作',403)
     delivery = None
@@ -310,12 +445,23 @@ def create_intent(db, credential, actor, args, token):
     request_id = validate_request_id(args['request_id'])
     request_hash = _hash(request_id)
     params = _hash(json.dumps(args,sort_keys=True,separators=(',',':')))
+    if args['action'] == 'authorize_relay':
+        if not args.get('workspace') or args.get('delivery_id') or 'handoff' in args:
+            raise AppError('VALIDATION_ERROR','自动接力需要当前工作区和会话信息')
+    elif 'workspace' in args:
+        raise AppError('VALIDATION_ERROR','仅自动接力接受工作区信息')
+    if args['action'] == 'resume_here':
+        handoff.require(args.get('handoff') and not args.get('delivery_id'))
+        params = _relay_hash(args['handoff'])
+    elif 'handoff' in args:
+        raise AppError('VALIDATION_ERROR','仅接力操作接受交接信息')
     ident = hmac.digest(token.encode(), ('intent:'+request_id).encode(), 'sha256').hex()
     digest = _hash(ident)
     intent = db.scalar(select(TaskIntent).where(TaskIntent.credential_id==credential.id,
                                                TaskIntent.request_hash==request_hash))
     if intent:
-        if intent.parameters_hash != params or intent.digest != digest:
+        if (intent.parameters_hash != params or intent.digest != digest or intent.action != args['action']
+                or intent.task_id != args['task_id'] or intent.expected_version != args['expected_version']):
             raise AppError('IDEMPOTENCY_KEY_REUSED','请为新的操作使用新请求编号',409)
     else:
         intent = TaskIntent(digest=digest, request_hash=request_hash, parameters_hash=params,
@@ -323,22 +469,41 @@ def create_intent(db, credential, actor, args, token):
                             expected_version=args['expected_version'], delivery_id=args.get('delivery_id') or None,
                             action=args['action'], expires_at=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat())
     _validate(db,intent,actor)
+    extra = {}
+    if intent.action == 'authorize_relay':
+        row = codex_relay.by_intent(db,intent) or codex_relay.request(db,intent,credential,args['workspace'])
+        codex_relay.require(row.state == 'pending')
+        extra['relay_id'] = row.id
     url = public_base()+'/automation?intent='+ident
     db.add(intent)
     db.commit()
-    return dict(id=ident,url=url,task_id=intent.task_id,action=intent.action,expires_at=intent.expires_at)
+    return dict(id=ident,url=url,task_id=intent.task_id,action=intent.action,expires_at=intent.expires_at,**extra)
 
 
 @router.get('/intents/{ident}')
 def read_intent(ident: str, actor=Depends(get_principal),db=Depends(get_db)):
     intent = db.get(TaskIntent,_hash(ident))
     task, delivery = _validate(db,intent,actor)
-    return dict(id=ident,action=intent.action,task_id=intent.task_id,expected_version=intent.expected_version,
+    relay = None
+    if intent.action == 'resume_here':
+        row = _relay(db,intent,db.get(Task,intent.task_id))
+        relay = dict(commit=row.evidence['commit'], branch=row.evidence['branch'], next=row.evidence['next'])
+    info = {}
+    if intent.action == 'authorize_relay':
+        row = codex_relay.by_intent(db,intent)
+        codex_relay.require(row and row.state == 'pending')
+        device = db.get(devices.Device,row.device_id)
+        info['relay'] = dict(codex_relay.public(db,row), device_name=device.name,
+            needs_instructions=not task['ai_execution_confirmed'] or bool(
+                (db.get(Task,row.task_id).ai_confirmations or {}).get(actor.id,{}).get('relay_id')))
+    return dict(id=ident,**info,handoff=relay,action=intent.action,task_id=intent.task_id,expected_version=intent.expected_version,
                 delivery_id=intent.delivery_id,expires_at=intent.expires_at,task=task,delivery=delivery)
 
 
 class Decision(BaseModel):
     model_config = ConfigDict(extra='forbid',strict=True)
+    max_handoffs: int | None = Field(default=None,ge=1,le=8)
+    duration_minutes: int | None = Field(default=None,ge=5,le=120)
     ai_instructions: str | None = Field(default=None,max_length=30000)
     reason: str | None = Field(default=None,max_length=4000)
 
@@ -351,6 +516,8 @@ def confirm(ident: str, data: Decision, actor=Depends(get_principal),db=Depends(
     _validate(db,intent,actor)
     payload = dict(expected_version=intent.expected_version)
     action = intent.action
+    if action != 'authorize_relay' and data.model_fields_set.intersection({'max_handoffs','duration_minutes'}):
+        raise AppError('VALIDATION_ERROR','本次操作不支持自动接力')
     if action in ('authorize','revoke'):
         payload['ai_execution_confirmed'] = action=='authorize'
         if action=='authorize':
@@ -361,7 +528,9 @@ def confirm(ident: str, data: Decision, actor=Depends(get_principal),db=Depends(
         if action in ('reject','return_accepted') and not payload['reason']:
             raise AppError('VALIDATION_ERROR','请填写退回原因')
     db.info['defer_commit'] = True
-    if action == 'start_here':
+    if action == 'authorize_relay':
+        result = codex_relay.approve(db,intent,actor,data)
+    elif action in ('start_here','resume_here'):
         if data.model_fields_set:
             raise AppError('VALIDATION_ERROR','会话领取无需其他参数')
         key = db.get(AgentCredential,intent.credential_id)
@@ -371,8 +540,15 @@ def confirm(ident: str, data: Decision, actor=Depends(get_principal),db=Depends(
                     request_id='intent-'+intent.digest,lease_seconds=900)
         validate_request_id(args['request_id'])
         validate_arguments('claim_task',args)
+        if action == 'resume_here':
+            # 消费交接、创建新租约和消费确认票据在同一写事务内，领取失败全部回滚。
+            row = _relay(db, intent, db.get(Task,intent.task_id))
+            row.state = 'received'
+            db.flush()
         _execute(db,key,agent,'claim_task',args,confirmed_interactive=True)
-        db.add(AuditEvent(actor_id=user.id,action='agent.workbench.start_here',
+        if action == 'resume_here':
+            db.add(TaskEvent(task_id=intent.task_id, actor_id=user.id, action='receive_handoff', details={}))
+        db.add(AuditEvent(actor_id=user.id,action='agent.workbench.' + action,
                           details={'agent_id':key.id,'task_id':intent.task_id}))
         result = service.get_task(intent.task_id)
     else:
@@ -380,3 +556,39 @@ def confirm(ident: str, data: Decision, actor=Depends(get_principal),db=Depends(
     intent.consumed_at = now()
     db.commit()
     return result
+
+
+@router.get('/relays')
+def relays(actor=Depends(get_principal),db=Depends(get_db)):
+    service = TaskService(db,actor)
+    items,history = [],[]
+    for row,task in db.execute(select(CodexRelay,Task).join(Task,Task.id==CodexRelay.task_id).where(
+            CodexRelay.user_id==actor.id, CodexRelay.state!='pending',
+            CodexRelay.project_id==Task.project_id).order_by(CodexRelay.created_at.desc())):
+        if len(history)>=50 and (row.state not in codex_relay.LIVE or row.expires_at<=now()):
+            continue
+        if not recycled(task) and service.can_access(task):
+            item = dict(codex_relay.public(db,row),number=task.number,title=task.title,
+                        created_at=row.created_at, acceptor_id=task.acceptor_id)
+            if item['state'] in codex_relay.LIVE:
+                items.append(item)
+            elif len(history)<50:
+                history.append(item)
+    records = items+history
+    if records:
+        latest = dict(db.execute(select(Delivery.task_id,func.max(Delivery.version)).where(
+            Delivery.task_id.in_({r['task_id'] for r in records})).group_by(Delivery.task_id)).all())
+        for item in records:
+            item['latest_delivery_version'] = latest.get(item['task_id'])
+    return records
+
+
+@router.post('/relays/{ident}/revoke')
+def revoke_relay(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
+    TaskService(db,actor).write_lock()
+    row = db.get(CodexRelay, ident)
+    if not row or row.user_id != actor.id or actor.agent_id:
+        raise AppError('NOT_FOUND','未找到本人的接力授权',404)
+    codex_relay.cancel(db,row)
+    db.commit()
+    return codex_relay.public(db,row)

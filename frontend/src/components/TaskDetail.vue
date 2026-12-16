@@ -154,7 +154,7 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
  <div v-loading="loading" class="detail-wrap">
   <div class="detail-top">
    <div class="task-number">{{task?.number||tr('任务详情')}}</div>
-   <div><el-button text :icon="Refresh" :disabled="saving||loading" @click="load">{{ tr('刷新') }}</el-button><el-button text @click="emit('close')">{{ tr('关闭 ✕') }}</el-button></div>
+   <div><router-link v-if="task&&task.status!=='draft'" :to="{path:'/office',query:{task:task.id}}">{{tr('虚拟办公室')}}</router-link><el-button text :icon="Refresh" :disabled="saving||loading" @click="load">{{ tr('刷新') }}</el-button><el-button text @click="emit('close')">{{ tr('关闭 ✕') }}</el-button></div>
   </div>
   <template v-if="task">
    <div class="detail-title">

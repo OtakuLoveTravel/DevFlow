@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {t} from '../i18n'
+import {locale,t} from '../i18n'
 import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {FolderChecked,Refresh} from '@element-plus/icons-vue'
@@ -20,7 +20,45 @@ const latest=shallowRef<Summary|null>(null)
 const busy=ref<'load'|'create'|''>('')
 const statusError=ref(''),backupError=ref(''),selectedId=ref('')
 const retentionBusy=ref(false)
-const locked=computed(()=>!!busy.value||retentionBusy.value)
+const checking=ref(false)
+const locked=computed(()=>!!busy.value||retentionBusy.value||checking.value)
+type Point={id:string;created_at:string;bytes:number;manifest_sha256:string}
+type Recovery={points:Point[];keep:number;revision:string|null;target:string;signing_ready:boolean;space_ready:boolean;required_bytes:number}
+type Drill={backup_id:string;business:Record<string,{count:number;sha256:string}>;quarantined:Record<string,number>}
+const recovery=shallowRef<Recovery|null>(null),drill=shallowRef<Drill|null>(null)
+const keep=ref(3)
+const en=computed(()=>locale.value==='en-US')
+async function checkRecovery(action:'check'|'create'|'preview',id=''){
+ if(!admin.value||locked.value)return
+ checking.value=true
+ drill.value=null
+ const path='/operations/recovery'
+ try{
+  if(action==='create'){
+   const count=keep.value
+   await ElMessageBox.confirm(en.value?
+    'Keep the latest '+count+' recovery points. Older managed points will be removed after verification.':
+    '本次校验成功后仅保留最新 '+count+' 个恢复点，超出份数的受管副本将被清理。')
+   if(disposed||!admin.value)return
+   const result=await api(path,'POST',{keep:count})
+   if(result.cleanup_pending)ElMessage.warning(en.value?'Check unremoved copies on disk.':'部分旧副本保留在磁盘，请人工检查。')
+  }
+  if(action==='preview'){
+   const result=await api(path+'/'+encodeURIComponent(id)+'/preview','POST')
+   if(!disposed&&admin.value&&id===result.backup_id)drill.value=result
+  }else{
+   const result=await api(path)
+   if(disposed||!admin.value)return
+   recovery.value=result
+   keep.value=result.keep
+  }
+ }catch(error){
+  if(!disposed&&error!=='cancel'&&error!=='close'){
+   recovery.value=null
+   ElMessage.error((error as Error).message)
+  }
+ }finally{checking.value=false}
+}
 const fileId=ref(''),fileError=ref(''),filesLoading=ref(false),files=shallowRef<Row[]>([])
 let filesRequest=0
 let disposed=false
@@ -146,6 +184,29 @@ onMounted(refresh)
   </article>
   <div v-else class="empty-backup" role="status">{{busy==='load'?t('正在加载最新备份…'):busy==='create'?t('正在创建备份…'):t('暂无应用备份。点击「创建在线备份」保存数据库、附件和导入原件。')}}</div>
   <p v-if="latest">{{ t('点「恢复」可校验并试恢复到隔离目录。正式恢复需要管理员停服操作。') }}</p>
+  <section class="recovery-panel">
+   <h3>{{en?'Recovery points and upgrade checks':'恢复点与升级自检'}}</h3>
+   <p>{{en?'Separate from the latest backup. Copy the entire point to private storage and keep its manifest hash separately.':'恢复点独立于最新备份。请将 recovery/编号 整个目录另存到私有存储，并单独保管清单摘要。'}}</p>
+   <el-button :disabled="locked" :loading="checking" @click="checkRecovery('check')">{{en?'Check and list points':'自检并查看恢复点'}}</el-button>
+   <template v-if="recovery">
+    <p>{{en?'Schema':'数据库版本'}} {{recovery.revision||'—'}} → {{recovery.target}} · {{en?'Space needed':'预计所需空间'}} {{bytes(recovery.required_bytes)}}</p>
+    <p v-if="recovery.revision!==recovery.target" class="warning">{{en?'Verify migrations in an isolated copy before switching versions.':'版本不一致，请在隔离副本验证迁移后再切换。'}}</p>
+    <p v-if="!recovery.signing_ready" class="warning">{{en?'Plugin signing key missing or file permissions invalid. Verify trust before reconnecting.':'插件签名密钥缺失或文件权限异常，重新接入前请核对信任指纹。'}}</p>
+    <p v-if="!recovery.space_ready" class="warning">{{en?'Not enough disk space.':'磁盘空间不足。'}}</p>
+    <el-input-number v-model="keep" :disabled="locked" :min="1" :max="30" :precision="0" :aria-label="en?'Points to retain':'保留份数'"/>
+    <el-button :disabled="locked||!keep||!recovery.space_ready" @click="checkRecovery('create')">{{en?'Create and keep latest '+keep:'创建并保留最近 '+keep+' 份'}}</el-button>
+    <article v-for="point in recovery.points" :key="point.id">
+     <strong>{{fmtDate(point.created_at)}} · {{bytes(point.bytes)}}</strong>
+     <el-button :disabled="locked" @click="checkRecovery('preview',point.id)">{{en?'Verify isolated copy':'隔离试恢复'}}</el-button>
+     <code>{{point.id}}</code><code>SHA-256 · {{point.manifest_sha256}}</code>
+     <div v-if="drill?.backup_id===point.id" role="status">
+      <p>{{en?'Counts and hashes match. The isolated copy was removed.':'数量与摘要一致，隔离副本已清理。'}}</p>
+      <code v-for="(data,name) in drill.business" :key="name">{{name}} · {{data.count}} · {{data.sha256}}</code>
+      <p>{{en?'Before cutover, recheck mail, schedules, devices, leases and plugin credentials.':'正式切换前请复核邮件、计划任务、设备、租约和插件凭证。'}}</p>
+     </div>
+    </article>
+   </template>
+  </section>
   <RetentionSettings @logs="emit('logs')" v-if="!statusError" :stats="stats" :disabled="!!busy"
    @pending="retentionBusy=$event" @refresh="refresh"/>
   <h3 class="status-heading">{{ t('运行状态') }}</h3>
@@ -176,6 +237,10 @@ onMounted(refresh)
 </template>
 
 <style scoped>
+.recovery-panel{padding:16px 0;border-top:1px solid #dbe2eb}
+.recovery-panel article{margin-top:14px}
+.recovery-panel article strong{margin-right:10px}
+.recovery-panel code{display:block;overflow-wrap:anywhere;margin:6px 0;font-size:12px}
 :global(.el-overlay-dialog>.el-dialog.backup-files-dialog){margin:auto!important}
 .file-link{font:inherit;color:#126c54;text-decoration:underline;text-underline-offset:3px;border:none;background:none;padding:3px 8px;margin:-3px -8px;cursor:pointer}
 .file-link:disabled{cursor:default;color:#64786e}

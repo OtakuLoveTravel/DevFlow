@@ -100,6 +100,8 @@ function activate(context) {
           if (method==='ui/open-link' && typeof params?.url==='string') {
             const url = params.url
             if (url===base+'/automation' ||
+                (url.startsWith(base+'/office?task=') &&
+                 /^[A-Za-z0-9_-]{1,128}$/.test(url.slice((base+'/office?task=').length))) ||
                 (url.startsWith(base+'/automation?intent=') &&
                  /^[a-f0-9]{64}$/.test(url.slice((base+'/automation?intent=').length)))) {
               const ok = await vscode.env.openExternal(vscode.Uri.parse(url))

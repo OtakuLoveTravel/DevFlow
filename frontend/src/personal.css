@@ -1,0 +1,94 @@
+.personal-plan { width:100%; margin:0; min-width:0; overflow-wrap:anywhere; color:var(--el-text-color-primary); }
+.personal-plan :where(.paper,fieldset,.bar,article,form,label) { min-width:0; }
+.personal-plan :where(h2,h3,p) { margin:0; }
+.personal-plan :where(.paper,fieldset,article,form,label) { display:grid; gap:10px; align-content:start; }
+.personal-plan .paper { padding:12px 0; border-top:1px solid var(--line); margin-block:8px; }
+.personal-plan .bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.personal-plan :where(h2,h3,strong) { flex:1 1 200px; }
+.personal-plan fieldset { border:0; margin:0; padding:0; }
+.personal-plan article { border-top:1px solid var(--el-border-color-lighter); padding-block:12px; }
+.personal-plan :where(input,select,textarea,button):not(.el-input__inner,.el-button) { box-sizing:border-box; padding:5px 10px; border:1px solid var(--el-border-color); font:inherit; color:inherit; background:var(--el-bg-color); border-radius:6px; max-width:100%; min-width:0; min-height:32px; }
+.personal-plan :where(button,summary) { cursor:pointer; }
+.personal-plan button.primary,.personal-plan button[aria-pressed=true] { background:#146554; color:white; }
+.personal-plan button:disabled { opacity:.55; cursor:default; }
+.personal-plan button:not(:disabled):hover { border-color:#146554; }
+.personal-plan .missing,.personal-plan :invalid:not(form,fieldset) { border-color:#be7515 !important; }
+.personal-plan [role=alert] { color:#b33822; }
+.personal-plan small { color:var(--el-text-color-regular); }
+.personal-plan p { white-space:pre-wrap; }
+@media(max-width:600px){
+  .personal-plan .paper { padding:10px 0; }
+  .personal-plan :where(input,select,textarea,button) { font-size:16px; min-height:44px; }
+  .personal-plan .bar > strong { flex-basis:100%; }
+}
+
+/* The same list is rendered in the browser, WKWebView and WebView2. */
+.personal-plan .day-tools,.personal-plan .day-actions,.personal-plan .day-picker,
+.personal-plan .carry,.personal-plan .plan-tabs,.personal-plan .day-item{
+ display:flex;align-items:center;min-width:0;gap:10px
+}
+.personal-plan .day-tools{justify-content:space-between;flex-wrap:wrap;margin:0 0 12px}
+.personal-plan .day-actions{gap:7px}
+.personal-plan .day-picker{gap:2px}
+.personal-plan .day-picker .el-date-editor.el-input{width:157px;--el-input-border-color:transparent}
+.personal-plan .day-picker .el-input__wrapper{box-shadow:none;padding:0 6px;background:transparent}
+.personal-plan .day-picker .el-input__inner{font-weight:600;cursor:pointer;font-size:16px;color:var(--ink)}
+.personal-plan .day-picker .el-input__wrapper.is-focus{box-shadow:inset 0 0 0 1px var(--accent)}
+.personal-plan .day-picker .el-input__prefix{display:none}
+.personal-plan .day-picker .el-input__inner{text-align:center}
+.feature-workspace .daily-tools.personal-plan button.bare,
+.feature-workspace .daily-tools.personal-plan button.bare[aria-pressed]{
+ display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:0;min-width:32px;min-height:32px;
+ padding:0 5px;border:0;background:transparent;color:#576b65;font-size:14px;line-height:1.5;border-radius:5px
+}
+.feature-workspace .daily-tools.personal-plan button.bare:not(:disabled):hover{background:#f0f4f2;color:var(--accent)}
+.personal-plan button.quick-note{display:flex;align-items:center;gap:5px}
+.personal-plan .day-actions button.bare,.personal-plan .day-item .item-more{font-size:17px}
+.personal-plan .carry{margin:8px 0}
+.personal-plan .carry button{flex-shrink:0}
+.personal-plan .carry small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.personal-plan .plan-tabs{gap:22px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.feature-workspace .daily-tools.personal-plan .plan-tabs button.bare[aria-pressed]{
+ border-radius:0;border-bottom:2px solid transparent;padding:9px 0;gap:6px;white-space:nowrap
+}
+.feature-workspace .daily-tools.personal-plan .plan-tabs button.bare:not(:disabled):hover{background:none}
+.feature-workspace .daily-tools.personal-plan .plan-tabs button.bare[aria-pressed=true]{
+ border-bottom-color:var(--accent);color:var(--accent);font-weight:600
+}
+.personal-plan .plan-tabs button span{font-size:13px;font-variant-numeric:tabular-nums}
+.feature-workspace .daily-tools.personal-plan .plan-tabs .bare.pinned-tab{margin-left:auto}
+.personal-plan .plan-empty{color:var(--muted);padding:40px 12px;text-align:center}
+.personal-plan .day-list article.day-row{
+ padding:0;margin:0;border:0;border-bottom:1px solid #e9edeb;display:block
+}
+.personal-plan .day-row .day-item{padding:14px 0}
+.personal-plan .day-item .item-name{flex:1 1 auto;min-width:0;display:grid;gap:3px;justify-items:start}
+.personal-plan .day-item .item-marker{width:32px;flex-shrink:0;text-align:center;color:var(--muted);display:grid;place-items:center}
+.feature-workspace .daily-tools.personal-plan .day-item .subject,
+.feature-workspace .daily-tools.personal-plan .day-item button.bare.subject{
+ text-align:left;display:block;padding:0;color:#1d302c;font-weight:500;font-size:15px;line-height:1.45;
+ min-height:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal
+}
+.feature-workspace .daily-tools.personal-plan .day-item button.bare.subject:not(:disabled):hover{
+ text-decoration:underline;color:var(--accent);background:none
+}
+.feature-workspace .daily-tools.personal-plan .complete .day-item .subject{color:var(--muted)}
+.feature-workspace .daily-tools.personal-plan .day-item button.bare.priority{color:#8b9c97;font-size:18px}
+.feature-workspace .daily-tools.personal-plan .day-item button.bare.priority.picked{color:#ac7004;font-size:21px}
+.feature-workspace .daily-tools.personal-plan .day-item button.item-more{color:#657872;font-size:17px}
+.feature-workspace .daily-tools.personal-plan .day-item small{font-size:12px;color:#687a74;line-height:1.5}
+.personal-plan .day-item time{flex-shrink:0;color:#5d6c67;font-size:13px;font-variant-numeric:tabular-nums}
+.personal-plan .day-item time.late{color:#b44227}
+.personal-plan .day-row form{padding:0 0 18px 42px}
+.personal-plan .day-row form .bar{align-items:flex-end}
+@container (max-width:580px){
+ .personal-plan .plan-tabs{gap:0 15px}
+ .personal-plan .day-row .day-item{display:grid;grid-template-columns:32px minmax(0,1fr) 32px;gap:3px 6px}
+ .personal-plan .day-item .item-name{grid-column:2;grid-row:1}
+ .personal-plan .day-item .el-dropdown{grid-column:3;grid-row:1}
+ .personal-plan .day-item time{grid-column:2;grid-row:2}
+ .personal-plan .day-row form{padding-left:0}
+ .personal-plan .day-picker .el-date-editor.el-input{width:134px}
+ .personal-plan .day-picker .el-input__inner{font-size:14px}
+ .personal-plan .day-tools{gap:6px}
+}

@@ -1,4 +1,4 @@
-import {setLocale} from '../i18n'
+import {locale,setLocale,type Locale} from '../i18n'
 import { defineStore } from 'pinia'
 import { api, setCsrfToken } from '../api/client'
 import type { Row } from '../domain'
@@ -24,7 +24,7 @@ export const useWorkspace=defineStore('workspace',{
    user:null as Row|null,workspaces:[] as Row[],teams:[] as Row[],projects:[] as Row[],users:[] as Row[],
    templates:[] as Row[],milestones:[] as Row[],customers:[] as Row[],projectCustomers:[] as Row[],
    recentTaskChoices:[] as Choice[],
-   projectId:'',customerId:'',teamId:'',ready:false,requestId:0
+   projectId:'',customerId:'',teamId:'',ready:false,requestId:0,languageRevision:0,languageSaving:false
  }),
  getters:{
   projectOptions:state=>rankedOptions(state.projects,state.recentTaskChoices,'project_id'),
@@ -47,9 +47,30 @@ export const useWorkspace=defineStore('workspace',{
     const choice={id:task.id,project_id:task.project_id,customer_id:task.customer_id||null}
     this.recentTaskChoices=[choice,...this.recentTaskChoices.filter(c=>c.id!==task.id)].slice(0,100)
   },
+  async changeLocale(next:Locale){
+    if(this.languageSaving||locale.value===next)return
+    const previous=locale.value
+    const revision=++this.languageRevision
+    const user=this.user
+    setLocale(next)
+    if(!user||user.must_change_password)return
+    this.languageSaving=true
+    try{
+      await api('/auth/locale','POST',{locale:next})
+      if(revision===this.languageRevision && this.user && this.user.id===user.id)this.user.locale=next
+    }catch(error){
+      if(revision!==this.languageRevision||this.user?.id!==user.id)return
+      setLocale(previous)
+      throw error
+    }finally{
+      if(revision===this.languageRevision)this.languageSaving=false
+    }
+  },
   clearSession(){
     const next=this.requestId+1
+    const revision=this.languageRevision+1
     this.$reset()
+    this.languageRevision=revision
     this.requestId=next
     setCsrfToken('')
   },
@@ -59,6 +80,8 @@ export const useWorkspace=defineStore('workspace',{
   },
   async refresh(){
     const request=++this.requestId
+    const revision=this.languageRevision
+    const saving=this.languageSaving
     const data=await api('/bootstrap')
     if(request!==this.requestId)return
     // 初始化已带回授权成员、团队和客户关联，避免再请求两次相同的项目和团队清单。
@@ -66,7 +89,11 @@ export const useWorkspace=defineStore('workspace',{
     const workspaces=await api('/workspaces').catch(()=>[])
     // 完整的账号及授权范围一次更新，退出前发起的请求不能恢复旧会话。
     if(request!==this.requestId)return
-    if(data.user?.locale==='en-US'||data.user?.locale==='zh-CN')setLocale(data.user.locale)
+    // 语言写入前或写入期间发起的刷新仍可更新业务数据，不能覆盖新的本地选择。
+    if(data.user && this.user && data.user.id===this.user.id &&
+       (saving||this.languageSaving||revision!==this.languageRevision)){
+      data.user.locale=this.user.locale
+    }else if(data.user?.locale==='en-US'||data.user?.locale==='zh-CN')setLocale(data.user.locale)
     this.$patch({
       user:data.user,teams,projects,workspaces,users:data.users||[],templates:data.templates||[],
       milestones:data.milestones||[],customers:data.customers||[],projectCustomers:data.project_customers||[],

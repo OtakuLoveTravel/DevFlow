@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DevFlow · 虚拟办公室演示</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f6;color:#162f44;font:14px/1.55 system-ui,sans-serif}main{max-width:1340px;margin:auto;padding:22px}header,.row,.tools,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header,.row{justify-content:space-between}header{margin-bottom:18px}header b{font-size:19px}small,.sub{color:#52697b;font-size:12px}h1,h2,p{margin:0}h1{font-size:23px}h2{font-size:16px}button,select{cursor:pointer;border:1px solid #cfdae4;background:white;color:inherit;border-radius:8px;padding:8px 12px;font:inherit}button:hover,button:focus-visible{border-color:#137e78}button:disabled{opacity:.45;cursor:default}.primary{background:#086a66;color:white;border-color:#086a66}section,aside{background:white;border:1px solid #dce5eb;border-radius:15px;overflow:hidden}.pad,aside{padding:18px 21px}.pill{display:inline-block;background:#e2f2ef;color:#12675f;font-size:12px;padding:4px 9px;border-radius:6px}
+.board{overflow:auto;border-block:1px solid #dae1e6;background:#eddbc4}
+.board svg{display:block;width:100%;min-width:820px}
+.seat{cursor:pointer;outline:none}
+.seat:hover,.seat:focus-visible{filter:drop-shadow(0 0 5px #088277)}
+#walker,#paper{pointer-events:none}
+.typing .arm{animation:type .26s ease-in-out infinite alternate}
+.typing .a1{animation-delay:-.26s}
+.eyes{transform-box:fill-box;transform-origin:center;animation:blink 4.5s infinite}
+.seat:nth-of-type(odd) .eyes{animation-delay:-2s}
+@keyframes blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
+@keyframes type{to{transform:translateY(4px)}}
+.rest{animation:fish 1.7s ease-in-out infinite alternate}
+.phone{animation:scrollPhone 2.3s ease-in-out infinite alternate}
+@keyframes fish{to{transform:translate(4px,-6px)}}
+@keyframes scrollPhone{to{transform:translateY(-5px)}}
+dd{white-space:pre-line}
+.paused *{animation-play-state:paused!important}
+#activity{background:#214c50;color:#ffefc9;font-weight:600;font-size:14px;padding:8px 16px;text-align:center}
+main{max-width:1180px;padding:16px}
+header{margin-bottom:12px}.pad{padding:12px 18px}.note.row{margin:7px 0 0}
+.summary{display:grid;grid-template-columns:1fr 1fr;gap:20px}.summary b{display:block;margin-top:4px}.bottom{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}dl{display:grid;grid-template-columns:80px 1fr;gap:9px;margin-bottom:0}dt{color:#607484}dd{margin:0}nav{margin-top:14px}input{accent-color:#007e76;flex:1;min-width:110px}.event{border:0;border-bottom:1px solid #e8edf1;width:100%;text-align:left;border-radius:0;padding:8px 0}.event time{display:inline-block;width:58px;color:#52697b;font-variant-numeric:tabular-nums}.event:first-child{color:#03716b;font-weight:600}.log{max-height:200px;overflow:auto;margin-top:6px}.marker{color:#016c66;font-weight:600}.note{margin:12px 0}.person .row{justify-content:flex-start;flex-wrap:nowrap}.person span{font-size:12px}.person strong{border-top:1px solid #dae6eb;padding-top:6px}.compact{display:none}footer{padding-top:15px}
+
+@media(max-width:920px){main{padding:9px}.bottom{grid-template-columns:1fr}.compact{display:block;margin-top:8px}.pad,aside{padding:14px}.summary{gap:10px}}
+@media(max-width:530px){.summary{grid-template-columns:1fr}h1{font-size:18px}.tools{gap:5px}button,select{padding:6px 8px;font-size:13px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+<main>
+<header><div><b>DevFlow　/　虚拟办公室</b>　<span class="pill">模拟数据 · 离线演示</span></div>
+<div class="tools"><select id="speed" aria-label="演示倍速"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select><button id="reset">重新演示</button><button id="prev">上一步</button><button id="play" class="primary">播放演示</button><button id="next">下一步</button></div></header>
+<section>
+<div class="pad"><div class="row"><h1>虚拟团队 · 多任务协作</h1><select aria-label="跳到场景" id="jump"></select></div>
+<div class="row note"><div class="sub">数据平台　 /　 点工位查看排队顺序与交付</div><span id="counts" class="marker"></span></div>
+<div class="compact">左右滑动查看工位，点击工位查看详情</div></div>
+<div id="activity"></div><div class="board" id="board"></div>
+<div class="pad">
+<div class="summary" aria-live="polite"><div><small>最新进展</small><b id="current"></b></div><div><small>下一步 · 接手人</small><b id="upcoming"></b></div></div>
+<nav><span id="clock"></span><input type="range" min="0" value="1" id="scrub" aria-label="回看工作事件"><span class="sub" id="index"></span></nav>
+</div></section>
+<div class="bottom"><aside><div class="row"><h2 id="who"></h2><button id="follow">跟随当前员工</button></div><dl id="detail"></dl></aside>
+<aside><div class="row"><h2>流转与交付记录</h2><small>选择记录回看当时状态</small></div><div class="log" id="log"></div></aside></div>
+<footer class="sub">“摸鱼中”指演示队列为空。工位与小人动作只表示已记录的任务事件，不代表真人位置或出勤。原型使用合成数据，无网络请求。播放、暂停和回看只影响演示。会话仅展示已授权的工作摘要，未上报不代表空闲。</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+const people=[
+ ['林悦','产品 · 人机协作','Claude Desktop','需求拆分','目标与验收清单','P-01',12.5,50],
+ ['阿拓','后端 · AI','Codex','调整导出映射','后端提交 a83c · 单测 16 项','B-01',37.5,25],
+ ['小岚','前端 · 人机协作','Cursor','同步列配置','前端提交 f217 · 对照截图','F-01',37.5,75],
+ ['小测','测试 · AI','CodeBuddy IDE','验证导出顺序','回归报告 · 12 项通过','Q-01',62.5,50],
+ ['周宁','验收 · 真人','Web','核对验收条件','验收意见 · 通过','',87.5,50]
+]
+const state={w:['待接手',''],a:['执行中','active'],d:['已交付','done'],b:['等待依赖',''],r:['退回返工','warn'],u:['信号过期','warn'],h:['待本人确认','warn'],y:['已验收','done']}
+const frames=[
+ ['09:00','需求确认','awwww',0,'林悦整理样例，确认导出标准','林悦确认后分派两项独立子任务',[]],
+ ['09:06','并行分派','daabw',0,'林悦提交验收清单，分派两项子任务','阿拓改后端，小岚同步前端，两项均需交付',[0,1]],
+ ['09:18','等待依赖','ddabw',1,'阿拓提交 a83c，单测 16 项通过，小岚上报进度','小岚完成前端对照后，小测才能开始',[2]],
+ ['09:22','会话断联','ddubw',2,'小岚的会话未续报，最后一次更新在 09:18','林悦核实连接和未同步改动，暂不重复派单',[]],
+ ['09:29','测试汇合','dddaw',3,'小岚恢复连接并提交 f217，两个前置交付齐备','小测验证两份交付，回填回归证据',[2,3]],
+ ['09:37','退回返工','drdbw',3,'小测提交第 1 版报告，发现隐藏列错位，退回后端','阿拓修复隐藏列，保留前端已通过的结果',[5]],
+ ['09:40','返工会话','dadbw',1,'阿拓新开 B-02 处理第 2 次尝试','阿拓补交修复及测试，小测等待新版本',[]],
+ ['09:54','再次送测','dddaw',1,'阿拓补交 b921 和隐藏列用例','小测按新版本重新回归',[2]],
+ ['10:02','等待人工验收','ddddh',3,'小测提交第 2 版报告，12 项回归全部通过','周宁核对最新交付，选择通过或退回',[4]],
+ ['10:09','验收完成','ddddy',4,'周宁通过第 2 版交付，保留历次证据','本任务已结束，林悦可在关联工单记录客户回复',[]]
+]
+const seats=[[171,164],[540,164],[365,410],[909,164],[715,410]]
+const outfits=['#d46248','#4379cb','#8761bc','#188e86','#404c70']
+const hair=['#663c36','#282d41','#4b3040','#673e28','#323c4c']
+const paths={1:[[0,1,'后端需求'],[0,2,'前端需求']],2:[[1,3,'a83c']],4:[[2,3,'f217']],5:[[3,1,'返工单']],7:[[1,3,'b921']],8:[[3,4,'报告 v2']]}
+let step=1,selected=null,playing=false,elapsed=0,raf=0,stamp=0,speed=1
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches
+// 每个条目对应一位员工的一次工作。起止点是演示事件序号，派送完成后再切换队首。
+const jobs=[
+ // 工位、编号、工作、可排队、开始、交付、会话、成果、下一步
+ [0,1028,'整理会议纪要',0,1,6,'P-02','会议纪要','归档'],
+ [0,1029,'更新需求池',0,6,9,'P-03','需求清单','归档'],
+ [1,1025,'整理接口文档',0,2,5,'B-03','接口文档 v1','归档'],
+ [1,1026,'优化查询接口',0,7,10,'B-04','提交 c731','小测'],
+ [2,1027,'适配移动端',0,4,11,'F-02','提交 f302','小测'],
+ [3,1026,'查询性能测试',10,10,12,'Q-03','性能报告','周宁'],
+ [3,1027,'移动端回归',11,12,13,'Q-04','回归报告','周宁'],
+ [4,1026,'核对性能报告',12,12,14,'','验收通过','结束'],
+ [4,1027,'验收移动端',13,14,15,'','验收通过','结束'],
+ [0,1030,'整理新反馈',16,16,17,'P-04','反馈草稿','归档']
+]
+frames.push(
+ ['10:16','接口送测','ddddd',1,'阿拓提交 DF-1026 查询优化 c731','小测接到查询性能测试'],
+ ['10:20','测试排队','ddddd',2,'小岚交付 DF-1027 移动端适配 f302','小测先完成性能测试，移动端回归排队'],
+ ['10:31','交完接下一件','ddddd',3,'小测交付 DF-1026 性能报告','周宁核对报告，小测回座后开始 DF-1027'],
+ ['10:42','移动端送验','ddddd',3,'小测交付 DF-1027 移动端回归报告','周宁先核对性能报告，再验收移动端'],
+ ['10:46','切换验收','ddddd',4,'周宁通过 DF-1026','周宁接着验收 DF-1027'],
+ ['10:55','队列清空','ddddd',4,'周宁通过 DF-1027，所有工位队列已清空','等新任务，先摸会儿鱼'],
+ ['11:00','新任务到达','ddddd',0,'林悦收到 DF-1030 客户反馈，放下手机','整理反馈并保存草稿'],
+ ['11:09','工作告一段落','ddddd',0,'林悦保存 DF-1030 反馈草稿，队列已空','暂无新任务，等待下一次派发']
+)
+Object.assign(paths,{10:[[1,3,'DF-1026 · c731']],11:[[2,3,'DF-1027 · f302']],12:[[3,4,'DF-1026 · 性能报告']],13:[[3,4,'DF-1027 · 回归报告']]})
+const tickets=[1024,1024,1024,1024,1024,1024,1024,1024,1024,1024,1026,1027,1026,1027,1026,1027,1030,1030]
+const jobName=j=>'DF-'+j[1]+' '+j[2]
+const delivering=()=>!reduce&&elapsed<(paths[step]?.length||0)*4400
+let drawnTrip=false
+function workload(i){
+ const trips=paths[step]||[]
+ const sending=delivering()&&trips[0][0]===i
+ const clock=step-(sending ? 0.5 : 0)
+ const own=jobs.filter(j=>j[0]===i)
+ const queue=own.filter(j=>j[3]<=step&&j[4]>clock)
+ const active=own.find(j=>j[4]<=clock&&clock<j[5])
+ const completed=own.filter(j=>j[5]<=step)
+ const last=completed.at(-1)
+ const primary=frames[step][2][i]
+ const code=sending?'t':active?'a':'abruh'.includes(primary)?primary:queue.length?'q':'i'
+ const status={t:'交接中',i:'摸鱼中',q:'待开始',a:'在做',u:'状态未知',b:'等待',h:'待确认',r:'返工待接'}[code]
+ let title=active?.[2]||people[i][3]
+ if(code==='b')title=step<2?'等前后端':step<4?'等前端':'等修复'
+ if(i===1&&step>=5&&!active)title='修复隐藏列'
+ if(sending)title=step===1?'分派需求':step===5?'退回返工':i===3?'送验':'送测'
+ const id=sending?tickets[step]:active?.[1]||1024
+ const task=code==='i'?'暂无任务':code==='q'?'等待接单':'DF-'+id+' '+title
+ return {code,status,task,queue,active,last,sending,completed}
+}
+function relaxing(i){
+ const fish=P('M-7 0L-15 -6V6Z','#ef8d42')+E(1,0,10,7,'#f7a141')+E(6,-1,1.8,1.8,'#663d31')+E(0,2,3,2,'#f8d18a')
+ return '<g class="rest">'+G(51,-69,E(-17,15,3,3,'#fffdf1')+E(-12,10,4,4,'#fffdf1')+R(-19,-15,40,28,'#fffdf1',13)+fish)+'</g>'+
+ '<g class="phone">'+R(-16,-34,22,33,'#253b55',5)+R(-13,-31,16,25,'#93d6e5',3)+R(-11,-27,11,6,'white',2)+R(-9,-18,10,5,'#349a85',2)+E(-16,-11,6,7,'#ffd1a5')+E(6,-11,6,7,'#ffd1a5')+'</g>'
+}
+
+const R=(x,y,w,h,c,r=0)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${c}"/>`
+const E=(x,y,a,b,c)=>`<ellipse cx="${x}" cy="${y}" rx="${a}" ry="${b}" fill="${c}"/>`
+const G=(x,y,inside,attr='')=>`<g transform="translate(${x} ${y})" ${attr}>${inside}</g>`
+const T=(x,y,v,size=14,c='#344257')=>`<text x="${x}" y="${y}" fill="${c}" font-size="${size}" font-weight="650" text-anchor="middle">${v}</text>`
+const P=(d,c)=>`<path d="${d}" fill="${c}"/>`
+const rep=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join('')
+function plant(x,y,k=1){
+ return G(x,y,`<g transform="scale(${k})">`+E(0,1,24,7,'#71422429')+R(-15,-27,30,29,'#be6645',6)+R(-17,-28,34,8,'#ed9966',3)+
+ rep(7,j=>`<ellipse cx="0" cy="-46" rx="9" ry="23" fill="${['#267061','#58a575','#388965','#86bc71'][j%4]}" transform="rotate(${j*26-78} 0 -27)"/>`)+'</g>')
+}
+function room(){
+ const windowPane=R(0,0,192,69,'#93b6b7',4)+R(4,3,184,62,'#aee1ed')+R(14,18,35,6,'#fff',3)+R(121,9,24,5,'#fff',3)+
+ rep(12,i=>R(4+i*15,58-i%4*6,14,7+i%4*6,i%2?'#83bed1':'#91cbd7')+R(7+i*15,60-i%4*6,3,4,'#d9eeef'))+
+ R(3,39,186,4,'#fff8e7')+R(93,0,6,66,'#fff8e7')+R(-4,65,200,6,'#fdf6de',2)+R(-4,71,200,3,'#ba9774')
+ const shelf=R(0,0,114,69,'#926348',3)+R(4,3,106,61,'#694837')+rep(2,j=>rep(11,i=>R(7+i*9,10+j*31+i%3*3,8,17-i%3*3,['#f6ce8e','#74a292','#d47967','#b1c4c7','#eae3d1'][((j+i)*3)%5],1)+R(9+i*9,22+j*31,4,2,'#fff4c8'))+R(0,27+j*31,114,5,'#db9e66'))
+ return R(0,0,1080,542,'#eee0c7')+rep(17,j=>R(0,89+j*28,1080,27,['#eed6b4','#f4ddbe','#f3daba'][j%3])+rep(8,i=>R(i*161-(j%3)*55,89+j*28,1,27,'#dec39f')+R(i*161-(j%3)*55+28,94+j*28,60,2,'#efd4af',1)))+
+ R(0,0,1080,86,'#d4e2d7')+R(0,78,1080,6,'#fff8e6')+R(0,84,1080,6,'#ae8161')+
+ G(70,0,windowPane)+G(818,0,windowPane)+G(304,9,shelf)+G(662,9,shelf)+
+ R(455,14,170,49,'#b3c4b9',6)+R(455,10,170,49,'#214c50',6)+T(540,42,'DevFlow',23,'#fff6d5')+
+ plant(35,117,.9)+plant(1046,117,.9)+plant(204,486,.8)+plant(876,486,.8)+
+ G(30,345,R(0,6,161,104,'#94685033',22)+R(0,0,158,100,'#508689',16)+R(5,0,148,38,'#83b4a6',14)+R(12,37,66,52,'#71a99e',10)+R(80,37,66,52,'#71a99e',10)+R(0,27,18,63,'#8cc2b0',8)+R(140,27,18,63,'#8cc2b0',8)+R(21,17,34,35,'#f7c271',7)+R(100,20,32,32,'#fff3d0',7))+
+ G(900,345,R(0,8,143,97,'#9f7350',6)+R(0,0,143,74,'#fff1cd',7)+R(10,11,55,51,'#526575',5)+R(16,16,43,14,'#314455',3)+R(29,33,17,6,'#434452')+R(25,39,26,17,'#e3b25b',4)+R(17,74,51,28,'#bc885a',3)+R(75,74,51,28,'#bc885a',3)+plant(105,59,.78))+
+ R(0,534,1080,8,'#be926e')
+}
+function person(i,standing=false){
+ const color=outfits[i],h=hair[i],skin='#ffd1a5'
+ const body=R(-19,-43,38,37,color,10)+P('M-9 -40L0 -28L9 -40Z','#ffedd4')+R(-3,-30,6,11,'#ffffff55',2)
+ const head=(i===0||i===2?R(-26,-76,52,53,h,15):'')+(i===0?E(13,-80,14,12,h):'')+
+ R(-24,-81,48,44,h,16)+E(-22,-53,5,6,skin)+E(22,-53,5,6,skin)+R(-20,-71,40,36,skin,12)+
+ [P('M-22 -72Q-5 -94 22 -70L22 -54L6 -67Q-5 -56 -22 -58Z',h),P('M-22 -69L-18 -84L-10 -79L2 -89L20 -79L24 -61L11 -66L0 -60L-2 -66L-21 -59Z',h),R(-22,-75,44,15,h,6)+R(-13,-63,6,8,h,3)+R(12,-69,10,22,h,5),P('M-21 -65Q-10 -91 18 -72L22 -60L1 -64L-14 -56Z',h),P('M-23 -69L2 -83L20 -74L22 -60L9 -68L-22 -59Z',h)][i]+
+ E(-14,-46,4,2,'#ef9e86')+E(14,-46,4,2,'#ef9e86')+
+ '<g class="eyes">'+E(-9,-52,2.2,3.3,'#322a35')+E(9,-52,2.2,3.3,'#322a35')+'</g>'+
+ '<path d="M-3 -44Q0 -41 3 -44" fill="none" stroke="#a4594d" stroke-width="1.7" stroke-linecap="round"/>'+
+ (i===4||i===1?'<g fill="none" stroke="#364351" stroke-width="2"><rect x="-18" y="-58" width="16" height="12" rx="4"/><rect x="2" y="-58" width="16" height="12" rx="4"/><path d="M-2 -53h4"/></g>':'')+
+ (i===3?'<path d="M-26 -56v-9a26 24 0 0 1 52 0v9" fill="none" stroke="#264052" stroke-width="4"/>'+R(-30,-60,8,17,'#445574',4)+R(22,-60,8,17,'#445574',4):'')
+ const legs=standing?[-1,1].map((v,j)=>`<g id="foot${j}">`+R(v*9-6,-17,12,16,'#35405a',3)+R(v*9-7,-4,15,7,'#253048',3)+'</g>').join(''):''
+ return legs+body+[-1,1].map((v,j)=>`<g class="arm a${j}">`+R(v*21-6,-33,12,18,color,5)+E(v*21,-14,6,6,skin)+'</g>').join('')+head
+}
+function desk(i,s,target){
+ const w=workload(i)
+ const [x,y]=seats[i],p=people[i],on=w.code==='a',warn='ruh'.includes(w.code),idle=w.code==='i'
+ const label=w.status+' · '+w.task+' · 排队 '+w.queue.length
+ const ink=warn?'#9b441e':on?'#00635a':idle?'#64497a':'#195a75'
+ const fill=warn?'#fff0ce':on?'#c2f6de':idle?'#f4e8ff':'#d5edf6'
+ const chair=E(0,34,87,22,'#77462122')+R(-34,-53,68,65,'#3e5463',12)+R(-30,-50,60,51,'#637986',10)+R(-33,-26,66,4,'#435867')
+ const table=R(-79,14,13,36,'#966341',2)+R(66,14,13,36,'#966341',2)+R(-84,-6,168,41,'#a96f44',6)+R(-84,-10,168,37,'#f3bb7b',5)+R(-80,23,160,4,'#ffdb95')+
+ R(-38,-7,52,13,'#e3e6df',2)+rep(6,j=>R(-35+8*j,-4,6,3,'#839694')+R(-35+8*j,0,6,3,'#839694'))+
+ R(25,6,44,10,'#405662',4)+R(40,-15,13,26,'#526977')+R(12,-32,66,39,'#324755',5)+R(15,-29,60,31,'#536977',3)+R(38,-19,12,8,'#8ba4ad',3)+R(67,-2,5,3,on?'#67ffc6':'#adb8bc')+
+ E(-61,11,11,4,'#87583333')+R(-70,-6,17,17,outfits[i],3)+E(-62,-6,9,3,'#f5ead7')+E(-62,-6,7,2,'#643e2f')+
+ R(-84,35,168,21,'#93613f',3)+T(0,50,p[2],13,'#fff6de')
+ const badge=R(-112,61,224,54,fill,10)+T(-59,82,p[0]+' · '+p[1].split(' · ')[0],14,'#1b3443')+
+ T(15,82,w.status,13,ink)+R(52,65,54,22,w.queue.length?'#23556a':'#ffffffaa',7)+T(79,81,'排队 '+w.queue.length,13,w.queue.length?'white':ink)+
+ T(0,104,w.task,15,ink)
+ return G(x,y,'<title>'+p[0]+' · '+label+'</title>'+R(-96,-89,192,186,'transparent')+chair+
+ `<g id="worker${i}" class="${on?'typing':''}">`+person(i)+'</g>'+`<g id="table${i}">`+table+'</g>'+
+ `<g id="hands${i}" class="${on?'typing':''}"><g class="arm a0">`+E(-25,-7,7,5,'#ffd1a5')+'</g><g class="arm a1">'+E(3,-7,7,5,'#ffd1a5')+'</g></g>'+
+ (i===target?R(-115,58,230,60,'#245866',12):'')+badge+
+ (idle?relaxing(i):warn?G(42,-69,E(0,0,15,15,'#b95926')+T(0,6,s==='u'?'?':'!',18,'white')):'')+
+ `<g id="inbox${i}"></g>`,`class="seat" data-person="${i}" tabindex="0" role="button" aria-label="${p[0]} ${p[1]} ${label}" aria-pressed="${target===i}"`)
+}
+function office(target,codes){
+ el('board').innerHTML='<svg viewBox="0 0 1080 542" role="group" aria-label="虚拟办公室，选择工位查看员工任务">'+room()+seats.map((p,i)=>desk(i,codes[i],target)).join('')+'<g id="walker"></g><g id="paper"></g></svg>'
+}
+function route(from,to){
+ const [x,y]=seats[from],[a,b]=seats[to],side=a>x?1:-1
+ const out=x+side*118,entry=a-side*116
+ if(y===b)return [[x,y],[out,y],[a-side*78,b-34]]
+ return [[x,y],[out,y],[out,306],[entry,306],[entry,b],[a-side*78,b-34]]
+}
+function position(points,t){
+ const d=points.slice(1).map(([x,y],j)=>Math.hypot(x-points[j][0],y-points[j][1]))
+ let z=d.reduce((a,b)=>a+b)*t
+ for(let k=0;k<d.length;k++){
+  if(z<=d[k]||k===d.length-1){
+   const [x,y]=points[k],[a,b]=points[k+1]
+   return [x+(a-x)*z/d[k],y+(b-y)*z/d[k],Math.sign(a-x)||1]
+  }
+  z-=d[k]
+ }
+}
+const duration=()=>reduce||!paths[step]?3200:paths[step].length*4400+2400
+function motion(){
+ if(drawnTrip!==delivering())draw()
+ const trips=paths[step]||[],j=Math.floor(elapsed/4400),t=elapsed%4400/4400
+ for(let i=0;i<5;i++){
+  el('worker'+i).style.visibility=el('hands'+i).style.visibility='visible'
+  el('inbox'+i).innerHTML=''
+ }
+ el('walker').innerHTML=el('paper').innerHTML=''
+ el('activity').textContent=step===15?'所有工作已交付 · 队列为空，摸鱼中':'DF-'+tickets[step]+' · '+frames[step][1]
+ if(j>=trips.length&&trips.length){
+  const sender=trips[0][0],w=workload(sender)
+  el('activity').textContent=people[sender][0]+' 已回座 · '+(w.code==='a'?'接着做 '+w.task:w.status)+' · 排队 '+w.queue.length+' 个'
+ }
+ if(reduce||!trips.length)return
+ for(const [a,b] of trips.slice(0,j))el('inbox'+b).innerHTML=R(-48,5,32,16,'#fff5c8',2)+T(-32,18,'✓',14,'#00725b')
+ if(j>=trips.length)return
+ const [a,b,doc]=trips[j],points=route(a,b),[dx,dy]=seats[b],side=dx>seats[a][0]?1:-1
+ const move=t<.43?t/.43:t>.59?(1-t)/.41:1
+ const [x,y,face]=position(points,Math.max(0,move))
+ const gait=t<.43||t>.59?Math.sin(elapsed*.019):0
+ const lift=Math.min(1,move*8)
+ el('worker'+a).style.visibility=el('hands'+a).style.visibility='hidden'
+ const bob=6*lift+Math.abs(gait)*3
+ const turn=(t>.59?-1:1)*face*lift
+ const stride=person(a,true).replace('<g class="eyes">','<g transform="translate('+(turn*3)+' 0)">').replace('class="arm a0"','transform="rotate('+(gait*16)+' -21 -30)"').replace('class="arm a1"','transform="rotate('+(-gait*16)+' 21 -30)"').replace('id="foot0"',`transform="translate(${gait*6} ${-Math.max(gait,0)*7})"`).replace('id="foot1"',`transform="translate(${-gait*6} ${Math.min(gait,0)*7})"`)
+ const walker=el('walker')
+ const table=Math.abs(x-seats[a][0])<109&&Math.abs(y-seats[a][1])<55?el('table'+a):Math.abs(x-dx)<109&&Math.abs(y-dy)<55?el('table'+b):null
+ if(table){
+  if(walker.nextSibling!==table)table.before(walker)
+  const [tx,ty]=table===el('table'+a)?seats[a]:seats[b]
+  walker.setAttribute('transform','translate('+(-tx)+' '+(-ty)+')')
+ }else{
+  if(walker.nextSibling!==el('paper'))el('paper').before(walker)
+  walker.removeAttribute('transform')
+ }
+ walker.innerHTML=G(x,y,E(0,-6,26,7,'#4d342633')+G(0,-bob,stride))
+ const f=Math.max(0,Math.min(1,(t-.43)/.14))
+ const put=Math.max(0,Math.min(1,(t-.57)/.1))
+ const reachX=dx-side*33,reachY=dy-29
+ const px=(x+side*24)*(1-f)+reachX*f+(dx-34-reachX)*put,py=(y-bob-21)*(1-f)+reachY*f+30*put-Math.sin(Math.PI*f)*5
+ if(t>.43&&t<.67)el('inbox'+b).innerHTML=E(reachX,reachY+9,8,7,'#ffd1a5')
+ el('paper').innerHTML=G(px,py,R(-17,-11,34,24,step===5?'#d65c36':'#df8d20',3)+R(-14,-15,28,21,'#fff9eb',2)+R(-10,-10,20,2,'#759090')+R(-10,-5,14,2,'#759090')+R(-17,0,34,13,step===5?'#f08752':'#ffcb53',2)+(f===1?T(0,10,'✓',13,'#315653'):''))
+ el('activity').textContent=people[a][0]+(t<.43?' 正拿着「'+doc+'」走向 '+people[b][0]:t<.59?' 正在递交「'+doc+'」给 '+people[b][0]:' 已交给 '+people[b][0]+'，正在回座')
+}
+el('jump').innerHTML=frames.map((f,i)=>'<option value="'+i+'">'+f[0]+' · '+f[1]+'</option>').join('')
+el('scrub').max=frames.length-1
+function evidence(i){
+ if(i===1&&step>=2)return step>=7?'v2 · b921 新增隐藏列测试，v1 · a83c 单测 16 项':'v1 · a83c 单测 16 项'
+ if(i===3&&step>=5)return step>=8?'v2 · 12 项通过，v1 · 隐藏列失败':'v1 · 隐藏列失败'
+ return 'dy'.includes(frames[step][2][i])?people[i][4]:'暂无提交'
+}
+function session(i,s){
+ if(i===4)return '真人操作 · 无绑定会话'
+ if(i===3&&(step===5||step===6))return 'Q-01 · 已结束，等待复测'
+ if(i===1&&step===5)return 'B-01 · 已结束，等待返工'
+ if('wb'.includes(s))return '尚未启动'
+ let id=i===1&&step>=6?'B-02':i===3&&step>=7?'Q-02':people[i][5]
+ return id+' · '+(s==='u'?'状态未知':s==='a'?'运行中':'已结束')+(id==='B-02'?' / B-01 已结束':id==='Q-02'?' / Q-01 已结束':'')
+}
+function draw(){
+ drawnTrip=delivering()
+ const [time,,codes,focus,now,next]=frames[step], target=selected??(paths[step]?.[0][0]??focus)
+ office(target,codes)
+ const loads=people.map((_,i)=>workload(i)),count=c=>loads.filter(w=>c.includes(w.code)).length
+ el('counts').textContent='在做 '+count('a')+'　交接 '+count('t')+'　排队 '+loads.reduce((sum,w)=>sum+w.queue.length,0)+' 个　等待或异常 '+count('buhrq')+'　摸鱼 '+count('i')
+ el('current').textContent=now.includes('DF-')||step===15?now:'DF-'+tickets[step]+' · '+now;el('upcoming').textContent=next
+ el('clock').textContent=time;el('scrub').value=step;el('jump').value=step;el('index').textContent=(step+1)+' / '+frames.length
+ el('prev').disabled=step===0;el('next').disabled=step===frames.length-1
+ const p=people[target],s=codes[target]
+ el('who').textContent=p[0]+' · '+p[1]
+ const owner=['林悦','陈远','方岚','许清','周宁'][target]
+ let lastTime='—'
+ for(let j=0;j<=step;j++)if(frames[j][3]===target||j===2&&target===2||j&&frames[j][2][target]!==frames[j-1][2][target])lastTime=frames[j][0]
+ const w=loads[target],job=w.active
+ const previous=step>=[1,2,4,5,9][target]
+ const history=[...w.completed.map(j=>'DF-'+j[1]+' · '+j[7])]
+ if(previous)history.push('DF-1024 · '+evidence(target))
+ const flow=step<=9?['阿拓、小岚','小测','小测',step===5||step===6?'阿拓返工':'周宁',step===9?'结束':'通过则结束，退回须指定原因'][target]:'—'
+ const info=[['责任人',owner+' · '+p[2]],['当前工作',w.status+' · '+w.task],
+  ['排队 '+w.queue.length+' 个',w.queue.map((j,k)=>(k+1)+'. '+jobName(j)).join('\n')||'队列为空'],
+  ['会话',w.code==='i'?'没有运行中的会话':job?(job[6]?job[6]+' · '+(w.sending?'送交中':'运行中'):'真人操作'):session(target,s)],
+  ['最近事件',s==='u'?'09:22 信号过期，最后上报 09:18':w.sending?time+' 交接中':job?frames[job[4]][0]+' 开始':w.last&&frames[w.last[5]][0]>lastTime?frames[w.last[5]][0]:lastTime],
+  ['交给谁',w.code==='i'?'—':job?.[8]||flow],['交付记录',history.join('\n')||'暂无提交']]
+ el('detail').innerHTML=info.map(([k,v])=>'<dt>'+k+'</dt><dd>'+v+'</dd>').join('')
+ el('log').innerHTML=frames.slice(0,step+1).map((f,i)=>'<button class="event" data-step="'+i+'"><time>'+f[0]+'</time>'+f[4]+'</button>').reverse().join('')
+ el('log').scrollTop=0
+}
+function tick(now){
+ if(!playing)return
+ if(stamp)elapsed+=Math.min(90,now-stamp)*speed
+ stamp=now
+ if(elapsed>=duration()){
+  if(step===frames.length-1){pause();el('play').textContent='重播';return}
+  step++;elapsed=0;draw()
+ }
+ motion();raf=requestAnimationFrame(tick)
+}
+function pause(){
+ playing=false;stamp=0;cancelAnimationFrame(raf)
+ el('play').textContent='继续演示';document.body.classList.add('paused')
+}
+function start(){
+ if(playing)return
+ playing=true;document.body.classList.remove('paused');el('play').textContent='暂停演示';raf=requestAnimationFrame(tick)
+}
+function go(i,play=false){
+ pause();step=Math.min(frames.length-1,Math.max(0,i));elapsed=0;selected=null;draw();motion()
+ if(play)start()
+}
+el('play').onclick=()=>{if(playing)pause();else if(step===frames.length-1&&elapsed>=duration())go(0,true);else start()}
+el('prev').onclick=()=>go(step-1,playing);el('next').onclick=()=>go(step+1,playing);el('reset').onclick=()=>go(0,true)
+el('jump').onchange=e=>go(+e.target.value,true);el('scrub').oninput=e=>go(+e.target.value)
+el('speed').onchange=e=>speed=+e.target.value
+function inspect(i){
+ selected=i;draw();motion()
+ el('board').querySelector('[data-person="'+i+'"]').focus({preventScroll:true})
+}
+el('board').onclick=e=>{let b=e.target.closest('[data-person]');if(b)inspect(+b.dataset.person)}
+el('board').onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();e.target.closest('[data-person]')?.dispatchEvent(new MouseEvent('click',{bubbles:true}))}}
+el('log').onclick=e=>{let b=e.target.closest('[data-step]');if(b)go(+b.dataset.step,true)}
+el('follow').onclick=()=>{selected=null;draw();motion()}
+draw();motion();if(!reduce)start()
+</script>
+</html>

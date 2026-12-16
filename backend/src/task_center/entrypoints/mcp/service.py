@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from importlib import import_module
+from threading import RLock
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -15,22 +17,24 @@ from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
 from task_center.core import database
-from task_center import devices
+from task_center import devices, handoff, codex_relay
 from task_center.core.errors import AppError
 from task_center.core.security import Principal
 from task_center.models import AuditEvent, File, Milestone, PlanVersion, Project, ProjectMember, ProjectTeam, Task, TaskCollaborator, TaskEvent, TaskFile, Team, User, Customer, ProjectCustomer
 from task_center.services import TYPES, TaskService, serialize, agent_executable, ai_execution_ready
 from .models import AgentCredential, AgentUpload, IdempotencyRecord, TaskLease, new_id, now
-from .tools import TOOL_SCHEMAS
+from .tools import TOOL_SCHEMAS, TOOL_DESCRIPTIONS
 
-INTERACTIVE_BLOCKED = {'claim_task', 'update_task', 'change_task_status', 'log_work', 'report_preflight'}
+INTERACTIVE_BLOCKED = {'receive_handoff', 'claim_task', 'update_task', 'change_task_status', 'log_work', 'report_preflight'}
 SCOPES = {'workbench:read', 'tasks:dispatch', 'tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'tasks:manage', 'worklogs:write', 'files:read', 'files:write', 'results:submit', 'recommendations:read'}
 MEMBER_TOOLS = {'publish_task':'publish','edit_task':'edit','start_task':'start','complete_task':'accept'}
 DEVICE_TOOLS = {'device_heartbeat':'tasks:read', 'list_devices':'tasks:read', 'request_run':'tasks:dispatch',
                 'cancel_run':'tasks:dispatch', 'report_preflight':'tasks:claim'}
 TOOL_SCOPE = {
-    **DEVICE_TOOLS,
+    **DEVICE_TOOLS, **dict.fromkeys(codex_relay.TOOLS,'workbench:execute'),
     'review_delivery':'workbench:execute',
+    'get_team_flow': 'tasks:manage',
+    'get_node_activity':'tasks:manage',
     'get_workbench':'workbench:read', 'get_task_form_options':'workbench:read', 'create_task_intent':'workbench:read',
     'list_projects': 'tasks:read', 'list_my_tasks': 'tasks:read', 'get_task': 'tasks:read',
     'list_task_events': 'tasks:read', 'create_task': 'tasks:create', 'draft_tasks': 'tasks:create',
@@ -42,8 +46,76 @@ TOOL_SCOPE = {
     'list_tasks':'tasks:manage', 'publish_task':'tasks:manage', 'edit_task':'tasks:manage', 'start_task':'tasks:manage', 'complete_task':'tasks:manage',
 }
 WRITE_TOOLS = {'create_task_intent', 'create_task', 'draft_tasks', 'update_task', 'claim_task', 'renew_claim', 'release_claim', 'update_progress', 'change_task_status', 'log_work', 'prepare_upload', 'complete_upload', 'submit_result'}
+WRITE_TOOLS.update(codex_relay.TOOLS - {'get_codex_relay'})
 WRITE_TOOLS.update(MEMBER_TOOLS)
 WRITE_TOOLS.update(set(DEVICE_TOOLS) - {'list_devices'})
+
+
+EXTENSIONS = {}
+_registry_lock = RLock()
+_loaded = False
+
+
+def load_extensions():
+    """只从仓库固定模块加载，拒绝覆盖内建工具或不完整的授权声明。"""
+    global _loaded
+    with _registry_lock:
+        if _loaded:
+            return
+        pending = {}
+        for index in range(1, 7):
+            path = f'task_center.feature{index:02d}'
+            module = import_module(path)
+            schemas = module.MCP_SCHEMAS
+            if not (schemas.keys() == module.MCP_DESCRIPTIONS.keys() == module.MCP_SCOPES.keys()
+                    and set(module.MCP_WRITES) <= schemas.keys() and callable(module.execute)):
+                raise ValueError(f'{path} 的 MCP 声明不完整')
+            for name, definition in schemas.items():
+                if name in TOOL_SCHEMAS or name in pending:
+                    raise ValueError(f'重复 MCP 工具 {name}')
+                if module.MCP_SCOPES[name] not in SCOPES | {'workbench:execute'}:
+                    raise ValueError(f'未知 MCP 权限 {name}')
+                definition = {**definition, 'additionalProperties': False}
+                if name in module.MCP_WRITES:
+                    definition['properties'] = {**definition['properties'], 'request_id': {
+                        'type': 'string', 'minLength': 1, 'maxLength': 128}}
+                    definition['required'] = list(dict.fromkeys(['request_id', *definition.get('required', [])]))
+                Draft202012Validator.check_schema(definition)
+                pending[name] = module, definition
+        for name, (module, definition) in pending.items():
+            TOOL_SCHEMAS[name] = definition
+            TOOL_DESCRIPTIONS[name] = module.MCP_DESCRIPTIONS[name]
+            TOOL_SCOPE[name] = module.MCP_SCOPES[name]
+            EXTENSIONS[name] = module
+            if name in module.MCP_WRITES:
+                WRITE_TOOLS.add(name)
+        _loaded = True
+
+
+def tool_visible(name, credential):
+    scopes = credential.scopes
+    if name in codex_relay.TOOLS:
+        return codex_relay.paired(credential)
+    if name in EXTENSIONS:
+        # 旧 OAuth 同意页未列出扩展授权，发现、直调和重放均保留原边界。
+        if credential.id.startswith('oauth_'):
+            return False
+        if name == 'capture_work' and 'workbench:read' not in scopes:
+            return False
+        if (TOOL_SCOPE[name] == 'tasks:manage' or EXTENSIONS[name].__name__ == 'task_center.feature04'
+                or name == 'save_knowledge_draft') and 'tasks:read' not in scopes:
+            return False
+        if (credential.name.startswith('DevFlow · ') and name in WRITE_TOOLS
+                and TOOL_SCOPE[name] == 'tasks:create' and name != 'create_material_drafts'):
+            return False
+    if name in EXTENSIONS and name in WRITE_TOOLS and TOOL_SCOPE[name].endswith(':read'):
+        if 'tasks:write' not in scopes:
+            return False
+    if name == 'receive_handoff' and not devices.EXECUTE.issubset(scopes):
+        return False
+    return (TOOL_SCOPE[name] in scopes
+            and (name not in ('get_team_flow','get_node_activity') or 'tasks:read' in scopes)
+            and not ('workbench:execute' in scopes and name in INTERACTIVE_BLOCKED))
 
 
 def utc(value: str) -> datetime:
@@ -306,7 +378,7 @@ def ensure_scope(credential, scope):
 
 def scoped_task(db, credential, actor, task_id, write=False, require_confirmation=True):
     task = db.get(Task, task_id)
-    if not task or task.project_id not in credential.project_ids or not personally_assigned_task(db, actor, task) or (require_confirmation and not ai_execution_ready(task, actor.id)):
+    if not task or task.project_id not in credential.project_ids or not personally_assigned_task(db, actor, task) or (require_confirmation and not ai_execution_ready(task, actor.id, credential.id)):
         raise AppError('NOT_FOUND', '任务不存在或未授权', 404)
     if credential.task_types and task.type not in credential.task_types:
         raise AppError('NOT_FOUND', '任务不存在或未授权', 404)
@@ -351,6 +423,9 @@ def lease_is_current(db, lease, task):
         return False
     if not task_executor(db, task, lease.assignee_id) or task.status not in ('todo', 'in_progress') or not ai_execution_ready(task, lease.assignee_id) or db.get(Project,task.project_id).status=='paused':
         return False
+    relay = codex_relay.by_lease(db,lease.id)
+    if relay and (relay.state not in ('running','frozen') or relay.expires_at <= now() or relay.version != task.version):
+        return False
     owner = db.get(AgentCredential, lease.credential_id)
     user = db.get(User, lease.assignee_id)
     if not owner or not owner.active or credential_expired(owner) or not user or user.role == 'viewer' or user.must_change_password:
@@ -365,6 +440,17 @@ def lease_is_current(db, lease, task):
     return not bool(invalidating)
 
 
+def _lease_summary(db, lease, credential):
+    owned = lease.credential_id == credential.id
+    result = dict(expires_at=lease.expires_at, owned_by_me=owned)
+    if owned:
+        if codex_relay.by_lease(db,lease.id):
+            result.update(relay_bound=True, lease_version=lease.version)
+        else:
+            result.update(lease_id=lease.id, lease_version=lease.version)
+    return result
+
+
 def valid_lease(db, credential, actor, task_id, lease_id):
     if 'workbench:execute' in credential.scopes:
         devices.check_interactive_device(db, credential)
@@ -374,6 +460,7 @@ def valid_lease(db, credential, actor, task_id, lease_id):
         raise AppError('LEASE_CONFLICT', '不是当前 Agent 的执行租约', 409)
     if not lease_is_current(db, lease, task) or lease.assignee_id != actor.id:
         raise AppError('LEASE_EXPIRED', '租约已过期、失权或任务责任/状态已变化', 409)
+    handoff.guard_write(db, lease)
     return task, lease
 
 
@@ -426,7 +513,11 @@ def _check_replay_access(db, credential, actor, args, draft_creation=False, memb
 
 
 def dispatch(token: str, name: str, args: dict | None = None) -> dict:
-    args = args or {}
+    load_extensions()
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise AppError('VALIDATION_ERROR', '工具参数必须是对象')
     request_id = args.get('request_id')
     if name not in TOOL_SCHEMAS:
         raise AppError('VALIDATION_ERROR', '未知 MCP 工具')
@@ -449,7 +540,23 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
             if name == 'create_task_intent':
                 from task_center.workbench import create_intent
                 return {'ok':True, 'request_id':request_id, 'data':create_intent(db,credential,actor,args,token)}
-            _check_replay_access(db, credential, actor, args, draft_creation=name in ('create_task','draft_tasks'),member_operation=MEMBER_TOOLS.get(name),member_read=name in ('get_task','list_task_events') and 'tasks:manage' in credential.scopes)
+            extension = EXTENSIONS.get(name)
+            if name in codex_relay.TOOLS:
+                codex_relay.lookup(db,credential,actor,args)
+            elif extension:
+                if not tool_visible(name, credential):
+                    raise AppError('FORBIDDEN', '缺少扩展工具所需授权', 403)
+                if args.get('project_id') and args['project_id'] not in actor.project_ids:
+                    raise AppError('FORBIDDEN', '项目未授权', 403)
+                if args.get('task_id'):
+                    if TOOL_SCOPE[name] == 'tasks:manage':
+                        scoped_member_task(db, credential, actor, args['task_id'])
+                    else:
+                        scoped_task(db, credential, actor, args['task_id'])
+                if hasattr(extension, 'check_access'):
+                    extension.check_access(db, credential, actor, name, args)
+            else:
+                _check_replay_access(db, credential, actor, args, draft_creation=name in ('create_task','draft_tasks'),member_operation=MEMBER_TOOLS.get(name),member_read=name in ('get_task','list_task_events','get_team_flow') and 'tasks:manage' in credential.scopes)
             if write and name not in MEMBER_TOOLS and args.get("task_id"):
                 task=db.get(Task,args["task_id"])
                 if task and (not agent_executable(task) or db.get(Project,task.project_id).status=="paused"):raise AppError("AGENT_EXECUTION_FORBIDDEN","远程处理任务须由人员操作",403)
@@ -460,6 +567,11 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
             if write:
                 validate_request_id(request_id)
                 digest = hashlib.sha256(json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+                if extension:
+                    # 授权收缩后不得重放旧范围下的业务结果。
+                    context = [digest, actor.id, actor.role, sorted(actor.project_ids),
+                               sorted(credential.scopes), sorted(credential.task_types)]
+                    digest = hashlib.sha256(json.dumps(context).encode()).hexdigest()
                 previous = db.scalar(select(IdempotencyRecord).where(IdempotencyRecord.credential_id == credential.id, IdempotencyRecord.tool == name, IdempotencyRecord.request_id == request_id))
                 if previous:
                     if previous.parameter_hash != digest:
@@ -469,8 +581,14 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                         created = [stored] if name == 'create_task' else stored.get('items', [])
                         for item in created:
                             scoped_task(db, credential, actor, item['id'], require_confirmation=False)
+                    if name == 'reserve_codex_successor':
+                        return {**previous.result,'data':dict(previous.result['data'],launch=False)}
+                    if name == 'claim_codex_relay':
+                        valid_lease(db,credential,actor,args['task_id'],previous.result['data']['lease_id'])
                     return previous.result
             data = _execute(db, credential, actor, name, args)
+            if write and args.get('lease_id') and name not in codex_relay.TOOLS:
+                codex_relay.advance(db, name, args, data)
             result = {'ok': True, 'request_id': request_id, 'data': data}
             if write:
                 db.add(IdempotencyRecord(credential_id=credential.id, tool=name, request_id=request_id, parameter_hash=digest, result=result))
@@ -492,7 +610,11 @@ def validate_arguments(name, args):
         raise AppError('VALIDATION_ERROR', '工具参数无效', details={'errors': [error.message for error in errors[:10]]})
 
 
-def _execute(db, credential, actor, name, a, *, confirmed_interactive=False):
+def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, relay=None):
+    if name in codex_relay.TOOLS:
+        return codex_relay.execute(db,credential,actor,name,a)
+    if name in EXTENSIONS:
+        return EXTENSIONS[name].execute(db, credential, actor, name, a)
     if name == 'review_delivery':
         from pathlib import Path
         from task_center.agent_runner.worker import review_delivery
@@ -514,6 +636,20 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False):
         return {'quality_warnings':warnings, 'version':task.version, 'file_count':len(paths)}
     if name in DEVICE_TOOLS:
         return devices.tool(db, actor, credential, name, a)
+    if name in ('get_team_flow','get_node_activity'):
+        from task_center.core.security import principal_for_user
+        from task_center.team_flow import build_team_flow
+
+        ensure_scope(credential, 'tasks:read')
+        if a['project_id'] not in actor.project_ids:
+            raise AppError('FORBIDDEN', '无权访问该项目', 403)
+        human = principal_for_user(db.get(User, actor.id))
+        if name == 'get_node_activity':
+            from task_center.team_flow import get_node_activity
+            return get_node_activity(db, human, a['project_id'], a['run_id'], a['node_id'],
+                                     task_types=credential.task_types or None)
+        return build_team_flow(db, human, a['project_id'], task_id=a.get('task_id'), cursor_owner=credential.id,
+                               task_types=credential.task_types or None)
     if name == 'get_workbench':
         from task_center.workbench import workbench
         return workbench(db, actor, a, credential)
@@ -562,7 +698,7 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False):
         for row in page['items']:
             lease = db.scalar(select(TaskLease).where(TaskLease.task_id == row['id'], TaskLease.active == True))
             if lease_is_current(db, lease, db.get(Task, row['id'])):
-                row['execution_lease'] = {'expires_at': lease.expires_at, 'owned_by_me': lease.credential_id == credential.id, **({'lease_id': lease.id, 'lease_version': lease.version} if lease.credential_id == credential.id else {})}
+                row['execution_lease'] = _lease_summary(db,lease,credential)
         return page
     if name == 'get_task':
         task = scoped_member_task(db,credential,actor,a['task_id']) if delegated else scoped_task(db, credential, actor, a['task_id'])
@@ -579,7 +715,7 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False):
         lease = db.scalar(select(TaskLease).where(TaskLease.task_id == task.id, TaskLease.active == True))
         result['execution_lease'] = None
         if lease_is_current(db, lease, task):
-            result['execution_lease'] = {'expires_at': lease.expires_at, 'owned_by_me': lease.credential_id == credential.id, **({'lease_id': lease.id, 'lease_version': lease.version} if lease.credential_id == credential.id else {})}
+            result['execution_lease'] = _lease_summary(db,lease,credential)
         deliveries = service.list_deliveries(task.id)
         result['latest_delivery'] = deliveries[0] if deliveries else None
         if 'workbench:execute' in credential.scopes:
@@ -681,6 +817,9 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False):
                 raise AppError('RUN_RESERVED', '已有设备执行请求，请先取消', 409)
         else:
             devices.guard_claim(db, credential, task, a)
+        if relay is None:
+            codex_relay.guard_other_claims(db,task)
+        handoff.guard_claim(db, task, credential, a)
         existing = db.scalar(select(TaskLease).where(TaskLease.task_id == task.id))
         if lease_is_current(db, existing, task):
             raise AppError('LEASE_CONFLICT', '任务已有有效执行租约', 409)

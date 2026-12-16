@@ -80,6 +80,7 @@ onMounted(inspect)
   <template v-else>
     <div class="notice">
       <strong>{{ pluginNames[grant.client] }} · {{ t('设备核对码') }}</strong>
+      <p v-if="grant.client==='cursor'">{{ t('试验版 · 本地 MCP。仅支持查询与可选的草稿创建。宿主兼容性待验证，无法显示卡片时请打开网页工作台。') }}</p>
       <code>{{ grant.user_code }}</code>
       <p v-if="grant.status==='pending'||grant.status==='approved'">{{ t('剩余 {n} 秒',{n:remaining}) }}</p>
     </div>
@@ -95,8 +96,8 @@ onMounted(inspect)
           <p v-if="!store.projects.length">{{ t('暂无可选项目，请联系项目负责人。') }}</p>
         </div>
         <label><input type="checkbox" v-model="canCreate">{{ t('同时允许创建任务草稿（可选）') }}</label>
-        <label><input type="checkbox" v-model="canDispatch">{{ t('允许派发到已授权设备（可选）。仍需本人确认任务 AI 授权，并启用本机执行订阅。') }}</label>
-        <label><input type="checkbox" v-model="canWork">{{ t('允许在此对话处理任务（可选）') }}</label>
+        <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canDispatch">{{ t('允许派发到已授权设备（可选）。仍需本人确认任务 AI 授权，并启用本机执行订阅。') }}</label>
+        <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canWork">{{ t('允许在此对话处理任务（可选）') }}</label>
         <p v-if="canWork">{{ t('仅限本人已授权 AI 执行的任务。每次开始前须在网页确认，插件获得该任务 15 分钟租约，可在对话中读取任务文件、上传产出、回报进度、送验、续期或释放。不会开启后台调度。') }}</p>
         <label v-if="http" role="alert"><input type="checkbox" v-model="trustHttp">{{ t('我信任当前内网站点 {site}，了解 HTTP 明文传输可能泄露凭证和任务内容。',{site}) }}</label>
         <label><input type="checkbox" v-model="confirmed">{{ t('已核对设备与核对码，确认是我发起的连接。') }}</label>

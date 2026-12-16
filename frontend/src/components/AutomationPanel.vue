@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {t} from '../i18n'
+import {locale,t} from '../i18n'
 import {computed, ref, watch, nextTick} from 'vue'
 import {copyInstallText} from '../pluginInstall'
 import {ElMessage} from 'element-plus'
@@ -7,9 +7,10 @@ import {useWorkspace} from '../stores/workspace'
 import {api,query} from '../api/client'
 import {fmtDate, types, type Row} from '../domain'
 import {agentScopeNames} from '../agentCredentialScopes'
-import {clients, type Client, clientSummary, phaseNames, subscriptionPrompt, useAutomationData} from '../automation'
+import {clients, type Client, clientSummary, gapLabel, phaseNames, subscriptionPrompt, useAutomationData} from '../automation'
 
 import StageFilter from './StageFilter.vue'
+import CodexRelayPanel from './CodexRelayPanel.vue'
 import DeviceManager from './DeviceManager.vue'
 import WorkbenchRows from './WorkbenchRows.vue'
 import DeliveryReview from './DeliveryReview.vue'
@@ -156,6 +157,7 @@ async function copyPrompt() {
         <RouterLink class="install-link" to="/automation?install=codex">{{ t('订阅安装插件') }}</RouterLink>
       </div>
     </section>
+    <CodexRelayPanel/>
     <section v-if="guide" class="box guide" tabindex="0" :aria-label="t('接入客户端指引')">
       <h3>{{ t('可选 · 配置本机自动执行') }}</h3>
       <div class="actions choices">
@@ -171,7 +173,7 @@ async function copyPrompt() {
         <div class="preview-list" v-if="previewTasks.length">
           <p v-for="row in previewTasks" :key="row.id">
             <b>{{phaseNames[row.phase]}}</b>　{{row.number}} · {{row.title}} · {{row.project}}
-            <span v-if="row.gaps?.length" class="warning"> · {{row.gaps.map((gap:string)=>t(gap)).join(' / ')}}</span>
+            <span v-if="row.gaps?.length" class="warning"> · {{row.gaps.map(gapLabel).join(' / ')}}</span>
           </p>
         </div>
         <p v-else>{{t('当前范围内暂无待检查的执行候选。')}}</p>
@@ -232,20 +234,20 @@ async function copyPrompt() {
             <button type="button" class="link title" @click="showTask(task.id)">{{ task.title }}</button>
             <strong :class="task.phase">{{ phaseNames[task.phase] }}</strong>
           </div>
-          <p>{{ task.number }} · {{ task.project }}{{ task.customer ? ' / ' + task.customer : '' }} · {{ types[task.type] }} · {{ task.due_date ? task.due_date + t(' 截止') : t('未设期限') }}</p>
+          <p>{{ task.number }} · {{ task.project }}{{ task.customer ? ' / ' + task.customer : '' }} · {{ types[task.type] }} · {{ task.due_date ? t('{date} 截止',{date:task.due_date}) : t('未设期限') }}</p>
           <p v-if="task.status==='paused'" class="warning">{{t('已暂停')}} · {{task.pause_reason||t('未填写')}}</p>
           <p v-if="task.blocked_reason" class="warning">{{ t('受阻原因') }}　{{ task.blocked_reason }}</p>
           <div v-if="task.gaps.length" class="actions gaps">
             <button v-for="item in task.remedies || task.gaps.map((label:string)=>({action:'detail',label}))"
-              :key="item.action" type="button" @click="repair(item.action,task)">{{ t(item.label) }}</button>
+              :key="item.action" type="button" @click="repair(item.action,task)">{{ gapLabel(item.label) }}</button>
           </div>
-          <p v-else-if="task.phase === 'ready'">{{ t('已人工授权，平台条件齐备，等待客户端核查本机环境并领取。') }}</p>
+          <p v-else-if="task.phase === 'ready'">{{ t('已授权，等待客户端核查并领取。') }}</p>
           <p v-else-if="task.phase === 'review'">{{ t('已送验，等待人工验收。') }}</p>
           <p v-if="task.return_reason" class="evidence"><b>{{ t('退回原因') }}</b>　{{ task.return_reason }}</p>
           <p v-if="task.lease_expires_at">{{ t('本人已领取 · 租约截止') }} {{ fmtDate(task.lease_expires_at) }}</p>
           <details v-if="task.last_report || task.delivery" :key="task.id + task.last_report?.created_at">
             <summary>{{ t('执行记录') }}{{ task.last_report ? t(' · 最近回报 ') + fmtDate(task.last_report.created_at) : '' }}{{ task.delivery ? t(' · 交付 v') + task.delivery.version : '' }}</summary>
-            <p v-if="task.last_report">{{ t('客户端') }}{{ task.last_report.action === 'submit' ? t('已送验') : t('回报') }}　{{ task.last_report.note }}</p>
+            <p v-if="task.last_report">{{ task.last_report.action === 'submit' ? t('客户端已送验') : t('客户端回报') }}　{{ task.last_report.note }}</p>
             <p v-else>{{ t('暂无本人客户端回报，启停状态未知。') }}</p>
             <template v-if="task.delivery">
               <p>{{ t('最近交付 ·') }} {{ fmtDate(task.delivery.created_at) }} · {{ task.delivery.files }} {{ t('个文件 ·') }} {{ task.delivery.links }} {{ t('条链接') }}</p>
@@ -273,11 +275,11 @@ async function copyPrompt() {
           <h3>{{ t('客户端动态') }}</h3>
           <strong v-if="newest" class="summary">{{ clientSummary(allTasks) }}</strong>
           <p>{{ newest ? t('最近回报 ') + fmtDate(newest) : t('暂无客户端回报') }}</p>
-          <p>{{ t('每位执行人都需单独确认 AI 权限。确认和撤销仅影响本人的订阅，送验后由人验收。') }}</p>
+          <p>{{ t('AI 授权仅对本人有效，交付由人验收。') }}</p>
         </section>
         <section class="box scope">
           <h3>{{ t('我的项目授权') }}</h3>
-          <p>{{ t('平台只检查配置。实际目录、分支和扫描范围由本机客户端核对。') }}</p>
+          <p>{{ t('本机客户端核对目录、分支和扫描范围。') }}</p>
           <div v-if="writable" class="actions">
             <button type="button" class="link" @click="settings='workspace'">{{ t('个人工作区') }}</button>
             <button type="button" class="link" @click="settings='mcp'">{{ t('管理凭证') }}</button>
@@ -294,8 +296,8 @@ async function copyPrompt() {
             </div>
             <details v-for="(key, index) in project.credentials" :key="index">
               <summary>{{ key.name }}</summary>
-              <p>{{ key.task_types.length ? key.task_types.map((type:string) => types[type] || type).join('、') : t('全部任务类型') }}</p>
-              <p>{{ key.scopes.map((scope:string) => agentScopeNames[scope] || scope).join('、') }}</p>
+              <p>{{ key.task_types.length ? key.task_types.map((type:string) => types[type] || type).join(locale==='en-US'?', ':'、') : t('全部任务类型') }}</p>
+              <p>{{ key.scopes.map((scope:string) => agentScopeNames[scope] || scope).join(locale==='en-US'?', ':'、') }}</p>
             </details>
           </div>
           </div>

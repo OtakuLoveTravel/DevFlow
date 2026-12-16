@@ -216,3 +216,9 @@ prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upl
 没有工作台权限时，`list_my_tasks` 的 `_meta.ui.resourceUri` 指向按权限区分的 `ui://devflow/workbench/v1/read` 或 `ui://devflow/workbench/v1/drafts`。通过 `resources/list` 和 `resources/read` 获取 HTML。读取时重新校验凭证范围。UI 不能替代工具的权限校验，密钥不进入页面。
 
 `submit_result` 新增可选的 `delivery_review`，提供时应为 1 至 500 个字符的非空白字符串。描述本轮实际审校内容、改动和未核实项。迁移 0026 按交付版本保存自述及系统生成的 `delivery_review_hints` 提示列表。旧版记录不推断已审校。该字段不替代验证证据，不增加验收权限。
+
+## 2026-12-16 办公室与扩展工具联调
+
+`get_team_flow(project_id, task_id?)` 返回单一授权项目的工位、当前与其他并行任务、队列、等待、待认领、交接、节点、依赖、决策和快照游标。用节点的 run_id 和 id 调用 `get_node_activity(project_id, run_id, node_id)` 查步骤、会话、交付版本和下游。两者均只读，发现和执行都要求 tasks:manage 与 tasks:read，并再次核对项目、任务类型和本人权限。普通插件使用 get_workbench 查看本人工作，勿为查看工位扩大管理授权。Web 入口 `/office` 对应 `GET /api/v1/team-flow`，依登录用户权限过滤，个人租约摘要仅本人可见。页面每五秒刷新，租约不能证明会话活跃。历史记录没有执行器上报时不补造。
+
+扩展注册与联调见[工具契约](parallel/contract-01.md)、[客户端矩阵](parallel/client-matrix.md)与[执行约定](parallel/contract-05.md)。以实际凭证的 tools/list 为准。合成数据通过协议测试不代表真实宿主、设备或跨端执行验收通过。

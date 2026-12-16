@@ -1,0 +1,14 @@
+{
+ "单个凭证还需授权{permissions}":"One credential must also allow the following actions: {permissions}",
+ "任务已暂停":"Task paused",
+ "回报进度":"Report progress",
+ "读取任务材料":"Read task inputs",
+ "领取任务":"Claim tasks",
+ "{date} 截止":"Due {date}",
+ "客户端已送验":"Submitted by client",
+ "客户端回报":"Client update",
+ "AI 授权仅对本人有效，交付由人验收。":"Your AI authorization applies only to you. A person reviews each delivery.",
+ "本机客户端核对目录、分支和扫描范围。":"The local client checks the folder, branch and scan scope.",
+ "已授权，等待客户端核查并领取。":"Authorized. Waiting for the client to check and claim the task.",
+ "在线状态取自最近心跳。设备预检通过后才会领取。":"The latest heartbeat determines connectivity. Devices must pass preflight checks before claiming work."
+}

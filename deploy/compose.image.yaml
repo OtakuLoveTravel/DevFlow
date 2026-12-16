@@ -1,0 +1,21 @@
+services:
+  task-center:
+    image: ${DEVFLOW_IMAGE:?请指定已导入并核对的镜像标识}
+    pull_policy: never
+    env_file: ../.env
+    environment:
+      TASK_CENTER_DATA_DIR: /data
+      TASK_CENTER_SEED_DEMO: "0"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - task-center-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    restart: unless-stopped
+volumes:
+  task-center-data:

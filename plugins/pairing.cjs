@@ -19,7 +19,7 @@ const privateFile = { flag: 'wx', mode: 0o600 }
 
 function checkOrigin(trusted) {
   const url = new URL(base)
-  if (url.origin !== base || !['codex', 'claude', 'codebuddy', 'codebuddy-ide'].includes(client))
+  if (url.origin !== base || !['codex', 'claude', 'codebuddy', 'codebuddy-ide', 'cursor'].includes(client))
     throw Error('DEVFLOW_ORIGIN_MISMATCH')
   if (url.protocol === 'https:') return
   if (url.protocol !== 'http:') throw Error('DEVFLOW_BAD_PROTOCOL')

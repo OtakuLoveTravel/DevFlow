@@ -1,4 +1,5 @@
 {
+  "试验版 · 本地 MCP。仅支持查询与可选的草稿创建。宿主兼容性待验证，无法显示卡片时请打开网页工作台。": "Experimental local MCP. Read tasks and optionally create drafts. Host compatibility is unverified. Open the web workbench if cards are unavailable.",
   "各 Agent 订阅方式": "Agent subscription guides",
   "登录 Codex 桌面端并打开本机仓库。按绝对路径匹配 Codex 项目 ID，确认客户端可以创建项目会话和定时任务。": "Sign in to Codex Desktop and open the local repository. Match the Codex project ID by absolute path and check that the client can create project sessions and scheduled tasks.",
   "安装并登录 Claude Code，在项目目录运行 claude --help，确认支持 --print、--append-system-prompt、--session-id 和 --name。每项任务使用独立会话。": "Install Claude Code and sign in. Run claude --help in the project and check for --print, --append-system-prompt, --session-id and --name. Each task gets a separate session.",

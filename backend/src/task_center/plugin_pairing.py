@@ -41,7 +41,7 @@ class Body(BaseModel):
 
 
 class Start(Body):
-    client: Literal['codex', 'claude', 'codebuddy', 'codebuddy-ide']
+    client: Literal['codex', 'claude', 'codebuddy', 'codebuddy-ide', 'cursor']
 
 
 class Approval(Body):
@@ -158,6 +158,8 @@ def approve(ident: str, data: Approval, request: Request, actor=Depends(get_prin
         raise AppError('FORBIDDEN', '请选择本人获准访问的项目', 403)
     with _lock:
         grant = _pending(ident, actor)
+        if grant.client == 'cursor' and (data.can_dispatch or data.can_work):
+            raise AppError('FORBIDDEN', 'Cursor 试验版仅支持读取和可选的草稿创建权限', 403)
         grant.user_id = actor.id
         grant.session_hash = hashlib.sha256(request.cookies[session_cookie()].encode()).hexdigest()
         grant.projects = projects

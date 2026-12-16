@@ -1,0 +1,29 @@
+.of-scene{min-width:0;border-radius:15px;overflow:hidden;border:1px solid #dae1e6;background:white;color:#162f44;font:14px/1.55 system-ui,sans-serif}
+.of-tools,.of-note{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 18px 0}
+.of-tools h2{margin:0 auto 0 0;font-size:21px;font-weight:700}
+.of-tools button{background:#fff;border:1px solid #c9d8e0;border-radius:8px;padding:6px 12px;color:#234b60;font:inherit;cursor:pointer}
+.of-note{justify-content:space-between;font-size:12px;color:#50667c;padding:6px 18px 12px}
+.of-note strong{font-size:13px;color:#00685c}
+.of-banner{background:#214c50;color:#ffefc9;font-weight:600;font-size:14px;padding:8px 16px;text-align:center;overflow-wrap:anywhere}
+.of-banner span+span{margin-left:16px}
+.of-scroll{overflow:auto;background:#eddbc4}
+.of-room{position:relative;min-width:820px}
+.of-room svg{display:block;width:100%;text-anchor:middle;font-weight:650}
+.of-room .of-seat{cursor:pointer;position:absolute;width:21.1%;height:38%;border:0;padding:0;border-radius:12px;background:transparent;color:transparent}
+.of-seat span{position:absolute;inset:0;overflow:hidden;opacity:0}
+.of-seat:hover,.of-seat:focus-visible{outline:3px solid #088277;outline-offset:1px}
+.of-scene .typing .arm{animation:of-type .26s ease-in-out infinite alternate}
+.of-scene .typing .a1{animation-delay:-.26s}
+.of-scene .eyes{transform-box:fill-box;transform-origin:center;animation:of-blink 4.5s infinite}
+.of-scene .rest{animation:of-fish 1.7s ease-in-out infinite alternate}
+.of-scene .phone{animation:of-phone 2.3s ease-in-out infinite alternate}
+.of-stride .foot0,.of-stride .foot1,.of-stride .arm{animation:of-step .16s ease-in-out infinite alternate}
+.of-stride .foot1,.of-stride .a0{animation-delay:-.16s}
+.of-paused *{animation-play-state:paused!important}
+@keyframes of-blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
+@keyframes of-type{to{transform:translateY(4px)}}
+@keyframes of-fish{to{transform:translate(4px,-6px)}}
+@keyframes of-phone{to{transform:translateY(-5px)}}
+@keyframes of-step{from{transform:translate(-5px,0)}to{transform:translate(5px,-6px)}}
+@media(prefers-reduced-motion:reduce){.of-scene *{animation:none!important}}
+.of-number{display:block;background:#214c50;color:#fff6d5;padding:5px 16px}

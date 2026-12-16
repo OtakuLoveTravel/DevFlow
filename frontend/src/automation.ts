@@ -1,4 +1,4 @@
-import {t} from './i18n'
+import {locale,t} from './i18n'
 import {onScopeDispose, ref, shallowRef, watch} from 'vue'
 import {api} from './api/client'
 import type {Row} from './domain'
@@ -6,6 +6,16 @@ import type {Row} from './domain'
 export const phaseNames:Record<string,string> = {
   get ready(){return t('可执行')}, get missing(){return t('缺条件')}, get claimed(){return t('已领取')}, get running(){return t('执行中')},
   get blocked(){return t('受阻')}, get review(){return t('待验收')}, get peer(){return t('他人已领取')},
+}
+
+// 只解析平台生成的缺口。任务正文、退回原因和交付证据原样展示。
+export function gapLabel(value:string) {
+  const prefix='单个凭证还需授权'
+  if(locale.value==='en-US' && value.startsWith(prefix)){
+    const permissions=value.slice(prefix.length).split('、').map(item=>t(item)).join(', ')
+    return t('单个凭证还需授权{permissions}',{permissions})
+  }
+  return t(value)
 }
 
 export function clientSummary(tasks:Row[]) {

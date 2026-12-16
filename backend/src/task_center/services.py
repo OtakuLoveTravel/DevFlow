@@ -11,6 +11,7 @@ from task_center.models import (User, Team, TeamMember, Project, ProjectMember, 
     TaskOwner, TaskCollaborator, TaskLink, TaskDependency, WorkLog, Delivery, TaskReview, TaskEvent, PlanVersion,
     File, TaskFile, Milestone, Availability, AuditEvent, AssigneeRecommendation, Customer, ProjectCustomer, now, uid)
 from task_center.core.errors import AppError
+from task_center.execution_records import FlowNode, Handoff
 from task_center.core.security import reads_organization
 from task_center.task_types import TASK_TYPES
 
@@ -53,8 +54,17 @@ def recycled(task):
 def agent_executable(task):
     return task.execution_mode!="remote" and (task.fields or {}).get("agent_execution_allowed") is not False
 
-def ai_execution_ready(task, user_id):
+def ai_execution_ready(task, user_id, credential_id=None):
     entry = (task.ai_confirmations or {}).get(user_id, {})
+    if entry.get('relay_id'):
+        from sqlalchemy.orm import object_session
+        from task_center.codex_relay import LIVE, state
+        from task_center.workbench_models import CodexRelay
+        db = object_session(task)
+        relay = db.get(CodexRelay,entry['relay_id']) if db else None
+        if (not relay or relay.task_id != task.id or relay.user_id != user_id or state(db,relay) not in LIVE
+                or credential_id is not None and relay.credential_id != credential_id):
+            return False
     return bool(agent_executable(task) and entry.get('at') and entry.get('instructions', '').strip())
 
 
@@ -358,6 +368,8 @@ class TaskService:
     def task_dict(self, task):
         data=self._display_fields(task)
         personal = (task.ai_confirmations or {}).get(self.actor.id, {})
+        if personal.get('relay_id') and not ai_execution_ready(task, self.actor.id, self.actor.agent_id):
+            personal = dict(personal, at=None)
         data.update(ai_execution_confirmed=bool(personal.get('at')),
                     ai_confirmed_at=personal.get('at'),
                     ai_confirmed_by=self.actor.id if personal.get('at') else None,
@@ -371,7 +383,7 @@ class TaskService:
         effort_logs=self._view_cache['effort_logs'].get(task.id,[]) if self._view_cache is not None else effective_worklogs(self.db,[task.id])
         if not self.reads_work(task):effort_logs=[w for w in effort_logs if w.user_id==self.actor.id]
         data.update(effort_fields(self.db,task,effort_logs,self._view_cache["efforts"].get(task.id) if self._view_cache is not None else None,cached=self._view_cache is not None))
-        data.update(agent_executable=ai_execution_ready(task, self.actor.id),agent_execution_reason="remote_requires_human" if task.execution_mode=="remote" else ("execution_disabled" if not agent_executable(task) else ("ai_confirmation_required" if not ai_execution_ready(task, self.actor.id) else "")))
+        data.update(agent_executable=ai_execution_ready(task, self.actor.id, self.actor.agent_id),agent_execution_reason="remote_requires_human" if task.execution_mode=="remote" else ("execution_disabled" if not agent_executable(task) else ("ai_confirmation_required" if not ai_execution_ready(task, self.actor.id, self.actor.agent_id) else "")))
         data['project_status']=(self._view_cache['project_statuses'].get(task.project_id,'active') if self._view_cache is not None else self.db.get(Project,task.project_id).status)
         if data['project_status']=='paused':data.update(agent_executable=False,agent_execution_reason='project_paused')
         data['owner_ids']=self.owner_ids(task)
@@ -625,11 +637,26 @@ class TaskService:
 
     def _event(self,task,action,details=None):
         payload=dict(details or {})
+        if action in ('publish', 'reassign', 'submit', 'reject', 'return_accepted'):
+            # 接收人随事件冻结，改派不能改变历史路线。
+            payload['receiver_id'] = task.acceptor_id if action == 'submit' else task.assignee_id
+        if action in ('publish','claim','reassign','start','progress','pause','resume','submit',
+                      'reject','return_accepted','record_test','set_owners'):
+            # 仅保存历史分工与状态，不复制工时内容、文件或会话原文。
+            executors = list(self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id == task.id)))
+            reviewers = list(self.db.scalars(select(TaskOwner.user_id).where(TaskOwner.task_id == task.id)))
+            payload['office_after'] = dict(
+                status=task.status, priority=task.priority, blocked=bool(task.blocked_reason),
+                executors=list(filter(None, [task.assignee_id, *executors])),
+                reviewers=list(filter(None, [task.acceptor_id, *reviewers])))
         if self.actor.agent_id:payload['agent_id']=self.actor.agent_id
         self.db.add(TaskEvent(task_id=task.id,actor_id=self.actor.id,action=action,details=payload))
         self.db.add(AuditEvent(actor_id=self.actor.agent_id or self.actor.id,action='task.'+action,details={'task_id':task.id,**payload}))
 
     def _mutate(self, task, version, values):
+        from task_center.handoff import pending
+        if pending(self.db, task.id):
+            raise AppError('HANDOFF_BLOCKED', '任务正在交接，须先完成交接或核对后解除冻结', 409)
         if not isinstance(version,int) or isinstance(version,bool):raise AppError('VALIDATION_ERROR','必须提供 expected_version')
         if values.get('ai_execution_confirmed') is False and 'ai_confirmations' not in values:
             values['ai_confirmations'] = clear_ai_confirmations(task)
@@ -729,7 +756,7 @@ class TaskService:
             raise AppError('FORBIDDEN','只读成员只能编辑自己创建的未关闭任务',403)
         self._validate(data)
         if 'owner_ids' in data and (self.actor.agent_id or not (self.manages(task) or (author and task.status=='draft'))):raise AppError('FORBIDDEN','无任务负责人管理权限',403)
-        if self.actor.agent_id and not self.member_operations and not ai_execution_ready(task, self.actor.id):raise AppError('AGENT_EXECUTION_FORBIDDEN','任务尚未由人工确认AI自主执行',403)
+        if self.actor.agent_id and not self.member_operations and not ai_execution_ready(task, self.actor.id, self.actor.agent_id):raise AppError('AGENT_EXECUTION_FORBIDDEN','任务尚未由人工确认AI自主执行',403)
         previous_recommendation=task.recommendation_id
         if ((self.actor.agent_id and not self.member_operations) or self.db.info.get('draft_write_source')=='model') and (not agent_executable(task) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
         if self.actor.agent_id and 'fields' in data and data['fields'].get('agent_execution_allowed') != (task.fields or {}).get('agent_execution_allowed'):raise AppError('FORBIDDEN','Agent不可调整执行授权',403)
@@ -849,7 +876,7 @@ class TaskService:
             self.db.rollback();raise
         finally:self.db.info['defer_commit']=previous
 
-    def action(self,task_id,action,data, *, model_submission=False):
+    def action(self,task_id,action,data, *, model_submission=False, relay=None):
         if self.member_operations and action not in {'publish','start','accept'}:
             raise AppError('FORBIDDEN','此任务管理入口不支持该动作',403)
         self.write_lock()
@@ -873,8 +900,10 @@ class TaskService:
             if (self.actor.agent_id and not self.member_operations) or not (manager or task.acceptor_id==self.actor.id):raise AppError('FORBIDDEN','无验收权限',403)
         elif action!='claim' and action not in manage_actions and not self.can_access(task,True):raise AppError('FORBIDDEN','无任务执行权限',403)
         if action in ('discard_draft','restore_draft') and not self.manages_drafts(task):raise AppError('FORBIDDEN','仅项目负责人可管理草稿回收站',403)
+        from task_center.orchestration import guard_transition
+        guard_transition(self.db, task, action, self.actor)
         current=task.status;values={};details={};delivery=None
-        if self.actor.agent_id and not self.member_operations and (not ai_execution_ready(task, self.actor.id) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
+        if self.actor.agent_id and not self.member_operations and (not ai_execution_ready(task, self.actor.id, self.actor.agent_id) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
         if action=='set_ai_execution':
             if self.actor.agent_id or self.db.info.get('draft_write_source') in ('model','conversation_context'):raise AppError('FORBIDDEN','AI自主执行必须由本人确认',403)
             if set(data)-{'expected_version','ai_execution_confirmed','ai_instructions'}:raise AppError('VALIDATION_ERROR','AI确认包含不支持的字段')
@@ -889,6 +918,11 @@ class TaskService:
             if confirmed and (not agent_executable(task) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程人工任务、暂停项目或禁止Agent执行的任务不能确认AI自主执行',403)
             stamp = now() if confirmed else None
             confirmations[self.actor.id] = dict(at=stamp, instructions=instructions)
+            if relay is not None:
+                if relay.user_id != self.actor.id or relay.task_id != task.id or not confirmed:
+                    raise AppError('FORBIDDEN','接力授权与任务不匹配',403)
+                confirmations[self.actor.id].update(relay_id=relay.id, credential_id=relay.credential_id,
+                                                    expires_at=relay.expires_at)
             # The legacy summary never grants access. All execution checks use the caller's entry.
             latest = max((user for user, item in confirmations.items() if item.get('at')),
                          key=lambda user: confirmations[user]['at'], default=None)

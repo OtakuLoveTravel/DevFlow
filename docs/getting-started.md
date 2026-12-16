@@ -100,6 +100,70 @@ curl -fsS http://127.0.0.1:8000/health/ready
 
 ## 升级和恢复
 
+### 离线镜像与 Windows
+
+使用已有源码和 [Dockerfile](../deploy/Dockerfile) 在可信构建机制作镜像。将下面的示例版本替换为实际构建标识。镜像包包含代码，请保管在内部制品库。交付包只需镜像、[Compose 配置](../deploy/compose.image.yaml) 和配置示例，部署机另建自己的配置与密钥。
+
+```bash
+docker build -f deploy/Dockerfile -t devflow:local-20261216 .
+docker image inspect devflow:local-20261216 --format '{{.Id}}'
+docker image save --output devflow-image.tar devflow:local-20261216
+```
+
+Windows 使用 Docker Desktop 的 Linux 容器及 Compose，在交付目录以 PowerShell 运行。备份模块使用 Linux 文件锁。不要用原生 Windows Python 直接启动。首次部署在交付目录根创建 `.env`，参考上文，避免覆盖已配置的文件。
+
+```powershell
+docker image load --input .\devflow-image.tar
+$env:DEVFLOW_IMAGE = 'devflow:local-20261216'
+docker image inspect $env:DEVFLOW_IMAGE --format '{{.Id}}'
+```
+
+通过独立渠道核对镜像 ID 与构建机一致后，再执行以下命令。使用独立的项目名可以获得独立数据卷。升级前记录原项目名、镜像 ID、卷和密钥版本。不要在旧卷上试运行新版本。
+
+```powershell
+docker compose -p devflow-team -f deploy/compose.image.yaml config --quiet
+docker compose -p devflow-team -f deploy/compose.image.yaml up -d
+Invoke-RestMethod -Uri http://127.0.0.1:8000/health/ready
+```
+
+Linux 离线部署使用 `docker image load --input devflow-image.tar` 和 `export DEVFLOW_IMAGE=devflow:local-20261216`，其余 Compose 命令相同。该配置只使用已装入的镜像，在回环地址提供服务。内网开放前按上文配置反向代理及 HTTPS。
+
+### 多恢复点与全量导出
+
+组织管理员在「运行与备份 → 恢复点与升级自检」点击「自检并查看恢复点」。检查当前与目标数据库版本、预估空间、签名密钥文件。密钥检查只校验文件属性，必须另行核对历史公钥指纹。数据库迁移版本不能代替镜像版本。选 1～30 份，首次默认 3 份，创建时确认。新恢复点完成试恢复后，才轮换该列表的旧副本。含有额外文件或清单异常的副本会留在磁盘等待管理员核对。此处与下方的单份在线备份独立。点击某行「隔离试恢复」核对四类业务数据的数量和 SHA-256。试恢复自动清理临时卷。
+
+全量业务导出包含数据库、已就绪附件和引用的导入原件，包括私有内容、密码摘要和可能存在的加密配置。限制访问、加密离线保存，单独保管清单 SHA-256、镜像和配套密钥。仅从可信实例取回备份。管理员在创建后、下一次轮换前复制整个目录到新的私有位置。将以下项目名、Compose 文件和编号替换为实际值。
+
+```bash
+POINT='替换为恢复点编号'
+mkdir -m 700 ../devflow-private-export
+docker compose -p devflow-team -f deploy/compose.image.yaml cp "task-center:/data/recovery/$POINT" "../devflow-private-export/$POINT"
+```
+
+### 隔离导入与升级演练
+
+在匹配版本的 Linux 或 macOS 源码环境中安装后端依赖。目标必须是不存在的新目录。以下脚本只写隔离卷，拒绝摘要不符，不启动应用。去掉 `--upgrade` 可先在当前版本做等版导入。跨版本先在候选版本执行以下命令，发现业务摘要变化时停止并核对迁移。脚本会清除副本中的浏览器会话、验证码、OAuth 授权码和旧备份索引，停用外部凭证、租约、设备、活动源、消息规则、邮件账户和报告订阅，取消待处理派单及未发送邮件。保留业务记录，不会暂停原实例。
+
+```bash
+HASH='替换为另存的清单 SHA-256'
+.venv/bin/python scripts/recovery.py "../devflow-private-export/$POINT" "../devflow-new-$POINT" --manifest-sha256 "$HASH" --upgrade
+```
+
+容器环境也可以从同一交付镜像运行脚本。将导出目录只读挂载，独立新卷挂为 `/data`。确保 UID 10001 对源文件只读、对新卷可写。以下命令不加载线上配置且禁用容器网络，输出位于新卷的 `restored` 子目录。每次演练使用不同卷名。
+
+```bash
+docker run --rm --network none --read-only --tmpfs /tmp \
+  --mount "type=bind,src=$(cd ../devflow-private-export && pwd),dst=/export,readonly" \
+  --mount "type=volume,src=devflow-drill-$POINT,dst=/data" \
+  "$DEVFLOW_IMAGE" python scripts/recovery.py "/export/$POINT" /data/restored --manifest-sha256 "$HASH" --upgrade
+```
+
+在禁外联环境且不加载生产 SMTP、模型、执行器和外部存储配置的条件下验收。启动隔离副本时指定恢复后的实际数据目录，关闭演示并设 `TASK_CENTER_DISABLE_SCHEDULER=1`。验证成员、权限、任务、交付、附件、报告与审批记录，查看各类数量和摘要。对照备份后的离职、权限收缩、凭证吊销与已发送记录，补齐变更。检查 Codex、Claude Desktop、CodeBuddy 和 Cursor 的设备及项目范围，核对签名指纹后重新配对，逐项重新启用。确认邮件、执行任务和订阅不会重放后才能放开网络及调度。
+
+正式切换前先停写、保留旧卷与旧镜像，补齐演练后数据，复核新卷挂载与备份时间。失败时停止新实例，回到配套旧镜像和旧卷，保留新卷调查；已产生的新写入须先核对。不要将旧应用直接连到新架构。
+
+### 兼容原单份在线备份
+
 1. 用组织管理员账号打开「系统设置 → 运行与备份」。点击「创建在线备份」保存数据库、附件和 Excel 导入原件。新备份校验并登记成功后才清理旧应用备份。创建失败时仍可使用上一份。
 2. 页面只列出最新一份。选「恢复」，核对时间和备份 ID，点击「校验并试恢复」。试恢复会检查数据库完整性、外键、文件清单和哈希，在隔离目录还原数据，返回成员、项目、任务、报告快照、附件和导入原件数量，随后清理副本。正式服务继续使用当前数据。[查看操作界面](screenshots.md#如何验证备份)
 3. 正式恢复前，核对备份时间之后的工作、账号开关、独立凭据、邮件投递和订阅，安排停服并保留原卷。按弹窗中的命令恢复到独立目录，确认后再切换。命令以源码项目根目录为起点，使用自定义数据目录或容器时要替换路径。恢复后的成员需要重新登录，旧邮箱验证码失效。

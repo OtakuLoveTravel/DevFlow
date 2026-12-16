@@ -1,0 +1,123 @@
+<script setup lang="ts">
+import {ref, watch, computed} from 'vue'
+import {api} from '../api/client'
+import {useWorkspace} from '../stores/workspace'
+import {applyTaskTemplate,isManager,priorities,taskFieldDefinitions,types,type Row} from '../domain'
+import {newRequestId} from '../browserCrypto'
+import {projectMatch,tr} from '../personal'
+const props=defineProps<{source?:Row}>()
+const emit=defineEmits<{saved:[],close:[]}>()
+const store=useWorkspace()
+const raw=ref<string>(props.source?.text||''), project=ref(projectMatch(store.projects,raw.value,store.projectId||''))
+const selected=ref(false),busy=ref(false),error=ref(''),options=ref<Row>(),preview=ref(false)
+const rows=ref<Row[]>([]),created=ref<Row[]>([]),duplicates=ref<Row[]>([])
+const candidates=ref<Map<Row,Row[]>>(new Map())
+let previous='',request=''
+const lines=computed(()=>props.source?[raw.value]:raw.value.split(/\n---\s*\n/).filter(s=>s.trim()))
+watch(raw,value=>{ if(!selected.value)project.value=projectMatch(store.projects,value,store.projectId||'') })
+watch(project,()=>{rows.value=[];options.value=undefined;candidates.value.clear();preview.value=false})
+async function run(callback:()=>Promise<void>){
+  if(busy.value)return
+  busy.value=true
+  error.value=''
+  try {await callback()}catch(e){error.value=(e as Error).message}finally{busy.value=false}
+}
+function prepare(manual=false){
+  run(async()=>{
+    options.value=await api('/today/options/'+encodeURIComponent(project.value))
+    candidates.value.clear()
+    const draftRows=[]
+    for(const text of lines.value){
+      const candidate=manual?{task:{title:text.slice(0,300),description:text,priority:'normal',project_id:project.value}}
+        :await api('/today/suggest','POST',{text,project_id:project.value})
+      draftRows.push({fields:{},...candidate.task})
+    }
+    rows.value=draftRows
+    preview.value=false
+  })
+}
+function template(row:Row,id:string) {
+  const selectedTemplate=store.templates.find(t=>t.id===id && t.type===row.type)
+  row.template_id=selectedTemplate?.id
+  row.template_version=selectedTemplate?.version
+  const values=applyTaskTemplate(row.fields,selectedTemplate?.fields||{})
+  for(const {key} of taskFieldDefinitions(row.type))if(typeof values[key]==='string')row.fields[key]=values[key]
+}
+function recommend(row:Row){
+  run(async()=>{
+    const result:Row[]=await api('/recommendations','POST',{project_id:project.value,owner_team_id:row.owner_team_id,due_date:row.due_date||null})
+    candidates.value.set(row,result.filter(r=>options.value?.members.some((m:Row)=>m.id===r.user_id)))
+  })
+}
+function review(){
+  run(async()=>{
+    duplicates.value=await api('/today/duplicates','POST',{project_id:project.value,titles:rows.value.map(r=>r.title.trim())})
+    preview.value=true
+  })
+}
+function submit(){
+  if(!preview.value||!navigator.onLine)return
+  run(async()=>{
+    const tasks=rows.value.map(r=>({...r,due_date:r.due_date||null,assignee_id:r.assignee_id||null,acceptor_id:r.acceptor_id||null}))
+    const payload={tasks,note_id:props.source?.id,version:props.source?.version,confirmed:true}
+    const fingerprint=JSON.stringify(payload)
+    if(previous!==fingerprint){request=newRequestId();previous=fingerprint}
+    const response=await api('/today/drafts','POST',{request_id:request,...payload})
+    created.value=response.items
+    emit('saved')
+  })
+}
+</script>
+<template>
+<section class="paper">
+  <div class="bar"><h3>{{source?tr('转团队草稿','Share as draft'):tr('快速建单','Quick draft')}}</h3>
+    <button :disabled="busy" @click="emit('close')">{{tr('关闭','Close')}}</button></div>
+  <p v-if="error" role="alert">{{error}}</p>
+  <template v-if="created.length">
+    <p>{{tr('草稿已保存，未发布','Drafts saved, unpublished')}}</p>
+    <router-link v-for="item in created" :key="item.id" :to="'/tasks/'+item.id">{{item.number}} · {{item.title}}</router-link>
+  </template>
+  <fieldset v-else :disabled="busy">
+    <p v-if="source">{{tr('请先删去私人内容。下方标题、描述和核对字段将分享给有权查看草稿的成员。','Remove personal details. Authorized readers will see the title, description and confirmed fields.')}}</p>
+    <template v-if="!rows.length">
+      <textarea v-model="raw" maxlength="10000" rows="4" :placeholder="tr('粘贴对话，多单用单独一行 --- 分隔（最多 20 单）','Paste text. Separate up to 20 tasks with --- on its own line.')"/>
+      <label>{{tr('所属项目','Project')}}<select v-model="project" @change="selected=true">
+        <option value="">{{tr('选择项目','Choose project')}}</option>
+        <option v-for="p in store.projects" :key="p.id" :value="p.id">{{p.name}} · {{p.id}}</option>
+      </select></label>
+      <div class="bar"><button v-for="manual in [false,true]" :key="String(manual)" :disabled="!project||!raw.trim()||!lines.length||lines.length>20" @click="prepare(manual)">
+        {{manual?tr('手工填写','Enter manually'):tr('提取候选','Suggest fields')}}</button></div>
+    </template>
+    <form v-else-if="options" @submit.prevent="preview?submit():review()">
+      <p>{{store.projects.find(p=>p.id===project)?.name}} · {{tr('橙色为待补信息，可先存草稿。','Amber fields can be completed after saving.')}}</p>
+      <fieldset v-for="(row,i) in rows" :key="i" :disabled="preview">
+        <legend>#{{i+1}}</legend>
+        <label>{{tr('标题','Title')}}<input v-model.trim="row.title" required maxlength="300"></label>
+        <label>{{tr('描述','Description')}}<textarea v-model="row.description" rows="3"/></label>
+        <div class="columns">
+          <label>{{tr('类型','Type')}}<select v-model="row.type" :class="{missing:!row.type}" required @change="row.fields={};template(row,'')"><option v-for="t in options.types" :key="t.id" :value="t.id">{{types[t.id]}}</option></select></label>
+          <label>{{tr('优先级','Priority')}}<select v-model="row.priority"><option v-for="(v,k) in priorities" :key="k" :value="k">{{v}}</option></select></label>
+          <label>{{tr('团队','Team')}}<select v-model="row.owner_team_id" :class="{missing:!row.owner_team_id}" @change="candidates.delete(row)" required><option v-for="t in options.teams" :key="t.id" :value="t.id">{{t.name}}</option></select></label>
+          <label>{{tr('截止日期','Due date')}}<input v-model="row.due_date" @change="candidates.delete(row)" type="date" :class="{missing:!row.due_date}"></label>
+          <label v-for="field in ['assignee_id','acceptor_id']" :key="field">{{field==='assignee_id'?tr('执行人','Assignee'):tr('验收人','Reviewer')}}
+            <select v-model="row[field]" :class="{missing:!row[field]}"><option value="">—</option><option v-for="m in options.members" :key="m.id" :value="m.id">{{m.name}} · {{m.id}}</option></select>
+          </label>
+        </div>
+        <template v-if="store.user && isManager(store.user) && !preview">
+          <button type="button" @click="recommend(row)">{{tr('推荐执行人','Recommend assignees')}}</button>
+          <button v-for="c in candidates.get(row)" :key="c.user_id" type="button" @click="row.assignee_id=c.user_id">{{c.name}} · {{c.load_minutes}} min</button>
+        </template>
+        <label>{{tr('验收标准','Acceptance criteria')}}<textarea v-model="row.acceptance_criteria" :class="{missing:!row.acceptance_criteria}"/></label>
+        <label>{{tr('模板','Template')}}<select :value="row.template_id||''" @change="template(row,($event.target as HTMLSelectElement).value)"><option value="">—</option><option v-for="t in store.templates.filter(t=>t.type===row.type)" :key="t.id" :value="t.id">{{t.name}} v{{t.version}}</option></select></label>
+        <label v-for="f in taskFieldDefinitions(row.type)" :key="f.key">{{f.label}}<input v-model="row.fields[f.key]"></label>
+      </fieldset>
+      <template v-if="preview">
+        <p v-if="duplicates.length||new Set(rows.map(r=>r.title)).size<rows.length" role="alert">{{tr('存在同名任务，请核对','Duplicate titles. Check before saving.')}} {{duplicates.map(d=>d.number).join(', ')}}</p>
+        <button type="button" @click="preview=false">{{tr('返回修改','Edit')}}</button>
+      </template>
+      <button v-if="!preview" type="button" @click="rows=[]">{{tr('返回原文与项目','Back to text and project')}}</button>
+      <button class="primary" type="submit">{{preview?tr('确认仅保存草稿','Confirm and save drafts only'):tr('核对分享字段','Review shared fields')}}</button>
+    </form>
+  </fieldset>
+</section>
+</template>

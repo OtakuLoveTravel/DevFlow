@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse
 from task_center.core import database
 from task_center.core.errors import AppError
 from task_center.agent_oauth import challenge, check_transport
-from .service import INTERACTIVE_BLOCKED, TOOL_SCOPE, WRITE_TOOLS, authenticate, dispatch, token_digest
+from .service import load_extensions, tool_visible, WRITE_TOOLS, authenticate, dispatch, token_digest
 from .tools import TOOL_DESCRIPTIONS, TOOL_SCHEMAS
 
 logger = logging.getLogger(__name__)
@@ -48,21 +48,22 @@ def _resource_uri(scopes):
         mode += '-dispatch' if 'tasks:dispatch' in scopes else ''
         mode += '-projects' if 'tasks:read' in scopes else ''
         mode += '-work' if 'workbench:execute' in scopes else ''
-        return f'ui://devflow/workbench/v2/{mode}'
+        return f'ui://devflow/workbench/v2/{mode}-r211'
     return f'ui://devflow/workbench/v1/{mode}'
 
 
-async def _scopes(ctx):
+async def _identity(ctx):
     token = bearer(ctx.request.headers) if ctx.request else ''
     def read():
         with database.SessionLocal() as db:
             credential, _ = authenticate(db, token, mcp=True)
-            return set(credential.scopes)
+            return credential
     return await anyio.to_thread.run_sync(read)
 
 
 async def _list_resources(ctx, params):
-    scopes = await _scopes(ctx)
+    credential = await _identity(ctx)
+    scopes = set(credential.scopes)
     resources = []
     if scopes.intersection({'workbench:read', 'tasks:read'}):
         resources.append(types.Resource(uri=_resource_uri(scopes), name='DevFlow 我的任务', mimeType=UI_MIME))
@@ -70,13 +71,16 @@ async def _list_resources(ctx, params):
 
 
 async def _read_resource(ctx, params):
-    scopes = await _scopes(ctx)
-    if not scopes.intersection({'workbench:read', 'tasks:read'}) or str(params.uri) != _resource_uri(scopes):
+    credential = await _identity(ctx)
+    scopes = set(credential.scopes)
+    if not scopes.intersection({'workbench:read', 'tasks:read'}) or str(params.uri) not in {
+            _resource_uri(scopes), _resource_uri(scopes).removesuffix('-r211')}:
         raise MCPError(-32002, '工作台资源不存在')
     if 'workbench:read' in scopes:
         from task_center.agent_subscription import _plugin_base
         source = Path(__file__).with_name('workbench-v2.html').read_text(encoding='utf-8')
         html = source.replace('__DEVFLOW_HOST__', json.dumps({
+            'tools': [n for n in TOOL_SCHEMAS if tool_visible(n, credential)],
             'base': _plugin_base(), 'create': 'tasks:create' in scopes, 'projects':'tasks:read' in scopes,
             'dispatch':'tasks:dispatch' in scopes, 'work':'workbench:execute' in scopes,
         }))
@@ -88,12 +92,12 @@ async def _read_resource(ctx, params):
 
 
 async def _list_tools(ctx, params):
-    scopes = await _scopes(ctx)
+    credential = await _identity(ctx)
+    scopes = set(credential.scopes)
+    load_extensions()
     tools = []
     for name, schema in TOOL_SCHEMAS.items():
-        if TOOL_SCOPE[name] not in scopes:
-            continue
-        if 'workbench:execute' in scopes and name in INTERACTIVE_BLOCKED:
+        if not tool_visible(name, credential):
             continue
         if 'workbench:execute' in scopes and name == 'renew_claim':
             schema = deepcopy(schema)
@@ -112,7 +116,14 @@ async def _list_tools(ctx, params):
 async def _call_tool(ctx, params):
     token = bearer(ctx.request.headers) if ctx.request else ''
     try:
-        result = await anyio.to_thread.run_sync(lambda: dispatch(token, params.name, params.arguments or {}))
+        args = params.arguments or {}
+        result = await anyio.to_thread.run_sync(lambda: dispatch(token, params.name, args))
+        if params.name == 'get_codex_relay':
+            # 每次读取重新认证，等待期间不占用 SQLite 连接或写锁。
+            end = time.monotonic() + args.get('wait_seconds',0)
+            while result['data']['state'] == 'pending' and time.monotonic() < end:
+                await anyio.sleep(min(2,max(0,end-time.monotonic())))
+                result = await anyio.to_thread.run_sync(lambda: dispatch(token, params.name, args))
         return types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))], structuredContent=result)
     except AppError as error:
         result = {'ok': False, 'code': error.code, 'message': str(getattr(error, 'message', error)), 'request_id': (params.arguments or {}).get('request_id'), 'retryable': error.code in ('STORAGE_BUSY', 'RATE_LIMITED'), 'details': getattr(error, 'details', None)}
@@ -124,6 +135,7 @@ async def _call_tool(ctx, params):
 
 
 def get_mcp_server():
+    load_extensions()
     return Server('研发任务中心', version='1.0.0', instructions='只操作明确授权的任务。更新前读取 version；写入传唯一 request_id。执行前领取租约；成果用 submit_result 送验。新增仅产生草稿。用户明确委托的任务管理需要tasks:manage，且只能行使代表成员已有权限；自动订阅不发布或验收，不自行改派、合并或部署。', on_list_resources=_list_resources, on_read_resource=_read_resource, on_list_tools=_list_tools, on_call_tool=_call_tool, get_tool_input_schema=TOOL_SCHEMAS.get)
 
 

@@ -11,10 +11,10 @@ from task_center.plugin_signing import signature, sign_manifest
 
 ROOT = Path(__file__).resolve().parents[3] / 'plugins'
 CLIENTS = {'codex.zip': 'codex', 'claude.mcpb': 'claude',
-           'codebuddy-ide.zip': 'codebuddy-ide', 'codebuddy.zip': 'codebuddy'}
+           'codebuddy-ide.zip': 'codebuddy-ide', 'codebuddy.zip': 'codebuddy', 'cursor.zip': 'cursor'}
 LABELS = {'codex': 'Codex', 'claude': 'Claude Desktop', 'codebuddy-ide': 'CodeBuddy IDE',
-          'codebuddy': 'CodeBuddy Code CLI'}
-VERSION = '2.0.0'
+          'codebuddy': 'CodeBuddy Code CLI', 'cursor': 'Cursor（实验性本地 MCP）'}
+VERSION = '2.1.1'
 
 
 def plugin_origin(base_url: str) -> str:
@@ -36,6 +36,8 @@ def _source(name):
 def _package(client: str, base: str) -> dict[str, str]:
     prefix = '' if client == 'claude' else 'plugins/devflow/'
     instructions = _source('instructions.md').replace('@BASE@', base)
+    if client == 'codex':
+        instructions = _source('codex-relay.md').replace('@BASE@', base) + '\n' + instructions
     files = {
         prefix + 'skills/devflow/references/delivery-review.md': (
             ROOT.parent/'skills/devflow-task-worker/references/delivery-review.md').read_text(encoding='utf-8'),
@@ -57,7 +59,7 @@ def _package(client: str, base: str) -> dict[str, str]:
         }
         install = '用 Claude Desktop 打开下载的 .mcpb 并确认安装。也可以在扩展设置中选择该文件。'
     else:
-        if client != 'codebuddy-ide':
+        if client not in ('codebuddy-ide', 'cursor'):
             codex = client == 'codex'
             server = ({'command': 'node', 'args': ['bridge.cjs'], 'cwd': '.'} if codex else
                       {'command': 'node', 'args': ['${CODEBUDDY_PLUGIN_ROOT}/bridge.cjs']})
@@ -67,6 +69,14 @@ def _package(client: str, base: str) -> dict[str, str]:
             files[prefix + 'skills/devflow/SKILL.md'] = (
                 '---\nname: devflow\ndescription: 查询、创建和处理 DevFlow 任务，打开工作台。\n---\n\n' + instructions)
             if codex:
+                files[prefix + '.codex-plugin/plugin.json']['interface'] = {
+                    'displayName':'DevFlow', 'developerName':'DevFlow', 'category':'Productivity',
+                    'shortDescription':'我的任务、虚拟办公室与 Codex 自动接力',
+                    'longDescription':'查看任务和工位状态，按单授权 Codex 跨会话执行和送验。可从智能订阅撤销。',
+                    'websiteURL':base + '/automation?relay=1', 'brandColor':'#176955',
+                    'defaultPrompt':['用 DevFlow 打开虚拟办公室和效率工具入口',
+                                     '用 DevFlow 查看我的任务和正在执行的会话',
+                                     '用 DevFlow 引导我为一项任务授权 Codex 自动接力']}
                 files['.agents/plugins/marketplace.json'] = {
                     'name': 'devflow-local', 'interface': {'displayName': 'DevFlow'},
                     'plugins': [{'name': 'devflow', 'source': {'source': 'local', 'path': './plugins/devflow'},
@@ -84,6 +94,14 @@ def _package(client: str, base: str) -> dict[str, str]:
         install = ('需 Node.js 18 及以上版本。解压后在 macOS 或 Linux 运行 install.command，'
                    '在 Windows 运行 install.cmd，或在解压目录执行 node install.cjs。'
                    '请保留宿主要求的确认步骤。再次运行可更新已托管的同源插件。')
+    if client in ('cursor', 'codebuddy-ide'):
+        install += '断开设备并退出宿主后，在解压目录运行 node install.cjs --unregister 取消本机注册。'
+    if client == 'cursor':
+        install += ('注册到 ~/.cursor/mcp.json，保留其他服务。实机兼容性待验证，不提供后台执行。'
+                    '卸载时先在平台断开设备，再从 mcpServers 中仅移除本安装器注册的 devflow 项。')
+    relay_note = ('在已配对的 Codex 项目询问「用 DevFlow 无人值守接力处理指定任务」。'
+                  '仅本人为该任务单独确认有效期和次数后才允许自动领取和创建后继会话。'
+                  if client == 'codex' else '插件不会自动领取任务。')
     files['README.md'] = f'''# DevFlow · {LABELS[client]} {VERSION}
 
 订阅来源为 {base} 。仅从可信平台安装。HTTP 会明文传输凭证，仅在可接受风险的可信内网使用。
@@ -92,7 +110,7 @@ def _package(client: str, base: str) -> dict[str, str]:
 
 首次打开时在浏览器核对本机发起的请求，选择允许访问的项目。只读为默认权限，创建草稿可选。凭证有效期 90 天。无需手工创建或粘贴密钥。
 
-连接后可询问「打开我的任务」，或访问 {base}/automation 。插件不会自动领取任务。断开时在平台吊销对应凭证，并在宿主卸载插件。
+连接后可询问「打开我的任务」，或访问 {base}/automation 。{relay_note}断开时在平台吊销对应凭证，并在宿主卸载插件。
 '''
     contents = {name: json.dumps(value, ensure_ascii=False, indent=2) if isinstance(value, dict) else value
                 for name, value in files.items()}
@@ -159,7 +177,8 @@ def release(name: str, base_url: str) -> dict:
     if client == 'codebuddy-ide':
         extras['sidecar'] = sign_manifest(dict(name='workbench.vsix', version=VERSION,
             url=root + client + '/workbench.vsix', sha256=hashlib.sha256(workbench_vsix(base)).hexdigest()))
-    return sign_manifest(dict(client=client, name=name, version=VERSION, publisher='DevFlow', channel='stable',
+    return sign_manifest(dict(client=client, name=name, version=VERSION, publisher='DevFlow',
+                channel='experimental' if client == 'cursor' else 'stable',
                 supported_os=['macos', 'windows'] if client == 'claude' else ['macos','windows','linux'],
                 architecture='any', minimum_service_version='0029', url=url, sha256=package_sha,
                 subscription_url=skill_url, installer_url=installer, installer_sha256=installer_sha,

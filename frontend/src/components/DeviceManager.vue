@@ -77,7 +77,7 @@ async function operate(row:Row,action:string){
   :close-on-press-escape="!busy" :show-close="!busy" :title="target?t('指定执行设备'):t('我的设备')" @close="emit('close')">
   <section class="devices">
     <b v-if="target">{{target.number}} · {{target.title}}</b>
-    <p>{{t('设备在线状态以最近心跳为准。指定后，设备先核对本机条件再领取，失败原因可在此刷新查看。')}}</p>
+    <p>{{t('在线状态取自最近心跳。设备预检通过后才会领取。')}}</p>
     <button type="button" :disabled="busy||loading" @click="refresh">{{t('刷新')}}</button>
     <p v-if="error||failure||taskError" role="alert">{{error||failure||taskError}}</p>
     <article v-for="request in active" :key="request.id">
@@ -93,7 +93,7 @@ async function operate(row:Row,action:string){
       <p>{{device.client}} · {{device.version}} · {{t('最近心跳')}} {{fmtDate(device.last_seen_at)}}</p>
       <template v-if="!device.revoked">
         <template v-if="device.can_work">
-          <p>{{device.paused?t('已暂停'):t('对话处理 · 逐次确认')}}</p>
+          <p>{{device.paused?t('已暂停'):device.client==='codex'?t('对话处理 · 可按任务授权自动接力'):t('对话处理 · 逐次确认')}}</p>
           <button v-if="!target" type="button" :disabled="busy" @click="operate(device,device.paused?'resume':'pause')">{{device.paused?t('恢复对话处理'):t('暂停对话处理')}}</button>
         </template>
         <template v-else-if="device.capabilities.includes('execute')">

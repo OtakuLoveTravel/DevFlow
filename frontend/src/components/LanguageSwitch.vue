@@ -1,32 +1,16 @@
 <script setup lang="ts">
-import {ref} from 'vue'
 import {ElMessage} from 'element-plus'
-import {locale,setLocale,t} from '../i18n'
-import {api} from '../api/client'
+import {locale,t} from '../i18n'
 import {useWorkspace} from '../stores/workspace'
 
 const store=useWorkspace()
-const saving=ref(false)
 async function switchLanguage(){
- if(saving.value)return
- const next=locale.value==='en-US'?'zh-CN':'en-US'
- const user=store.user
- if(user&&!user.must_change_password){
-  saving.value=true
-  try{
-   await api('/auth/locale','POST',{locale:next})
-   if(!store.user||store.user.id!==user.id)return
-   store.user.locale=next
-  }catch{
-   ElMessage.error(t('语言偏好保存失败'))
-   return
-  }finally{saving.value=false}
- }
- setLocale(next)
+ try{await store.changeLocale(locale.value==='en-US'?'zh-CN':'en-US')}
+ catch{ElMessage.error(t('语言偏好保存失败'))}
 }
 </script>
 <template>
- <button type="button" class="language-switch" :disabled="saving" :title="t('语言')" @click="switchLanguage">
+ <button type="button" class="language-switch" :disabled="store.languageSaving" :aria-busy="store.languageSaving" :title="t('语言')" @click="switchLanguage">
   <span :lang="locale==='zh-CN'?'en-US':'zh-CN'">{{locale==='zh-CN'?'English':'简体中文'}}</span>
  </button>
 </template>

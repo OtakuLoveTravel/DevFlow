@@ -52,7 +52,7 @@ defineExpose({refresh})
         <button class="title" type="button" @click="emit('open',task.id,'detail')">{{task.title}}</button>
         <span>{{statuses[task.status]}}</span>
       </header>
-      <p>{{task.number}} · {{task.project}}{{task.customer?' / '+task.customer:''}} · {{types[task.type]}} · {{task.due_date?task.due_date+t(' 截止'):t('未设期限')}}</p>
+      <p>{{task.number}} · {{task.project}}{{task.customer?' / '+task.customer:''}} · {{types[task.type]}} · {{task.due_date?t('{date} 截止',{date:task.due_date}):t('未设期限')}}</p>
       <p v-if="task.return_reason" class="warn">{{t('退回原因')}}　{{task.return_reason}}</p>
       <details v-if="task.delivery">
         <summary>{{ t('交付版本 v') }}{{task.delivery.version}} · {{task.delivery.summary}}</summary>

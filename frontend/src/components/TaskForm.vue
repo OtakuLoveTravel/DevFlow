@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TaskSuggestions from './TaskSuggestions.vue'
 import { t as tr } from '../i18n'
 
 import {exceedsAttachmentLimit,type PendingAttachment} from '../composables/useDraftAttachments'
@@ -95,6 +96,7 @@ function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warn
   <el-form-item :label="tr('验收人')"><el-select v-model="form.acceptor_id" filterable clearable :placeholder="defaultReviewer?tr('默认 · ')+defaultAcceptor:defaultAcceptor"><el-option v-for="u in acceptors" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
   <el-form-item :label="tr('截止时间')"><el-date-picker v-model="form.due_date" type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" :placeholder="tr('最晚完成日期')"/></el-form-item>
  </div>
+ <TaskSuggestions v-if="!initial?.id" :project="form.project_id" :customer="form.customer_id||''" :title="form.title"/>
  <div class="form-grid">
   <el-form-item :label="tr('工作说明')"><el-input v-model="form.description" type="textarea" :rows="2" maxlength="20000" :placeholder="guide?.input"/></el-form-item>
   <el-form-item :label="tr('完成要求')"><el-input v-model="form.acceptance_criteria" type="textarea" :rows="2" :placeholder="guide?.output"/></el-form-item>

@@ -1,0 +1,262 @@
+"""虚拟办公室只读快照。工位和送验记录仅从已授权的任务集合展开。"""
+from collections import defaultdict
+from datetime import UTC, datetime
+
+from sqlalchemy import select
+
+from task_center.core.errors import AppError
+from task_center.models import ARCHIVED_DELIVERY, Delivery, ProjectMember, Task, TaskEvent, User, now
+from task_center.services import TaskService
+
+
+_RELAY_DECISIONS = ('authorize_relay', 'revoke_relay')
+_RELAY_ACTIONS = (*_RELAY_DECISIONS, 'claim_codex_relay', 'reserve_codex_successor',
+                  'save_handoff', 'confirm_handoff_stop', 'receive_handoff')
+_PRIORITY = {'urgent': 0, 'high': 1, 'normal': 2, 'low': 3}
+
+
+def _work_order(task):
+    return (task['status'] != 'in_progress', _PRIORITY.get(task['priority'], 4),
+            task['due_date'] or '9999-12-31', task['created_at'], task['id'])
+
+
+def _timestamp(value):
+    stamp = datetime.fromisoformat(value)
+    return (stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)).astimezone(UTC).isoformat()
+
+
+def _history(db, tasks):
+    steps = defaultdict(list)
+    recipients = {}
+    submission_ids = {}
+    events = []
+    for row in db.scalars(select(TaskEvent).where(
+        TaskEvent.task_id.in_(tasks),
+        TaskEvent.action.in_(('publish','claim','set_owners','reassign','start','progress','pause','resume','submit',
+                              'reject','return_accepted','accept','cancel','record_test','release', *_RELAY_ACTIONS))
+    ).order_by(TaskEvent.created_at, TaskEvent.id)):
+        details = row.details or {}
+        relay = row.action in _RELAY_ACTIONS
+        previous = steps[row.task_id][-1].get('after') if steps[row.task_id] else None
+        steps[row.task_id].append(dict(id=row.id, action=row.action, actor_id=row.actor_id,
+                                       after=previous if relay else details.get('office_after'),
+                                       source='agent' if (relay and row.action not in _RELAY_DECISIONS)
+                                       or details.get('agent_id') else 'member',
+                                       at=_timestamp(row.created_at)))
+        receiver = details.get('receiver_id')
+        # 仅新事件明确记录未分派时送公共收件位，不能用今天的负责人反推。
+        if (row.action in ('publish', 'reassign') and 'receiver_id' in details
+                and receiver is None and (details.get('office_after') or {}).get('status') == 'todo'):
+            receiver = '@inbox'
+        if row.action == 'submit':
+            if 'receiver_id' in details:
+                recipients[details.get('delivery_id')] = receiver
+                submission_ids[details.get('delivery_id')] = row.id
+        elif receiver and row.actor_id != receiver and row.action in ('publish','reassign','reject','return_accepted'):
+            events.append(dict(id='step-'+row.id, step_id=row.id, kind=row.action, from_id=row.actor_id, to_id=receiver,
+                               task_id=row.task_id, number=tasks[row.task_id]['number'], at=_timestamp(row.created_at)))
+    versions = defaultdict(list)
+    # 交付版本是独立事件。仅指定验收人可作为目标，不从负责人列表猜测。
+    deliveries = select(
+        Delivery.id, Delivery.task_id, Delivery.created_by, Delivery.created_at, Delivery.version,
+    ).where(
+        Delivery.task_id.in_(tasks), Delivery.summary.is_distinct_from(ARCHIVED_DELIVERY),
+    ).order_by(Delivery.created_at, Delivery.version, Delivery.id)
+    for event_id, task_id, sender, created_at, version in db.execute(deliveries):
+        task = tasks[task_id]
+        receiver = recipients.get(event_id, task['acceptor_id'])
+        versions[task_id].append(dict(id=event_id, version=version, from_id=sender,
+                                      at=_timestamp(created_at), recorded=event_id in recipients))
+        if receiver and receiver != sender:
+            events.append(dict(id=event_id, kind='submit', step_id=submission_ids.get(event_id),
+                               recorded=event_id in recipients, from_id=sender, to_id=receiver, version=version,
+                               task_id=task_id, number=task['number'], at=_timestamp(created_at)))
+    return sorted(events, key=lambda e:e["at"]), steps, versions
+
+
+def _session_steps(db, sessions, steps):
+    """只回放已获准会话的公开变化，续报不产生重复动画或改变任务的分工。"""
+    from sqlalchemy import func
+    from task_center.execution_records import StepEvent as E
+
+    if not sessions:
+        return
+    allowed = {(key, s['attempt_id'], s['session_alias']): s.get('client')
+               for key, group in sessions.items() for s in group}
+    window = dict(partition_by=(E.task_id, E.attempt_id, E.session_alias), order_by=E.cursor)
+    changed = select(E.cursor, *[
+        func.lag(field).over(**window).label('prev_' + field.key)
+        for field in (E.kind, E.summary, E.step_id)
+    ]).where(E.task_id.in_(sessions.keys())).subquery()
+    query = (select(E).join(changed, changed.c.cursor == E.cursor)
+             .where((changed.c.prev_kind.is_(None)) | (changed.c.prev_kind != E.kind)
+                    | (changed.c.prev_summary != E.summary) | (changed.c.prev_step_id != E.step_id))
+             .order_by(E.cursor))
+    touched = set()
+    for row in db.scalars(query):
+        key = (row.task_id, row.attempt_id, row.session_alias)
+        if key not in allowed:
+            continue
+        touched.add(row.task_id)
+        steps[row.task_id].append(dict(
+            id='signal-' + str(row.cursor), action='session_signal', source='agent',
+            actor_id=row.user_id, at=_timestamp(row.received_at),
+            signal=dict(client=allowed[key], step_id=row.step_id, session_alias=row.session_alias,
+                        attempt_id=row.attempt_id, state=row.kind, summary=row.summary,
+                        received_at=row.received_at, occurred_at=row.occurred_at)))
+    for key in touched:
+        state = None
+        steps[key].sort(key=lambda s: (s['at'], s['id']))
+        for step in steps[key]:
+            if 'signal' in step:
+                step['after'] = state
+            else:
+                state = step.get('after')
+
+
+def _bindings(db, tasks, sessions):
+    from task_center.execution_records import StepEvent, FlowNode, FlowRun
+    from task_center.devices import Device
+    from task_center.orchestration import ready
+
+    positions = {}
+    bindings = (select(FlowNode, FlowRun).join(FlowRun, FlowRun.task_id == FlowNode.root_id)
+                .where(FlowNode.task_id.in_(tasks)))
+    for binding, run in db.execute(bindings):
+        spec = next(item for item in run.snapshot['nodes'] if item['id'] == binding.node_id)
+        positions[binding.task_id] = dict(
+            job=dict(root_id=run.task_id, node_id=binding.node_id,
+                     name=(spec.get('display_name') or spec['role']) if spec['mode'] != 'human' else spec['role'],
+                     concurrency=spec.get('concurrency', 1), review=bool(spec.get('review'))) if run.task_id in tasks else None,
+            position=spec['role'] if run.task_id in tasks else None,
+            mode=spec['mode'] if run.task_id in tasks else None,
+            upstream=[run.children[k] for k in spec['after'] if run.children[k] in tasks],
+            ready=ready(db, run, spec))
+    indexed = {s['cursor']:s for group in sessions.values() for s in group}
+    owners = {}
+    if indexed:
+        devices = (select(StepEvent.cursor, StepEvent.user_id, Device.client, Device.last_seen_at)
+                   .outerjoin(Device, Device.credential_id == StepEvent.credential_id)
+                   .where(StepEvent.cursor.in_(indexed)))
+        for cursor, owner, client, heartbeat in db.execute(devices):
+            owners[cursor] = owner
+            if client in ('codex','cursor','claude','codebuddy','codebuddy-ide'):
+                indexed[cursor].update(client=client, device_last_seen_at=heartbeat)
+    return positions, owners
+
+
+def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=None, task_types: list[str] | None = None):
+    connection = db.connection()
+    if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql('BEGIN')
+    service = TaskService(db, actor)
+    if project_id is not None and not service.project_access(project_id):
+        raise AppError('FORBIDDEN', '无权访问该项目', 403)
+    if task_types == []:
+        return dict(as_of=now(), desks=[], handoffs=[], unassigned=[], nodes=[], edges=[], decisions=[], cursor=None)
+
+    tasks = {
+        task['id']: task
+        for task in service.list_tasks({'project_id': project_id, 'type': task_types})
+        if task['status'] != 'draft'
+    }
+    if task_id is not None:
+        if task_id not in tasks:
+            raise AppError('NOT_FOUND', '任务不存在或无权查看', 404)
+        tasks = {task_id:tasks[task_id]}
+    events, steps, versions = _history(db, tasks)
+    from task_center.execution_status import public_session_status
+    sessions = public_session_status(db, tasks, actor)
+    bindings, session_owners = _bindings(db, tasks, sessions)
+    _session_steps(db, sessions, steps)
+    cursor = None
+    if project_id is not None:
+        from task_center.flow_events import list_flow_events
+        cursor = list_flow_events(db, actor, project_id, cursor_owner=cursor_owner, task_types=task_types)['next_cursor']
+    nodes, edges, decisions = [], [], []
+    complete = actor.role == 'admin' and not actor.agent_id and project_id is None and task_types is None and task_id is None
+    members = set()
+    if task_types is None and task_id is None and not actor.agent_id:
+        if complete:
+            members.update(db.scalars(select(User.id).where(User.active.is_(True))))
+        elif actor.role == 'admin':
+            members.update(db.scalars(select(ProjectMember.user_id).where(ProjectMember.project_id == project_id)))
+        else:
+            members.add(actor.id)
+    for event in events:
+        members.add(event['from_id'])
+        if event['to_id'] != '@inbox':
+            members.add(event['to_id'])
+
+    # 与服务层开始条件一致。前置项可在凭证范围外，只计算布尔值。
+    dependencies = {key for task in tasks.values() for key in task['dependency_ids']}
+    accepted = set(db.scalars(select(Task.id).where(Task.id.in_(dependencies), Task.status == 'accepted')))
+    # 只展示有权查看的在途交接阶段，不把交接正文或租约带到办公室。
+    from task_center.execution_records import Handoff
+    transfers = dict(db.execute(select(Handoff.task_id, Handoff.state).where(
+        Handoff.task_id.in_(tasks), Handoff.state.in_(('frozen', 'ready')))).all())
+    unassigned = []
+    work = defaultdict(list)
+    waiting = defaultdict(list)
+    for task in sorted(tasks.values(), key=_work_order):
+        status = task['status']
+        blocked = (bool(task['blocked_reason']) or status == 'paused' or task['project_status'] == 'paused'
+                   or (status == 'todo' and not accepted.issuperset(task['dependency_ids'])))
+        needs_claim = not task['assignee_id'] and status == 'todo'
+        key = task['id']
+        binding = bindings.get(key, {})
+        blocked = blocked or not binding.get('ready', True)
+        deps = dict.fromkeys(task['dependency_ids'] + binding.get('upstream', []))
+        edges.extend(dict(from_id=dep, to_id=key) for dep in deps if dep in tasks)
+        active = status not in ('accepted', 'cancelled')
+        node = dict(id=key, run_id=key, transfer=transfers.get(key), project_id=task["project_id"], job=binding.get('job'), position=binding.get('position'), mode=binding.get('mode'), number=task['number'], title=task['title'], status=status,
+                    assignee_id=task['assignee_id'], acceptor_id=task['acceptor_id'],
+                    updated_at=_timestamp(task['updated_at']), blocked=blocked and active,
+                    needs_claim=needs_claim, steps=steps[key], sessions=sessions.get(key, []),
+                    deliveries=versions[key], next_actions=[])
+        nodes.append(node)
+        if not active:
+            continue
+        if blocked or needs_claim or status == 'pending_review':
+            decisions.append(key)
+        roles = dict.fromkeys([task['assignee_id'], *task['collaborator_ids']], 'execute')
+        paused_review = status == 'paused' and (task['fields'] or {}).get('_paused_from') == 'pending_review'
+        if status == 'pending_review' or paused_review:
+            # 建单人可能同时属于负责人和执行人。显式验收人优先，其他负责人不能覆盖执行工位。
+            for owner in task['owner_ids']:
+                roles.setdefault(owner, 'review')
+            roles[task['acceptor_id']] = 'review'
+        roles.pop(None, None)
+        members.update(roles)
+        if needs_claim:
+            unassigned.append(dict(id=task['id'], number=task['number'], title=task['title'], blocked=blocked))
+        target = waiting if key in transfers or needs_claim or blocked or status == 'pending_review' else work
+        for user_id, role in roles.items():
+            target[user_id].append(dict(
+                id=task['id'], number=task['number'], title=task['title'], status=status,
+                transfer=node['transfer'], position=node['position'], mode=node['mode'], needs_claim=needs_claim, sessions=[
+                    s for s in node["sessions"] if role == "execute" and session_owners.get(s["cursor"]) == user_id
+                ], priority=task['priority'], role=role, blocked=blocked, updated_at=_timestamp(task['updated_at']),
+            ))
+
+    desks = []
+    users = select(User.id, User.name).where(User.id.in_(members)).order_by(User.name, User.id)
+    for user_id, name in db.execute(users):
+        running = [item for item in work[user_id] if item['status'] == 'in_progress']
+        queue = work[user_id][len(running):]
+        current = running[0] if running else None
+        desks.append(dict(id=user_id, name=name, complete=complete, current=current, parallel=running[1:],
+                          queue=queue, waiting=waiting[user_id]))
+    by_id = {node['id']:node for node in nodes}
+    for edge in edges:
+        by_id[edge['from_id']]['next_actions'].append(edge['to_id'])
+    return dict(as_of=now(), desks=desks, handoffs=events, unassigned=unassigned,
+                nodes=nodes, edges=edges, decisions=decisions, cursor=cursor)
+
+
+def get_node_activity(db, actor, project_id, run_id, node_id, *, task_types=None):
+    snapshot = build_team_flow(db, actor, project_id, task_types=task_types)
+    for node in snapshot.get('nodes', []):
+        if node['id'] == node_id and node['run_id'] == run_id:
+            return dict(node,as_of=snapshot['as_of'])
+    raise AppError('NOT_FOUND', '任务不存在或无权查看', 404)
