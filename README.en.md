@@ -103,13 +103,13 @@ Use **Reports** for personal and team results. To verify an item in a weekly rep
 1. Choose a team, member and period you can access. Dates use Beijing time. Weeks run Monday through Sunday and months follow the calendar.
 2. Find the task under its project. Check who contributed, the delivery version and the reviewer’s decision. Assigning or reviewing a task alone does not count as implementing it.
 3. Open **Work log → Tasks & commits** to check linked Git activity. Review ambiguous matches when a commit mentions several task IDs. You can also record work manually without a repository connection.
-4. Open **Risks** to find overdue work, blockers and delayed reviews. Export weekly or monthly reports to Word or Excel. For scheduled delivery, configure outgoing mail, verify the recipient address and subscribe.
+4. Open **Risks** to find overdue work, blockers and delayed reviews. Daily, weekly and monthly reports are available as editable Word documents, both by download and as email attachments. Weekly and monthly reports also offer Excel exports. For scheduled delivery, configure outgoing mail, verify the recipient address and subscribe.
 
 ![A weekly team report organized by project, including completed work, outstanding issues and next week’s plan](docs/assets/ui/team-week-en-78698be696.png)
 
 A commit records a code change. A submission identifies the revision offered for review. Acceptance records the reviewer’s decision. Check **Deployments** separately when you need to establish what reached a customer environment.
 
-Open a [team daily report](docs/assets/ui/daily-en-2bc785b406.png) to inspect the tasks and time recorded for a day. Use [Period analysis](docs/assets/ui/analysis-en-14cc3e16c0.png) to compare completion and workload across a date range.
+Open a [team daily report](docs/assets/ui/daily-en-d247900e53.png) to inspect the tasks and time recorded for a day. Use [Period analysis](docs/assets/ui/analysis-en-14cc3e16c0.png) to compare completion and workload across a date range.
 
 [Reports and email](docs/weekly-mail-and-manual-refresh.md) · [Setup and backups](docs/getting-started.md) · [Access controls](docs/organization-and-login.md) · [Contributing](CONTRIBUTING.md)
 

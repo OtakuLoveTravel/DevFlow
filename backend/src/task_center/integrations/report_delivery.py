@@ -115,15 +115,79 @@ def due_periods(sub: ReportSubscription, current: datetime) -> Iterator[str]:
         period = _next_period(period, cadence)
 
 
-def report_email(snapshot: ReportSnapshot, locale: str = 'zh-CN') -> str:
-    """正文与登录后打开的报告均绑定到同一份获准快照。链接不包含登录凭证。"""
-    from task_center.agent_subscription import public_base
-    from task_center.integrations.stage_reporting import render_stage_email
-
+def _report_params(snapshot):
     params = dict(team_id=snapshot.team_id, report_type='personal' if snapshot.subject_user_id else 'team',
                   cadence=snapshot.cadence, date=snapshot.week_start, snapshot_id=snapshot.id)
     if snapshot.subject_user_id:
         params['user_id'] = snapshot.subject_user_id
+    return params
+
+
+def _report_links(params, english):
+    from task_center.agent_subscription import public_base
+
+    try:
+        base = public_base() if os.getenv('TASK_CENTER_PUBLIC_URL') else None
+    except (AppError, ValueError):
+        base = None
+    if not base:
+        return []
+    query = urlencode(params)
+    return [('Sign in to view this report' if english else '登录后查看本期报告', f'{base}/reports?{query}'),
+            ('Download Word report' if english else '下载 Word 分析报告',
+             f'{base}/api/v1/reports/stage/export?{query}&format=docx')]
+
+
+def _report_html(content, links):
+    """邮件和 Word 共享标题、摘要和项目条目。报告文字只能作为文本插入。"""
+    from html import escape
+
+    parts = ['<div style="max-width:720px;margin:auto;font:15px/1.7 Arial,sans-serif;color:#20252b">',
+             f'<h1 style="font-size:24px;text-align:center;margin-bottom:0">{escape(content["title"])}</h1>',
+             f'<p style="text-align:center;color:#596572">{escape(content["period"])}</p>',
+             f'<p><strong>{escape(content["summary_label"])}</strong>　{escape(content["summary"])}</p>']
+    if content.get('progress'):
+        parts.append(f'<p>{escape(content["progress"])}</p>')
+    for key, label in content['headings'].items():
+        parts.append(f'<h2 style="font-size:19px;border-bottom:1px solid #dde3e8">{escape(label)}</h2>')
+        groups = content['sections'][key]
+        if not groups:
+            parts.append(f'<p>{escape(content["empty"])}</p>')
+        for index, group in enumerate(groups, 1):
+            parts.append(f'<h3 style="font-size:16px;margin-bottom:0">{index}. {escape(group["project_name"])}</h3>')
+            parts.append('<ul style="margin-top:4px;padding-left:22px">')
+            parts.extend(f'<li>{escape(point)}</li>' for point in group['points'])
+            parts.append('</ul>')
+    parts.append(f'<p style="font-size:13px;color:#596572">{escape(content["note"])}</p>')
+    parts.extend(f'<p><a href="{escape(url)}">{escape(label)}</a></p>' for label, url in links)
+    return ''.join(parts) + '</div>'
+
+
+def report_document(snapshot: ReportSnapshot, locale: str):
+    """只使用出箱复核通过的快照生成附件和 HTML，不读取当前任务。"""
+    from task_center.integrations.mail import ReportDocument
+    from task_center.integrations.stage_content import compose_stage
+    from task_center.integrations.stage_exports import document_content, word_document
+    from task_center.integrations.stage_reporting import period_bounds
+
+    params = _report_params(snapshot)
+    data = dict(snapshot.data, **params, week_start=snapshot.week_start, cutoff=snapshot.cutoff,
+                subject_user_id=snapshot.subject_user_id, snapshot=True)
+    if snapshot.cadence == 'weekly':
+        data['start'], data['end'], data['next_end'] = period_bounds('weekly', snapshot.week_start)
+        if 'stage' not in data:
+            data['stage'] = compose_stage(data)
+    english = locale == 'en-US'
+    content = document_content(data, locale)
+    filename = f"{params['report_type']}-{snapshot.cadence}-{snapshot.week_start}.docx"
+    return ReportDocument(filename, word_document(content, english), _report_html(content, _report_links(params, english)))
+
+
+def report_email(snapshot: ReportSnapshot, locale: str = 'zh-CN') -> str:
+    """纯文本预览与登录后打开的报告均绑定到同一份获准快照。"""
+    from task_center.integrations.stage_reporting import render_stage_email
+
+    params = _report_params(snapshot)
     data = dict(snapshot.data, **params, week_start=snapshot.week_start, cutoff=snapshot.cutoff,
                 subject_user_id=snapshot.subject_user_id, snapshot=True)
     english = locale == 'en-US'
@@ -134,21 +198,12 @@ def report_email(snapshot: ReportSnapshot, locale: str = 'zh-CN') -> str:
         body = english_stage_email(data)
     else:
         body = render_stage_email(data)
-    try:
-        base = public_base() if os.getenv('TASK_CENTER_PUBLIC_URL') else None
-    except (AppError, ValueError):
-        base = None
-    if not base:
+    links = _report_links(params, english)
+    if not links:
         if english:
             return body + '\n\nSign in to DevFlow and open Reports to view this snapshot.'
         return body + '\n\n请登录任务中心，在报告中心查看本期快照。'
-    query = urlencode(params)
-    view = 'Sign in to view this report' if english else '登录后查看本期报告'
-    body += f'\n\n{view}\n{base}/reports?{query}'
-    if snapshot.cadence != 'daily':
-        download = 'Download Word report' if english else '下载 Word 分析报告'
-        body += f'\n{download}\n{base}/api/v1/reports/stage/export?{query}&format=docx'
-    return body
+    return body + '\n\n' + '\n'.join(f'{label}\n{url}' for label, url in links)
 
 
 def _period_notice(db: Session, sub: ReportSubscription, user: User, period: str) -> Notification | None:

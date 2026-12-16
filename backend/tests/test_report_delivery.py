@@ -21,7 +21,7 @@ def deliveries(ext_ctx, monkeypatch):
     set_clock(monkeypatch, 11)
     sent = []
     monkeypatch.setattr(database, 'SessionLocal', factory)
-    monkeypatch.setattr(mail, 'send_message', lambda account, recipient, subject, body: sent.append(body))
+    monkeypatch.setattr(mail, 'send_message', lambda account, recipient, subject, body, **kwargs: sent.append(body))
 
     def run():
         extended._process_subscriptions()
@@ -88,7 +88,7 @@ def test_duplicate_cannot_requeue_sent_or_uncertain_after_original_is_paused(del
     sender(db)
     first = subscribe(db, alice)
     if uncertain:
-        def unknown(*args):
+        def unknown(*args, **kwargs):
             sent.append(args[-1])
             raise AppError('MAIL_UNCERTAIN', '结果待核对', 503)
         monkeypatch.setattr(mail, 'send_message', unknown)
@@ -270,7 +270,7 @@ def test_post_smtp_errors_never_reopen_transfer_even_with_same_error_code(delive
     sender(db)
     first = subscribe(db, alice)
 
-    def attempted(*args):
+    def attempted(*args, **kwargs):
         sent.append(args[-1])
         raise AppError('MAIL_RECIPIENT_SCOPE_CHANGED', '模拟 SMTP 已开始后的异常', 503)
 

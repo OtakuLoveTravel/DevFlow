@@ -56,7 +56,14 @@ def export(team_id: str, report_type: str = 'personal', cadence: str = 'weekly',
 
     if format not in ('xlsx', 'docx'):
         raise AppError('VALIDATION_ERROR', '阶段报告支持 Word 或 Excel 导出')
-    report = stage_report(db, actor, team_id, report_type, cadence, user_id, date, snapshot_id)
+    if cadence == 'daily':
+        from task_center.integrations.daily_reporting import DailyScope
+        if format != 'docx' or not snapshot_id:
+            raise AppError('VALIDATION_ERROR', '日报仅支持导出已保存的 Word 快照')
+        report = DailyScope(db, actor, team_id, report_type, user_id).report(date, snapshot_id)
+        report.update(cadence='daily', start=report['date'], can_export=report['snapshot'])
+    else:
+        report = stage_report(db, actor, team_id, report_type, cadence, user_id, date, snapshot_id)
     if not report['can_export']:
         raise AppError('SNAPSHOT_NOT_FOUND', '请先生成固定报告快照', 404)
     content = build_stage_excel(report) if format == 'xlsx' else build_stage_word(report)

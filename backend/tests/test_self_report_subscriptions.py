@@ -116,7 +116,7 @@ def delivery(ext_ctx, monkeypatch):
     sender(db)
     sent = []
     monkeypatch.setattr(database, 'SessionLocal', factory)
-    monkeypatch.setattr(mail, 'send_message', lambda *args: sent.append(args[1:]))
+    monkeypatch.setattr(mail, 'send_message', lambda *args, **kwargs: sent.append(args[1:]))
     monkeypatch.setenv('TASK_CENTER_PUBLIC_URL', 'https://devflow.example.test')
 
     def process():
@@ -158,7 +158,7 @@ def test_mail_binds_current_user_and_original_snapshot(delivery, report_type, ca
     assert address == user.email
     assert '旧队列中的无效正文' not in body and '快照保存后的最新标题' not in body
     urls = [urlsplit(line) for line in body.splitlines() if line.startswith('https://')]
-    assert [url.path for url in urls] == ['/reports'] + ([] if cadence == 'daily' else ['/api/v1/reports/stage/export'])
+    assert [url.path for url in urls] == ['/reports', '/api/v1/reports/stage/export']
     for url in urls:
         assert url.netloc == 'devflow.example.test'
         query = parse_qs(url.query)
@@ -251,7 +251,7 @@ def test_self_retry_when_mail_sender_restored_never_delegates(ext_ctx, monkeypat
     assert not list_subscriptions(db, actor)[0]['deliveries'][0]['can_retry']
     attempts = []
 
-    def uncertain(*args):
+    def uncertain(*args, **kwargs):
         attempts.append(args)
         raise AppError('MAIL_UNCERTAIN', '结果待复核', 503)
 
@@ -533,7 +533,7 @@ def test_uncertain_result_never_refreshes_or_resends_after_live_changes(delivery
     sub = subscribe(db, alice, cadence, self_service=True)
     deliver_period(db, sub, period)
 
-    def uncertain(*args):
+    def uncertain(*args, **kwargs):
         sent.append(args[-1])
         raise AppError('MAIL_UNCERTAIN', '结果未知，需人工核对', 503)
 
@@ -680,7 +680,7 @@ def test_outdated_notification_worker_cannot_override_manual_review(delivery, mo
     deliver_period(db, sub, '2026-12-01')
     note = db.scalar(select(Notification))
 
-    def expired(*args):
+    def expired(*args, **kwargs):
         with database.SessionLocal() as recovery:
             row = recovery.get(Notification, note.id)
             row.locked_until = '2000-01-01T00:00:00+00:00'
@@ -713,7 +713,7 @@ def test_revoked_old_snapshot_does_not_block_later_authorized_months(ext_ctx, mo
     monkeypatch.setattr(extended, 'datetime', Clock)
     monkeypatch.setattr(database, 'SessionLocal', factory)
     sent = []
-    monkeypatch.setattr(mail, 'send_message', lambda *args: sent.append(args[-1]))
+    monkeypatch.setattr(mail, 'send_message', lambda *args, **kwargs: sent.append(args[-1]))
     extended._process_subscriptions()
     db.expire_all()
     previous = db.scalar(select(Notification))
@@ -733,3 +733,51 @@ def test_revoked_old_snapshot_does_not_block_later_authorized_months(ext_ctx, mo
     with pytest.raises(AppError) as denied:
         extended.retry_notification(previous.id, db, principal_for_user(alice))
     assert denied.value.code == 'MAIL_RECIPIENT_SCOPE_CHANGED'
+
+
+@pytest.mark.parametrize('cadence,period', [('daily', '2026-12-11'), ('weekly', '2026-12-07'), ('monthly', '2026-12-01')])
+@pytest.mark.parametrize('scope,locale', [('personal', 'zh-CN'), ('team', 'en-US')])
+def test_report_outbox_attaches_editable_snapshot(ext_ctx, monkeypatch, cadence, period, scope, locale):
+    from email import policy
+    from email.parser import BytesParser
+    from io import BytesIO
+    from unittest.mock import Mock
+    from docx import Document
+
+    db, admin, alice, _, factory, _ = ext_ctx
+    sender(db)
+    user = alice if scope == 'personal' else admin
+    user.locale = locale
+    task = db.get(Task, ext_draft(db, admin, title='修复批量导出顺序 <b>表格</b>')['id'])
+    task.created_at = '2026-12-10T01:00:00Z'
+    task.status, task.progress, task.start_date = 'in_progress', 60, '2026-12-10'
+    task.blocked_reason = '等待脱敏样表'
+    db.commit()
+    sub = subscribe(db, user, cadence, self_service=True, report_type=scope)
+    deliver_period(db, sub, period)
+    task.title = '快照以外的新内容'
+    db.commit()
+
+    smtp = Mock()
+    monkeypatch.setattr(database, 'SessionLocal', factory)
+    monkeypatch.setattr(mail, 'secret_value', lambda account: 'test-only')
+    monkeypatch.setattr(mail.smtplib, 'SMTP', lambda *args, **kwargs: smtp)
+    mail.process_outbox()
+    smtp.send_message.assert_called_once()
+    raw = smtp.send_message.call_args.args[0].as_bytes()
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    attachment, = message.iter_attachments()
+    assert attachment.get_content_type() == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    assert attachment.get_filename() == f'{scope}-{cadence}-{period}.docx'
+    document = Document(BytesIO(attachment.get_payload(decode=True)))
+    assert document.paragraphs[0].style.name == 'Title'
+    assert round(document.sections[0].page_width.cm) == 21
+    assert 'PAGE' in document.sections[0].footer._element.xml
+    text = '\n'.join(p.text for p in document.paragraphs)
+    html = message.get_body(preferencelist=('html',)).get_content()
+    assert '<h1' in html and '<h2' in html and '<li>' in html
+    assert '<b>表格</b>' not in html and '&lt;b&gt;表格&lt;/b&gt;' in html
+    for value in [text, html, message.get_body(preferencelist=('plain',)).get_content()]:
+        assert '修复批量导出顺序' in value and '等待脱敏样表' in value
+        assert '快照以外的新内容' not in value
+    assert ('Completed' if locale == 'en-US' else '完成') in text

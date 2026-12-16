@@ -8,7 +8,7 @@
 
 ![DevFlow 虚拟办公室，按部门展示工位、正在处理的任务和需要协调的事项](docs/assets/ui/office-scene-68ede97159.png)
 
-[浏览新版界面导览](docs/screenshots.md) · [执行进度](docs/assets/ui/attention-19cce97f15.png) · [团队日报](docs/assets/ui/daily-12ac2c88b6.png) · [周期分析](docs/assets/ui/analysis-4a260640c4.png)
+[浏览新版界面导览](docs/screenshots.md) · [执行进度](docs/assets/ui/attention-19cce97f15.png) · [团队日报](docs/assets/ui/daily-be6f13e2c4.png) · [周期分析](docs/assets/ui/analysis-4a260640c4.png)
 
 ## 从你的角色开始
 
@@ -75,7 +75,7 @@ Use the web app for team administration or connect a desktop client to the same 
 
 ![English virtual office showing team rooms, individual desks and work that needs attention](docs/assets/ui/office-scene-en-bbf7f2e39f.png)
 
-[English walkthrough](README.en.md) · [Execution](docs/assets/ui/attention-en-48a7bfd52b.png) · [Team daily report](docs/assets/ui/daily-en-2bc785b406.png) · [Period analysis](docs/assets/ui/analysis-en-14cc3e16c0.png) · [Task list](docs/assets/ui/tasks-en-cda179fc3f.png) · [Weekly team report](docs/assets/ui/team-week-en-78698be696.png)
+[English walkthrough](README.en.md) · [Execution](docs/assets/ui/attention-en-48a7bfd52b.png) · [Team daily report](docs/assets/ui/daily-en-d247900e53.png) · [Period analysis](docs/assets/ui/analysis-en-14cc3e16c0.png) · [Task list](docs/assets/ui/tasks-en-cda179fc3f.png) · [Weekly team report](docs/assets/ui/team-week-en-78698be696.png)
 
 ## 本地体验
 

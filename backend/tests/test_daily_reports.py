@@ -152,7 +152,7 @@ def test_outbox_rechecks_report_authority_and_pause(ext_ctx, monkeypatch, team, 
         db.delete(db.scalar(select(ProjectMember).filter_by(user_id='alice')))
         db.commit()
     monkeypatch.setattr(database, 'SessionLocal', factory)
-    monkeypatch.setattr(mail, 'send_message', lambda *args: pytest.fail('失效授权不可发信'))
+    monkeypatch.setattr(mail, 'send_message', lambda *args, **kwargs: pytest.fail('失效授权不可发信'))
     mail.process_outbox()
     db.expire_all()
     assert note.status == 'needs_attention'
@@ -165,7 +165,7 @@ def test_uncertain_daily_not_requeued_after_repeat_or_resume(ext_ctx, monkeypatc
     sub = subscribe(db, alice)
     extended._process_subscriptions()
     sent = []
-    def uncertain(*args):
+    def uncertain(*args, **kwargs):
         sent.append(args[-1])
         raise AppError('MAIL_UNCERTAIN', '需核对', 503)
     monkeypatch.setattr(database, 'SessionLocal', factory)
@@ -279,7 +279,7 @@ def test_team_subscription_rechecks_unverified_recipient_and_never_sends_demo(ex
     sub.recipients = [admin.email]
     db.commit()
     monkeypatch.setattr(database,'SessionLocal',factory)
-    monkeypatch.setattr(mail,'send_message',lambda *args:pytest.fail('演示邮箱不发真实邮件'))
+    monkeypatch.setattr(mail,'send_message',lambda *args, **kwargs:pytest.fail('演示邮箱不发真实邮件'))
     mail.process_outbox()
     db.expire_all()
     assert note.status == 'needs_attention'
@@ -299,7 +299,7 @@ def test_daily_sender_rechecks_route_and_uses_the_authorized_snapshot(ext_ctx, m
     db.commit()
     captured = []
     monkeypatch.setattr(database,'SessionLocal',factory)
-    monkeypatch.setattr(mail,'send_message',lambda *args:captured.append(args[-1]))
+    monkeypatch.setattr(mail,'send_message',lambda *args, **kwargs:captured.append(args[-1]))
     mail.process_outbox()
     mail.process_outbox()
     db.expire_all()
@@ -308,3 +308,72 @@ def test_daily_sender_rechecks_route_and_uses_the_authorized_snapshot(ext_ctx, m
     else:
         assert len(captured) == 1 and '个人日报' in captured[0] and '不能投递旧正文' not in captured[0]
         assert note.status == 'sent'
+
+
+def test_personal_daily_mail_groups_work_instead_of_listing_numbers(monkeypatch):
+    from copy import deepcopy
+    from task_center.integrations.report_delivery import report_email
+
+    monkeypatch.setenv('TASK_CENTER_PUBLIC_URL', 'https://example.org')
+    report = ReportSnapshot(id='snapshot1', team_id='team', subject_user_id='alice',
+                            cadence='daily', week_start='2026-12-11', cutoff='2026-12-11T09:30:00Z',
+                            data=dict(subject_user_name='陈晨', team_name='研发团队', totals={'actual_minutes': 90},
+                                      sections=dict(added=['a', 'b'], completed=['a'], progressed=['a', 'b', 'c', 'e'],
+                                                    blocked=['b'], pending_review=['c'], carryover=['b', 'c'],
+                                                    next_day=['b', 'd']),
+                                      tasks=[
+        dict(id='a', number='TC-101', title='修复导出顺序', project_name='数据平台', status='accepted',
+             effort=[dict(user_id='alice', source='manual', note='单次和批量导出均已通过回归。')]),
+        dict(id='b', number='TC-102', title='核对客户样表', project_name='数据平台', status='in_progress',
+             progress=60, blocked_reason='缺少脱敏样表', due_date='2026-12-12', events=[
+                 dict(at='2026-12-11T08:00:00Z', action='更新进度', note='已比对普通导出'),
+                 dict(at='2026-12-11T10:00:00Z', action='更新进度', note='截止后更新')]),
+        dict(id='c', number='TC-103', title='更新操作手册', project_name='帮助中心', status='pending_review',
+             effort=[dict(user_id='bob', source='manual', note='其他成员记录')]),
+        dict(id='d', number='TC-104', title='准备演示', project_name='帮助中心', status='todo'),
+        dict(id='e', number='TC-105', title='此前已验收', project_name='帮助中心', status='accepted'),
+    ]))
+    before = deepcopy(report.data)
+    body = report_email(report)
+    assert body.index('今日完成') < body.index('修复导出顺序') < body.index('\n待完成\n') < body.index('核对客户样表')
+    assert body.index('帮助中心') < body.index('更新操作手册')
+    for term in ['单次和批量导出均已通过回归', '已比对普通导出', '缺少脱敏样表', '60%', '2026-12-12',
+                 '待验收', '待开始', '次日计划', '90 分钟', 'snapshot_id=snapshot1']:
+        assert term in body
+    english = report_email(report, 'en-US')
+    for term in ['Completed today', 'Remaining work', 'Awaiting review', 'Blocked', 'Next day', '90 min']:
+        assert term in english
+    for text in (body, english):
+        for title in ['修复导出顺序', '核对客户样表', '更新操作手册', '准备演示']:
+            assert text.count(title) == 1
+        for excluded in ['TC-10', '截止后更新', '其他成员记录', '此前已验收']:
+            assert excluded not in text
+    assert report.data == before
+
+
+def test_daily_word_export_requires_matching_visible_snapshot(api_ctx):
+    from io import BytesIO
+    from docx import Document
+
+    client, login, factory, _ = api_ctx
+    login('admin')
+    tid = make_task(client)['id']
+    with factory() as db:
+        task = db.get(Task, tid)
+        task.title, task.created_at, task.status = '核对列顺序', '2026-12-11T02:00:00Z', 'todo'
+        db.commit()
+    login('alice')
+    saved = client.post(DAILY + '/generate', json=PARAMS).json()
+    url = '/api/v1/reports/stage/export'
+    params = dict(PARAMS, cadence='daily', format='docx')
+    assert client.get(url, params=params).status_code == 400
+    params['snapshot_id'] = saved['snapshot_id']
+    response = client.get(url, params=params)
+    assert response.status_code == 200
+    assert '核对列顺序' in '\n'.join(p.text for p in Document(BytesIO(response.content)).paragraphs)
+    assert client.get(url, params=dict(params, format='xlsx')).status_code == 400
+    assert client.get(url, params=dict(params, date='2026-12-12')).status_code == 404
+    with factory() as db:
+        db.delete(db.scalar(select(ProjectMember).filter_by(user_id='alice')))
+        db.commit()
+    assert client.get(url, params=params).status_code == 403

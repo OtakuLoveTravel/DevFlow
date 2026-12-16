@@ -472,7 +472,7 @@ def test_weekly_outbox_rechecks_recipient_team_role(ext_ctx,monkeypatch):
     ext_draft(db,admin); weekly_snapshot(db,principal_for_user(admin),'team','2026-12-07',['b@test'],True)
     member.role='member'; db.commit(); sent=[]
     import task_center.core.database as database
-    monkeypatch.setattr(database,'SessionLocal',factory); monkeypatch.setattr(mail,'send_message',lambda *args:sent.append(args[1]))
+    monkeypatch.setattr(database,'SessionLocal',factory); monkeypatch.setattr(mail,'send_message',lambda *args, **kwargs:sent.append(args[1]))
     mail.process_outbox(); db.expire_all()
     row=db.scalar(select(Notification).where(Notification.recipient=='b@test'))
     assert sent==[]
@@ -664,7 +664,7 @@ def test_task_outbox_stops_after_recipient_leaves_project(ext_ctx,monkeypatch):
     task=ext_draft(db,admin); TaskService(db,principal_for_user(admin)).action(task['id'],'publish',{'expected_version':1})
     db.query(ProjectMember).filter_by(project_id='project',user_id='alice').delete(); db.commit(); sent=[]
     import task_center.core.database as database
-    monkeypatch.setattr(database,'SessionLocal',factory); monkeypatch.setattr(mail,'send_message',lambda *args:sent.append(args[1]))
+    monkeypatch.setattr(database,'SessionLocal',factory); monkeypatch.setattr(mail,'send_message',lambda *args, **kwargs:sent.append(args[1]))
     mail.process_outbox(); db.expire_all()
     assert sent==[]
     assert db.scalar(select(Notification).where(Notification.task_id==task['id'])).status=='needs_attention'

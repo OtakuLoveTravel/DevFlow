@@ -32,7 +32,7 @@ def delivery(api_ctx, monkeypatch):
         db.commit()
     sent = []
     monkeypatch.setattr(database, 'SessionLocal', factory)
-    monkeypatch.setattr(mail, 'send_message', lambda account, recipient, title, body: sent.append(recipient))
+    monkeypatch.setattr(mail, 'send_message', lambda account, recipient, title, body, **kwargs: sent.append(recipient))
     return client, login, factory, sent
 
 

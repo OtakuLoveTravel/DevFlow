@@ -102,12 +102,12 @@ describe('个人与团队阶段报告',()=>{
   expect(state.params()).not.toHaveProperty('user_id')
   await state.loadReport()
   expect(posts().map(([url])=>url)).toEqual([path,path,path])
-  if(cadence!=='daily'){
-   vi.mocked(fetch).mockResolvedValueOnce(new Response('{}',{status:422}))
-   await state.exportReport('docx')
-   expect(String(vi.mocked(fetch).mock.calls.at(-1)?.[0])).toContain('snapshot_id=auto')
-   expect(posts()).toHaveLength(3)
-  }
+  vi.mocked(fetch).mockResolvedValueOnce(new Response('{}',{status:422}))
+  await state.exportReport('docx')
+  const download=String(vi.mocked(fetch).mock.calls.at(-1)?.[0])
+  expect(download).toContain('snapshot_id=auto')
+  expect(download).toContain('cadence='+cadence)
+  expect(posts()).toHaveLength(3)
   app.unmount()
  })
  it('代查、切换到其他期次或历史链接不自动写入，部分项目只能预览',async()=>{

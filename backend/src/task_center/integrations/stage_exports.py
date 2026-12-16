@@ -24,7 +24,30 @@ def _index(number):
     return (digits[tens] if tens > 1 else '') + '十' + (digits[units] if units else '')
 
 
+def document_content(report: dict, locale: str) -> dict:
+    english = locale == 'en-US'
+    if report['cadence'] == 'daily':
+        from task_center.integrations.daily_reporting import daily_content
+        content = daily_content(report, english)
+    else:
+        report = localized_report(report, locale)
+        content = dict(report['stage'], title=english_title(report) if english else report_title(report),
+                       period=english_period(report) if english else period_label(report),
+                       headings=english_headings(report) if english else headings(report))
+        if progress_line(report):
+            content['progress'] = english_progress(report) if english else progress_line(report)
+    labels = {'daily': '今日总结', 'weekly': '本周总结', 'monthly': '本月总结'}
+    content['summary_label'] = 'Summary' if english else labels[report['cadence']]
+    content['empty'] = 'No records.' if english else '暂无相关记录。'
+    return content
+
+
 def build_stage_word(report: dict) -> bytes:
+    locale = current_locale.get()
+    return word_document(document_content(report, locale), locale == 'en-US')
+
+
+def word_document(stage: dict, english: bool) -> bytes:
     from docx import Document
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
@@ -57,22 +80,19 @@ def build_stage_word(report: dict) -> bytes:
         fmt.keep_with_next = name in ('Title', 'Subtitle', 'Heading 1', 'Heading 2')
         if name.startswith('List'):
             fmt.left_indent, fmt.first_line_indent = Cm(.68), Cm(-.58)
-    english = current_locale.get() == 'en-US'
-    report = localized_report(report)
-    stage = report['stage']
-    doc.core_properties.title = _xml(english_title(report) if english else report_title(report))
-    doc.add_heading(doc.core_properties.title, level=0).alignment = WD_ALIGN_PARAGRAPH.CENTER
-    doc.add_paragraph(english_period(report) if english else period_label(report), 'Subtitle').alignment = WD_ALIGN_PARAGRAPH.CENTER
+    doc.core_properties.title = _xml(stage['title'])[:255]
+    doc.add_heading(_xml(stage['title']), level=0).alignment = WD_ALIGN_PARAGRAPH.CENTER
+    doc.add_paragraph(_xml(stage['period']), 'Subtitle').alignment = WD_ALIGN_PARAGRAPH.CENTER
     intro = doc.add_paragraph()
-    intro.add_run('Summary  ' if english else '本月总结　' if report['cadence'] == 'monthly' else '本周总结　').bold = True
+    intro.add_run(stage['summary_label'] + '　').bold = True
     intro.add_run(_xml(stage['summary']))
-    if progress_line(report):
-        doc.add_paragraph(english_progress(report) if english else progress_line(report), 'Subtitle')
-    for key, label in (english_headings(report) if english else headings(report)).items():
+    if stage.get('progress'):
+        doc.add_paragraph(stage['progress'], 'Subtitle')
+    for key, label in stage['headings'].items():
         doc.add_heading(label, level=1)
         groups = stage['sections'][key]
         if not groups:
-            doc.add_paragraph('No records.' if english else '暂无相关记录。')
+            doc.add_paragraph(stage['empty'])
         for index, group in enumerate(groups, 1):
             if key == 'next_plan':
                 item = doc.add_paragraph(style='List Number')

@@ -185,24 +185,87 @@ class DailyScope:
                     report_type='personal' if self.subject else 'team', sections=sections, tasks=rows, totals=totals)
 
 
+def daily_content(data: dict, english: bool) -> dict:
+    """正文与 Word 共用同一份日报快照。分类可能重叠，按任务归入唯一章节。"""
+    from task_center.integrations.stage_content import _brief, _recorded, evidence_excerpt
+    from task_center.integrations.weekly_mail import text
+
+    personal = data['report_type'] == 'personal'
+    name = data.get('subject_user_name') if personal else data.get('team_name')
+    label = ('Personal daily report' if personal else 'Team daily report') if english else (
+        '个人日报' if personal else '团队日报')
+    cutoff = display_time(data['cutoff'])
+    minutes = data['totals']['actual_minutes']
+    day = data['date']
+    period = dict(start=day, end=(date.fromisoformat(day) + timedelta(days=1)).isoformat(), cutoff=data['cutoff'])
+    completed = set(data['sections']['completed'])
+    tomorrow = set(data['sections']['next_day'])
+    groups = {'completed': {}, 'unfinished': {}}
+    counts = {'completed': 0, 'unfinished': 0}
+    planned = 0
+    for task in data['tasks']:
+        done = task['id'] in completed
+        status = task.get('status')
+        if not done and status in ('accepted', 'draft', 'cancelled', 'paused'):
+            continue
+        key = 'completed' if done else 'unfinished'
+        counts[key] += 1
+        project = text(task.get('project_name')) or ('Other work' if english else '其他工作')
+        title = text(task.get('title')) or text(task.get('number')) or ('Untitled task' if english else '未命名任务')
+        details = []
+        if not personal and task.get('assignee_name'):
+            details.append(text(task['assignee_name']))
+        if not done:
+            if status == 'pending_review':
+                details.append('Awaiting review' if english else '待验收')
+            elif status == 'todo':
+                details.append('Not started' if english else '待开始')
+            elif status == 'in_progress':
+                progress = task.get('progress')
+                details.append(('In progress' if english else '进行中') +
+                               (f' {progress}%' if progress is not None else ''))
+            reason = _brief(task.get('blocked_reason'))
+            if reason:
+                details.append(('Blocked: ' if english else '受阻，') + reason)
+            if task.get('due_date'):
+                details.append(('Due ' if english else '截止 ') + task['due_date'])
+            if task['id'] in tomorrow:
+                planned += 1
+                details.append('Next day' if english else '次日计划')
+        # 日报事件在生成快照时已按本人和时间排序；工时备注只取手工填写的记录。
+        notes = [e.get('note') for e in reversed(task.get('events', []))
+                 if e.get('action') == PROGRESS['progress'] and _recorded(e.get('at'), period)]
+        notes.extend(w.get('note') for w in task.get('effort', [])
+                     if w.get('source') == 'manual' and (not personal or w.get('user_id') == data.get('subject_user_id')))
+        fact = evidence_excerpt(title, notes)
+        if fact:
+            details.append(fact)
+        point = title + (' — ' + ' · '.join(details) if details else '')
+        groups[key].setdefault(task.get('project_id') or project,
+                               {'project_name': project, 'points': []})['points'].append(point)
+    done, remaining = counts['completed'], counts['unfinished']
+    return dict(
+        title=f'{name} · {label}' if name else label,
+        period=f'{day}    As of {cutoff} (Beijing time)' if english else f'{day}    北京时间截至 {cutoff}',
+        summary=(f'Completed: {done} · Remaining: {remaining} · Next day: {planned} · Actual effort: {minutes} min'
+                 if english else f'今日完成 {done} 项，待完成 {remaining} 项，其中次日计划 {planned} 项。实际投入 {minutes} 分钟。'),
+        headings={'completed': 'Completed today', 'unfinished': 'Remaining work'} if english else
+                 {'completed': '今日完成', 'unfinished': '待完成'},
+        sections={key: list(group.values()) for key, group in groups.items()},
+        note=('Pending reviews count as remaining work. Next-day plans follow the schedule at cutoff.' if english else
+              '待验收计入待完成。次日计划按截止时的排期标注。'))
+
+
 def render_daily_email(data: dict, locale: str = 'zh-CN') -> str:
-    numbers = {t['id']:t['number'] for t in data['tasks']}
-    if locale == 'en-US':
-        label = 'Personal daily report' if data['report_type'] == 'personal' else 'Team daily report'
-        lines = [f"{data['subject_user_name'] or data['team_name']} · {label} {data['date']}",
-                 f"As of {display_time(data['cutoff'])} (Beijing time) · Actual effort: {data['totals']['actual_minutes']} min"]
-        for key, title in {'added': 'Added', 'completed': 'Completed', 'progressed': 'In progress',
-                           'blocked': 'Blocked', 'pending_review': 'In review', 'carryover': 'Carried over',
-                           'next_day': 'Next day’s plan'}.items():
-            ids = data['sections'][key]
-            lines.append(f"{title} ({len(ids)}) " + ', '.join(numbers[i] for i in ids))
-        lines.append('Open Reports for details. Blocked and pending review statuses reflect the snapshot cutoff.')
-        return '\n'.join(lines)
-    label = '个人日报' if data['report_type'] == 'personal' else '团队日报'
-    lines = [f"{data['subject_user_name'] or data['team_name']} · {label} {data['date']}",
-             f"北京时间截止 {display_time(data['cutoff'])}，实际投入 {data['totals']['actual_minutes']} 分钟。"]
-    for key, title in SECTIONS.items():
-        ids = data['sections'][key]
-        lines.append(f"{title} {len(ids)} 项 " + '、'.join(numbers[i] for i in ids))
-    lines.append('请在报告中心查看授权明细。受阻与待验收按快照截止时的状态列示。')
-    return '\n'.join(lines)
+    english = locale == 'en-US'
+    content = daily_content(data, english)
+    lines = [content['title'], content['period'], '', content['summary']]
+    for key, heading in content['headings'].items():
+        lines.extend(['', heading])
+        groups = content['sections'][key]
+        if not groups:
+            lines.append('No records.' if english else '暂无相关记录。')
+        for i, group in enumerate(groups, 1):
+            lines.append(f"{i}. {group['project_name']}")
+            lines.extend('• ' + point for point in group['points'])
+    return '\n'.join([*lines, '', content['note']])

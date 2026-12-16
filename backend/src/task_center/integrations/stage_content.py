@@ -57,7 +57,10 @@ def _evidence(task, logs, report):
     records = [d.get('summary') for d in delivered if d.get('summary') != ARCHIVED_DELIVERY]
     records.extend((e.get('details') or {}).get('note') for e in events if e.get('action') == 'progress')
     records.extend(w.get('note') for w in sorted(logs, key=lambda w: w['work_date'], reverse=True))
-    title = _task_brief(task.get('title'))
+    return evidence_excerpt(_task_brief(task.get('title')), records)
+
+
+def evidence_excerpt(title, records):
     for value in records:
         # “已完成。”等简短开场不应把后面的实际交付说明挤掉。
         if not isinstance(value, str):

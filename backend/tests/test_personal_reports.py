@@ -207,7 +207,7 @@ def test_personal_outbox_checks_authorization_and_email_independently_of_login(e
     elif change=='project_revoked':db.delete(db.scalar(select(ProjectMember).where(ProjectMember.user_id=='alice')))
     else:sub.enabled=False
     db.commit();monkeypatch.setattr(database,'SessionLocal',factory)
-    monkeypatch.setattr(mail,'send_message',lambda *args:None)
+    monkeypatch.setattr(mail,'send_message',lambda *args, **kwargs:None)
     mail.process_outbox();db.expire_all()
     expected='sent' if change in ('owner_inactive','subject_inactive') else 'needs_attention'
     assert db.scalar(select(Notification)).status==expected

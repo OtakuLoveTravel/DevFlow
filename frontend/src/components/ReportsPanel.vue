@@ -118,7 +118,7 @@ function onSubscribed(row:Row){
 }
 const mayGenerate=computed(()=>!viewer.value&&eligible.value&&!!report.value&&!report.value.snapshot&&
  !selectedSnapshot.value&&(cadence.value==='daily'||report.value.can_generate===true))
-const canExport=computed(()=>!!report.value?.can_export&&!!report.value?.snapshot_id&&
+const canExport=computed(()=>(cadence.value==='daily'?report.value?.snapshot:report.value?.can_export)&&!!report.value?.snapshot_id&&
  (!selectedSnapshot.value||report.value.snapshot_id===selectedSnapshot.value))
 const maySend=computed(()=>!viewer.value&&scope.value==='team'&&cadence.value==='weekly'&&
  !selectedSnapshot.value&&!!report.value?.can_generate)
@@ -199,14 +199,14 @@ async function generate(){
  finally{if(id===request)generating.value=false}
 }
 async function exportReport(format:'docx'|'xlsx'){
- if(running.value||cadence.value==='daily'||(!mayGenerate.value&&!canExport.value))return
+ if(running.value||(cadence.value==='daily'&&format!=='docx')||(!mayGenerate.value&&!canExport.value))return
  const key=requestKey.value
  if(!canExport.value)await generate()
  if(key!==requestKey.value||!canExport.value||running.value)return
  const id=request
  exporting.value=true
  try{
-  await download('/reports/stage/export'+query({...params(),snapshot_id:report.value?.snapshot_id,format}),
+  await download('/reports/stage/export'+query({...params(),cadence:cadence.value,snapshot_id:report.value?.snapshot_id,format}),
    (report.value?.subject_user_name||report.value?.team_name||'')+cadenceNames[cadence.value]+'.'+format)
  }catch(e){if(id===request)ElMessage.error((e as Error).message)}
  finally{if(id===request)exporting.value=false}
@@ -389,9 +389,9 @@ function saveFilters(){
       :aria-label="subscriptionLabel" @click="subscriptionDialog?.openCurrent()">
       {{compact&&!report?.subscription?t('订阅'):subscriptionLabel}}
      </el-button>
-     <template v-if="cadence!=='daily'">
-      <el-button type="primary" :icon="Download" :loading="exporting" :disabled="running||(!mayGenerate&&!canExport)"
+     <el-button type="primary" :icon="Download" :loading="exporting" :disabled="running||(!mayGenerate&&!canExport)"
        @click="exportReport('docx')">{{mayGenerate?(compact?t('保存并导出'):t('保存并导出 Word')):compact?t('导出'):t('导出 Word')}}</el-button>
+     <template v-if="cadence!=='daily'">
       <el-dropdown trigger="click" @command="more">
        <el-button class="more" :aria-label="t('更多报告操作')" :disabled="running||!report" :icon="MoreFilled"/>
        <template #dropdown>

@@ -95,7 +95,7 @@ def test_actual_outbox_payload_upgrades_old_body_without_resending_or_using_live
     note=db.scalar(select(Notification));note.body='旧的只有数量的正文'
     if kind=='legacy_team':note.snapshot_id=None
     row.title='快照之后修改的标题';db.commit()
-    sent=[];monkeypatch.setattr(database,'SessionLocal',factory);monkeypatch.setattr(mail,'send_message',lambda *args:sent.append(args))
+    sent=[];monkeypatch.setattr(database,'SessionLocal',factory);monkeypatch.setattr(mail,'send_message',lambda *args, **kwargs:sent.append(args))
     mail.process_outbox();mail.process_outbox();db.expire_all()
     assert len(sent)==1
     body=sent[0][-1]

@@ -1,5 +1,6 @@
 """Persistent outbox, authorized account routing and credential-safe SMTP transport."""
 import base64
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import os
@@ -228,9 +229,21 @@ def prepare_task_retry(db, note: Notification) -> None:
     note.recipient = user.email
 
 
-def send_message(account,recipient,subject,body):
+@dataclass(frozen=True)
+class ReportDocument:
+    filename: str
+    docx: bytes
+    html: str
+
+
+def send_message(account, recipient, subject, body, *, report: ReportDocument | None = None):
     secret=secret_value(account)
     message=EmailMessage(); message['From']=account.email; message['To']=recipient; message['Subject']=subject; message.set_content(body)
+    if report:
+        message.add_alternative(report.html, subtype='html')
+        message.add_attachment(report.docx, maintype='application',
+                               subtype='vnd.openxmlformats-officedocument.wordprocessingml.document',
+                               filename=report.filename)
     context=ssl.create_default_context()
     smtp=None; phase='connect'
     try:
@@ -424,8 +437,9 @@ def process_outbox():
                 user=db.get(User,note.recipient_user_id) if note.recipient_user_id else db.scalar(select(User).where(User.email==note.recipient))
                 if not user or not user.email_verified or not user.email or user.email.lower()!=note.recipient.lower(): raise AppError('RECIPIENT_UNVERIFIED','收件人邮箱已变更或未验证')
                 check_recipient_scope(db,note,user)
+                snapshot = None
                 if note.dedupe_key.startswith(REPORT_PREFIXES):
-                    from task_center.integrations.report_delivery import report_email
+                    from task_center.integrations.report_delivery import report_document, report_email
                     from task_center.integrations.weekly_mail import weekly_mail_snapshot
                     # 最早的团队周报可能没有 snapshot_id，仅为这些旧记录按完整键定位。
                     snapshot = (weekly_mail_snapshot(db, note) if note.dedupe_key.startswith('weekly:')
@@ -439,11 +453,15 @@ def process_outbox():
                 cutoff=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat()
                 recent=db.scalars(select(Notification.id).where(Notification.account_id==account.id,Notification.sent_at>=cutoff)).all()
                 if len(recent)>=30: raise AppError('MAIL_RATE_LIMIT','当前邮箱达到发信频率上限',429)
+                document = report_document(snapshot, user.locale or 'zh-CN') if snapshot is not None else None
                 db.commit()
                 # 网络调用可能跨过又一次暂停与恢复，核对时按实际尝试开始时间判断。
                 attempt_started_at = now()
                 smtp_started = True
-                send_message(account,note.recipient,note.subject,note.body)
+                if document:
+                    send_message(account, note.recipient, note.subject, note.body, report=document)
+                else:
+                    send_message(account, note.recipient, note.subject, note.body)
                 status='sent'; error=''
             except AppError as exc:
                 error=exc.message
