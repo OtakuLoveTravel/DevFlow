@@ -198,6 +198,29 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
     missing_input_access = _input_check(db, actor, tasks, keys)
     active = db.scalars(select(TaskLease).where(TaskLease.task_id.in_(tasks), TaskLease.active.is_(True)))
     leases = {lease.task_id: lease for lease in active if lease_is_current(db, lease, tasks[lease.task_id])}
+    # A stopped device releases its lease before the next device accepts the transfer.
+    # Keep only the latest state, never the handoff evidence, user or lease identifiers.
+    from task_center.execution_records import Handoff
+    transfers = {}
+    for key, state in db.execute(select(Handoff.task_id, Handoff.state).where(
+            Handoff.task_id.in_(tasks), Handoff.state.in_(('frozen','ready')))
+            .order_by(Handoff.created_at.desc(), Handoff.id.desc())):
+        transfers.setdefault(key, state)
+    # Workbench merges relay information separately for its own filters and counts.
+    relay_phases = {}
+    if leases and not stages_only:
+        from task_center import codex_relay
+        from task_center.workbench_models import CodexRelay
+        for row in db.scalars(select(CodexRelay).where(CodexRelay.user_id == actor.id,
+                CodexRelay.lease_id.in_([lease.id for lease in leases.values()]))):
+            state = codex_relay.state(db, row)
+            if state == 'running':
+                signal = codex_relay.execution_signal(db, row)['execution_phase']
+                relay_phases[row.task_id] = signal if signal in ('claimed','running') else 'unknown'
+            elif state == 'frozen':
+                relay_phases[row.task_id] = 'relay'
+            else:
+                relay_phases[row.task_id] = 'stale'
     items = []
     for task, customer_name in rows:
         project = projects[task.project_id]
@@ -207,6 +230,13 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
         configured = ((project.id, task.customer_id or '') in directories or (project.id, '') in directories)
         gaps = [] if task.status == 'pending_review' else _task_gaps(
             task, actor.id, project, configured, (project.id, task.customer_id) in branches, task.id in dependencies, keys, None if peer else lease, missing_input_access)
+        phase = _phase(task, gaps, lease, peer, event)
+        transfer = transfers.get(task.id)
+        if transfer and phase not in ('peer','review'):
+            phase = 'handoff'
+            gaps = []
+        elif phase in ('claimed','running'):
+            phase = relay_phases.get(task.id,phase)
         items.append(dict(
             id=task.id, version=task.version, number=task.number, title=task.title, type=task.type, project=project.name, project_id=project.id, customer_id=task.customer_id,
             customer=customer_name, due_date=task.due_date, status=task.status, progress=task.progress,
@@ -215,7 +245,7 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
             allowed_actions=service.task_actions(task, service._view_cache['collaborators'].get(task.id,[]),
                                                  ai_execution_ready(task,actor.id) and project.status!='paused'),
             can_edit=service.manages(task), confirmed=ai_execution_ready(task, actor.id), blocked_reason=task.blocked_reason,
-            phase=_phase(task, gaps, lease, peer, event), gaps=[label for _, label in gaps],
+            phase=phase, handoff_state=transfer, gaps=[label for _, label in gaps],
             remedies=[dict(action=action, label=label) for action,label in gaps],
             lease_expires_at=lease.expires_at if lease and not peer else None,
             last_report=dict(action=event.action, note=event.details.get('note', ''),

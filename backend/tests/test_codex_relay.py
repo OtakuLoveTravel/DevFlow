@@ -183,6 +183,7 @@ def test_once_then_no_browser_until_review(client, chain, mcp_db):
     assert status()['remaining_handoffs'] == 0
     assert 'lease_id' not in get_task(token, task)['execution_lease']
     assert winner['lease_id'] != receipt['lease_id']
+    assert status()['execution_phase']=='claimed'  # previous stopped event belongs to another attempt
     args = dict(task_id=task['id'], expected_version=winner['version'], lease_id=winner['lease_id'])
     with pytest.raises(AppError):
         call(token,'save_handoff',**args,evidence=evidence())
@@ -240,6 +241,8 @@ def test_device_pause_is_final_for_existing_relay(client, chain, mcp_db, stage):
 
 @pytest.mark.parametrize('stop',['web','device','stale','expire','lease'])
 def test_combined_authorization_not_inherited(client, paired, mcp_db, stop):
+    from task_center.automation import router as automation_router
+    client.app.include_router(automation_router)
     from task_center.workbench_models import CodexRelay
     from task_center.entrypoints.mcp.models import TaskLease
     from task_center.models import Task
@@ -264,11 +267,22 @@ def test_combined_authorization_not_inherited(client, paired, mcp_db, stop):
     result = call(token,'claim_codex_relay',**req)
     assert call(token,'claim_codex_relay',**req)==result
     assert result['expires_at']<=info['expires_at']
+    page = client.get(BASE,params={'view':'execute'}).json()
+    entry = next(item for item in page['items'] if item['id']==task['id'])
+    assert entry['phase']==entry['relay']['execution_phase']=='claimed'
+    assert page['counts']['claimed']==1 and not page['counts'].get('running')
+    assert client.get(BASE+'/relays').json()[0]['execution_phase']=='claimed'
+    assert client.get('/api/v1/automation').json()['tasks'][0]['phase']=='claimed'
     args = dict(task_id=task['id'],lease_id=result['lease_id'])
     progress = call(token,'update_progress',**args,expected_version=result['version'],progress=20)
     assert get_task(token,task)['version']==progress['version']
     assert call(token,'renew_claim',**args,lease_version=1)['expires_at']<=info['expires_at']
-    assert client.get(BASE+'/relays').json()[0]['state']=='running'
+    current = client.get(BASE+'/relays').json()[0]
+    assert current['state']==current['execution_phase']=='running'
+    assert client.get('/api/v1/automation').json()['tasks'][0]['phase']=='running'
+    assert current['signal_valid_until'] and current['lease_expires_at']
+    page = client.get(BASE,params={'view':'execute'}).json()
+    assert page['counts']['running']==1 and not page['counts'].get('claimed')
     if stop=='web':
         revoke=BASE+'/relays/'+info['relay_id']+'/revoke'
         assert client.post(revoke,json={}).status_code==403

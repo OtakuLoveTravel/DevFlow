@@ -6,6 +6,7 @@ import {query} from '../api/client'
 import {label as l,groupNotices,messageTerm,request,useAction} from '../feature03'
 import type {Row} from '../domain'
 
+const props=defineProps<{viewer?:boolean}>()
 const router=useRouter(), {error,busy,run}=useAction()
 const items=ref<Row[]>([]), cursor=ref(''), total=ref(0), filter=ref('all')
 const summary=ref<{tasks:number;unread:number;by_kind:Record<string,number>}>()
@@ -29,7 +30,7 @@ function shortDate(at?:string){
  return date==='—'?date:date.slice(5,16)
 }
 function primaryAction(row:Row){
- if(row.kind==='review'&&row.delivery_id)return actions.value.review+' v'+row.delivery_version
+ if(row.kind==='review'&&row.delivery_id)return (props.viewer?l('查看交付','View delivery'):actions.value.review)+' v'+row.delivery_version
  return row.task_id?l('查看任务','View task'):l('查看详情','View details')
 }
 async function load(more=false,keepPage=false){
@@ -47,10 +48,19 @@ async function load(more=false,keepPage=false){
 async function refresh(){
  prefs.value=undefined;tasks.value=[]
  await load()
+ if(props.viewer)return
  const data=await request('/preferences')
  channels.value=data.channels;prefs.value=data.prefs;tasks.value=data.tasks
 }
 function act(id:string,action:string){
+ if(props.viewer){
+  // 打开消息的 POST 会同时标记已读。只读成员直接进入有权限校验的任务详情。
+  const row=items.value.find(item=>item.id===id)
+  if(action!=='open'||!row?.task_id)return
+  return run(async()=>{
+   await router.push({path:'/tasks/'+encodeURIComponent(row.task_id),query:row.delivery_id?{delivery:row.delivery_id}:{}})
+  })
+ }
  run(async()=>{
   try{
    const result=await request('/notifications','POST',{id,action})
@@ -65,6 +75,7 @@ function act(id:string,action:string){
  })
 }
 function save(){
+ if(props.viewer)return
  run(async()=>{await request('/preferences','PUT',prefs.value);await refresh();saved.value=true})
 }
 onMounted(()=>run(refresh))
@@ -87,7 +98,7 @@ onMounted(()=>run(refresh))
    </div>
    <time :datetime="group.latest.updated_at">{{shortDate(group.latest.updated_at)}}</time>
    <div class="controls">
-    <button class="open-task" :disabled="busy" @click="act(group.primary.id,'open')">{{primaryAction(group.primary)}}</button>
+    <button v-if="!viewer||group.primary.task_id" class="open-task" :disabled="busy" @click="act(group.primary.id,'open')">{{primaryAction(group.primary)}}</button>
     <button class="text-action" :aria-expanded="expanded.has(group.key)" @click="toggle(group.key)">{{expanded.has(group.key)?l('收起','Less'):l('更多','More')}}</button>
    </div>
    <ul v-if="expanded.has(group.key)" class="notice-details">
@@ -97,9 +108,9 @@ onMounted(()=>run(refresh))
       <small>{{item.read?l('已读','Read'):kinds.unread}} · {{shortDate(item.updated_at)}}<template v-if="item.sources?.length||item.source"> · {{(item.sources||[item.source]).map(messageTerm).join(' / ')}}</template></small>
      </div>
      <div class="controls">
-      <button class="text-action" :disabled="busy" @click="act(item.id,'open')">{{item.kind==='review'?primaryAction(item):actions[item.next_action]||l('查看详情','View details')}}</button>
-      <button class="text-action" :disabled="busy" @click="act(item.id,item.later?'restore':'later')">{{item.later?l('恢复','Restore'):l('1 小时后提醒','Snooze 1h')}}</button>
-      <button v-if="!item.read" class="text-action" :disabled="busy" @click="act(item.id,'read')">{{l('标为已读','Mark read')}}</button>
+      <button v-if="!viewer||item.task_id" class="text-action" :disabled="busy" @click="act(item.id,'open')">{{viewer||item.kind==='review'?primaryAction(item):actions[item.next_action]||l('查看详情','View details')}}</button>
+      <button v-if="!viewer" class="text-action" :disabled="busy" @click="act(item.id,item.later?'restore':'later')">{{item.later?l('恢复','Restore'):l('1 小时后提醒','Snooze 1h')}}</button>
+      <button v-if="!viewer&&!item.read" class="text-action" :disabled="busy" @click="act(item.id,'read')">{{l('标为已读','Mark read')}}</button>
      </div>
     </li>
    </ul>
@@ -112,7 +123,7 @@ onMounted(()=>run(refresh))
             @click="filter=String(kind);run(()=>load())">{{kinds[kind]}} · {{count}}</button>
    </div>
   </details>
-  <details v-if="prefs">
+  <details v-if="!viewer&&prefs">
    <summary>{{l('关注与免打扰','Following and quiet hours')}}</summary>
    <div class="controls" @change="saved=false">
     <label><input v-model="prefs.push" type="checkbox">{{l('允许规则发送企业摘要','Allow channel digests')}}</label>

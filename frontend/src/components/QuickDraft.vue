@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SimilarTaskPreview from "./SimilarTaskPreview.vue"
 import {ref, watch, computed, onBeforeUnmount} from 'vue'
 import {api as client} from '../api/client'
 import {useWorkspace} from '../stores/workspace'
@@ -139,7 +140,7 @@ function submit(){
         <label>{{tr('标题','Title')}}<input v-model.trim="row.title" required maxlength="300"></label>
         <div v-if="hints[i]?.similar.length&&hints[i].title===row.title" class="suggestions">
           <span>{{tr('相似任务，请先核对','Check similar tasks')}}</span>
-          <a v-for="task in hints[i].similar" :key="task.id" :href="'/tasks/'+encodeURIComponent(task.id)" target="_blank" rel="noopener noreferrer">{{task.number}} · {{task.title}}</a>
+          <SimilarTaskPreview v-for="task in hints[i].similar" :key="task.id" :project="project" :item="task"/>
         </div>
         <label>{{tr('描述','Description')}}<textarea v-model="row.description" rows="3"/></label>
         <div class="columns">
@@ -176,5 +177,4 @@ function submit(){
 </template>
 <style scoped>
 .suggestions{display:grid;gap:4px;margin:0 0 10px;font-size:13px;color:#667772}
-.suggestions a{color:#166553;overflow-wrap:anywhere}
 </style>

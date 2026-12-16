@@ -71,6 +71,32 @@ foreach (string culture in new[] { "zh-CN", "en-US" })
     Check(ClientPolicy.Index(server, new Uri(server, "/automation?intent=example").AbsoluteUri) == -1, "review page");
     Check(ClientPolicy.Index(server, new Uri(server, "/office?task=example").AbsoluteUri) == 2, "task replay");
     Check(ClientPolicy.Index(server, "https://another.example.org/office") == -1, "unrelated page");
+    foreach (var (input, expected) in new[]
+    {
+        ("/tasks/T_1-a", "/tasks/T_1-a"),
+        ("/tasks/T_1-a?delivery=v1", "/tasks/T_1-a?delivery=v1"),
+        ("/office?task=demo001", "/office?task=demo001"),
+        ("/office?task=a&task=b", "/office"),
+        ("/office?task=%2F", "/office"),
+        ("/reports?tab=activity", "/reports?tab=activity"),
+        ("/reports?tab=activity&project=pr-1&view=risks", "/reports?tab=activity&project=pr-1&view=risks"),
+        ("/feature-05?task=abc", "/feature-05?task=abc"),
+        ("/feature-06?project=p&task=t&tab=workflow", "/feature-06?project=p&task=t&tab=workflow"),
+        ("/automation?relay=1", "/automation?relay=1"),
+        ("/automation?intent=abc", "/automation"),
+        ("/automation?install=codex", "/automation"),
+        ("/automation?device=test", "/automation"),
+        ("/automation?relay=1&review=demo", "/automation"),
+        ("/automation?relay=1#nonce", "/automation?relay=1"),
+        ("/tasks/id?delivery=D&intent=x", "/tasks/id"),
+        ("/api/v1/devices", "/"),
+        ("/tasks/a/b", "/"),
+        ("https://another.example.org/tasks/a", "/"),
+        ("https://user@team.example.org/tasks/a", "/"),
+        ("https://team.example.org:9443/tasks/a", "/"),
+        ("http://team.example.org/tasks/a", "/")
+    })
+        Check(ClientPolicy.ReconnectRoute(server, new Uri(server, input).AbsoluteUri) == expected, "reconnect " + input);
     Check(ClientPolicy.IsLocale("zh-CN") && ClientPolicy.IsLocale("en-US"), "supported languages");
     Check(!ClientPolicy.IsLocale("en") && !ClientPolicy.IsLocale("en-US\n") && !ClientPolicy.IsLocale(null), "unexpected message");
     Check(ClientPolicy.DraftState("draft:edited") is true, "unsaved draft");

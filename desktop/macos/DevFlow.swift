@@ -148,6 +148,7 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
         observation = web.observe(\.url, options:[.new]) { [weak self] view,_ in
             Task { @MainActor in
                 guard let self, let url = view.url, Destination.matches(url,self.origin) else {return}
+                self.route = Reconnect.route(url, origin:self.origin)
                 let dest: Screen? = url.path == "/feature-04" ? .activity : Screen.allCases.first(where: {$0.rawValue.split(separator:"?").first.map(String.init) == url.path})
                 let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
                 let relay = query.filter { $0.name == "relay" }.map { $0.value } == ["1"]
@@ -159,7 +160,7 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
     }
     func open(_ path: String) {
         guard let url = URL(string:path, relativeTo:origin)?.absoluteURL, Destination.matches(url,origin) else {return}
-        route = path
+        route = Reconnect.route(url, origin:origin)
         loading = true
         failure = false
         web.load(URLRequest(url:url))
@@ -179,10 +180,13 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
         } else if Destination.matches(url,origin) {
             if action.targetFrame?.isMainFrame == true && !allowDiscard() {
                 loading=false
-                if let current=view.url { route=current.absoluteString }
+                if let current=view.url { route=Reconnect.route(current, origin:origin) }
                 decisionHandler(.cancel)
                 objectWillChange.send()
                 return
+            }
+            if action.targetFrame?.isMainFrame == true {
+                route = Reconnect.route(url, origin:origin)
             }
             if action.targetFrame == nil { view.load(action.request); decisionHandler(.cancel) }
             else { decisionHandler(.allow) }

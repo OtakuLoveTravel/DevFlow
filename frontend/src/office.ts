@@ -51,6 +51,7 @@ export interface OfficeNode {
  id:string; number:string; title:string; status:string; updated_at:string
  assignee_id:string|null; acceptor_id:string|null; needs_claim:boolean; blocked:boolean
  sessions:OfficeSession[]; next_actions:string[]
+ next_steps?:{task_id:string;state:string;owner_id:string|null}[]
  received?:string[];missing?:string[];needs_review?:boolean
  steps:{delivery_version?:number;after?:OfficeState;signal?:Omit<OfficeSession,"current">;id:string;action:string;actor_id:string;at:string;source:string}[]
  deliveries:{id:string;version:number;from_id:string;at:string;recorded:boolean;decisions?:{actor_id:string;action:string;at:string}[]}[]

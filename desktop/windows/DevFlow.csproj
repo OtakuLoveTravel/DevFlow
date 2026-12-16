@@ -9,7 +9,7 @@
     <ApplicationIcon>DevFlow.ico</ApplicationIcon>
     <RootNamespace>DevFlow</RootNamespace>
     <AssemblyName>DevFlow</AssemblyName>
-    <Version>1.1.4</Version>
+    <Version>1.1.5</Version>
     <Product>DevFlow</Product>
     <Company>DevFlow</Company>
     <Description>DevFlow · 个人工作台</Description>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {fmtDate} from '../domain'
+import {syncDesktopDraft} from '../desktop'
 import {getActivePinia} from 'pinia'
 import {useWorkspace} from '../stores/workspace'
 import FeatureWorkspace from './FeatureWorkspace.vue'
@@ -53,7 +54,58 @@ const filtered=computed(()=>tasks.value.filter(t=>(!exceptions.value || t.blocke
   (t.number+' '+t.title).toLowerCase().includes(query.value.toLowerCase())))
 const page=ref(1),detailTitle=ref<HTMLElement>(),listHeader=ref<HTMLElement>()
 const visible=computed(()=>taskPage(filtered.value,page.value))
-const inResults=computed(()=>filtered.value.some(t=>t.id===selected.value))
+const inResults=computed(()=>visible.value.rows.some(t=>t.id===selected.value))
+const dirty=computed(()=>!!(ticket.value||action.value||target.value||reason.value||checked.value))
+const draftKey=Symbol('execution')
+function canDiscard(){
+  return !dirty.value||typeof window==='undefined'||window.confirm(tr('放弃当前任务尚未提交的操作？','Discard the pending changes to this task?'))
+}
+function beforeUnload(event:BeforeUnloadEvent){
+  if(!dirty.value)return
+  event.preventDefault()
+  event.returnValue=true
+}
+watch(dirty,value=>{
+  syncDesktopDraft(draftKey,value)
+  if(typeof window==='undefined')return
+  if(value)window.addEventListener('beforeunload',beforeUnload)
+  else window.removeEventListener('beforeunload',beforeUnload)
+},{flush:'sync'})
+const removeGuard=router?.beforeEach((to,from)=>to.fullPath===from.fullPath||canDiscard())
+function updateFilter(event:Event){
+  const input=event.target as HTMLInputElement
+  if(busy.value||!canDiscard()){
+    if(input.type==='checkbox')input.checked=exceptions.value
+    else input.value=query.value
+    return
+  }
+  clearForm()
+  if(input.type==='checkbox')exceptions.value=input.checked
+  else query.value=input.value
+}
+function changePage(index:number){
+  if(busy.value||index===visible.value.index||index<1||index>visible.value.pages||!canDiscard())return
+  clearForm()
+  note.value=''
+  page.value=index
+  nextTick(()=>goTo(listHeader.value))
+}
+function openDevices(){
+  if(busy.value||!canDiscard())return
+  clearForm()
+  devices.value=true
+}
+function reloadList(){
+  if(busy.value||!canDiscard())return
+  clearForm()
+  void load()
+}
+const listed=computed(()=>new Set(tasks.value.map(t=>t.id)))
+function flowDetail(node:{id:string,status:string}){
+  if(!node.id||node.status==='draft'||listed.value.has(node.id))return ''
+  return '/tasks/'+encodeURIComponent(node.id)
+}
+watch(inResults,shown=>{if(!shown)clearForm()})
 watch([query,exceptions],()=>{page.value=1;if(!inResults.value)clearForm()})
 watch(()=>visible.value.pages,count=>{page.value=Math.min(page.value,count)})
 function goTo(element?:HTMLElement){
@@ -90,11 +142,15 @@ async function validatePlan(row:any,detail:any,link:NonNullable<typeof workflowL
 }
 async function choose(id:string){
   if(busy.value||!tasks.value.some(t=>t.id===id))return
+  if(selected.value===id&&inResults.value&&view.value){
+    goTo(detailTitle.value)
+    return
+  }
   if(router&&requested.value!==id){
     await router.replace(taskLocation(id))
     return
   }
-  await locate(id,false)
+  if(canDiscard())await locate(id,false)
 }
 async function locate(id:string|undefined,list=true){
   clearForm();note.value='';selected.value=id??'';view.value=null
@@ -121,7 +177,7 @@ async function load(list=true,align=false){
     const detail=id?await api('/execution/'+encodeURIComponent(id)):null
     if(seq!==generation)return
     if(detail&&detail.status.task_id!==id)throw new Error(tr('任务已变化，请重新选择。','Task changed. Choose again.'))
-    const link=workflowLink.value
+    const link=align?workflowLink.value:undefined
     const valid=link&&detail&&await validatePlan(rows.find((t:any)=>t.id===id),detail,link)
     if(seq!==generation)return
     if(id!==selected.value||link)clearForm()
@@ -169,20 +225,26 @@ async function send(confirm=false){
   finally{busy.value=false}
 }
 function syncOnReturn(){
-  if(!busy.value&&!document.hidden&&!ticket.value&&!action.value&&!devices.value)void load()
+  if(!busy.value&&!document.hidden&&!dirty.value&&!devices.value)void load()
 }
 onMounted(()=>{void locate(requested.value);document.addEventListener('visibilitychange',syncOnReturn)})
-onUnmounted(()=>{generation++;document.removeEventListener('visibilitychange',syncOnReturn)})
+onUnmounted(()=>{
+  generation++
+  removeGuard?.()
+  syncDesktopDraft(draftKey,false)
+  if(typeof window!=='undefined')window.removeEventListener('beforeunload',beforeUnload)
+  document.removeEventListener('visibilitychange',syncOnReturn)
+})
 </script>
 <template>
 <FeatureWorkspace :page="5">
 
 <main class="execution">
   <header><h2>{{tr('任务执行与设备交接','Task execution and device handoffs')}}</h2>
-    <input type="search" v-model="query" :aria-label="tr('搜索任务号或标题','Find a task')" :placeholder="tr('搜索任务号或标题','Find a task')" />
-    <label><input type="checkbox" v-model="exceptions"/> {{tr('只看需关注的任务','Needs attention only')}}</label>
-    <button :disabled="busy" @click="clearForm();load()">{{tr('刷新','Refresh')}}</button>
-    <button v-if="canManageDevices" @click="devices=true">{{tr('管理设备','Manage devices')}}</button>
+    <input type="search" :value="query" :disabled="busy" @input="updateFilter" :aria-label="tr('搜索任务号或标题','Find a task')" :placeholder="tr('搜索任务号或标题','Find a task')" />
+    <label><input type="checkbox" :checked="exceptions" :disabled="busy" @change="updateFilter"/> {{tr('只看需关注的任务','Needs attention only')}}</label>
+    <button :disabled="busy" @click="reloadList">{{tr('刷新','Refresh')}}</button>
+    <button v-if="canManageDevices" :disabled="busy" @click="openDevices">{{tr('管理设备','Manage devices')}}</button>
   </header>
   <p role="alert" v-if="error">{{error}}</p><p role="status" v-if="note">{{note==='requested'?tr('已发出请求，仍需本人处理。','Request recorded. The executor must respond.'):tr('操作已保存。','Saved.')}}</p>
   <div class="layout">
@@ -190,9 +252,9 @@ onUnmounted(()=>{generation++;document.removeEventListener('visibilitychange',sy
       <div class="paging" ref="listHeader" tabindex="-1">
         <small>{{tr('任务','Tasks')}} ({{filtered.length}})</small>
         <template v-if="visible.pages>1">
-          <button type="button" :disabled="visible.index===1" @click="page=visible.index-1" :aria-label="tr('上一页','Previous page')">‹</button>
+          <button type="button" :disabled="busy||visible.index===1" @click="changePage(visible.index-1)" :aria-label="tr('上一页','Previous page')">‹</button>
           <small aria-live="polite">{{visible.index}} / {{visible.pages}}</small>
-          <button type="button" :disabled="visible.index===visible.pages" @click="page=visible.index+1" :aria-label="tr('下一页','Next page')">›</button>
+          <button type="button" :disabled="busy||visible.index===visible.pages" @click="changePage(visible.index+1)" :aria-label="tr('下一页','Next page')">›</button>
         </template>
       </div>
       <button v-for="t in visible.rows" :key="t.id" :aria-current="t.id===selected" :disabled="busy" @click="choose(t.id)">
@@ -232,8 +294,10 @@ onUnmounted(()=>{generation++;document.removeEventListener('visibilitychange',sy
       <section v-if="view.flow">
         <h3>{{tr('流程与交付','Flow and deliveries')}}</h3>
         <p v-for="n in view.flow.nodes" :key="n.id">
-          <button :disabled="busy || n.status==='draft'" @click="choose(n.id)">{{n.number}} · {{n.title}}</button>
-          {{label(n.mode)}} · {{label(n.status)}} · {{n.ready?tr('依赖就绪','Ready'):tr('等待前置','Waiting')}}
+          <a v-if="flowDetail(n)" :href="flowDetail(n)">{{n.number}} · {{n.title}}</a>
+          <button v-else :disabled="busy || !n.id || n.status==='draft'" @click="choose(n.id)">{{n.number}} · {{n.title}}</button>
+          {{label(n.mode)}} · {{label(n.status)}}
+          <template v-if="!['cancelled','accepted'].includes(n.status)"> · {{n.ready?tr('依赖就绪','Ready'):tr('等待前置','Waiting')}}</template>
           <small v-if="n.status==='pending_review'&&view.members.some((m:any)=>m.id===n.reviewer_id)"> · {{tr('待验收','To review')}} {{memberName(n.reviewer_id)}}</small>
           <small v-else-if="view.members.some((m:any)=>m.id===n.owner_id)"> · {{memberName(n.owner_id)}}</small>
           <strong v-if="n.needs_review">{{tr('前置成果已变化，原交付待复核','Inputs changed. Review prior delivery.')}}</strong>
@@ -308,7 +372,7 @@ onUnmounted(()=>{generation++;document.removeEventListener('visibilitychange',sy
         </nav>
       </details>
     </article>
-    <p v-else-if="view&&!inResults">{{tr('当前任务不在筛选结果中，请重新选择。','Select a task from these results.')}}</p>
+    <p v-else-if="view&&visible.rows.length&&!inResults">{{tr('请从本页选择任务查看进度。','Select a task on this page to see its progress.')}}</p>
   </div>
   <DeviceManager v-if="devices&&canManageDevices" :tasks="tasks" @close="devices=false" @changed="load()"/>
 </main>

@@ -138,6 +138,9 @@ def create_request(db, actor, args):
         raise AppError('VERSION_CONFLICT', '任务已更新，请重新确认', 409)
     if lease_is_current(db, db.scalar(select(TaskLease).where(TaskLease.task_id == task.id)), task):
         raise AppError('LEASE_CONFLICT', '已有有效租约，不能重复派发', 409)
+    from task_center.handoff import pending
+    if pending(db, task.id):
+        raise AppError('HANDOFF_PENDING', '任务正在交接，请在执行进度中核对接手状态', 409)
     previous = reservation(db, task.id)
     if previous:
         from task_center.entrypoints.mcp.service import task_executor
@@ -392,7 +395,7 @@ def workbench_dispatch_options(db, credential, actor, page, stages):
             if held.status == 'pending' and held.expected_version == row['version'] and held.expires_at > now():
                 continue
         if (row['status'] not in ('todo','in_progress') or not row['agent_executable']
-                or row['blocked_reason'] or phase == 'peer' or stages[ident]['lease_expires_at']):
+                or row['blocked_reason'] or phase == 'peer' or stages[ident].get('handoff_state') or stages[ident]['lease_expires_at']):
             continue
         devices.extend(device for device, projects, kinds in available if row['project_id'] in projects
                        and (not kinds or row['type'] in kinds))

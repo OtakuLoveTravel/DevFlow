@@ -290,6 +290,14 @@ const quickTools=()=>([
   ['get_integration_capabilities',ui('集成状态','Integration'),ui('仅显示本次连接的权限。任务仍需单独核对。','Access for this connection. Task permissions still apply.')]
 ])
 const relayNames=()=>({authorized:ui('等待自动领取','Waiting for automatic claim'),running:ui('执行中','Running'),frozen:ui('等待停机','Waiting for shutdown'),ready:ui('等待接力','Ready for handoff'),launching:ui('等待后继会话领取','Waiting for next session'),submitted:ui('已送验','Submitted'),released:ui('已释放','Released'),revoked:ui('已撤销','Revoked'),expired:ui('已过期','Expired'),stale:ui('任务已变更','Task changed')})
+function relayStatus(r){
+  if(r.state!=='running')return relayLabels[r.state]
+  if(Date.parse(r.lease_expires_at)<=Date.now())return relayLabels.expired
+  if(Date.parse(r.signal_valid_until)<=Date.now())return ui('信号未知','Signal unknown')
+  if(r.execution_phase==='claimed')return ui('已领取，等待首次进展','Claimed, awaiting first progress')
+  if(r.execution_phase==='running')return relayLabels.running
+  return ui('请核对最近一步','Check the latest step')
+}
 function relayNext(r){
   if(r.state==='submitted'){
     if(r.task_status==='accepted')return ui('验收已通过，本次接力结束。','Accepted. This handoff has ended.')
@@ -377,7 +385,7 @@ async function showPanel([tool,title,hint],trigger){
   for(const el of [choice,text,date])el.oninput=reset
   const line=(...parts)=>out.append(node('p',parts.filter(Boolean).join(' · ')))
   function drawReceipt(r){
-    line(ui('Codex 自动接力','Codex auto handoff'),relayLabels[r.state]||ui('待核对','Check status'),r.session_count+ui(' 个会话已领取',' sessions claimed'),ui('已交接 ','Handoffs ')+r.handoffs_completed+ui(' 次',''))
+    line(ui('Codex 自动接力','Codex auto handoff'),relayStatus(r)||ui('待核对','Check status'),r.session_count+ui(' 个会话已领取',' sessions claimed'),ui('已交接 ','Handoffs ')+r.handoffs_completed+ui(' 次',''))
     line(ui('当前任务','Current task'),names[r.task_status]||ui('待核对','Check status'),r.latest_delivery_version?ui('最新交付 v','Latest delivery v')+r.latest_delivery_version:'')
     line(relayNext(r))
     if(/^[A-Za-z0-9_-]{1,128}$/.test(r.task_id))out.append(link(ui('在虚拟办公室回放','Replay in virtual office'),config.base+'/office?task='+r.task_id))
@@ -799,7 +807,7 @@ function draw(){
     const meta=[t.number,[t.project,t.customer].filter(Boolean).join(' / '),kinds[t.type]||t.type,t.due_date?t.due_date+ui(' 截止',' due'):'']
     row.append(title,node('p',meta.filter(Boolean).join(' · '),'quiet'))
     if(t.relay){
-      row.append(node('p',ui('Codex 自动接力 · ','Codex auto handoff · ')+(relayLabels[t.relay.state]||ui('状态待核对','Check status'))+ui(' · 剩余 ',' · ')+t.relay.remaining_handoffs+ui(' 次 · ',' remaining · ')+timestamp(t.relay.expires_at)+ui(' 到期',' expiry'),'stage'))
+      row.append(node('p',ui('Codex 自动接力 · ','Codex auto handoff · ')+(relayStatus(t.relay)||ui('状态待核对','Check status'))+ui(' · 剩余 ',' · ')+t.relay.remaining_handoffs+ui(' 次 · ',' remaining · ')+timestamp(t.relay.expires_at)+ui(' 到期',' expiry'),'stage'))
     }
     if(t.gaps?.length){
       const direct=config.work&&advertised('create_task_intent')&&(t.allowed_actions?.includes('start_here')||t.lease_expires_at)

@@ -28,7 +28,7 @@ const all=(n:Node):Node[]=>[n,...n.children.flatMap(all)]
 const content=(n:Node)=>all(n).map(c=>c.text).join('')
 const sample={title:'测试报告',number:'TC-91',task_id:'t',relay_id:'r',state:'running',expires_at:'2026-12-20T00:00:00Z'}
 let dispose:(()=>void)|undefined
-async function mount(){
+async function mount(onRevoked=vi.fn()){
  vi.useFakeTimers()
  vi.stubGlobal('window',Object.assign(new EventTarget(),{setTimeout,clearTimeout,setInterval,clearInterval,confirm:()=>true}))
  vi.stubGlobal('document',Object.assign(new EventTarget(),{hidden:false}))
@@ -36,7 +36,7 @@ async function mount(){
  const panel={...CodexRelayPanel,render,setup(props:any,ctx:any){
   return {...(CodexRelayPanel as any).setup(props,ctx)}
  }}
- const root=node(),app=renderer.createApp(panel,{standalone:true})
+ const root=node(),app=renderer.createApp(panel,{standalone:true,onRevoked})
  app.provide(ssrContextKey,{modules:new Set()})
  for(const c of ['RouterLink','ElIcon','ArrowDown','Search','Refresh'])app.component(c,(_,ctx)=>h('span',ctx.slots.default?.()))
  app.mount(root)
@@ -103,4 +103,18 @@ it('接力页在后台停止刷新，恢复可见时读取最新记录',async()=
  document.dispatchEvent(new Event('visibilitychange'))
  await vi.advanceTimersByTimeAsync(0)
  expect(panel.text()).toContain(sample.title)
+})
+
+it('仅在撤销成功后通知父页，即使子页重读失败也不重提撤销',async()=>{
+ const notify=vi.fn()
+ vi.mocked(api).mockResolvedValueOnce([sample]).mockRejectedValueOnce(new Error('未撤销'))
+  .mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('重读失败'))
+ const panel=await mount(notify)
+ await panel.click('撤销接力')
+ expect(notify).not.toHaveBeenCalled()
+ await panel.click('撤销接力')
+ expect(notify).toHaveBeenCalledTimes(1)
+ expect(panel.text()).toContain('重读失败')
+ expect(panel.text()).not.toContain('撤销接力')
+ expect(vi.mocked(api).mock.calls.filter(([,method])=>method==='POST')).toHaveLength(2)
 })

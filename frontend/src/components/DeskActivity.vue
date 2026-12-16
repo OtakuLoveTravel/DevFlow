@@ -26,6 +26,13 @@ const cursor=computed(()=>position.value<0?steps.value.length-1:position.value)
 const newest=computed(()=>steps.value.map((step,i)=>({step,i})).reverse())
 const tr=(zh:string,en:string)=>locale.value==='en-US'?en:zh
 type Signal=Pick<OfficeSession,'session_alias'|'attempt_id'>
+function nextOwner(id:string){
+ const next=props.snapshot.nodes.find(n=>n.id===id)
+ if(next?.needs_review||next?.status==='pending_review'){
+  return (next.needs_review?tr('交付待复核','Recheck delivery'):t('待验收'))+' · '+(names.value.get(next.acceptor_id??'')??tr('验收人未知','Reviewer unknown'))
+ }
+ return names.value.get(next?.assignee_id??'')??t('待认领')
+}
 const sessionKey=(s:Signal)=>JSON.stringify([s.attempt_id,s.session_alias])
 // An executor may report several steps for one session. Number by first visible event.
 const sequence=computed(()=>{
@@ -56,10 +63,9 @@ function jump(i:number){if(steps.value[i])point.value=steps.value[i].id}
    <button @click="$emit('open',node.id)">{{ t('查看任务') }}</button>
   </header>
   <p v-if="node.transfer" class="freeze">{{t(node.transfer==='ready'?'已停机，等待接力':'交接冻结，等待停机')}}</p>
-  <p><template v-if="node.position">{{node.position}} · {{node.mode==='human'?t('真人'):node.mode==='hybrid'?t('人机协作'):'AI'}} · </template>{{statusLabel(node.status)}} · {{ t('执行人') }} {{names.get(node.assignee_id??'')??'—'}} · {{ t('验收人') }} {{names.get(node.acceptor_id??'')??'—'}} · {{ fmt(node.updated_at) }}</p>
-  <p v-if="node.needs_review" class="freeze">{{t('待复核交付')}}</p>
+  <p><template v-if="node.position">{{node.position}} · {{node.mode==='human'?t('真人'):node.mode==='hybrid'?t('人机协作'):'AI'}} · </template>{{node.needs_review?tr('交付待复核','Recheck delivery'):statusLabel(node.status)}} · {{ t('执行人') }} {{names.get(node.assignee_id??'')??'—'}} · {{ t('验收人') }} {{names.get(node.acceptor_id??'')??'—'}} · {{ fmt(node.updated_at) }}</p>
   <div v-if="before.length">{{t('前置任务')}} <button v-for="e in before" :key="e.from_id" @click="$emit('open',e.from_id)">{{numbers.get(e.from_id)}} · {{node.missing?.includes(e.from_id)?t('未齐备'):node.received?.includes(e.from_id)?t('已齐备'):t('状态未知')}}</button></div>
-  <div v-if="node.next_actions.length">{{t('下游任务')}} <button v-for="id in node.next_actions" :key="id" @click="$emit('open',id)">{{numbers.get(id)}} · {{names.get(snapshot.nodes.find(n=>n.id===id)?.assignee_id??'')??t('待认领')}}</button></div>
+  <div v-if="!node.needs_review&&node.next_actions.length">{{t('下游任务')}} <button v-for="id in node.next_actions" :key="id" @click="$emit('open',id)">{{numbers.get(id)}} · {{nextOwner(id)}}</button></div>
   <template v-if="!tab||tab==='会话与尝试'">
   <h4>{{ t('会话与尝试') }} · {{count}}</h4>
   <small v-if="!node.sessions.length">{{t('无会话上报，仅展示任务状态')}}</small>

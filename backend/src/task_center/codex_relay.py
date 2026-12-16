@@ -1,5 +1,6 @@
 """单任务 Codex 接力。只有浏览器能授权，所有领取仍在原服务的写事务中。"""
 from hashlib import sha256
+from datetime import datetime, timedelta, timezone
 import re
 
 from sqlalchemy import select
@@ -111,9 +112,46 @@ def state(db, row):
     return row.state
 
 
+def execution_signal(db, row):
+    """running 指接力持有租约。只用当前主会话的实际进展证明执行。"""
+    from task_center.execution_status import session_aliases
+    from task_center.entrypoints.mcp.service import utc
+
+    lease = db.get(TaskLease, row.lease_id)
+    if (not lease or not lease.active or lease.expires_at <= now() or lease.task_id != row.task_id
+            or lease.credential_id != row.credential_id or lease.assignee_id != row.user_id):
+        return dict(execution_phase='unknown')
+    ident = handoff.attempt(lease)
+    step = db.scalar(select(StepEvent).where(
+        StepEvent.task_id == row.task_id, StepEvent.attempt_id == ident,
+        StepEvent.user_id == row.user_id, StepEvent.credential_id == row.credential_id,
+        StepEvent.session_alias == session_aliases(ident)[0]
+    ).order_by(StepEvent.cursor.desc()).limit(1))
+    progress = db.scalar(select(TaskEvent.created_at).where(
+        TaskEvent.task_id == row.task_id, TaskEvent.actor_id == row.user_id,
+        TaskEvent.details['agent_id'].as_string() == row.credential_id,
+        TaskEvent.action == 'progress', TaskEvent.created_at >= lease.created_at
+    ).order_by(TaskEvent.created_at.desc()).limit(1))
+    signal = dict(lease_expires_at=lease.expires_at, execution_phase='claimed')
+    if step and (not progress or step.received_at >= progress):
+        if step.kind in ('stopped','failed','succeeded'):
+            return dict(signal, execution_phase=step.kind)
+        stamp, phase = step.occurred_at, step.kind
+    elif progress:
+        stamp, phase = progress, 'running'
+    else:
+        return signal
+    until = utc(stamp) + timedelta(seconds=90)
+    if until <= datetime.now(timezone.utc):
+        phase = 'unknown'
+    return dict(signal, execution_phase=phase, signal_valid_until=until.isoformat())
+
+
 def receipt(db, row, task):
     """本人接力的只读进展，不返回工作区、凭证、授权票据、会话标识或交付正文。"""
-    return dict(task_id=row.task_id, task_status=task.status, state=state(db, row),
+    current = state(db, row)
+    signal = execution_signal(db, row) if current == 'running' else {}
+    return dict(task_id=row.task_id, task_status=task.status, state=current, **signal,
                 session_count=len(row.sessions) if row.lease_id else 0,
                 handoffs_completed=max(0, len(row.sessions) - 1),
                 remaining_handoffs=max(0, row.max_handoffs + 1 - len(row.sessions)),

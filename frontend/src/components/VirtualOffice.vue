@@ -7,6 +7,7 @@ import {statusLabel} from '../domain'
 import {useWorkspace} from '../stores/workspace'
 import {decisionSince,type OfficeDesk,type OfficeNode,officeControlActions,focusRunningSession,historicalDesks,newHandoffs,type OfficeSnapshot,type OfficeHandoff} from '../office'
 import OfficeDecisions from './OfficeDecisions.vue'
+import {downstreamLabels} from '../officeNext'
 import OfficeDirectory from './OfficeDirectory.vue'
 import DeskActivity from './DeskActivity.vue'
 import {officeDemo} from '../officeDemo'
@@ -46,7 +47,7 @@ const linkedDesk=computed<OfficeDesk|undefined>(()=>{
  const node=linkedNode.value
  if(!node)return
  // 已完成的任务不在在办队列中，按已授权的节点关联人定位。待认领不能归给发起人。
- const ids=node.needs_claim?[]:node.status==='pending_review'?[node.acceptor_id]:
+ const ids=node.needs_claim?[]:(node.status==='pending_review'||node.needs_review)?[node.acceptor_id]:
    ['accepted','cancelled'].includes(node.status)?[node.assignee_id,node.deliveries.at(-1)?.from_id,node.acceptor_id]:[node.assignee_id]
  for(const id of ids){
   const desk=all.value.find(d=>d.id===id)
@@ -177,19 +178,33 @@ const recent=computed(()=>snapshot.value?.handoffs.slice().reverse()??[])
 const history=computed(()=>recent.value.filter(e=>e.to_id===chosen.value?.id||e.from_id===chosen.value?.id))
 const actions:Record<string,string>={...officeControlActions,session_signal:'会话上报',claim:'认领',set_owners:'负责人',publish:'分派',reassign:'改派',start:'开始',submit:'提交验收',reject:'退回',accept:'验收通过',return_accepted:'验收后退回',progress:'更新进度',pause:'暂停',resume:'继续',cancel:'终止',record_test:'登记测试',authorize_relay:'授权自动接力',claim_codex_relay:'自动领取',reserve_codex_successor:'申请启动后继会话',revoke_relay:'撤销接力',save_handoff:'保存交接',confirm_handoff_stop:'确认停机',receive_handoff:'接力领取',release:'上线'}
 const handover=computed(()=>event.value?snapshot.value?.handoffs.find(h=>h.step_id===event.value?.id):undefined)
+const rechecks=computed(()=>new Set(snapshot.value?.nodes.filter(n=>n.needs_review).map(n=>n.id)))
+const liveRecheck=computed(()=>point.value<0&&event.value?.node.needs_review===true)
 const livePhase=computed(()=>{
  const task=event.value?.node
  const signal=event.value?.signal
+ if(liveRecheck.value)return tr('需要重新核对前置成果','Check prerequisite deliveries again')
  if(point.value>=0&&signal)return signal.session_alias+' · '+signal.summary
  if(point.value>=0||task?.status!=='in_progress')return ''
  if(task.transfer)return t(task.transfer==='ready'?'已停机，等待接力':'交接冻结，等待停机')
  return task.sessions.find(s=>s.current&&s.state==='running')?.summary??''
+})
+const downstream=computed(()=>{
+ const task=event.value?.node
+ if(point.value>=0||!task||task.status!=='accepted'||!snapshot.value||screen.value)return []
+ return downstreamLabels(task,snapshot.value.nodes,names.value,locale.value)
 })
 const nextStep=computed(()=>{
  const e=event.value
  if(!e)return '—'
  const task=e.node
  const target=names.value.get(handover.value?.to_id??'')
+ if(point.value<0&&task.status==='cancelled')return t('终止')
+ if(liveRecheck.value){
+  const reviewer=names.value.get(task.acceptor_id??'')||tr('验收人未知','Reviewer unknown')
+  return tr('交付待复核','Recheck delivery')+' · '+reviewer
+ }
+ if(point.value<0&&task.status==='accepted')return downstream.value[0]||t('验收通过')
  if(point.value>=0&&e.action==='authorize_relay')return t('等待自动领取')
  if(point.value>=0&&e.action==='reserve_codex_successor')return t('等待后继会话领取')
  if(point.value>=0&&e.action==='revoke_relay')return t('已撤销')
@@ -202,8 +217,6 @@ const nextStep=computed(()=>{
  if(handover.value?.to_id==='@inbox')return t('待认领')
  if(target)return target+' · '+t(e.action==='submit'?'待验收':'待处理')
  if(point.value>=0)return t('历史接收人未知')
- if(task.status==='accepted')return task.next_actions.map(id=>snapshot.value?.nodes.find(n=>n.id===id)?.number).join(' · ')||t('验收通过')
- if(task.status==='cancelled')return t('终止')
  return names.value.get((task.status==='pending_review'?task.acceptor_id:task.assignee_id)??'')??t('待认领')
 })
 const executionLabels:Record<string,string>={
@@ -367,13 +380,17 @@ onUnmounted(()=>{
    <OfficeDirectory v-else-if="!screen&&view!=='scene'" :snapshot="snapshot" :desks="desks" :projects="store.projectOptions.map(p=>({id:p.id,name:p.name}))" :lanes="view==='projects'" :positions="view==='positions'" @select="inspect" @open="open"/>
    <OfficeScene v-else :key="String(screen)" :desks="visible"
     :matches="desks.length===all.length?undefined:desks.map(d=>d.id)"
-    :accepted-by="event?.action==='accept'?event.actor_id:undefined"
+    :accepted-by="!liveRecheck&&event?.action==='accept'?event.actor_id:undefined"
     :inbox-count="point<0?snapshot.unassigned?.length:undefined" :handoffs="screen?[]:events"  :authorized="snapshot.handoffs" :selected="chosen?.id??''" :replay="!screen&&point>=0?handover:undefined" :history-mode="point>=0" :masked="screen" @select="inspect">
     <div class="of-summary" v-if="!screen&&event">
      <div><small>{{t(point<0?'最新进展':'历史')}}</small>
       <strong>{{event.node.number}} {{event.delivery_version?'v'+event.delivery_version:handover?.version?'v'+handover.version:''}} · {{livePhase||[names.get(event.actor_id),t(actions[event.action]??event.action)].join(' ')}} · {{event.node.title}}</strong>
      </div>
-     <div><small>{{t('下一步 · 接手人')}}</small><strong>{{nextStep}}</strong></div>
+     <div><small>{{t('下一步 · 接手人')}}</small><strong>{{nextStep}}</strong>
+      <details v-if="downstream.length>1" :key="event.id" class="next-steps">
+       <summary>{{locale==='en-US'?'Other follow-up tasks':'其他后续任务'}} ({{downstream.length-1}})</summary>
+       <div v-for="item in downstream.slice(1)" :key="item">{{item}}</div>
+      </details></div>
      <nav>
       <button :disabled="point===0||timeline.length<2" @click="seek(-1)" :aria-label="t('上一步')">←</button>
       <button :disabled="point<0||point===timeline.length-1" @click="seek(1)" :aria-label="t('下一步')">→</button>
@@ -397,7 +414,7 @@ onUnmounted(()=>{
       <h4>{{group.label}} ({{group.items.length}})</h4>
       <button class="item" v-for="item in group.items" :key="item.id" @click="open(item.id)">
        <span>{{item.number}} · {{item.title}}</span>
-       <small>{{item.transfer?t(item.transfer==='ready'?'已停机，等待接力':'交接冻结，等待停机'):item.needs_claim?t('待认领'):item.blocked?t('阻塞'):item.role==='review'?t('待验收'):statusLabel(item.status)}}
+       <small>{{rechecks.has(item.id)?tr('交付待复核','Recheck delivery'):item.transfer?t(item.transfer==='ready'?'已停机，等待接力':'交接冻结，等待停机'):item.needs_claim?t('待认领'):item.blocked?t('阻塞'):item.role==='review'?t('待验收'):statusLabel(item.status)}}
         <span v-if="item.execution && executionLabels[item.execution.state]"> · {{t(executionLabels[item.execution.state])}}</span>
         <template v-if="group.items===chosen.waiting"> · {{waitLabel(item.id)}}</template>
         · {{clock(item.updated_at)}}
@@ -454,6 +471,8 @@ header.tabs{gap:4px;border-bottom:1px solid #dfe7e4;padding-bottom:8px}
 .tabs button{font-size:13px;border-color:transparent}
 .tabs button[aria-pressed=true]{background:#eaf5f1;color:#166553;font-weight:600}
 .of-summary{padding:10px 14px;display:grid;grid-template-columns:3fr 2fr;gap:8px 16px;color:#1d302c;overflow-wrap:anywhere}
+.next-steps summary{cursor:pointer;color:var(--accent);padding:4px 0}
+.next-steps div{padding:3px 0}
 .of-summary strong{display:block;font-weight:500}
 .of-summary nav{grid-column:1/-1;font-variant-numeric:tabular-nums}
 .of-summary input{flex:1;min-width:80px;accent-color:#166553}

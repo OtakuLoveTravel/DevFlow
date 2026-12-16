@@ -13,7 +13,12 @@ it.each(['zh-CN','en-US'] as const)('六个效率工具分别提供管理入口�
     const html = await renderToString(app)
     expect(html).toContain('Original content')
     expect(html).toContain('Codex')
-    expect(html).toContain(lang==='zh-CN'?'使用帮助与示例':'Help and examples')
+    const summary=html.match(/<summary[^>]*>(.*?)<\/summary>/)?.[1]
+    expect(summary).toContain(lang==='zh-CN'?'使用帮助':'Help')
+    expect(html.indexOf('Original content')).toBeLessThan(html.indexOf('<details'))
+    expect(html.indexOf('<details')).toBeLessThan(html.indexOf('class="purpose"'))
+    expect(html.indexOf('Codex')).toBeLessThan(html.indexOf('</details>'))
+    if(page===5)expect(summary).toContain(lang==='zh-CN'?'原设备已停止':'original device has stopped')
     expect(html).not.toMatch(/<details[^>]*\sopen/)
     expect(html).not.toContain('网页操作')
     expect(html).toContain(lang==='zh-CN'?'复制对话示例':'Copy example')
@@ -24,4 +29,11 @@ it.each(['zh-CN','en-US'] as const)('六个效率工具分别提供管理入口�
     prompts.add(prompt!)
   }
   expect(prompts.size).toBe(6)
+})
+
+it('只读或嵌入模式保留操作区，不生成帮助占位和插件示例',async()=>{
+ const app=createSSRApp({render:()=>h(FeatureWorkspace,{page:1,showGuide:false},()=>h('div','Main actions'))})
+ const html=await renderToString(app)
+ expect(html).toContain('Main actions')
+ expect(html).not.toMatch(/<details|page-guide|Codex/)
 })

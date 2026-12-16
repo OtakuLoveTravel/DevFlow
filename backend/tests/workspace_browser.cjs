@@ -61,7 +61,7 @@ async function sample(page,name){
  if(!samples)return
  const {width,height}=page.viewportSize()
  // Keep the guide's frame tight while preserving the actual controls at desktop width.
- const contentHeight=({today:560,handoff:676,inbox:624,plugins:456,relay:310,home:595})[name]
+ const contentHeight=({today:560,handoff:676,inbox:624,messages:725,plugins:456,relay:310,home:595})[name]
  const clip=contentHeight?{x:0,y:0,width,height:Math.min(height,contentHeight)}:undefined
  await page.screenshot({path:path.join(samples,name+'.png'),animations:'disabled',clip})
 }
@@ -98,7 +98,8 @@ async function roleOverview(browser){
  const ctx=await browser.newContext({locale:'zh-CN',viewport:{width:1280,height:790}})
  try{
    const page=await ctx.newPage()
-   page.setDefaultTimeout(7500)
+   page.setDefaultTimeout(10000)
+   page.on('pageerror',error=>console.error('admin page error',error.message))
    await page.goto(base+'/')
    await page.locator('input[autocomplete=username]').fill('admin@example.local')
    await page.locator('input[autocomplete=current-password]').fill('Admin123!')
@@ -110,6 +111,9 @@ async function roleOverview(browser){
    await layout(page,'admin overview')
    await sample(page,'admin')
    console.log('administrator overview ok')
+   page.on('response',response=>{
+     if(response.status()>=400) console.error('admin response',response.status(),new URL(response.url()).pathname)
+   })
    await page.goto(base+'/organization')
    const offboarding=page.locator('.offboarding')
    await page.getByRole('tab',{name:'权限与离职'}).click()
@@ -148,7 +152,10 @@ async function roleOverview(browser){
    console.log('administrator preview ok')
    await page.setViewportSize({width:1060,height:770})
    await page.goto(base+'/tasks')
-   await page.locator('.workspace-links').getByRole('link',{name:'批量建单'}).click()
+   await page.locator('.workspace-links').getByRole('link',{name:'批量建单'}).click().catch(async error=>{
+     console.error('admin navigation',new URL(page.url()).pathname,(await page.locator('body').innerText()).slice(0,200))
+     throw error
+   })
    const rules=page.locator('.material-policy')
    await rules.locator('summary').click()
    await rules.getByLabel('允许作者逐批分享粘贴的摘录').check()
@@ -187,6 +194,24 @@ async function roleOverview(browser){
    await grant.waitFor()
    assert.equal(await page.locator('.history-line').count(),1)
    console.log('administrator excerpt settings and author sharing ok')
+   await page.goto(base+'/feature-05')
+   const search=page.locator('.execution input[type=search], .execution input[placeholder*=搜索]').first()
+   await search.fill('TC-DEMO-014')
+   await page.locator('.execution aside button').filter({hasText:'TC-DEMO-014'}).click()
+   const editor=page.locator('.execution article nav a[href*="tab=workflow"]').first()
+   const target=new URL(await editor.getAttribute('href'),base)
+   assert.ok(target.searchParams.get('task')&&target.searchParams.get('project'))
+   await editor.click()
+   const root=page.getByLabel('用哪项任务试排')
+   await page.getByText(/试排任务.*TC-DEMO-014/).first().waitFor()
+   assert.equal(await root.inputValue(),target.searchParams.get('task'))
+   assert.equal(await page.locator('.content06 .tool-strip select').inputValue(),target.searchParams.get('project'))
+   target.searchParams.set('task','unavailable')
+   await page.goto(target.href)
+   await page.getByText(/原任务不可见/).waitFor()
+   assert.equal(await root.inputValue(),'')
+   assert.ok(await page.getByRole('button',{name:'预览分工'}).isDisabled())
+   console.log('workflow target and stale link ok')
  }finally{await ctx.close()}
 }
 async function captureWhileEditing(page){
@@ -228,7 +253,18 @@ async function run(browser,desktop){
     await layout(page,'home')
     const todo=page.locator('.desktop-home article.task').filter({hasText:'TC-DEMO-014'})
     assert.equal(await todo.getByRole('link',{name:'查看任务'}).getAttribute('href'),await todo.locator('.subject').getAttribute('href'))
+    const firstTask=page.locator('.desktop-home article.task').first()
+    assert.match(await firstTask.innerText(),/TC-DEMO-001/)
+    assert.match(await firstTask.innerText(),/已逾期/)
     await sample(page,'home')
+    await page.getByRole('link',{name:'如何开始接力'}).click()
+    const guide=page.locator('.desktop-relay details[open]')
+    await guide.getByRole('link',{name:'个人工作台'}).waitFor()
+    assert.equal(await guide.getByRole('link',{name:'连接插件'}).getAttribute('href'),'/feature-01')
+    await layout(page,'opened relay guide')
+    await sample(page,'guide')
+    await guide.getByRole('link',{name:'个人工作台'}).click()
+    await page.locator('.desktop-home .subject').first().waitFor()
     await page.getByRole('button',{name:'快速建单',exact:true}).click()
     const dialog=page.getByRole('dialog',{name:'快速建单'})
     await dialog.locator('textarea').waitFor()
@@ -294,6 +330,15 @@ async function run(browser,desktop){
       else await verifyWindows(page)
     }
     if(desktop)await sample(page,name)
+    if(name==='handoff'){
+      const side=page.locator('.execution aside')
+      await side.getByRole('button',{name:'下一页',exact:true}).click()
+      assert.equal(await side.getByText(/TC-DEMO-011/).count(),0)
+      assert.equal(await page.locator('.execution article h3').filter({hasText:'补充工单处理记录'}).count(),0)
+      await side.getByRole('button',{name:'上一页',exact:true}).click()
+      await side.locator('button').filter({hasText:'TC-DEMO-011'}).click()
+      await page.locator('.execution article h3').filter({hasText:'补充工单处理记录'}).waitFor()
+    }
     if(desktop&&name==='inbox'){
       const control=page.locator('.module03 article .text-action[aria-expanded]').first()
       await control.click()
@@ -315,6 +360,24 @@ async function run(browser,desktop){
       await page.getByText('1 小时后提醒',{exact:true}).first().waitFor()
 
     }
+    if(checks.some(entry=>entry[2]===name)){
+      const summary=page.locator('.feature-workspace > details.page-guide > summary')
+      const body=page.locator('.feature-workspace > details.page-guide .guide-columns')
+      await summary.scrollIntoViewIfNeeded()
+      await summary.focus()
+      await summary.press('Enter')
+      await body.waitFor()
+      await layout(page,name+' help')
+      await page.getByRole('button',{name:'English',exact:true}).click()
+      await summary.filter({hasText:'Help'}).waitFor()
+      await summary.scrollIntoViewIfNeeded()
+      await layout(page,name+' English help')
+      await page.getByRole('button',{name:'简体中文',exact:true}).click()
+      await summary.filter({hasText:'使用帮助'}).waitFor()
+      await summary.press('Space')
+      await body.waitFor({state:'hidden'})
+      await page.locator('.page-body').evaluate(el=>el.scrollTop=0)
+    }
     if(name==='today'){
       await page.getByRole('button',{name:'记一件事'}).click()
       await page.locator('.personal-plan textarea').first().focus()
@@ -329,6 +392,18 @@ async function run(browser,desktop){
       await layout(page,'report-en')
       await page.getByRole('button',{name:'简体中文',exact:true}).click()
       await page.getByText('项目证据与导出',{exact:true}).first().waitFor()
+      const selectedProject=await page.locator('.f04 .tool-strip select').inputValue()
+      await page.reload()
+      await page.locator('.work-brief').waitFor()
+      assert.equal(await page.locator('.f04 .tool-strip select').inputValue(),selectedProject)
+      await page.locator('.report-tabs').getByRole('button',{name:'个人报告'}).click()
+      await page.waitForURL(base+'/reports?tab=personal')
+      await page.reload()
+      await page.locator('.report-tabs [aria-pressed=true]').filter({hasText:'个人报告'}).waitFor()
+      await page.goto(base+'/reports?tab=activity&project=unavailable')
+      await page.getByText(/工作记录链接无效/).waitFor()
+      assert.equal(await page.locator('.f04 .tool-strip select').inputValue(),'')
+      assert.equal(await page.locator('.work-brief').count(),0)
     }
     if(name==='notes'){
       await page.setViewportSize(opts.viewport)
@@ -380,6 +455,32 @@ async function run(browser,desktop){
     }
     console.log(desktop?'desktop':'web',name,'ok')
   }
+  // Leaving the account must be cancellable before the request clears local drafts.
+  await page.setViewportSize(opts.viewport)
+  await page.goto(base+'/feature-02')
+  await page.getByRole('button',{name:'记一件事'}).click()
+  const note=page.locator('.personal-plan textarea').first()
+  await note.fill('保留这一条私人速记')
+  const logout=page.getByRole('button',{name:'退出登录'})
+  let requests=0
+  page.on('request',request=>{if(new URL(request.url()).pathname.endsWith('/auth/logout'))requests++})
+  for(const discard of [false,true]){
+    const reply=page.waitForEvent('dialog').then(async d=>{
+      const message=d.message()
+      if(discard)await d.accept()
+      else await d.dismiss()
+      return message
+    })
+    const [message]=await Promise.all([reply,logout.click()])
+    assert.match(message,/未保存/)
+    if(!discard){
+      assert.equal(requests,0)
+      assert.equal(await note.inputValue(),'保留这一条私人速记')
+    }
+  }
+  await page.locator('.login-submit').waitFor()
+  assert.equal(requests,1)
+  console.log(desktop?'desktop':'web','logout guard ok')
   assert.deepEqual(errors,[])
  }finally{await ctx.close()}
 }

@@ -9,6 +9,34 @@ import ProjectMetrics04 from './ProjectMetrics04.vue'
 import WorkBrief04 from './WorkBrief04.vue'
 import ActivityTimeline from './ActivityTimeline.vue'
 
+import {validDate} from '../reportCenter'
+const props=defineProps<{readOnly?:boolean,selection?:Record<string,unknown>}>()
+const emit=defineEmits<{navigate:[details:Record<string,string>]}>()
+function applySelection(){
+ const q=props.selection||{}
+ const id=q.project===undefined?projects.value[0]?.id:q.project
+ if(!projects.value.some(p=>p.id===id)||typeof id!=='string'||
+    (q.view!==undefined&&!['activity','risks','report'].some(view=>view===q.view))||
+    (q.date!==undefined&&!validDate(q.date))||
+    (q.cadence!==undefined&&!['week','month','day'].some(period=>period===q.cadence))){
+  serial++
+  busy.value=false
+  clear()
+  project.value=''
+  error.value=tr('工作记录链接无效或项目不可见，请重新选择项目。','Invalid work log link or unavailable project. Select a project.')
+  return
+ }
+ tab.value=typeof q.view==='string'?q.view:'activity'
+ day.value=validDate(q.date)?q.date:beijing().slice(0,10)
+ cadence.value=typeof q.cadence==='string'?q.cadence:'week'
+ project.value=id
+}
+function remember(){
+ if(!project.value||!validDate(day.value))return
+ emit('navigate',{project:project.value,view:tab.value,date:day.value,cadence:cadence.value})
+}
+watch(()=>props.selection,()=>{if(projects.value.length)applySelection()})
+
 const projects=ref<{id:string,name:string}[]>([]),project=ref(''),tab=ref('activity')
 const day=ref(beijing().slice(0,10)),cadence=ref('week'),team=ref(false),key=ref('')
 const timeline=ref<Timeline>(),brief=ref<Brief>(),risks=ref<Risks>()
@@ -41,7 +69,8 @@ async function load(){
   if(!project.value){
    const list=await api('/feature-04/projects')
    if(id!==serial)return
-   projects.value=list;project.value=list[0]?.id||''
+   projects.value=list
+   if(list.length)applySelection()
    return
   }
   const path=base.value
@@ -77,7 +106,7 @@ async function saveFile(fmt:string){
  catch(e){if(id===serial){clear();error.value=(e as Error).message}}
 }
 watch(project,()=>{team.value=false})
-watch([project,tab,day,cadence,team],()=>{key.value='';notice.value='';clear();void load()})
+watch([project,tab,day,cadence,team],()=>{key.value='';notice.value='';clear();if(project.value)void load()})
 function recall(){brief.value=undefined;notice.value='';void load()}
 onMounted(load)
 </script>
@@ -86,9 +115,9 @@ onMounted(load)
 
 <section class="f04">
  <div class="tool-strip">
-    <nav><button v-for="t in ['activity','risks','report']" :key="t" :aria-pressed="tab===t" @click="tab=t">{{label(t)}}</button></nav>
+    <nav><button v-for="t in ['activity','risks','report']" :key="t" :aria-pressed="tab===t" @click="tab=t;remember()">{{label(t)}}</button></nav>
     <header class="line">
-  <select v-model="project" :aria-label="tr('项目','Project')"><option v-for="p in projects" :key="p.id" :value="p.id">{{p.name}}</option></select>
+  <select v-model="project" @change="remember" :aria-label="tr('项目','Project')"><option disabled value="" v-if="!project">{{tr('请选择项目','Select a project')}}</option><option v-for="p in projects" :key="p.id" :value="p.id">{{p.name}}</option></select>
   <button :disabled="busy" @click="load">{{tr('刷新','Refresh')}}</button>
  </header>
   </div>
@@ -97,15 +126,15 @@ onMounted(load)
  <p v-if="!busy&&!projects.length">{{tr('暂无可见项目','No visible projects')}}</p>
  <template v-if="project">
   <div v-if="tab==='report'" class="line report-tools">
-   <select v-model="cadence" :aria-label="tr('周期','Period')"><option v-for="p in ['day','week','month']" :key="p" :value="p">{{label(p)}}</option></select>
-   <label>{{tr('选择日期','Choose a date')}} <input v-model="day" required type="date"></label>
-   <button v-if="!key" class="primary" :disabled="busy||!brief" @click="write('/briefs'+query(params))">{{tr('保存证据快照','Save evidence snapshot')}}</button>
-   <button v-else @click="key='';recall()">{{tr('返回最新记录','Back to latest records')}}</button>
+   <select v-model="cadence" @change="remember" :aria-label="tr('周期','Period')"><option v-for="p in ['day','week','month']" :key="p" :value="p">{{label(p)}}</option></select>
+   <label>{{tr('选择日期','Choose a date')}} <input v-model="day" @change="remember" required type="date"></label>
+   <button v-if="!key&&!readOnly" class="primary" :disabled="busy||!brief" @click="write('/briefs'+query(params))">{{tr('保存证据快照','Save evidence snapshot')}}</button>
+   <button v-else-if="key" @click="key='';recall()">{{tr('返回最新记录','Back to latest records')}}</button>
   </div>
   <details v-if="tab==='report'">
    <summary>{{tr('导出、历史版本和团队记录','Exports, versions and team records')}}</summary>
    <div class="line">
-    <label><input type="checkbox" v-model="team">{{tr('查看团队记录（项目负责人）','Team records (project leads)')}}</label>
+    <label v-if="!readOnly"><input type="checkbox" v-model="team">{{tr('查看团队记录（项目负责人）','Team records (project leads)')}}</label>
     <select v-model="key" @change="recall" :aria-label="tr('历史版本','Saved versions')"><option value="">{{tr('最新记录','Latest records')}}</option>
      <option v-for="h in history" :key="h.id" :value="h.id">{{h.team?tr('团队','Team'):tr('个人','Personal')}} · {{h.start}} {{label(h.cadence)}} · {{fmtDate(h.created_at)}}</option>
     </select>
@@ -115,7 +144,7 @@ onMounted(load)
    </div>
    <small>{{tr('按北京时间统计。保存和下载不会发送邮件。','Dates use Beijing time. Saving and downloading do not send email.')}}</small>
   </details>
-  <label v-if="tab==='risks'">{{tr('查看日期','Date')}}<input v-model="day" type="date" required></label>
+  <label v-if="tab==='risks'">{{tr('查看日期','Date')}}<input v-model="day" @change="remember" type="date" required></label>
   <ActivityTimeline v-if="timeline&&tab==='activity'" :key="project" :data="timeline" :base="base" @refresh="load" @error="error=$event"/>
   <WorkBrief04 v-if="brief&&tab==='report'" :brief="brief" :archived="!!key"/>
   <template v-if="risks&&tab==='risks'">

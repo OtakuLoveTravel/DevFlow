@@ -70,6 +70,44 @@ internal static class ClientPolicy
         _ => -1
     };
 
+    // Rebuild a same-origin, read-only destination. Never save a raw callback or confirmation URL.
+    internal static string ReconnectRoute(Uri server, string? address)
+    {
+        if (!Matches(server, address)) return "/";
+        var uri = new Uri(address!);
+        var path = uri.AbsolutePath;
+        if (path == "/automation")
+            return uri.Query is "?relay=1" or "?view=review" or "?view=execute" or "?view=created"
+                ? path + uri.Query : path;
+        string[] keys;
+        switch (path)
+        {
+            case "/office": keys = ["task"]; break;
+            case "/feature-05": keys = ["task", "template_version", "task_version"]; break;
+            case "/feature-06": keys = ["project", "task", "tab"]; break;
+            case "/feature-03": keys = ["project", "start", "end"]; break;
+            case "/reports" or "/feature-04":
+                keys = ["tab", "project", "view", "cadence", "report_type", "date", "team_id", "user_id", "snapshot_id"];
+                break;
+            case "/" or "/mine" or "/feature-01" or "/feature-02" or "/tasks" or "/timeline" or "/documents"
+                or "/assistant" or "/organization" or "/deployments" or "/customers" or "/branches" or "/settings":
+                return path;
+            default:
+                if (!Regex.IsMatch(path, @"\A/tasks/[A-Za-z0-9_-]{1,128}\z")) return "/";
+                keys = ["delivery"];
+                break;
+        }
+        if (uri.Query.Length is <= 1 or > 2049) return path;
+        var seen = new HashSet<string>();
+        foreach (string pair in uri.Query[1..].Split('&'))
+        {
+            var item = pair.Split('=');
+            if (item.Length != 2 || !keys.Contains(item[0]) || !seen.Add(item[0]) ||
+                !Regex.IsMatch(item[1], @"\A[A-Za-z0-9_-]{1,128}\z")) return path;
+        }
+        return path + uri.Query;
+    }
+
     internal static int Index(Uri server, string? address)
     {
         if (!Matches(server, address)) return -1;

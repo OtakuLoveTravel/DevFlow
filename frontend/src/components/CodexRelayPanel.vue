@@ -2,7 +2,7 @@
 import {computed,ref,watch,onMounted,onUnmounted} from 'vue'
 import {useRoute} from 'vue-router'
 import {ArrowDown,Refresh,Search} from '@element-plus/icons-vue'
-import {activeRelayStates,relayLabel,relayNext} from '../desktop'
+import {activeRelayStates,relayPhase,relayLabel,relayNext} from '../desktop'
 import {api} from '../api/client'
 import {fmtDate,nameOf,type Row} from '../domain'
 import {useWorkspace} from '../stores/workspace'
@@ -10,6 +10,7 @@ import {useAutomationData} from '../automation'
 import {t} from '../i18n'
 
 const props=defineProps<{standalone?:boolean}>()
+const emit=defineEmits<{revoked:[]}>()
 const store=useWorkspace()
 const route=useRoute()
 const opened=ref(false)
@@ -78,7 +79,10 @@ async function revoke(id:string){
  failure.value=undefined
  try{
   await api('/workbench/relays/'+encodeURIComponent(id)+'/revoke','POST',{})
-  if(owner===generation)await refresh()
+  if(owner!==generation)return
+  // 撤销已生效。父页和本页独立读取，任一读取失败都不重试撤销。
+  emit('revoked')
+  await refresh()
  }catch(e){if(owner===generation)failure.value={id,message:(e as Error).message}}
  finally{if(owner===generation)busy.value=''}
 }
@@ -116,10 +120,10 @@ async function revoke(id:string){
       </small>
      </div>
      <div class="status">
-      <b :class="{alive:active(r),pending:r.state==='pending'}">{{relayLabel(r.state,r.task_status)}}</b>
-      <small v-if="active(r)">{{relayNext(r.state,r.task_status)}} · {{fmtDate(r.expires_at)}} {{t('到期')}}</small>
+      <b :class="{alive:active(r),pending:r.state==='pending'}">{{relayLabel(relayPhase(r),r.task_status)}}</b>
+      <small v-if="active(r)">{{relayNext(relayPhase(r),r.task_status)}} · {{fmtDate(r.expires_at)}} {{t('到期')}}</small>
       <small v-else-if="r.state==='submitted'&&r.task_status==='pending_review'&&r.acceptor_id">{{t('验收人')}} · {{nameOf(store.users,r.acceptor_id)}}</small>
-      <small v-else-if="r.state==='submitted'&&r.task_status!=='accepted'">{{relayNext(r.state,r.task_status)}}</small>
+      <small v-else-if="r.state==='submitted'&&r.task_status!=='accepted'">{{relayNext(relayPhase(r),r.task_status)}}</small>
       <small v-if="r.state==='launching'">{{t('若没有新会话，请先核对 Codex 侧栏。确认启动失败后可撤销，再到「执行进度」核对冻结状态。')}}</small>
      </div>
      <div class="links">

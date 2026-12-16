@@ -1,5 +1,5 @@
 {
-  "选下方的客户端，按提示安装并配对。首次只开读取权限，回来刷新设备状态。": "Choose a client below, install and pair it, then refresh the device list. Start with read access.",
+  "选择你使用的客户端，按提示安装并配对。首次只开读取权限，回来刷新设备状态。": "Choose a client, install and pair it, then refresh the device list. Start with read access.",
   "例如，换电脑后在这里核对新设备是否已连接。": "For example, check the connection here after switching computers.",
   "请通过 DevFlow 读取我的工作台，列出我能看到的待办。如果未连接，告诉我怎样配对。": "Read my DevFlow workbench and list my available tasks. If disconnected, tell me how to pair the client.",
   "点「记一件事」保存私人速记。点星标加入重点，行末的「…」可以设提醒、延期或将速记转成草稿。": "Use Add note to save a private item. Select the star to pin it or … to set a reminder, defer it or share it as a draft.",
@@ -24,7 +24,8 @@
   "连接客户端，管理设备和项目订阅。": "Connect clients and manage devices and project subscriptions.",
   "使用步骤": "How to start",
   "Codex 对话示例": "Codex example",
-  "使用帮助与示例": "Help and examples",
+  "使用帮助": "Help",
+  "换设备前，先确认原设备已停止。": "Confirm the original device has stopped before switching.",
   "点星标，把今天最重要的三件事排在前面。": "Star up to three items to keep them at the top of your day.",
   "查看新分配的任务、退回的修改和等你验收的交付。": "Find new assignments, requested changes and work waiting for your review.",
   "按项目核对任务和代码提交，查看风险或导出交付证据。": "Check tasks and commits by project, review risks or export delivery evidence.",

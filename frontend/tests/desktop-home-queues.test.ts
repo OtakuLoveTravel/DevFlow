@@ -82,3 +82,29 @@ it('接力记录按任务和项目筛选，避免在限定范围里混入其他�
  expect(state.recent.map((r:any)=>r.task_id)).toEqual(['t'])
  app.unmount()
 })
+
+it('按期优先仅用于执行清单，跨北京时间午夜刷新，不把暂停与无期限标为逾期',async()=>{
+ const {locale}=await import('../src/i18n')
+ const before=locale.value
+ vi.useFakeTimers()
+ vi.setSystemTime(new Date('2026-12-16T15:59:55Z'))
+ const {state,app,fetch}=await mount()
+ try{
+  const row={due_date:'2026-12-16',status:'todo'}
+  const calls=()=>fetch.mock.calls.map(([path])=>new URL(path,'http://local').searchParams)
+  expect(calls().filter(params=>params.has('due_first')).map(params=>params.get('view'))).toEqual(['execute'])
+  locale.value='zh-CN'
+  expect(state.deadline(row)).toBe('今天到期')
+  await vi.advanceTimersByTimeAsync(5100)
+  expect(state.day).toBe('2026-12-17')
+  expect(state.deadline(row)).toBe('已逾期')
+  expect(state.deadline({...row,status:'paused'})).toBe('')
+  expect(state.deadline({...row,project_status:'paused'})).toBe('')
+  expect(state.deadline({})).toBe('未设期限')
+  expect(calls().filter(params=>params.get('view')==='execute')).toHaveLength(2)
+  locale.value='en-US'
+  expect(state.deadline(row)).toBe('Overdue')
+  expect(state.deadline({})).toBe('No due date')
+  expect(state.deadline({...row,due_date:state.day})).toBe('Due today')
+ }finally{app.unmount();vi.useRealTimers();locale.value=before}
+})

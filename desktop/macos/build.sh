@@ -16,7 +16,7 @@ url=urlsplit(origin)
 if not re.fullmatch(r'(?:http://(?:127\.0\.0\.1|localhost)|https://[a-zA-Z0-9.-]+)(?::[0-9]+)?',origin) or url.port==0:
     raise SystemExit('请使用 HTTPS 服务地址，或本机 http://127.0.0.1:端口，不带路径')
 settings=dict(CFBundleDisplayName='DevFlow',CFBundleName='DevFlow',CFBundleIdentifier='org.devflow.workspace.mac',
-    CFBundleVersion='7',CFBundleShortVersionString='1.1.4',CFBundleLocalizations=['zh-Hans','en'],CFBundleExecutable='DevFlow',
+    CFBundleVersion='8',CFBundleShortVersionString='1.1.5',CFBundleLocalizations=['zh-Hans','en'],CFBundleExecutable='DevFlow',
     CFBundlePackageType='APPL',CFBundleIconFile='DevFlow.icns',LSMinimumSystemVersion='13.0',
     NSPrincipalClass='NSApplication',NSHighResolutionCapable=True,DevFlowOrigin=origin,
     NSAppTransportSecurity={'NSAllowsLocalNetworking':True},
@@ -25,7 +25,7 @@ with open(target,'wb') as out:
     plistlib.dump(settings,out)
 PY
 cache="$PWD/../../.agent-tmp/devflow-macos/module-cache"
-xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.0" -module-cache-path "$cache" DevFlow.swift -o "$app/Contents/MacOS/DevFlow"
+xcrun swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.0" -module-cache-path "$cache" DevFlow.swift Reconnect.swift -o "$app/Contents/MacOS/DevFlow"
 xcrun swift -module-cache-path "$cache" Icon.swift "$stage/AppIcon.iconset"
 iconutil -c icns "$stage/AppIcon.iconset" -o "$app/Contents/Resources/DevFlow.icns"
 codesign --force --sign - "$app"

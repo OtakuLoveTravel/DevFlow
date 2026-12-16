@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import SimilarTaskPreview from "./SimilarTaskPreview.vue"
 import {encodeRecording} from '../audio06'
 import {fmtDate} from '../domain'
 import {computed,ref,watch,onBeforeUnmount} from 'vue'
@@ -378,7 +379,7 @@ async function changeSharing(){
           <button type="button" class="minor-action" @click="remove(row)">{{tr('移除','Remove')}}</button>
         </div>
         <p v-if="row.similar&&!row.similar.length">{{tr('没有匹配的可见任务','No matching visible tasks')}}</p>
-        <p v-for="t in row.similar" :key="t.id"><a :href="'/tasks/'+encodeURIComponent(t.id)">{{t.number}} · {{t.title}}</a></p>
+        <SimilarTaskPreview v-for="t in row.similar" :key="t.id" :project="ctx.project_id" :item="t"/>
       </div>
     </div>
     <p v-if="selected.length>50" role="alert">{{tr('一次最多保存 50 项','Save up to 50 items at once')}}</p>

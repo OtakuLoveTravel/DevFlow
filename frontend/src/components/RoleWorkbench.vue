@@ -311,8 +311,8 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
       <button @click="drill(tr('本周完成'),closure.rows.week_closed,tr('本周一至今有实际完成记录的已验收任务。'))">
        {{ tr('本周完成') }} <b>{{closure.totals.week_closed_count}}</b>
       </button>
-      <button @click="drill(tr('按期完成率'),closure.rows.on_time_eligible,tr('仅统计已完成且有实际完成日期和截止日的任务。'))">
-       {{ tr('按期完成率') }} <b>{{closure.totals.on_time_closure_rate==null?'—':closure.totals.on_time_closure_rate+'%'}}</b>
+      <button @click="drill(tr('按期完成率'),closure.rows.due_tasks,tr('按北京时间统计已过截止日的有效任务，包含未完成任务。'))">
+       {{ tr('按期完成率') }} <b>{{closure.totals.due_rate==null?tr('暂无样本'):closure.totals.due_rate+'%'}}</b> <small v-if="closure.totals.due_tasks_count">{{closure.totals.due_met_count}}/{{closure.totals.due_tasks_count}}</small>
       </button>
      </div>
     </section>

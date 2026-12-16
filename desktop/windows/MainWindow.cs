@@ -87,6 +87,7 @@ internal sealed class MainWindow : Form
             }
             if (!ConfirmDiscard()) return;
             unsaved = false;
+            route = "/";
             NextServer = dialog.Server;
             English = dialog.English;
             Close();
@@ -278,7 +279,8 @@ internal sealed class MainWindow : Form
 
     private async Task StartBrowser()
     {
-        if (starting) return;
+        if (starting || !ConfirmDiscard()) return;
+        unsaved = false;
         starting = true;
         notice.Visible = false;
         ShowMessage(English ? "Connecting…" : "正在连接…", false);
@@ -309,7 +311,11 @@ internal sealed class MainWindow : Form
             core.NavigationStarting += (_, e) =>
             {
                 navigation = e.NavigationId;
-                if (ClientPolicy.Matches(server, e.Uri)) return;
+                if (ClientPolicy.Matches(server, e.Uri))
+                {
+                    if (!view.IsDisposed) route = ClientPolicy.ReconnectRoute(server, e.Uri);
+                    return;
+                }
                 e.Cancel = true;
                 if (!view.IsDisposed) NavigationBlocked(problem.Visible);
             };
@@ -339,7 +345,7 @@ internal sealed class MainWindow : Form
                 if (view.IsDisposed || !ClientPolicy.Matches(server, core.Source)) return;
                 if (e.IsNewDocument) unsaved = false;
                 int index = ClientPolicy.Index(server, core.Source);
-                if (index >= 0) route = ClientPolicy.Pages[index].Path;
+                route = ClientPolicy.ReconnectRoute(server, core.Source);
                 SelectPage(index);
             };
             core.HistoryChanged += (_, _) =>
@@ -373,7 +379,7 @@ internal sealed class MainWindow : Form
                     if (!problem.Visible && ClientPolicy.Matches(server, core.Source))
                     {
                         var current = ClientPolicy.Index(server, core.Source);
-                        if (current >= 0) route = ClientPolicy.Pages[current].Path;
+                        route = ClientPolicy.ReconnectRoute(server, core.Source);
                         SelectPage(current);
                     }
                     if (problem.Visible && !retry.Visible)

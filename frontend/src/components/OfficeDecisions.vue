@@ -22,7 +22,7 @@ function reason(n:OfficeNode){
  return tr('待验收','Awaiting review')
 }
 function owner(n:OfficeNode){
- const id=n.status==='pending_review'?n.acceptor_id:n.assignee_id
+ const id=n.needs_review||n.status==='pending_review'?n.acceptor_id:n.assignee_id
  return id?names.value.get(id):''
 }
 function time(value:string){
@@ -53,10 +53,10 @@ function canCheck(n:OfficeNode){
      · {{unknownSignal(n)&&!n.blocked&&!n.transfer?tr('最后上报','Last signal'):since?tr('开始等待','Waiting since'):tr('更新','Updated')}} {{time(since||n.updated_at)}}
     </small>
    </div>
-   <button v-if="canCheck(n)&&n.status!=='pending_review'" @click="emit('execution',n.id)">
+   <button v-if="canCheck(n)&&!n.needs_review&&n.status!=='pending_review'" @click="emit('execution',n.id)">
     {{unknownSignal(n)?tr('核实进展','Check activity'):tr('执行进度','Execution')}}
    </button>
-   <button v-else @click="emit('task',n.id)">{{n.status==='pending_review'&&(n.acceptor_id===snapshot.viewer_id||n.can_coordinate)?tr('核对交付','Review delivery'):tr('查看任务','View task')}}</button>
+   <button v-else @click="emit('task',n.id)">{{(n.needs_review||n.status==='pending_review')&&(n.acceptor_id===snapshot.viewer_id||n.can_coordinate)?tr('核对交付','Review delivery'):tr('查看任务','View task')}}</button>
   </div>
  </details>
 </template>

@@ -1,5 +1,5 @@
 import {t} from '../i18n'
-import {activeRelayStates,relayLabel} from '../desktop'
+import {activeRelayStates,relayLabel,relayPhase} from '../desktop'
 import type {Row} from '../domain'
 
 export const backgroundDevice=(device:Row)=>!device.revoked&&!device.can_work&&device.mode!=='interactive'&&device.capabilities?.includes('execute')
@@ -22,8 +22,17 @@ export function executionRows(tasks:Row[], devices:Row[], requests:Row[], relays
     const relay=live.get(task.id)
     if(relay&&relay.version===task.version){
       if(!(Date.parse(relay.expires_at)>now))return {...task,phase:'stale'}
-      return {...task,phase:'relay',relay,relayLabel:relayLabel(relay.state)}
+      const signal=relayPhase(relay,now)
+      if(signal==='expired')return {...task,phase:'stale'}
+      if(relay.state==='running'){
+        const phase=signal==='running'||signal==='claimed'?signal:'relay'
+        const label=signal==='claimed'?t('已领取，等待首次进展。'):relayLabel(signal)
+        return {...task,phase,relay,lease_expires_at:relay.lease_expires_at||task.lease_expires_at,
+          relayLabel:t('Codex 自动接力')+' · '+label}
+      }
+      return {...task,phase:'relay',relay,relayLabel:relayLabel(signal)}
     }
+    if(task.phase==='handoff'||task.handoff_state)return {...task,phase:'handoff'}
     if(claimed)return task
     const request=reserved.get(task.id)
     if(!request)return task

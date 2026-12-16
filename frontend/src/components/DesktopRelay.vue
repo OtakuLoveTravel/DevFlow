@@ -1,20 +1,23 @@
 <script setup lang="ts">
-import {t} from '../i18n'
+import {locale,t} from '../i18n'
+import {useRoute} from 'vue-router'
 import CodexRelayPanel from './CodexRelayPanel.vue'
+const route=useRoute()
 </script>
 
 <template>
  <section class="desktop-relay">
   <header>
    <p>{{t('在 Codex 里说「用 DevFlow 自动接力处理任务」并附上任务号，回到这里核对并确认。')}}</p>
-   <details>
+   <details :open="route.query.relay==='1'&&route.query.guide==='1'">
     <summary>{{t('首次使用')}}</summary>
     <ol>
-     <li>{{t('确认插件已连接，在 Codex 里打开任务所在的项目。')}}</li>
+     <li><RouterLink to="/feature-01">{{t('连接插件')}}</RouterLink> · {{locale==='en-US'?'Pair Codex and open the project in Codex.':'配对 Codex，在 Codex 里打开任务所在的项目。'}}</li>
+     <li><RouterLink to="/">{{t('个人工作台')}}</RouterLink> · {{locale==='en-US'?'Choose a task under Assigned to me, copy its handoff prompt and paste it into the project chat.':'在「我执行」中选一项任务，点「复制接力提示词」，粘贴到项目对话。'}}</li>
+     <li>{{locale==='en-US'?'No copy button? Check the plugin’s project and task permissions, your assignment and any blocked dependencies.':'没有复制按钮？请核对插件的项目范围和对话处理权限，确认任务由你执行、前置任务已完成且没有其他会话占用。'}}</li>
      <li>{{t('核对项目、任务、设备、授权时长和接力次数。')}}</li>
      <li>{{t('点「查看并确认」后，保持 Codex 运行。换会话时无需再次确认，交付后由验收人审核。')}}</li>
     </ol>
-    <RouterLink to="/feature-01">{{t('连接插件')}}</RouterLink>
    </details>
   </header>
   <CodexRelayPanel standalone/>

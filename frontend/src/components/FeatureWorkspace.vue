@@ -7,7 +7,7 @@ const props = withDefaults(defineProps<{page: 1 | 2 | 3 | 4 | 5 | 6; showGuide?:
 const guides = {
   1: {
     purpose: '连接客户端，管理设备和项目订阅。',
-    first: '选下方的客户端，按提示安装并配对。首次只开读取权限，回来刷新设备状态。',
+    first: '选择你使用的客户端，按提示安装并配对。首次只开读取权限，回来刷新设备状态。',
     example: '例如，换电脑后在这里核对新设备是否已连接。',
     prompt: '请通过 DevFlow 读取我的工作台，列出我能看到的待办。如果未连接，告诉我怎样配对。'
   },
@@ -60,10 +60,10 @@ async function copy(){
 
 <template>
   <div class="feature-workspace">
-    <header v-if="showGuide!==false" class="page-guide">
-    <p class="purpose">{{t(guide.purpose)}}</p>
-    <details class="feature-intro">
-      <summary>{{t('使用帮助与示例')}}</summary>
+    <slot/>
+    <details v-if="showGuide" :key="page" class="page-guide feature-intro">
+      <summary>{{t('使用帮助')}}<span v-if="page===5">{{t('换设备前，先确认原设备已停止。')}}</span></summary>
+      <p class="purpose">{{t(guide.purpose)}}</p>
       <div class="guide-columns">
         <div class="web-guide">
           <strong>{{t('使用步骤')}}</strong>
@@ -80,8 +80,6 @@ async function copy(){
         </div>
       </div>
     </details>
-    </header>
-    <slot/>
   </div>
 </template>
 
@@ -93,22 +91,21 @@ async function copy(){
   color:var(--ink);font-size:14px;line-height:1.5;
   padding:0 0 12px;container-type:inline-size
 }
-.page-guide{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 16px;padding:0 0 6px;border-bottom:1px solid var(--line);margin:0 0 14px}
-.purpose{flex:1 1 330px;min-width:0;margin:0;padding:6px 0;color:var(--muted);font-size:13px}
-.feature-intro{max-width:100%;min-width:0}
-.feature-intro[open]{flex-basis:100%}
-.feature-intro summary{width:fit-content;color:var(--accent);cursor:pointer;font-size:13px;padding:6px 0}
-.guide-columns{display:grid;grid-template-columns:1fr 1fr;gap:22px;padding:6px 0 16px}
+.page-guide{min-width:0;margin-top:12px;border-top:1px solid var(--line);font-size:13px}
+.page-guide summary{width:fit-content;max-width:100%;color:var(--accent);cursor:pointer;padding:9px 0}
+.page-guide summary span{margin-inline-start:12px;color:var(--muted)}
+.purpose{margin:0 0 6px}
+.guide-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;padding:6px 0 16px;font-size:14px}
 .codex-guide{border-left:1px solid var(--line);padding-left:20px}
 .guide-actions{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
 .guide-columns strong{line-height:28px}
 .guide-columns p{margin:4px 0;user-select:text}
 .guide-columns small{font-size:13px;color:var(--muted)}
 .guide-actions button{font:inherit;font-size:13px;cursor:pointer;padding:3px 9px;background:white;color:var(--accent);border:1px solid var(--line);border-radius:6px}
+.guide-actions button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .guide-actions button:hover{border-color:var(--accent)}
 @container (max-width:599px){
- .purpose{padding-bottom:0}
- .guide-columns{grid-template-columns:1fr;gap:12px}
+ .guide-columns{grid-template-columns:minmax(0,1fr);gap:12px}
  .codex-guide{border:0;padding:0}
 }
 

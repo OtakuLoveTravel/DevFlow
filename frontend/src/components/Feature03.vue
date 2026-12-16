@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import FeatureWorkspace from './FeatureWorkspace.vue'
-import {ref} from 'vue'
+import {computed,ref} from 'vue'
 import {useRoute} from 'vue-router'
 import {useWorkspace} from '../stores/workspace'
 import {label as l} from '../feature03'
@@ -13,9 +13,10 @@ const store=useWorkspace(), route=useRoute()
 const project=ref(store.projects.find(p=>p.id===route.query.project)?.id||store.projectId||store.projects[0]?.id||'')
 const dateParam=(key:string)=>typeof route.query[key]==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(route.query[key])?route.query[key]:''
 const tab=ref('inbox')
+const viewer=computed(()=>store.user?.role==='viewer')
 </script>
 <template>
-<FeatureWorkspace :page="3" :show-guide="!route.query.project">
+<FeatureWorkspace :page="3" :show-guide="!viewer&&!route.query.project">
 
  <section class="messages" :key="store.user?.id">
   <template v-if="route.query.project">
@@ -23,11 +24,11 @@ const tab=ref('inbox')
    <ScheduleBoard :initial="project" :start="dateParam('start')" :end="dateParam('end')" @select="project=$event"/>
   </template>
   <template v-else>
-  <nav :aria-label="l('消息与协作','Messages and planning')">
+  <nav v-if="!viewer" :aria-label="l('消息与协作','Messages and planning')">
    <button v-for="(title,key) in {inbox:l('待处理消息','Inbox'),rules:l('提醒规则','Reminders')}"
     :key="key" :aria-pressed="tab===key" @click="tab=key">{{title}}</button>
   </nav>
-  <InboxPanel v-if="tab==='inbox'"/>
+  <InboxPanel v-if="viewer||tab==='inbox'" :key="String(viewer)" :viewer="viewer"/>
   <WorkflowRules v-else-if="tab==='rules'"/>
   </template>
  </section>

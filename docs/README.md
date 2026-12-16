@@ -8,7 +8,7 @@
 
 ## 快速找到要做的事
 
-- 日常工作可先读[六页操作图解（Word）](DevFlow-日常工作与自动接力指南-v1.1.3.docx)和[桌面版安装与常见问题](desktop.md)。
+- 日常工作可先读[六页操作图解（Word）](DevFlow-日常工作与自动接力指南-v1.1.5.docx)和[桌面版安装与常见问题](desktop.md)。
 - 在智能体里办事请看[插件接入](agent-plugins.md)、[一次授权与逐步确认的实测](parallel/codex-native.md)。
 - 主管可看[虚拟办公室使用说明](office-floor.md)和[权限与离职交接](parallel/offboarding.md)。
 - 核对哪些已实现、哪些还待实机验证，请看[按 F01～F20 核对设计](parallel/design-audit.md)。

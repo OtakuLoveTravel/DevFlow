@@ -153,8 +153,8 @@ describe('个人与团队阶段报告',()=>{
   expect(state.saveWarning).toContain('周期')
   app.unmount()
  })
- it('邮件链接按授权打开指定历史版本，导出绑定相同版本',async()=>{
-  const query={report_type:'personal',cadence:'monthly',team_id:'other',date:'2026-11-01',user_id:'u',snapshot_id:'older'}
+ it.each([{}, {tab:'personal'}])('邮件链接按授权打开指定历史版本，导出绑定相同版本 %j',async link=>{
+  const query={...link,report_type:'personal',cadence:'monthly',team_id:'other',date:'2026-11-01',user_id:'u',snapshot_id:'older'}
   const {state,app}=mount(ReportsPanel,'member',{query})
   await flush()
   expect(state.params()).toMatchObject({report_type:'personal',team_id:'other',user_id:'u',date:'2026-11-01',cadence:'monthly'})
@@ -210,7 +210,7 @@ describe('个人与团队阶段报告',()=>{
   expect(state.error).toBe('')
   app.unmount()
  })
- it('从任务返回恢复日报选择，仅保留筛选条件并重新请求正文',async()=>{
+ it.each([{}, {tab:'team'}])('从任务返回恢复日报选择，仅保留筛选条件并重新请求正文 %j',async query=>{
   const cached=new Map<string,string>()
   vi.stubGlobal('sessionStorage',{setItem:(key:string,value:string)=>cached.set(key,value),getItem:(key:string)=>cached.get(key)})
   const old=mount(ReportsPanel)
@@ -218,8 +218,9 @@ describe('个人与团队阶段报告',()=>{
   await flush()
   old.state.report={tasks:[{title:'不要缓存的正文'}]}
   old.app.unmount()
-  const current=mount(ReportsPanel)
+  const current=mount(ReportsPanel,'manager',{query})
   await flush()
+  expect(posts()).toHaveLength(0)
   expect(current.state.tab).toBe('daily')
   expect(current.state.params()).toEqual({date:'2026-12-11',team_id:'other',report_type:'team'})
   expect(JSON.stringify([...cached])).not.toContain('不要缓存的正文')

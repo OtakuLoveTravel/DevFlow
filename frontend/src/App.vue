@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {locale,t} from './i18n'
-import {desktop,syncDesktopLanguage} from './desktop'
+import {desktop,syncDesktopLanguage,hasUnsavedDraft} from './desktop'
 import DevFlowMark from './components/DevFlowMark.vue'
 import LanguageSwitch from './components/LanguageSwitch.vue'
 import MobileInstall from './components/MobileInstall.vue'
@@ -93,7 +93,20 @@ const workspaceRole=computed(()=>viewer.value?t('只读成员'):store.user?.role
 watch(()=>route.fullPath,()=>{menu.value=false})
 const dateText=today()
 async function login(){logging.value=true;try{await store.login(loginForm.value.identifier,loginForm.value.password);loginForm.value.password=''}catch(e){ElMessage.error((e as Error).message)}finally{logging.value=false}}
-async function logout(){try{await store.logout();loginForm.value={identifier:'',password:''};menu.value=false;await router.replace('/')}catch(e){ElMessage.error((e as Error).message)}}
+const signingOut=ref(false)
+async function logout(){
+ if(signingOut.value)return
+ if(hasUnsavedDraft()&&!window.confirm(locale.value==='en-US'
+  ?'Sign out and discard your unsaved changes?':'退出登录会丢失未保存的内容。确定退出吗？'))return
+ signingOut.value=true
+ try{
+  await store.logout()
+  loginForm.value={identifier:'',password:''}
+  menu.value=false
+  await router.replace('/')
+ }catch(e){ElMessage.error((e as Error).message)}
+ finally{signingOut.value=false}
+}
 async function newTask(){if(activePath.value!='/tasks')await router.push('/tasks');createKey.value++}
 const passwordForm=ref({current:'',next:'',confirm:''}),changingPassword=ref(false)
 watch(()=>store.user?.id,()=>{
@@ -198,7 +211,7 @@ onMounted(()=>store.restore())
     <TasksPanel v-else-if="activePath==='/tasks'||activePath==='/mine'" :mine="activePath==='/mine'" :create-key="createKey"/>
     <TimelinePanel v-else-if="activePath==='/timeline'"/>
     <DocumentsPanel v-else-if="activePath==='/documents'"/>
-    <ReportsPanel v-else-if="activePath==='/reports'" :query="route.query"/>
+    <ReportsPanel v-else-if="activePath==='/reports'" :query="route.query" @navigate="query=>router.replace({path:'/reports',query})"/>
     <OrganizationPanel v-else-if="current && activePath==='/organization'"/>
     <DeploymentsPanel v-else-if="activePath==='/deployments'"/>
     <CustomersPanel v-else-if="current && (activePath==='/customers'||activePath==='/branches')" :mode="activePath==='/customers'?'customers':'branches'"/>
@@ -224,10 +237,10 @@ onMounted(()=>store.restore())
 </template>
 <style>
 .workspace-links{display:flex;flex:none;flex-wrap:wrap;gap:0 20px;border-bottom:1px solid #dce8e2}
-.workspace-links a,.viewer-notice{max-width:42em;padding:12px 0;line-height:1.6;overflow-wrap:anywhere}
+.viewer-notice{max-width:42em;padding:12px 0;line-height:1.6;overflow-wrap:anywhere}
 .viewer-notice p{margin:0 0 8px}
 .viewer-notice a{color:var(--accent)}
-.batch-link{color:#48645a;font-size:14px;text-decoration:none}
+.workspace-links a,.batch-link{color:#48645a;font-size:14px;text-decoration:none}
 .workspace-links a{padding:6px 0 10px;border-bottom:2px solid transparent}
 .workspace-links a[aria-current],.workspace-links a:hover,.batch-link{color:var(--accent);border-color:currentColor;font-weight:600}
 .batch-link{margin-left:14px;font-size:13px}

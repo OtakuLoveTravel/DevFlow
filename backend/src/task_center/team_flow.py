@@ -231,6 +231,7 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
     from task_center.execution_records import Handoff
     transfers = dict(db.execute(select(Handoff.task_id, Handoff.state).where(
         Handoff.task_id.in_(tasks), Handoff.state.in_(('frozen', 'ready')))).all())
+    downstream = {}
     unassigned = []
     work = defaultdict(list)
     waiting = defaultdict(list)
@@ -252,7 +253,28 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
                     needs_review=binding.get('needs_review', False),
                     received=binding.get('received', [dep for dep in deps if dep in accepted and dep in tasks]),
                     missing=binding.get('missing', [dep for dep in deps if dep not in accepted and dep in tasks]),
-                    deliveries=versions[key], next_actions=[])
+                    deliveries=versions[key], next_actions=[], next_steps=[])
+        # Preserve graph edges, including history. Only unfinished visible work gets a next step.
+        if status != 'cancelled' and (active or node['needs_review']):
+            review = status == 'pending_review' or node['needs_review']
+            if status == 'paused' or task['project_status'] == 'paused':
+                phase = 'paused'
+            elif not binding.get('ready',True) or (status == 'todo' and not accepted.issuperset(task['dependency_ids'])):
+                phase = 'waiting'
+            elif node['needs_review']:
+                phase = 'recheck'
+            elif blocked:
+                phase = 'blocked'
+            elif key in transfers:
+                phase = 'transfer' if transfers[key] == 'ready' else 'frozen'
+            elif review:
+                phase = 'review'
+            elif status == 'in_progress':
+                phase = 'in_progress'
+            else:
+                phase = 'unassigned' if needs_claim else 'ready'
+            downstream[key] = dict(task_id=key, state=phase,
+                                   owner_id=task['acceptor_id'] if review else task['assignee_id'])
         nodes.append(node)
         signal_unknown = status == 'in_progress' and any(
             s['current'] and s['state'] == 'unknown' for s in node['sessions'])
@@ -295,7 +317,10 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
                           queue=queue, waiting=waiting[user_id]))
     by_id = {node['id']:node for node in nodes}
     for edge in edges:
-        by_id[edge['from_id']]['next_actions'].append(edge['to_id'])
+        if edge['to_id'] in downstream:
+            source = by_id[edge['from_id']]
+            source['next_actions'].append(edge['to_id'])
+            source['next_steps'].append(downstream[edge['to_id']])
     return dict(as_of=now(), desks=desks, handoffs=events, unassigned=unassigned,
                 nodes=nodes, edges=edges, decisions=decisions, cursor=cursor)
 

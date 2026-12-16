@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import {computed,onMounted,onUnmounted,ref} from 'vue'
 import {api,query} from '../api/client'
-import {fmtDate,statusLabel,type Row} from '../domain'
+import {fmtDate,statusLabel,isOverdue,today,type Row} from '../domain'
 import {locale,t} from '../i18n'
 import {useWorkspace} from '../stores/workspace'
 import {copyInstallText} from '../pluginInstall'
-import {relayPrompt,relayLabel,relayNext} from '../desktop'
+import {relayPrompt,relayPhase,relayLabel,relayNext} from '../desktop'
 import {Refresh,ArrowRight,CopyDocument} from '@element-plus/icons-vue'
 
 const store=useWorkspace()
@@ -15,7 +15,21 @@ const reviewMode=ref(false),relayFailed=ref(false),workFailed=ref(false),reviewF
 let initialized=false
 const deliveryPath=(row:Row)=>row.delivery_id?{path:detailPath(row.id),query:{delivery:row.delivery_id}}:detailPath(row.id)
 const shown=computed(()=>reviewMode.value?review.value:work.value)
-const moment=computed(()=>new Intl.DateTimeFormat(locale.value,{month:'short',day:'numeric',weekday:'long',timeZone:'Asia/Shanghai'}).format(new Date(work.value?.as_of||Date.now())))
+const day=ref(today())
+let midnight:ReturnType<typeof setTimeout>
+function scheduleDay(){
+ clearTimeout(midnight)
+ day.value=today()
+ const next=Date.parse(day.value+'T00:00:00+08:00')+86400000
+ midnight=setTimeout(()=>{scheduleDay();void refresh()},Math.max(1000,next-Date.now()))
+}
+function deadline(row:Row){
+ if(!row.due_date)return t('未设期限')
+ if(isOverdue(row,day.value))return t('已逾期')
+ if(row.due_date===day.value&&row.status!=='paused'&&row.project_status!=='paused')return t('今天到期')
+ return ''
+}
+const moment=computed(()=>new Intl.DateTimeFormat(locale.value,{month:'short',day:'numeric',weekday:'long',timeZone:'Asia/Shanghai'}).format(new Date(day.value+'T00:00:00+08:00')))
 const detailPath=(id:string)=>'/tasks/'+encodeURIComponent(id)
 let request:AbortController|undefined
 const writable=computed(()=>store.user?.role!=='viewer')
@@ -48,7 +62,7 @@ async function refresh(){
    return null
   }
   const [current,waiting,list,today]=await Promise.all([
-   api('/workbench'+query({view:'execute',...scope}),'GET',undefined,{signal}).catch(optional),
+   api('/workbench'+query({view:'execute',due_first:true,...scope}),'GET',undefined,{signal}).catch(optional),
    api('/workbench'+query({view:'review',phase:'review',...scope}),'GET',undefined,{signal}).catch(optional),
    writable.value?api('/workbench/relays?include_pending=true','GET',undefined,{signal}).catch(optional):[],
    writable.value&&!scoped.value?api('/today/plan','GET',undefined,{signal}).catch(optional):undefined
@@ -71,11 +85,13 @@ async function refresh(){
  }finally{busy.value=false}
 }
 onMounted(()=>{
+ scheduleDay()
  void refresh()
  window.addEventListener('focus',refresh)
  document.addEventListener('visibilitychange',refresh)
 })
 onUnmounted(()=>{
+ clearTimeout(midnight)
  request?.abort()
  window.removeEventListener('focus',refresh)
  document.removeEventListener('visibilitychange',refresh)
@@ -127,10 +143,12 @@ async function copy(row:Row){
        <small>{{row.number}} · {{row.project}}<template v-if="row.delivery_version"> · v{{row.delivery_version}}</template></small>
       </div>
       <div>
-       <span :class="{'in-progress':row.status==='in_progress'}">{{row.relay?relayLabel(row.relay.state):statusLabel(row.status)}}</span>
+       <span :class="{'in-progress':row.status==='in_progress'}">{{row.relay?relayLabel(relayPhase(row.relay)):statusLabel(row.status)}}</span>
        <small v-if="row.status==='in_progress'">{{row.progress}}%</small>
       </div>
-      <time>{{row.due_date||'—'}}</time>
+      <div class="deadline" :class="{overdue:isOverdue(row,day)}">
+       {{deadline(row)}}<time v-if="row.due_date" :datetime="row.due_date">{{row.due_date}}</time>
+      </div>
       <div class="actions">
        <RouterLink v-if="reviewMode" :to="deliveryPath(row)">{{row.delivery_id?t('查看交付'):t('查看任务')}}</RouterLink>
        <RouterLink v-else-if="row.status==='todo'&&!row.relay" :to="detailPath(row.id)">{{t('查看任务')}}</RouterLink>
@@ -151,13 +169,13 @@ async function copy(row:Row){
     <p v-if="relayFailed" role="alert">{{t('暂时无法读取接力记录，请刷新重试。')}}</p>
     <p v-else-if="!recent.length&&!!work&&!error" class="empty">
      {{eligible?t('在待办中复制接力提示词，粘贴到 Codex 开始。'):t('暂无接力记录')}}
-     <RouterLink v-if="!eligible" to="/automation?relay=1">{{t('如何开始接力')}}</RouterLink>
+     <RouterLink v-if="!eligible" to="/automation?relay=1&guide=1">{{t('如何开始接力')}}</RouterLink>
     </p>
     <article v-for="r in recent" :key="r.relay_id" class="recent">
-     <small>{{r.number}} · {{relayLabel(r.state,r.task_status)}}</small>
+     <small>{{r.number}} · {{relayLabel(relayPhase(r),r.task_status)}}</small>
      <RouterLink :to="'/office?task='+r.task_id" class="subject">{{r.title}}</RouterLink>
      <RouterLink v-if="r.state==='pending'" :to="{path:'/automation',query:{relay:'1',review:r.relay_id}}">{{t('查看并确认')}}</RouterLink>
-     <span v-else-if="r.task_status!=='accepted'">{{relayNext(r.state,r.task_status)}}</span>
+     <span v-else-if="r.task_status!=='accepted'">{{relayNext(relayPhase(r),r.task_status)}}</span>
     </article>
    </aside>
   </div>
@@ -194,6 +212,8 @@ header a,.actions a,.actions button,.notice button{color:#166553;font-size:13px}
 .subject{display:block;color:#1d302c;font-weight:550}
 small,.recent span,time{display:block;color:#667772;font-size:13px;font-weight:400}
 small{margin-top:4px}
+.deadline{color:#476356;font-size:13px;line-height:1.5}
+.overdue,.overdue time{color:#a54123}
 .in-progress{color:#166553}
 .actions{display:grid;gap:5px;justify-items:start}
 .actions button{text-align:left}
@@ -205,5 +225,5 @@ h2{font-size:15px;margin:0;font-weight:600}
 [role=alert]{color:#a54123}
 .empty{font-size:13px;color:#667772;padding:24px 0;margin:0}
 @container (max-width:900px){.home-grid{grid-template-columns:1fr;gap:20px}.desk-tools{padding-bottom:12px}}
-@container (max-width:590px){.task{grid-template-columns:1fr 88px;align-items:start}.task.head{display:none}.actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:14px}}
+@container (max-width:590px){.task{grid-template-columns:minmax(0,1fr) 88px;align-items:start}.task.head{display:none}.actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:14px}}
 </style>

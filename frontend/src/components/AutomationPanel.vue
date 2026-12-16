@@ -58,16 +58,24 @@ watch(()=>props.preview,value=>{
 },{immediate:true})
 watch([guide,client,data],()=>{consent.value=false;generated.value=false},{flush:'sync'})
 watch(consent,()=>{generated.value=false},{flush:'sync'})
-const prompt=computed(()=>consent.value&&generated.value&&guide.value&&writable.value?
+const prompt=computed(()=>!checking.value&&consent.value&&generated.value&&guide.value&&writable.value?
   subscriptionPrompt(data.value?.subscription_url??null,client.value):'')
-const allTasks = computed(() => executionRows(data.value?.tasks||[],localDevices.value?.devices||[],
-  localDevices.value?.requests||[],Array.isArray(relays.value)?relays.value:[],now.value))
+const unverified=computed(()=>deviceError.value||relayError.value)
+const checking=computed(()=>readExecution()&&(!localDevices.value||!Array.isArray(relays.value)))
+const allTasks = computed<Row[]>(() => {
+  if(checking.value)return (data.value?.tasks||[]).map(task=>{
+    if(task.status==='paused')return {...task,phase:'paused'}
+    return ['review','peer','blocked'].includes(task.phase)?task:{...task,phase:'unknown'}
+  })
+  return executionRows(data.value?.tasks||[],localDevices.value?.devices||[],
+  localDevices.value?.requests||[],Array.isArray(relays.value)?relays.value:[],now.value)
+})
 // 仅在下一条记录到期时更新本页标记，不轮询服务。数据变化或卸载会撤销旧定时器。
 onMounted(()=>watch([allTasks,view,guide],([rows],_,cleanup)=>{
   if(view.value!=='execute'&&!guide.value)return
   let next=Infinity
   for(const row of rows){
-    const dates=[row.lease_expires_at,row.relay?.expires_at,row.request?.expires_at]
+    const dates=[row.lease_expires_at,row.relay?.expires_at,row.relay?.signal_valid_until,row.request?.expires_at]
     for(const value of dates){
       const expires=Date.parse(value)
       if(expires>now.value&&expires<next)next=expires
@@ -78,9 +86,9 @@ onMounted(()=>watch([allTasks,view,guide],([rows],_,cleanup)=>{
   cleanup(()=>clearTimeout(timer))
 },{immediate:true}))
 const stageNames=computed<Record<string,string>>(()=>({...phaseNames, ready:t('待领取'),missing:t('待补充'),
-  queued:t('等待指定设备'),dispatchIssue:t('需重新指定'),relay:t('Codex 自动接力'),stale:t('需刷新'),paused:t('已暂停')}))
+  handoff:t('设备交接中'),queued:t('等待指定设备'),dispatchIssue:t('需重新指定'),relay:t('Codex 自动接力'),stale:t('需刷新'),paused:t('已暂停'),
+  unknown:unverified.value?t('需刷新'):t('正在核对本人授权和执行记录…')}))
 const summary=computed(()=>clientSummary(allTasks.value))
-const unverified=computed(()=>deviceError.value||relayError.value)
 watch(view,tab=>{
   if(tab==='execute')now.value=Date.now()
 })
@@ -188,7 +196,7 @@ async function copyPrompt() {
         <RouterLink v-if="writable" class="install-link" to="/automation?install=codex">{{ t('安装插件') }}</RouterLink>
       </div>
     </section>
-    <CodexRelayPanel v-if="writable"/>
+    <CodexRelayPanel v-if="writable" @revoked="reload"/>
     <section v-if="guide&&writable" class="box guide" tabindex="0" :aria-label="t('接入客户端指引')">
       <h3>{{ t('可选 · 配置本机自动执行') }}</h3>
       <div class="actions choices">
@@ -207,6 +215,7 @@ async function copyPrompt() {
             <span v-if="row.gaps?.length" class="warning"> · {{row.gaps.map(gapLabel).join(' / ')}}</span>
           </p>
         </div>
+        <p v-else-if="checking">{{unverified?t('未能核对设备指定或接力状态，请刷新后查看。'):t('正在核对本人授权和执行记录…')}}</p>
         <p v-else>{{t('当前范围内暂无待检查的执行候选。')}}</p>
       </div>
       <h3>{{t('2 · 核对本机执行条件')}}</h3>
@@ -224,7 +233,7 @@ async function copyPrompt() {
       <p v-if="client === 'codex'">{{ t('保持桌面端在线，检查固定心跳和每分钟监督服务。扫描会话放在项目外，开发会话在对应项目下。') }}</p>
       <p v-else>{{ t('安装器自动注册 macOS 登录服务或 Windows 计划任务。请确认运行账户能找到 CLI，并具备开发、测试和提交权限。') }}</p>
       <h3>{{t('3 · 由本人决定是否启用')}}</h3>
-      <template v-if="writable&&data?.subscription_url">
+      <template v-if="writable&&data?.subscription_url&&!checking">
         <label><input type="checkbox" v-model="consent">{{t('我选择在本机配置 {client} 执行器，已了解首次安装会注册调度并立即扫描。',{client:clients[client]})}}</label>
         <p>{{t('执行可能消耗第三方额度，未上报费用不代表免费。')}}</p>
         <button type="button" :disabled="!consent" @click="generated=true">{{t('生成启用指引')}}</button>
@@ -251,7 +260,7 @@ async function copyPrompt() {
     </div>
     <WorkbenchRows v-if="view!=='execute'" ref="otherRows" :key="view+path+store.user?.id" :view="view" @open="showTask"/>
     <section v-else-if="loading" class="box" role="status">{{ t('正在核对本人授权和执行记录…') }}</section>
-    <section v-else-if="error" class="box" role="alert">{{ error }} <button type="button" @click="refresh">{{ t('重试') }}</button></section>
+    <section v-else-if="error" class="box" role="alert">{{ error }} <button type="button" @click="reload">{{ t('重试') }}</button></section>
     <div v-else-if="data" class="columns">
       <section class="tasks box">
         <p v-if="unverified" role="alert" class="warning">{{t('未能核对设备指定或接力状态，请刷新后查看。')}}</p>
@@ -275,8 +284,12 @@ async function copyPrompt() {
             · {{task.phase==='queued'?fmtDate(task.request.expires_at)+' '+t('到期'):t('可重新指定设备，或取消指定后恢复自动领取。')}}
           </p>
           <p v-if="task.relay">{{task.relayLabel}} · {{fmtDate(task.relay.expires_at)}} {{t('到期')}}</p>
+          <p v-else-if="task.phase==='handoff'">
+            {{task.handoff_state==='frozen'?t('等待原设备停止并同步。'):t('原设备已停止，等待新设备接手。')}}
+            <RouterLink class="link" :to="{path:'/feature-05',query:{task:task.id}}">{{t('查看交接进度')}}</RouterLink>
+          </p>
           <p v-else-if="task.phase==='stale'" class="warning">{{t('上次记录已到期，请刷新确认最新进展。')}}</p>
-          <div v-else-if="task.gaps?.length" class="actions gaps">
+          <div v-else-if="task.phase!=='unknown'&&task.gaps?.length" class="actions gaps">
             <button v-for="item in task.remedies || task.gaps.map((label:string)=>({action:'detail',label}))"
               :key="item.action+item.label" type="button" @click="repair(item.action,task)">{{ gapLabel(item.label) }}</button>
           </div>
@@ -285,7 +298,7 @@ async function copyPrompt() {
           <p v-else-if="task.phase === 'running'">{{t('最近回报 ')}}{{fmtDate(task.last_report?.created_at)}} · {{task.progress}}%</p>
           <p v-else-if="task.phase === 'review'">{{ t('已送验，等待人工验收。') }}</p>
           <p v-if="task.return_reason" class="evidence"><b>{{ t('退回原因') }}</b>　{{ task.return_reason }}</p>
-          <p v-if="task.lease_expires_at&&task.phase!=='stale'">{{ t('领取有效期至') }} {{ fmtDate(task.lease_expires_at) }}</p>
+          <p v-if="task.lease_expires_at&&task.phase!=='stale'&&task.phase!=='unknown'">{{ t('领取有效期至') }} {{ fmtDate(task.lease_expires_at) }}</p>
           <details v-if="task.last_report || task.delivery" :key="task.id + task.last_report?.created_at">
             <summary>{{ t('执行记录') }}{{ task.last_report ? t(' · 最近回报 ') + fmtDate(task.last_report.created_at) : '' }}{{ task.delivery ? t(' · 交付 v') + task.delivery.version : '' }}</summary>
             <p v-if="task.last_report">{{ task.last_report.action === 'submit' ? t('客户端已送验') : t('客户端回报') }}　{{ task.last_report.note }}</p>
@@ -301,8 +314,8 @@ async function copyPrompt() {
 
           <div class="actions task-actions">
             <button class="link" type="button" @click="showTask(task.id)">{{ t('任务操作') }}</button>
-            <button v-if="task.allowed_actions?.includes('progress')" class="link" type="button" @click="showTask(task.id,'progress')">{{t('更新进展')}}</button>
-            <button v-if="task.allowed_actions?.includes('submit')" class="link" type="button" @click="showTask(task.id,'submit')">{{t('提交验收')}}</button>
+            <button v-if="!task.handoff_state&&task.allowed_actions?.includes('progress')" class="link" type="button" @click="showTask(task.id,'progress')">{{t('更新进展')}}</button>
+            <button v-if="!task.handoff_state&&task.allowed_actions?.includes('submit')" class="link" type="button" @click="showTask(task.id,'submit')">{{t('提交验收')}}</button>
             <button v-if="writable&&task.request" class="link" type="button" @click="devices={target:task}">{{t('管理指定设备')}}</button>
             <button v-if="writable&&task.phase==='ready'&&task.confirmed&&!unverified&&localDevices&&relays" class="link" type="button" @click="devices={target:task}">{{t('指定执行设备')}}</button>
             <button v-if="writable && task.confirmed && task.allowed_actions?.includes('set_ai_execution')" class="link" type="button" @click="showTask(task.id,'set_ai_execution')">{{ t('本人已确认 · 管理 AI 授权') }}</button>

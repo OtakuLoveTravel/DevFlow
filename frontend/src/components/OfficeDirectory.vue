@@ -22,7 +22,7 @@ const rows=computed(()=>props.desks.map(d=>{
  return {d,groups,latest,score:groups[3].length+groups[4].length}
 }).sort((a,b)=>b.score-a.score))
 function responsible(n:OfficeSnapshot['nodes'][number]) {
- return n.job?.review&&n.job.root_id===n.id?n.acceptor_id:n.assignee_id
+ return n.needs_review||n.status==='pending_review'||(n.job?.review&&n.job.root_id===n.id)?n.acceptor_id:n.assignee_id
 }
 const jobs=computed(()=>{
  const byRoot=new Map<string,OfficeSnapshot['nodes']>()
@@ -63,7 +63,7 @@ const date=(stamp:string)=>new Date(stamp).toLocaleString(locale.value,{timeZone
      <button v-for="n in flow.list" :key="n.id" @click="$emit('open',n.id)">
       <b>{{n.job?.name}}</b> · {{n.mode==='ai'?'AI':n.mode==='human'?(en?'Human':'真人'):(en?'Hybrid':'人机协作')}}<br>
       {{n.position}} · {{names.get(responsible(n)??'')||'—'}}<br>
-      {{n.number}} · {{n.needs_review?(en?'Delivery needs review':'待复核交付'):statusLabel(n.status)}} · {{en?'Limit':'并发上限'}} {{n.job?.concurrency}}
+      {{n.number}} · {{n.needs_review?(en?'Recheck delivery':'交付待复核'):statusLabel(n.status)}} · {{en?'Limit':'并发上限'}} {{n.job?.concurrency}}
       <strong v-if="n.job?.review">{{en?'Manual gate':'人工关口'}}</strong>
      </button>
     </div>
@@ -76,7 +76,7 @@ const date=(stamp:string)=>new Date(stamp).toLocaleString(locale.value,{timeZone
     <div class="lane">
      <button v-for="n in lane.nodes" :key="n.id" @click="$emit('open',n.id)">
       <b>{{n.number}}</b> · {{n.title}}<br>
-      {{n.needs_review?(en?'Delivery needs review':'待复核交付'):statusLabel(n.status)}} · {{names.get((n.status==='pending_review'?n.acceptor_id:n.assignee_id)??'')||'—'}}
+      {{n.needs_review?(en?'Recheck delivery':'交付待复核'):statusLabel(n.status)}} · {{names.get(responsible(n)??'')||'—'}}
      </button>
     </div>
    </section>

@@ -6,11 +6,14 @@ import {locale,t} from '../src/i18n'
 import {useWorkspace} from '../src/stores/workspace'
 import AutomationPanel from '../src/components/AutomationPanel.vue'
 
+const relayFailure=vi.hoisted(()=>({failed:false,transfer:''}))
 vi.mock('../src/components/CodexRelayPanel.vue',()=>({default:{render:()=>null}}))
 vi.mock('../src/automation',async importOriginal=>({
  ...await importOriginal<typeof import('../src/automation')>(),
  useAutomationData:(path:()=>string)=>{
+   if(path()==='/workbench/relays'&&relayFailure.failed)return {error:shallowRef('offline'),value:shallowRef(null)}
    const row={id:'task',phase:'ready',version:1,number:'T1',title:'Export',project:'Web',type:'development',confirmed:true,gaps:[]}
+   if(relayFailure.transfer)Object.assign(row,{phase:'handoff',handoff_state:relayFailure.transfer})
    const request={device_id:'d',task_id:'task',status:'expired',expected_version:1,expires_at:'2020-01-01T00:00:00Z'}
    const devices=[
     {id:'d',client:'codex',name:'Worker',online:true,enabled:false,capabilities:['execute']},
@@ -20,12 +23,12 @@ vi.mock('../src/automation',async importOriginal=>({
     path()==='/workbench/relays'?[]:{tasks:[row,{...row,id:'b',title:'Tests',phase:'review'}],projects:[],subscription_url:'https://test.invalid'})}
  },
 }))
-afterEach(()=>{locale.value='zh-CN'})
+afterEach(()=>{locale.value='zh-CN';relayFailure.failed=false;relayFailure.transfer=''})
 async function render(role:string,preview?:string){
  const pinia=createPinia()
  useWorkspace(pinia).user={id:'u',role}
  const app=createSSRApp(AutomationPanel,{preview}).use(pinia)
- app.component('RouterLink',{template:'<a><slot/></a>'})
+ app.component('RouterLink',{props:['to'],template:`<a :href="typeof to==='string'?to:to.path+'?task='+to.query.task"><slot/></a>`})
  app.component('el-dialog',{render:()=>null})
  return renderToString(app)
 }
@@ -79,5 +82,30 @@ it('只在最近的领取或指定请求到期时改变本地展示，卸载清�
  }finally{
   vi.useRealTimers()
   vi.unstubAllGlobals()
+ }
+})
+
+it('接力状态未核对时保留任务，不误报待领取、过期指定或允许派发',async()=>{
+ relayFailure.failed=true
+ const html=await render('member','codex')
+ expect(html).toContain('Export')
+ expect(html).toContain(t('未能核对设备指定或接力状态，请刷新后查看。'))
+ expect(html).toContain(t('需刷新'))
+ expect(html).toContain(t('已送验，等待人工验收。'))
+ for(const key of ['等待指定设备','指定执行设备','管理指定设备','生成启用指引','已授权，等待客户端核查并领取。']){
+  expect(html).not.toContain(t(key))
+ }
+})
+
+it.each(['frozen','ready'])('待交接任务显示进度链接，不允许指定设备或沿用过期派单 %s',async state=>{
+ relayFailure.transfer=state
+ for(const language of ['zh-CN','en-US'] as const){
+  locale.value=language
+  const html=await render('member')
+  expect(html).toContain(t(state==='frozen'?'等待原设备停止并同步。':'原设备已停止，等待新设备接手。'))
+  expect(html).toContain('href="/feature-05?task=task"')
+  expect(html).not.toContain(t('指定执行设备'))
+  expect(html).not.toContain(t('管理指定设备'))
+  if(language==='en-US')expect(html).not.toMatch(/[一-龥]/)
  }
 })

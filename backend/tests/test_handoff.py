@@ -446,3 +446,35 @@ def test_web_progress_names_follow_public_delivery_and_review(mcp_db):
             assert progress['delivery']['review']['result']=='accept'
             assert 'test_evidence' not in progress['delivery']
         assert 'progress' not in read_tool(mcp_db['token'],'get_execution_status',task_id=task['id'])
+
+
+def test_subscription_waits_for_device_handoff_even_after_lease_release(mcp_db, active):
+    from task_center.automation import subscription_overview
+    token = mcp_db['token']
+    dispatcher = client(mcp_db, dispatcher=True)
+    device = register(token)
+    args = stop_args(token, active)
+
+    def dashboard():
+        with mcp_db['factory']() as db:
+            return subscription_overview(db,mcp_db['alice'],None,None,None)['tasks'][0]
+
+    for expected in ('frozen','ready'):
+        if expected=='ready':
+            call(token,'confirm_handoff_stop',**args)
+        item = dashboard()
+        assert item['phase']=='handoff' and item['handoff_state']==expected
+        assert bool(item['lease_expires_at']) == (expected=='frozen')
+        assert not item['gaps'] and not item['remedies']
+        page = dispatch(dispatcher,'get_workbench',{'view':'execute'})['data']
+        assert page['counts']['blocked']==1 and page['counts']['ready']==0
+        row = page['items'][0]
+        assert row['handoff_state']==expected and 'request_run' not in row['allowed_actions']
+        assert not row.get('dispatch_device_ids')
+    with pytest.raises(AppError) as error:
+        call(dispatcher,'request_run',task_id=args['task_id'],expected_version=args['expected_version'],device_id=device['id'])
+    assert error.value.code=='HANDOFF_PENDING'
+    proof = {k:args[k] for k in ('task_id','expected_version','handoff_id','clean','commit')}
+    call(client(mcp_db),'receive_handoff',**proof,workspace_project_id='p1')
+    item = dashboard()
+    assert item['phase'] != 'handoff' and item['lease_expires_at'] and item['handoff_state'] is None

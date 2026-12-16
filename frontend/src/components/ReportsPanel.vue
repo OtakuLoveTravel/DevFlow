@@ -18,6 +18,14 @@ import DailyReportContent from './DailyReportContent.vue'
 import PersonalReports from './PersonalReports.vue'
 
 const props=defineProps<{query?:Row}>()
+const emit=defineEmits<{navigate:[selection:Record<string,string>]}>()
+function selectSection(destination:ReportScope|'analysis'|'activity'|'subscriptions'){
+ if(destination==='subscriptions'&&viewer.value)return
+ if(destination==='team'&&!teamOptions.value.length)return
+ if(destination==='personal'||destination==='team')showReports(destination)
+ else {linkError.value='';tab.value=destination}
+ emit('navigate',{tab:destination})
+}
 const store=useWorkspace(),user=computed<Row>(()=>store.user||{})
 const viewer=computed(()=>user.value.role==='viewer')
 const mounted=ref(false),linkError=ref(''),content=ref<HTMLElement>()
@@ -265,13 +273,24 @@ function restore(){
    const value=cached.dates?.[key]||(key==='daily'?cached.day:key==='weekly'?cached.week:'')
    if(validDate(value))dates[key]=periodStart(key,value)
   }
-  if(['weekly','monthly','daily','subscriptions','analysis'].includes(cached.tab))tab.value=cached.tab
+  if(Object.hasOwn(cadenceNames,cached.cadence))cadence.value=cached.cadence
+  if(['weekly','monthly','daily','subscriptions','analysis','activity'].includes(cached.tab))tab.value=cached.tab
  }catch{/* 浏览器禁用存储时使用默认范围 */}
 }
 function applyQuery(){
  const q=props.query
- if(q?.tab==='activity'){linkError.value='';tab.value='activity';return true}
- if(q?.tab==='subscriptions'){linkError.value='';tab.value='subscriptions';return true}
+ const sectionOnly=q&&!['snapshot_id','report_type','team_id','user_id'].some(key=>key in q)
+ if(sectionOnly&&(q.tab==='activity'||q.tab==='analysis'||(q.tab==='subscriptions'&&!viewer.value))){
+  linkError.value='';tab.value=q.tab;return true
+ }
+ if(sectionOnly&&!(('date' in q)||('cadence' in q))&&(q.tab==='personal'||q.tab==='team')){
+  if(q.tab==='team'&&!teamOptions.value.length){
+   mode.value='report'
+   linkError.value=t('报告链接无效或当前账号无权查看，请核对登录账号和报告范围。')
+   return true
+  }
+  showReports(q.tab);return true
+ }
  if(!q||!['cadence','report_type','team_id','date','user_id','snapshot_id'].some(key=>key in q))return false
  const teams=q.report_type==='team'?teamOptions.value:personalOptions.value
  const validSubject=q.report_type==='team'?!q.user_id:subjectsByTeam.value.get(q.team_id)?.some(m=>m.id===(q.user_id||user.value.id))
@@ -289,37 +308,48 @@ function applyQuery(){
 }
 onMounted(()=>{
  narrowScreen?.addEventListener('change',resizeTools)
- if(typeof window!=='undefined')window.addEventListener('focus',syncDay)
- if(!applyQuery())restore()
+ if(typeof window!=='undefined'){
+  window.addEventListener('focus',syncDay)
+  window.addEventListener('pagehide',saveFilters)
+ }
+ restore()
+ applyQuery()
  mounted.value=true
 })
 watch(()=>props.query,()=>{if(!applyQuery())showReports('personal')})
 watch(()=>user.value.id,()=>{
  invalidate();linkError.value='';mode.value='report';scope.value='personal'
  reportTeam.value=defaultTeam();subject.value=user.value.id||'';normalizeScope()
- if(!applyQuery())restore()
+ restore()
+ applyQuery()
 })
 onBeforeUnmount(()=>{
  narrowScreen?.removeEventListener('change',resizeTools)
- if(typeof window!=='undefined')window.removeEventListener('focus',syncDay)
+ if(typeof window!=='undefined'){
+  window.removeEventListener('focus',syncDay)
+  window.removeEventListener('pagehide',saveFilters)
+ }
+ saveFilters()
  invalidate()
+})
+function saveFilters(){
  if(!user.value.id||linkError.value)return
  try{
-  sessionStorage.setItem(filterKey(),JSON.stringify({tab:tab.value,scope:scope.value,
+  sessionStorage.setItem(filterKey(),JSON.stringify({tab:tab.value,cadence:cadence.value,scope:scope.value,
    reportTeam:reportTeam.value,subject:subject.value,dates}))
  }catch{/* 只保留筛选项，禁用本地存储时不影响报告读取 */}
-})
+}
 </script>
 <template>
  <div class="report-workspace" :lang="locale">
   <div class="report-controls screen-only" :class="{'is-compact':compact&&mode==='report'&&activeTeam&&!linkError}">
    <div class="scope-line">
     <nav class="report-tabs" :aria-label="t('报告范围')">
-     <button type="button" :aria-pressed="mode==='report'&&scope==='personal'" @click="showReports('personal')"><el-icon><User/></el-icon>{{t('个人报告')}}</button>
-     <button v-if="teamOptions.length" type="button" :aria-pressed="mode==='report'&&scope==='team'" @click="showReports('team')"><el-icon><OfficeBuilding/></el-icon>{{t('团队报告')}}</button>
-     <button type="button" :aria-pressed="tab==='activity'" @click="tab='activity'">{{locale==='en-US'?'Work log':'工作记录'}}</button>
-     <button type="button" :aria-pressed="tab==='analysis'" @click="tab='analysis'"><el-icon><DataAnalysis/></el-icon>{{t('周期分析')}}</button>
-     <button v-if="!viewer" type="button" :aria-pressed="tab==='subscriptions'" @click="tab='subscriptions'"><el-icon><Message/></el-icon>{{t('邮件订阅')}}</button>
+     <button type="button" :aria-pressed="mode==='report'&&scope==='personal'" @click="selectSection('personal')"><el-icon><User/></el-icon>{{t('个人报告')}}</button>
+     <button v-if="teamOptions.length" type="button" :aria-pressed="mode==='report'&&scope==='team'" @click="selectSection('team')"><el-icon><OfficeBuilding/></el-icon>{{t('团队报告')}}</button>
+     <button type="button" :aria-pressed="tab==='activity'" @click="selectSection('activity')">{{locale==='en-US'?'Work log':'工作记录'}}</button>
+     <button type="button" :aria-pressed="tab==='analysis'" @click="selectSection('analysis')"><el-icon><DataAnalysis/></el-icon>{{t('周期分析')}}</button>
+     <button v-if="!viewer" type="button" :aria-pressed="tab==='subscriptions'" @click="selectSection('subscriptions')"><el-icon><Message/></el-icon>{{t('邮件订阅')}}</button>
     </nav>
     <div class="subjects" v-if="mode==='report'&&activeTeam&&!linkError">
      <el-select v-if="availableTeams.length>1" v-model="reportTeam" filterable :aria-label="t('选择团队')" :placeholder="t('选择团队')">
@@ -386,13 +416,14 @@ onBeforeUnmount(()=>{
   </div>
   <div class="report-content" ref="content">
    <div v-if="saveWarning" class="notice screen-only" role="alert">{{saveWarning}} <el-button :disabled="running" @click="loadReport">{{t('重新读取')}}</el-button></div>
-   <Feature04 v-if="tab==='activity'" :key="user.id"/>
+   <Feature04 v-if="tab==='activity'" :key="user.id" :read-only="viewer" :selection="props.query"
+     @navigate="details=>emit('navigate',{tab:'activity',...details})"/>
    <ReportAnalysis v-else-if="tab==='analysis'" :key="user.id"/>
    <PersonalReports v-else-if="tab==='subscriptions'" :key="user.id" :team-id="reportTeam" :cadence="cadence" :scope="scope"/>
-   <div v-else-if="linkError" class="notice" role="alert">{{linkError}} <el-button @click="showReports('personal')">{{t('查看个人报告')}}</el-button></div>
+   <div v-else-if="linkError" class="notice" role="alert">{{linkError}} <el-button @click="selectSection('personal')">{{t('查看个人报告')}}</el-button></div>
    <el-skeleton v-else-if="!mounted||busy" class="preview-placeholder" :rows="9" animated/>
    <el-empty v-else-if="!eligible" :description="t('当前账号暂无可选的报告团队')" :image-size="72">
-    <el-button @click="tab='analysis'">{{t('查看周期分析')}}</el-button>
+    <el-button @click="selectSection('analysis')">{{t('查看周期分析')}}</el-button>
    </el-empty>
    <div v-else-if="error" class="notice" role="alert">{{error}} <el-button @click="loadReport">{{t('重试')}}</el-button></div>
    <DailyReportContent v-else-if="cadence==='daily'&&report" :report="report"/>
@@ -402,7 +433,7 @@ onBeforeUnmount(()=>{
     <div class="paper-links screen-only">
      <el-button v-if="cadence==='weekly'" text @click="detailsOpen=true">{{t('查看周报明细')}}</el-button>
      <el-button v-if="!report.snapshot" text @click="loadReport">{{t('刷新预览')}}</el-button>
-     <el-button v-if="!viewer" text type="primary" :icon="Message" @click="tab='subscriptions'">{{t('管理邮件订阅')}}</el-button>
+     <el-button v-if="!viewer" text type="primary" :icon="Message" @click="selectSection('subscriptions')">{{t('管理邮件订阅')}}</el-button>
     </div>
    </template>
   </div>

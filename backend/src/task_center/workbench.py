@@ -255,7 +255,7 @@ def _relay_receipts(db, actor, key, args):
     return list(recent.values())
 
 
-def workbench(db, actor, args, credential=None):
+def workbench(db, actor, args, credential=None, *, due_first=False):
     view = args.get('view','execute')
     phase = args.get('phase') or ('review' if view == 'review' else 'all')
     if phase != 'all' and phase not in PHASES[view]:
@@ -278,12 +278,15 @@ def workbench(db, actor, args, credential=None):
     if view == 'review':
         filters.update(status=['pending_review','accepted'])
     running_relays = {}
+    signals = {}
     if view == 'execute':
         for relay in db.scalars(select(CodexRelay).where(
                 CodexRelay.user_id == human.id, CodexRelay.task_id.in_(stages),
                 CodexRelay.state.in_(codex_relay.LIVE), CodexRelay.expires_at > now())):
             if codex_relay.state(db,relay) in codex_relay.LIVE:
                 running_relays[relay.task_id] = relay
+                if relay.state == 'running':
+                    signals[relay.task_id] = codex_relay.execution_signal(db,relay)
     rows = []
     for row in service.list_tasks(filters):
         if view == 'created' and row['created_by'] != human.id:
@@ -297,11 +300,21 @@ def workbench(db, actor, args, credential=None):
                 continue
             group = stages[row['id']]['phase']
             if row['id'] in running_relays and group not in ('blocked','peer'):
-                group = 'running' if running_relays[row['id']].state == 'running' else 'claimed'
+                group = 'running' if signals.get(row['id'],{}).get('execution_phase') == 'running' else 'claimed'
+            elif group == 'handoff':
+                group = 'blocked'  # Existing MCP clients only understand the stable phase list.
         else:
             group = row['status']
         rows.append((row,group))
     rows.sort(key=lambda item:(item[0]['updated_at'] or '', item[0]['id']),reverse=True)
+    # 桌面工作台按截止日取首页。同日沿用最近更新顺序，暂停和无期限任务不挤占近期工作。
+    if due_first and not credential and view == 'execute':
+        def deadline(item):
+            row = item[0]
+            if row['status'] == 'paused' or row['project_status'] == 'paused':
+                return (2, '')
+            return (0, row['due_date']) if row['due_date'] else (1, '')
+        rows.sort(key=deadline)
     counts = Counter(group for _,group in rows)
     filtered = [(row,g) for row,g in rows if phase == 'all' or phase == g]
     cursor = args.get('cursor')
@@ -334,15 +347,19 @@ def workbench(db, actor, args, credential=None):
                     delivery_version=delivery['version'] if delivery else None,
                     delivery_id=delivery_id, delivery=delivery, deliveries=history, allowed_actions=actions)
         if prompts is not None:
+            if due_first:
+                item['project_status'] = row['project_status']
             item['codex_prompt_available'] = row['id'] in prompts
         relay = running_relays.get(row['id'])
         if relay:
             # 接力中的任务只允许已获得回执的会话写入，不能从普通卡片再次领取。
-            item['relay'] = dict(state=relay.state,expires_at=relay.expires_at,
+            item['relay'] = dict(state=relay.state,expires_at=relay.expires_at,**signals.get(row["id"],{}),
                                  remaining_handoffs=relay.max_handoffs+1-len(relay.sessions))
             item['gaps'] = []
             if credential:
                 actions.clear()
+        if not relay and stage.get('handoff_state'):
+            item['handoff_state'] = stage['handoff_state']
         if not relay and row['id'] in dispatch_options:
             extra, item['dispatch_device_ids'] = dispatch_options[row['id']]
             actions.extend(extra)
@@ -362,11 +379,12 @@ def workbench(db, actor, args, credential=None):
 
 @router.get('')
 def browser_workbench(view: Literal['execute','created','review']='execute', project_id: str|None=None,
+                      due_first: bool=False,
                       customer_id: str|None=None, team_id: str|None=None, phase: str|None=None,
                       cursor: str|None=None, q: str=Query('',max_length=200), limit: int=Query(20,ge=1,le=100),
                       actor=Depends(get_principal), db=Depends(get_db)):
     return workbench(db,actor,dict(view=view,project_id=project_id,customer_id=customer_id,team_id=team_id,
-                                   phase=phase,cursor=cursor,q=q,limit=limit))
+                                   phase=phase,cursor=cursor,q=q,limit=limit), due_first=due_first)
 
 
 def _hash(value):

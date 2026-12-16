@@ -13,7 +13,7 @@ from task_center.integrations.records import ReportSnapshot, Notification, uid, 
 
 SHANGHAI = ZoneInfo('Asia/Shanghai')
 STATUS_NAMES = {'draft':'草稿','todo':'待开始','in_progress':'进行中','pending_review':'待验收','accepted':'已完成','cancelled':'已终止','paused':'已暂停'}
-CLOSURE_METRICS=[('closure_rate','任务闭环率（%）'),('open_count','未闭环任务'),('pending_acceptance_count','待验收（报告身份）'),('overdue_open_count','逾期未闭环'),('week_closed_count','本周闭环'),('on_time_closure_rate','按期闭环率（%）')]
+CLOSURE_METRICS=[('closure_rate','任务闭环率（%）'),('open_count','未闭环任务'),('pending_acceptance_count','待验收（报告身份）'),('overdue_open_count','逾期未闭环'),('week_closed_count','本周闭环'),('on_time_closure_rate','已完成且日期已知任务中的按期占比（%）'),('on_time_closed_count','台账按期完成数'),('on_time_eligible_count','台账已完成且日期已知任务数')]
 TYPE_NAMES = {**TASK_TYPES,'file':'文件任务','task':'开发任务'}
 
 
@@ -229,14 +229,19 @@ def _summarize(svc, tasks, filters, selected, compact):
     accepted = [t for t in active if t['status']=='accepted']
     accepted_period = [t for t in accepted if in_period(effective_completion_time(t),start,end)]
     today = datetime.now(SHANGHAI).date().isoformat()
-    due_accepted = [t for t in accepted_period if t.get('due_date')]
-    ontime = [t for t in due_accepted if in_period(effective_completion_time(t),None,(date.fromisoformat(t['due_date'])+timedelta(days=1)).isoformat())]
-    totals = {'total':len(tasks),'effective':len(active),'accepted':len(accepted),'accepted_in_period':len(accepted_period),'progress':round(len(accepted)/len(active)*100,1) if active else 0,'blocked':sum(bool(t.get('blocked_reason')) for t in active),'overdue':sum(bool(t.get('due_date') and t['due_date'] < today and t['status']!='accepted') for t in active),'pending_review':sum(t['status']=='pending_review' for t in active),'planned_minutes':sum(work.minutes for work in period_plans),'actual_minutes':sum(w.minutes for w in period_logs),'on_time_rate':round(len(ontime)/len(due_accepted)*100,1) if due_accepted else None,'on_time_denominator':len(due_accepted),'status_counts':dict(Counter(t['status'] for t in tasks)),'type_counts':dict(Counter(t['type'] for t in tasks))}
+    # The period selects deadlines, including unfinished work. The current Beijing day is still open.
+    due = [t for t in active if t.get('due_date') and t['due_date'] < today
+           and in_period(t['due_date'],start,end)]
+    ontime = [t for t in due if t['status']=='accepted' and in_period(
+        effective_completion_time(t),end=(date.fromisoformat(t['due_date'])+timedelta(days=1)).isoformat())]
+    totals = {'total':len(tasks),'effective':len(active),'accepted':len(accepted),'accepted_in_period':len(accepted_period),'progress':round(len(accepted)/len(active)*100,1) if active else 0,'blocked':sum(bool(t.get('blocked_reason')) for t in active),'overdue':sum(bool(t.get('due_date') and t['due_date'] < today and t['status']!='accepted') for t in active),'pending_review':sum(t['status']=='pending_review' for t in active),'planned_minutes':sum(work.minutes for work in period_plans),'actual_minutes':sum(w.minutes for w in period_logs),'on_time_numerator':len(ontime),'on_time_denominator':len(due),'status_counts':dict(Counter(t['status'] for t in tasks)),'type_counts':dict(Counter(t['type'] for t in tasks))}
     from task_center.task_closure import closure_statistics,closure_percentage
     closure=closure_statistics(tasks,actor.id)
     totals.update({key:value for key,value in closure.items() if key not in ('task_ids','definition','as_of','week_start')})
     totals['progress']=closure['closure_rate']
-    totals['on_time_rate']=closure_percentage(len(ontime),len(due_accepted)) if due_accepted else None
+    totals['on_time_rate']=closure_percentage(len(ontime),len(due)) if due else None
+    closure['task_ids']['period_due']=[t['id'] for t in due]
+    closure['task_ids']['period_on_time']=[t['id'] for t in ontime]
     totals.update(manual_minutes=sum(w.minutes for w in period_logs if w.source=='manual'),date_derived_minutes=sum(w.minutes for w in period_logs if w.source=='date_derived'),effort_basis=DESCRIPTION,allocation_basis=BASIS,raw_minutes=sum(getattr(w,'raw_minutes',w.minutes) for w in period_logs),deduplicated_minutes=sum(getattr(w,'deduplicated_minutes',0) for w in period_logs))
     totals.update(planning_basis=PLANNING_BASIS,planning_description=PLANNING_DESCRIPTION,planned_raw_minutes=sum(work.raw_minutes for work in period_plans),planned_deduplicated_minutes=sum(work.deduplicated_minutes for work in period_plans),planning_unavailable=sum(bool(planning_issue(task)) for task in active))
     members = {}
@@ -481,6 +486,19 @@ def report_task_planned_minutes(task,report):
     return task.get('period_planned_minutes',0) if report.get('totals',{}).get('planning_basis')==PLANNING_BASIS else task.get('estimated_minutes',0)
 
 
+def _deadline_labels(report):
+    if 'on_time_numerator' in report.get('totals', {}):
+        return [('on_time_rate','区间到期任务按期率（%）'),('on_time_numerator','区间到期且按期完成数'),
+                ('on_time_denominator','区间已到期任务数（含未完成）')]
+    return [('on_time_rate','区间已完成且日期已知任务中的按期占比（%）'),
+            ('on_time_denominator','区间已完成且日期已知任务数')]
+
+
+def _report_stat(report,key):
+    value = report.get('totals', {}).get(key)
+    return '暂无样本' if key=='on_time_rate' and value is None else value
+
+
 def build_excel(report):
     report=enrich_weekly_report(report)
     from openpyxl import Workbook
@@ -491,9 +509,10 @@ def build_excel(report):
     if report.get('revision'):overview.append(['报告版本',report['revision']]); overview.append(['前版快照',report.get('supersedes_id') or '无'])
     if report.get('totals',{}).get('effort_basis'):overview.append(['实际工时口径',report['totals']['effort_basis']])
     if report.get('totals',{}).get('planning_description'):overview.append(['预计工时口径',report['totals']['planning_description']])
-    labels={'total':'工单总数','effective':'有效工单','accepted':'当前已完成','accepted_in_period':'区间完成数','manual_minutes':'手工填报（分钟）','date_derived_minutes':'日期推算（分钟）','planned_minutes':'计划工时（分钟）','actual_minutes':'区间实际工时（分钟）','progress':'项目进度（%）','blocked':'受阻数','overdue':'逾期数','pending_review':'待验收数','on_time_rate':'按期率（%）','on_time_denominator':'按期率分母'}
+    labels={'total':'工单总数','effective':'有效工单','accepted':'当前已完成','accepted_in_period':'区间完成数','manual_minutes':'手工填报（分钟）','date_derived_minutes':'日期推算（分钟）','planned_minutes':'计划工时（分钟）','actual_minutes':'区间实际工时（分钟）','progress':'项目进度（%）','blocked':'受阻数','overdue':'逾期数','pending_review':'待验收数'}
+    labels.update(_deadline_labels(report))
     if 'closure_rate' in report.get('totals',{}):labels.update(CLOSURE_METRICS)
-    for key,label in labels.items(): overview.append([label,report.get('totals',{}).get(key)])
+    for key,label in labels.items(): overview.append([label,_report_stat(report,key)])
     task_sheet=wb.create_sheet('任务明细'); task_sheet.append(['编号','标题','类型','状态','项目','负责人','计划开始','承诺完成','计划工时（分钟）','进度（%）','完成确认时间','阻塞原因','验收标准','任务说明','交付要求','预计测试','预计验收','预计上线','客户','来源完成时间','类型材料'])
     for t in report.get('task_details',report.get('tasks',[])): task_sheet.append([t.get('number'),t.get('title'),TYPE_NAMES.get(t.get('type'),t.get('type')),STATUS_NAMES.get(t.get('status'),t.get('status')),t.get('project_name'),t.get('assignee_name'),t.get('start_date'),t.get('due_date'),report_task_planned_minutes(t,report),t.get('progress'),display_time(t.get('accepted_at')),t.get('blocked_reason'),t.get('acceptance_criteria'),t.get('description'),t.get('deliverable'),t.get('test_date'),t.get('review_date'),t.get('release_date'),t.get('customer_name'),display_time(t.get('completed_at')),material_text(t)])
     ws=wb.create_sheet('工时'); ws.append(['工单ID','执行人','发生日期','分钟','说明','来源','计算依据'])
@@ -591,8 +610,8 @@ def build_word(report):
         for row in report.get('improvements',[]):doc.add_paragraph(row['action']+' '+row['reason'])
     doc.add_heading('当前台账汇总（全部授权任务）' if 'weekly_totals' in report else '工作汇总',1)
     table=doc.add_table(rows=1,cols=2); table.style='Light Shading Accent 1'; table.rows[0].cells[0].text='指标'; table.rows[0].cells[1].text='结果'
-    for key,label in [('effective','有效工单'),('accepted_in_period','区间完成数'),('actual_minutes','实际工时（分钟）'),('manual_minutes','手工填报（分钟）'),('date_derived_minutes','日期推算（分钟）'),('planned_minutes','计划工时（分钟）'),('blocked','受阻'),('overdue','逾期'),('on_time_rate','按期率（%）')]:
-        c=table.add_row().cells; c[0].text=label; c[1].text=str(report.get('totals',{}).get(key,'—'))
+    for key,label in [('effective','有效工单'),('accepted_in_period','区间完成数'),('actual_minutes','实际工时（分钟）'),('manual_minutes','手工填报（分钟）'),('date_derived_minutes','日期推算（分钟）'),('planned_minutes','计划工时（分钟）'),('blocked','受阻'),('overdue','逾期')] + _deadline_labels(report):
+        c=table.add_row().cells; c[0].text=label; c[1].text=str(_report_stat(report,key) if key in report.get('totals',{}) else '—')
     for key,label in CLOSURE_METRICS:
         if key not in report.get('totals',{}):continue
         cells=table.add_row().cells;cells[0].text=label;value=report['totals'][key];cells[1].text='暂无' if value is None else str(value)
