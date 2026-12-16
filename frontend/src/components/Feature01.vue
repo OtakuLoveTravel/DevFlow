@@ -73,23 +73,24 @@ function disconnect(d:Device){
     <h2 v-if="!readOnly">{{en?'Install a plugin':'安装插件'}}</h2>
     <span v-if="!readOnly">{{en?'Select your app, then verify the source before connecting.':'选择你用的软件，安装前核对插件来源。'}}</span>
     <div class="actions">
-      <button v-if="!desktop&&info?.desktop_releases?.length" :aria-expanded="downloads" @click="downloads=!downloads">{{en?'Download for Windows':'下载 Windows 版'}}</button>
+      <button v-if="!desktop&&info?.desktop_releases?.length" :aria-expanded="downloads" @click="downloads=!downloads">{{en?'Download desktop app':'下载桌面端'}}</button>
       <button v-if="!readOnly" :disabled="busy" @click="refresh(); devices.refresh()">{{en?'Refresh status':'刷新状态'}}</button>
     </div>
   </header>
   <section class="downloads" v-if="!desktop&&downloads&&info?.desktop_releases?.length">
-    <h2>{{en?'DevFlow for Windows':'Windows 个人工作台'}}</h2>
+    <h2>{{en?'Desktop apps':'桌面客户端下载'}}</h2>
+    <p v-if="info.desktop_releases.some(item=>item.filename.startsWith('DevFlow-macOS-'))">{{en?'Mac with Apple silicon · macOS 13 or later. This internal build connects through a local tunnel at 127.0.0.1:8000.':'苹果芯片 Mac · macOS 13 及以上。此内部版需要先开通本机 127.0.0.1:8000 到团队服务器的转发。'}}</p>
     <p>{{en?'Extract the ZIP and open DevFlow.exe. Use x64 for Intel or AMD, ARM64 for Windows on Arm.':'解压后双击 DevFlow.exe。英特尔或 AMD 电脑选 x64，搭载 ARM 处理器的电脑选 ARM64。'}}</p>
     <p v-if="origin.startsWith('https://')">{{en?'Team server':'团队服务地址'}} · <code>{{origin}}</code></p>
     <p v-else>{{en?'For use on a different PC, ask your administrator for the team’s HTTPS address.':'在另一台电脑使用时，请向管理员获取团队的 HTTPS 服务地址。'}}</p>
     <article v-for="item in info.desktop_releases" :key="item.filename">
       <div>
-        <a :download="item.filename" :href="'/api/v1/integrations/desktop/'+encodeURIComponent(item.filename)">Windows {{item.arch==='x64'?'x64':'ARM64'}} · v{{item.version}}</a>
+        <a :download="item.filename" :href="'/api/v1/integrations/desktop/'+encodeURIComponent(item.filename)">{{item.filename.startsWith('DevFlow-macOS-')?'macOS':'Windows'}} {{item.arch==='x64'?'x64':'ARM64'}} · v{{item.version}}</a>
         <small>{{(item.size/1048576).toFixed(1)}} MB</small>
         <details><summary>SHA-256</summary><code>{{item.sha256}}</code></details>
       </div>
     </article>
-    <p>{{en?'Unsigned internal build. Requires Microsoft Edge WebView2 Runtime.':'此内部试用包未签名，需要 Microsoft Edge WebView2 运行时。'}}</p>
+    <p>{{en?'Windows · Unsigned internal build. Requires Microsoft Edge WebView2 Runtime.':'Windows 内部试用包未签名，需要 Microsoft Edge WebView2 运行时。'}}</p>
   </section>
   <nav v-if="!readOnly">
     <RouterLink v-for="(label,id) in pluginNames" :key="id" :to="{path:'/automation',query:{install:id}}">

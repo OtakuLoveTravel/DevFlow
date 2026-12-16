@@ -1,4 +1,4 @@
-"""仅从管理员指定的成品目录提供 Windows 包，工作目录及用户上传不作为发布源。"""
+"""仅从管理员指定的成品目录提供 桌面客户端包，工作目录及用户上传不作为发布源。"""
 from functools import lru_cache
 from hashlib import sha256
 import os
@@ -11,14 +11,15 @@ from fastapi.responses import FileResponse
 from task_center.core.errors import AppError
 
 
-_PACKAGE = re.compile(r'([0-9a-f]{64})  (DevFlow-Windows-(x64|arm64)-(\d+\.\d+\.\d+)\.zip)', re.ASCII)
+_PACKAGE = re.compile(r'([0-9a-f]{64})  (DevFlow-(Windows|macOS)-(x64|arm64)-(\d+\.\d+\.\d+)\.zip)', re.ASCII)
 
 
 @lru_cache(maxsize=8)
 def _checksum(path: Path, identity: tuple[int, ...]) -> str:
     """缓存同一个文件的校验值。替换发布文件时重新计算。"""
     with ZipFile(path) as archive:
-        if f'{path.stem}/DevFlow.exe' not in archive.namelist():
+        binary = 'DevFlow.app/Contents/MacOS/DevFlow' if path.name.startswith('DevFlow-macOS-') else f'{path.stem}/DevFlow.exe'
+        if binary not in archive.namelist():
             return ''
     digest = sha256()
     with path.open('rb') as stream:
@@ -44,10 +45,10 @@ def _packages():
         match = _PACKAGE.fullmatch(entry)
         if not match:
             continue
-        digest, name, arch, version = match.groups()
+        digest, name, system, arch, version = match.groups()
         path = root / name
         try:
-            if arch in seen or path.is_symlink() or not path.is_file():
+            if (system, arch) in seen or path.is_symlink() or not path.is_file():
                 continue
             stat = path.stat()
             identity = stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
@@ -55,7 +56,7 @@ def _packages():
                 continue
         except (OSError, BadZipFile, UnicodeError):
             continue
-        seen.add(arch)
+        seen.add((system, arch))
         yield path, dict(filename=name, version=version, arch=arch, size=stat.st_size, sha256=digest)
 
 

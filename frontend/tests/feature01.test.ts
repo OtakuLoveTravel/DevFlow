@@ -37,7 +37,7 @@ it.each(['zh-CN','en-US'] as const)('接入状态、订阅地址与五个安装�
   expect(html).toContain(language==='zh-CN'?'最近上报版本':'Last reported version')
   expect(html).toContain(language==='zh-CN'?'工作台查询 / 任务执行':'Workbench / Task execution')
   expect(html).toContain('/api/v1/integrations/example/events/{event_id}/ack')
-  expect(html).toContain(language==='zh-CN'?'下载 Windows 版':'Download for Windows')
+  expect(html).toContain(language==='zh-CN'?'下载桌面端':'Download desktop app')
   expect(html).not.toContain('DevFlow-Windows-x64-1.1.1.zip')
 })
 

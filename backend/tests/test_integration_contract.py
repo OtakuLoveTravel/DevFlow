@@ -258,3 +258,20 @@ def test_admin_gets_browser_links_only_with_personally_issued_management_scope(m
         else:
             assert 'operations' not in data
         assert not any(name.startswith(('backup', 'restore', 'offboard')) for name in data['tools'])
+
+
+def test_desktop_packages_can_share_arm64_architecture(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from zipfile import ZipFile
+    from task_center import desktop_releases
+
+    monkeypatch.setenv('TASK_CENTER_DESKTOP_RELEASES', str(tmp_path))
+    rows = []
+    for system in ('Windows', 'macOS'):
+        path = tmp_path / f'DevFlow-{system}-arm64-1.1.5.zip'
+        binary = 'DevFlow.app/Contents/MacOS/DevFlow' if system == 'macOS' else f'{path.stem}/DevFlow.exe'
+        with ZipFile(path, 'w') as archive:
+            archive.writestr(binary, b'fixture')
+        rows.append(f'{sha256(path.read_bytes()).hexdigest()}  {path.name}')
+    (tmp_path / 'SHA256SUMS.txt').write_text('\n'.join(rows), encoding='ascii')
+    assert [item['filename'] for item in desktop_releases.releases()] == [line.split()[1] for line in rows]
