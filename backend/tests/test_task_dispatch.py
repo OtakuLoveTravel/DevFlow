@@ -54,7 +54,8 @@ def test_publish_reassign_and_two_deliveries_have_distinct_recipients_and_no_pri
         ('submit', 'admin'), ('reject', 'bob'), ('submit', 'admin')]
     for note in notes:
         assert all(s in note.body for s in [
-            '项目', task['number'], '统计导出', '2026-12-20', 'https://test.example/tasks/' + task['id']])
+            '项目', '统计导出', '2026-12-20', 'https://test.example/tasks/' + task['id']])
+        assert task['number'] not in note.subject + note.body
         assert '/secret/' not in note.body
     assert '发布' in notes[0].subject and '改派' in notes[1].subject
     assert notes[1].body != notes[2].body and '送验' in notes[3].subject and '退回' in notes[4].subject
@@ -79,6 +80,7 @@ def test_old_assignment_notice_stops_and_revoked_member_cannot_read_queue(routed
     mail.process_outbox()
     db.expire_all()
     assert len(sent) == 2 and all('改派' in subject for subject in sent)
+    assert all('body' not in row for row in list_notifications(db, principal_for_user(alice)))
     db.query(ProjectMember).filter_by(user_id='alice').delete()
     db.commit()
     assert list_notifications(db, principal_for_user(alice)) == []
@@ -582,6 +584,9 @@ def test_task_mail_follows_recipient_language(routed):
     assert 'View task: https://test.example/' in notes[0].body
     assert 'no longer' in notes[1].body
     assert '查看任务：' in notes[2].body
+    assert 'Task details' in notes[0].body and '对账' in notes[0].body
+    assert '表格' not in notes[1].body
+    assert '任务详情' in notes[2].body and '表格' in notes[2].body
 
 
 def test_subscription_inline_remedies_match_customer_and_permissions(subscription):
@@ -601,3 +606,24 @@ def test_subscription_inline_remedies_match_customer_and_permissions(subscriptio
     assert {item['action'] for item in row['remedies']}=={'branch','repository'}
     assert not data['projects'][0]['can_manage']
     assert client.patch('/api/v1/projects/project/customers/cust',json={'git_branch':'master'}).status_code==403
+
+
+def test_pending_assignment_is_rendered_with_current_details_without_number(routed, monkeypatch):
+    db, manager, admin, alice, bob = routed
+    draft = manager.create_task(dict(title='核对导出结果', project_id='project', owner_team_id='team',
+                                    assignee_id=alice.id, priority='high', due_date='2026-12-20',
+                                    description='按部门导出数据。\n与月报逐行核对。', deliverable='差异清单',
+                                    acceptance_criteria='金额一致', require_file=True))
+    task = act(manager, draft, 'publish')
+    note = db.scalar(select(Notification))
+    assert '按部门导出数据。\n与月报逐行核对。' in note.body
+    note.subject = note.body = task['number']
+    db.commit()
+    sent = []
+    monkeypatch.setattr(mail, 'send_message', lambda account, to, subject, body: sent.append((subject, body)))
+    mail.process_outbox()
+    [(subject, body)] = sent
+    assert subject == '【任务发布】核对导出结果'
+    assert task['number'] not in subject + body
+    for text in ['按部门导出数据。\n与月报逐行核对。', '差异清单', '金额一致', '优先级：高', '2026-12-20', '上传附件']:
+        assert text in body

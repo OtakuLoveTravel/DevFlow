@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import os
 from pathlib import Path
+import re
 import smtplib
 import socket
 import ssl
@@ -126,13 +127,46 @@ def _task_link(task_id: str) -> str:
     return f'{base}/tasks/{task_id}'
 
 
-def _task_message(task, project, label: str, instruction: str, link: str, english: bool = False) -> str:
+def _task_message(task, project, action, user, link, *, former=False):
+    english = user.locale == 'en-US'
+    label, instruction = (TASK_MAIL_EN if english else TASK_MAIL_ACTIONS)[action]
     title = ' '.join(task.title.splitlines())
-    if english:
-        return (f'{label} · {instruction}\nProject: {project.name}\nTask: {task.number} {title}\n'
-                f'Due date: {task.due_date or "Not set"}\nView task: {link}')
-    return (f'{label} · {instruction}\n项目：{project.name}\n任务：{task.number} {title}\n'
-            f'截止日期：{task.due_date or "未设置"}\n查看任务：{link}')
+    if former:
+        instruction = ('This task was reassigned. You no longer need to work on it.'
+                       if english else '任务已改派给其他成员，你无需继续执行。')
+    lines = ([f'Task: {title}', f'Project: {project.name}', f'Due date: {task.due_date or "Not set"}']
+             if english else [f'任务：{title}', f'项目：{project.name}', f'截止日期：{task.due_date or "未设置"}'])
+    if action in ('publish', 'reassign') and not former:
+        priorities = {'urgent': ('紧急', 'Urgent'), 'high': ('高', 'High'),
+                      'normal': ('中', 'Normal'), 'low': ('低', 'Low')}
+        priority = priorities.get(task.priority, priorities['normal'])[english]
+        lines.append(('Priority: ' if english else '优先级：') + priority)
+        for zh, en, value in [('任务详情', 'Task details', task.description),
+                              ('交付要求', 'Deliverables', task.deliverable),
+                              ('验收标准', 'Acceptance criteria', task.acceptance_criteria)]:
+            text = (value or '').strip()
+            if not text:
+                continue
+            # 本地路径与凭据所在行留在需要登录的任务页面。
+            hidden = 'Sign in to view this line.' if english else '请登录查看此行。'
+            text = '\n'.join(hidden if re.search(
+                r'(?:^|\s)(?:/[^/\s]+/|[a-z]:[\\/])|tc_agent_|bearer\s+|(?:password|token|密码|密钥)\s*[:=：]',
+                line, re.I) else line for line in text.splitlines())
+            lines.extend(['', en if english else zh, text])
+        if task.require_file:
+            lines.extend(['', 'Attach a file when submitting for review.' if english else '送验时须上传附件。'])
+    lines.extend(['', instruction, ('View task: ' if english else '查看任务：') + link])
+    return f'【{label}】{title}', '\n'.join(lines)
+
+
+def _refresh_task_message(db, note, user, task, link):
+    from task_center.models import Project, TaskCollaborator
+    action = note.dedupe_key.split(':')[2]
+    if action not in TASK_MAIL_ACTIONS:
+        return
+    former = action == 'reassign' and task.assignee_id != user.id and not db.scalar(
+        select(TaskCollaborator.id).where(TaskCollaborator.task_id == task.id, TaskCollaborator.user_id == user.id))
+    note.subject, note.body = _task_message(task, db.get(Project, task.project_id), action, user, link, former=former)
 
 
 def enqueue_notification(db, task, action: str, recipients=None) -> None:
@@ -148,7 +182,6 @@ def enqueue_notification(db, task, action: str, recipients=None) -> None:
     account = route_account(db, task)
     project = db.get(Project, task.project_id)
     link = _task_link(task.id)
-    title = ' '.join(task.title.splitlines())
     for target in dict.fromkeys(targets):
         if not target:
             continue
@@ -163,24 +196,21 @@ def enqueue_notification(db, task, action: str, recipients=None) -> None:
                      Notification.recipient_user_id == user.id, Notification.dedupe_key.startswith(prefix))):
             continue
         issue = task_mail_issue(db, account, task.owner_team_id, user) if link else '平台公开地址配置无效'
-        english = user.locale == 'en-US'
-        label, message = (TASK_MAIL_EN if english else TASK_MAIL_ACTIONS)[action]
-        if action == 'reassign' and user.id not in executors:
+        former = action == 'reassign' and user.id not in executors
+        if former:
             key += ':former'
-            message = ('This task was reassigned. You no longer need to work on it.'
-                       if english else '任务已改派给其他成员，你无需继续执行。')
-        body = _task_message(task, project, label, message, link, english)
+        subject, body = _task_message(task, project, action, user, link, former=former)
         db.add(Notification(
             dedupe_key=key, task_id=task.id, team_id=task.owner_team_id,
             account_id=account.id if account else None, recipient=email, recipient_user_id=user.id,
-            subject=f'【{label}】{task.number} {title}', body=body,
+            subject=subject, body=body,
             status='preview' if issue else 'pending', error=issue))
     db.flush()
 
 
 def resume_review_notification(db, task) -> None:
     """恢复待验收时只复用本次送验未尝试的队列行，保持原收件人、发件路由和去重键。"""
-    from task_center.models import Project, User
+    from task_center.models import User
 
     if not task or task.status != 'pending_review' or not task.acceptor_id:
         return
@@ -203,9 +233,7 @@ def resume_review_notification(db, task) -> None:
         check_recipient_scope(db, note, user)
     except AppError:
         return
-    english = user.locale == 'en-US'
-    label, instruction = (TASK_MAIL_EN if english else TASK_MAIL_ACTIONS)['submit']
-    note.body = _task_message(task, db.get(Project, task.project_id), label, instruction, link, english)
+    _refresh_task_message(db, note, user, task, link)
     note.status, note.error, note.next_attempt_at = 'pending', '', None
 
 
@@ -222,9 +250,8 @@ def prepare_task_retry(db, note: Notification) -> None:
     if not link:
         raise AppError('MAIL_TASK_NOT_READY', '平台公开地址配置无效', 409)
     check_recipient_scope(db, note, user, check_route=False)
-    body, marker, _ = note.body.rpartition('\nView task: ' if '\nView task: ' in note.body else '\n查看任务：')
-    if marker:
-        note.body = body + marker + link
+    if note.dedupe_key.startswith('task:'):
+        _refresh_task_message(db, note, user, task, link)
     note.account_id = account.id
     note.recipient = user.email
 
@@ -437,6 +464,12 @@ def process_outbox():
                 user=db.get(User,note.recipient_user_id) if note.recipient_user_id else db.scalar(select(User).where(User.email==note.recipient))
                 if not user or not user.email_verified or not user.email or user.email.lower()!=note.recipient.lower(): raise AppError('RECIPIENT_UNVERIFIED','收件人邮箱已变更或未验证')
                 check_recipient_scope(db,note,user)
+                if note.task_id and note.dedupe_key.startswith('task:'):
+                    from task_center.models import Task
+                    link = _task_link(note.task_id)
+                    if not link:
+                        raise AppError('MAIL_TASK_NOT_READY', '平台公开地址配置无效', 409)
+                    _refresh_task_message(db, note, user, db.get(Task, note.task_id), link)
                 snapshot = None
                 if note.dedupe_key.startswith(REPORT_PREFIXES):
                     from task_center.integrations.report_delivery import report_document, report_email

@@ -379,7 +379,10 @@ def list_notifications(db=Depends(get_db),actor=Depends(get_principal)):
             try: _manager_team(db,actor,row.team_id); allowed=True
             except AppError: pass
         if allowed:
-            data=_notification_view(row); data['attempts_history']=[serialize(a) for a in db.scalars(select(NotificationAttempt).where(NotificationAttempt.notification_id==row.id).order_by(NotificationAttempt.created_at))]; rows.append(data)
+            data = _notification_view(row)
+            if row.task_id and row.dedupe_key.startswith('task:') and not svc.can_access(db.get(Task, row.task_id)):
+                data.pop('body', None)
+            data['attempts_history']=[serialize(a) for a in db.scalars(select(NotificationAttempt).where(NotificationAttempt.notification_id==row.id).order_by(NotificationAttempt.created_at))]; rows.append(data)
     return rows
 
 
