@@ -47,9 +47,9 @@ const labels=computed(()=>{
   </div>
   <el-empty v-if="!pagedRows.length" :image-size="64" :description="keyword?t('暂无匹配任务'):t('暂无{category}记录',{category:categories[active]||t('当日工作')})"/>
   <section v-for="task in pagedRows" :key="task.id">
-   <div>
+   <div class="daily-task">
+    <span>{{task.project_name}} · {{task.assignee_name||t('待认领')}} · {{statusLabel(task.status)}} · {{task.progress}}%</span>
     <RouterLink class="text-link" :to="'/tasks/'+task.id">{{task.number}} · {{task.title}}</RouterLink>
-    <span> {{task.project_name}} · {{task.assignee_name||t('待认领')}} · {{statusLabel(task.status)}} · {{task.progress}}%</span>
    </div>
    <div class="facts"><span>{{labels.get(task.id)?.join(' · ')}}</span>
     <span v-if="task.completed_at">{{t('完成')}} {{fmtDate(task.completed_at)}}</span>
@@ -76,6 +76,8 @@ button[aria-pressed=true],button:hover{background:#e6f4ee;color:#176955;border-c
 button b{font-size:16px;margin-left:4px}
 .explain{margin-bottom:12px}.explain span{flex:1 1 300px}.explain .el-input{max-width:240px}
 section{padding:13px 0;border-top:1px solid #e2ebe6;font-size:14px;line-height:1.65}
+.daily-task{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+.daily-task .text-link{display:block;max-width:100%;font-size:13px;color:#176955;white-space:normal;overflow-wrap:anywhere}
 .facts{font-size:12px;gap:4px 12px;margin-top:3px}.facts span:first-child{color:#176955}
 p{margin:3px 0 0;font-size:13px;white-space:pre-wrap}
 @media(max-width:640px){.daily-paper{padding:12px}.effort{text-align:left}nav{grid-template-columns:repeat(2,minmax(0,1fr))}header{align-items:start}.explain .el-input{max-width:none}}
