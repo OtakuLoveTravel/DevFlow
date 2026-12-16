@@ -12,7 +12,7 @@ DevFlow is a self-hosted workspace for developers and small teams. Use it on you
 
 Pin up to three priorities in **Today’s plan** without changing the team’s priorities. Record who you are waiting for, defer an item or set a reminder while the page is open. Private notes stay out of team reports. When an idea needs input from others, preview it as a draft before sharing it.
 
-Use **Inbox and rules** to separate reviews from changes requested on your own work. Preview a recurring reminder before enabling it. Planning, rule-based task capture and standard reports work without a model.
+Use **Inbox** to separate reviews from changes requested on your own work. Preview a recurring reminder before enabling it. Planning, rule-based task capture and standard reports work without a model.
 
 ![Overview with priorities, upcoming deadlines and project risks](docs/assets/tour/overview-en.png)
 
@@ -28,9 +28,11 @@ Suppose the columns in an exported spreadsheet appear in the wrong order.
 4. **Compare revisions.** The first delivery passes the single export test but fails the batch test. The reviewer records the failing case and requests changes. Both versions remain available when the developer resubmits.
 5. **Reuse the solution.** Save the reproduction steps, affected version and fix as a case for review. Preview a workflow template with roles for support, engineering and testing. A preview lets the team check the sequence before anyone starts work.
 
-[View a handoff replay](docs/parallel/office-replay.png) · [Explore workflow design](docs/parallel/office-design-case.png)
+[View a handoff replay](docs/assets/tour/office-replay-en.png) · [Explore workflow design](docs/assets/tour/office-design-case-en.png)
 
 ![Task list with priorities, assignees and actions available to the signed-in user](docs/assets/tour/tasks-en.png)
+
+![Virtual office with the active tasks, queues and review status of each team member](docs/assets/tour/office-scene-en.png)
 
 ### Choose how much work to delegate
 
@@ -56,7 +58,7 @@ After a repository is connected, DevFlow uses explicit task IDs to link commits 
 
 A commit shows that code changed. A submission identifies the revision offered for review. Acceptance records a reviewer’s decision. Check deployment records separately to establish what reached production.
 
-Use **Activity and risks** to investigate overdue work, blockers, review delays and capacity issues. In **Reports**, review daily, weekly or monthly results by project. Personal reports count work you performed or contributed to. Assigning or reviewing a task alone does not count as implementing it. Weeks run Monday through Sunday in Beijing time. Export weekly and monthly reports to Word or Excel, or configure email delivery with a verified address.
+Use **Work reports** to investigate overdue work, blockers, review delays and capacity issues. In **Reports**, review daily, weekly or monthly results by project. Personal reports count work you performed or contributed to. Assigning or reviewing a task alone does not count as implementing it. Weeks run Monday through Sunday in Beijing time. Export weekly and monthly reports to Word or Excel, or configure email delivery with a verified address.
 
 ![Engineering team weekly report with a summary and work grouped by project](docs/assets/tour/team-week-en.png)
 

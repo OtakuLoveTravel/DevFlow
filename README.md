@@ -12,7 +12,7 @@
 
 [个人计划](#一个人怎么用) · [团队交付](#小团队如何交付一项需求) · [AI 接力](#ai-能参与哪些工作) · [报告与风险](#周报里的成果从哪里来) · [English overview](#how-devflow-works)
 
-![虚拟办公室中的团队任务与交接 · Team tasks and handoffs in the virtual office](docs/parallel/office-scene.png)
+![虚拟办公室中的团队任务与交接 · Team tasks and handoffs in the virtual office](docs/assets/tour/office-scene.png)
 
 ## 一个人怎么用
 
@@ -21,7 +21,7 @@
 | 手上的事 | 在 DevFlow 里怎么做 | 接下来会发生什么 |
 | --- | --- | --- |
 | 修复导出问题 | 在「今日计划」标星，排到第一位 | 每天最多选三项重点，个人排序不会改变团队优先级 |
-| 评审同事的改动 | 在「收件箱与规则」筛选待验收，打开交付版本 | 核对结果后通过，或写清还缺什么并退回 |
+| 评审同事的改动 | 在「消息与待办」筛选待验收，打开交付版本 | 核对结果后通过，或写清还缺什么并退回 |
 | 等客户发样表 | 记下等待对象，设定提醒或延后处理 | 页面打开时可看到提醒，个人安排不会修改项目截止日 |
 | 临时想到一个改进 | 先写私人速记，需要协作时再预览并转成任务草稿 | 私人速记不会进入团队报告，草稿由你核对后再发布 |
 
@@ -33,7 +33,7 @@
 
 ### 1. 把客户反馈变成可验收的任务
 
-支持人员保留原始工单和样例文件。产品经理在「材料与知识 → 提取行动项」粘贴会议纪要，每行写一件事。提取候选后，逐条核对项目、负责人和日期，再保存草稿。只有一条反馈时，也可以直接快速建单。
+支持人员保留原始工单和样例文件。产品经理在「从材料建任务」粘贴会议纪要，每行写一件事。提取候选后，逐条核对项目、负责人和日期，再保存草稿。只有一条反馈时，也可以直接快速建单。
 
 例如，可以把验收标准写成这样。
 
@@ -51,7 +51,7 @@
 
 例如，研发已经递交了修复，测试还没收到批量样表。此时负责人要协调的是补交材料。办公室展示任务事件和公开上报的进度，不展示成员屏幕、私人速记或智能体的完整对话。
 
-[查看任务详情截图](docs/parallel/office-drawer.png) · [查看交接回放](docs/parallel/office-replay.png) · [查看成员队列](docs/parallel/office-members.png)
+[查看成员工作队列](docs/assets/tour/office-drawer.png) · [查看交接回放](docs/assets/tour/office-replay.png) · [查看成员列表](docs/assets/tour/office-members.png)
 
 ### 4. 保留每次送验的结果
 
@@ -59,13 +59,15 @@
 
 ![任务中心中的执行人、优先级、任务状态与可用操作](docs/assets/tour/tasks.png)
 
+![演示任务的步骤回放，展示第一版送验、退回和第二版送验](docs/assets/tour/office-steps.png)
+
 ### 5. 把这次经验留给下一次
 
-在「材料与知识」把复现条件、适用版本、解决步骤和来源整理成案例，送审后供有权限的成员检索。对于反复出现的协作过程，可以在「流程设计」配置岗位和步骤，先预演交接顺序，再决定如何使用模板。
+在「查解决办法」把复现条件、适用版本、解决步骤和来源整理成案例，送审后供有权限的成员检索。对于反复出现的协作过程，可以在「安排流程」配置岗位和步骤，先预演交接顺序，再决定如何使用模板。
 
 例如，把“支持补齐样例 → 研发修复 → 测试回归 → 支持回复”做成模板。下次接到类似工单，就能先检查每一步有没有人负责、需要哪些材料。**预演不会替团队执行这些步骤。**
 
-[查看流程设计示例](docs/parallel/office-design-case.png) · [材料、案例与流程验证记录](docs/parallel/result-06.md)
+[查看流程设计示例](docs/assets/tour/office-design-case.png) · [材料、案例与流程验证记录](docs/parallel/result-06.md)
 
 ## AI 能参与哪些工作
 
@@ -87,8 +89,6 @@ DevFlow 负责记录任务、授权、进度和交付结果。连接的 AI 客�
 3. 操作者在网页确认接续，B 获得执行权，运行回归并提交第一版结果。
 4. 主管在网页验收。团队可以在虚拟办公室按任务号回看上报、交接和送验过程。
 
-![演示环境中按任务回看会话接力与送验事件](docs/parallel/codex-run/replay-submit.png)
-
 接手者需要核对的是任务目标、工作区、已完成步骤和待验证项。设备离线只说明暂时没有新上报，切换前仍要确认原端已停止，避免两个执行端同时修改同一份代码。
 
 ### 选择接入方式
@@ -107,7 +107,7 @@ MCP 是 AI 客户端调用 DevFlow 工具的接口。配对后仍受成员身份
 
 ## 周报里的成果从哪里来
 
-在「开发活动与风险」接入仓库事件后，系统按明确的任务号关联 Git 提交。遇到多个任务号，可以人工核对归属。没有匹配到任务的记录不会直接计入证据报告。没有接入仓库时，成员仍可以手工记录工作和提交交付材料。
+在「工作记录与周报」接入仓库事件后，系统按明确的任务号关联 Git 提交。遇到多个任务号，可以人工核对归属。没有匹配到任务的记录不会直接计入证据报告。没有接入仓库时，成员仍可以手工记录工作和提交交付材料。
 
 | 看到的记录 | 可以确认什么 | 还要检查什么 |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ DevFlow brings personal planning, project coordination and AI-assisted developme
 
 Pin up to three priorities in **Today’s plan** without changing the team’s priorities. Record who you are waiting for, defer an item or set a reminder while the page is open. Private notes stay out of team reports. When an idea needs input from others, preview it as a draft before sharing it.
 
-Use **Inbox and rules** to separate reviews from changes requested on your own work. Preview a recurring reminder before enabling it. Planning, rule-based task capture and standard reports work without a model.
+Use **Inbox** to separate reviews from changes requested on your own work. Preview a recurring reminder before enabling it. Planning, rule-based task capture and standard reports work without a model.
 
 ### Follow a customer issue through delivery
 
@@ -143,7 +143,9 @@ Suppose the columns in an exported spreadsheet appear in the wrong order.
 4. **Compare revisions.** The first delivery passes the single export test but fails the batch test. The reviewer records the failing case and requests changes. Both versions remain available when the developer resubmits.
 5. **Reuse the solution.** Save the reproduction steps, affected version and fix as a case for review. Preview a workflow template with roles for support, engineering and testing. A preview lets the team check the sequence before anyone starts work.
 
-[Browse the English screenshot tour](README.en.md#product-tour) · [View a handoff replay](docs/parallel/office-replay.png) · [Explore workflow design](docs/parallel/office-design-case.png)
+[Browse the English screenshot tour](README.en.md#product-tour) · [View a handoff replay](docs/assets/tour/office-replay-en.png) · [Explore workflow design](docs/assets/tour/office-design-case-en.png)
+
+![Virtual office with the active tasks, queues and review status of each team member](docs/assets/tour/office-scene-en.png)
 
 ### Choose how much work to delegate
 
@@ -169,7 +171,7 @@ After a repository is connected, DevFlow uses explicit task IDs to link commits 
 
 A commit shows that code changed. A submission identifies the revision offered for review. Acceptance records a reviewer’s decision. Check deployment records separately to establish what reached production.
 
-Use **Activity and risks** to investigate overdue work, blockers, review delays and capacity issues. In **Reports**, review daily, weekly or monthly results by project. Personal reports count work you performed or contributed to. Assigning or reviewing a task alone does not count as implementing it. Weeks run Monday through Sunday in Beijing time. Export weekly and monthly reports to Word or Excel, or configure email delivery with a verified address.
+Use **Work reports** to investigate overdue work, blockers, review delays and capacity issues. In **Reports**, review daily, weekly or monthly results by project. Personal reports count work you performed or contributed to. Assigning or reviewing a task alone does not count as implementing it. Weeks run Monday through Sunday in Beijing time. Export weekly and monthly reports to Word or Excel, or configure email delivery with a verified address.
 
 ## 本地体验
 
