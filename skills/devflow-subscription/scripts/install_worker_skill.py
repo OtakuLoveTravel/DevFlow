@@ -26,7 +26,7 @@ def atomic_text(path, text, mode=0o600):
 
 def install(source, skills_home, codex_home):
     source=Path(source).resolve(strict=True);skills_home=Path(skills_home).expanduser().resolve();codex_home=Path(codex_home).expanduser().resolve()
-    names=['SKILL.md','references/result.md','scripts/context.py','scripts/worker.py']
+    names=['SKILL.md','references/result.md','references/delivery-review.md','scripts/context.py','scripts/worker.py']
     for name in names:
         p=source/name
         if p.is_symlink() or not p.is_file():raise ValueError('WORKER_SKILL_INCOMPLETE')
@@ -41,7 +41,7 @@ def install(source, skills_home, codex_home):
     updated=original[:original.index(BEGIN)]+block+original[original.index(END)+len(END):] if BEGIN in original else original.rstrip()+'\n\n'+block+'\n'
     skills_home.mkdir(parents=True,exist_ok=True)
     # A companion already in use is never updated.
-    same=target.exists() and all((target/name).read_bytes()==(source/name).read_bytes() for name in names)
+    same=target.exists() and all((target/name).is_file() and not (target/name).is_symlink() and (target/name).read_bytes()==(source/name).read_bytes() for name in names)
     with ExitStack() as stack:
         if target.exists() and not same:
             root=skills_home/'devflow-subscription'

@@ -17,6 +17,7 @@
 | 汇总本期成果、未完成原因和下期计划 | [个人与团队报告、邮件订阅](weekly-mail-and-manual-refresh.md) |
 | 使用助手、控制 AI 可以执行哪些工作 | [客户与材料范围](assistant-customer.md) · [AI 执行确认](task-ai-confirmation.md) |
 | 让客户端定期领取我的授权任务 | [个人智能订阅](agent-subscription.md) · [执行器操作](codex-runner-operations.md) · [MCP 接口契约](mcp-contract.md) |
+| 在 Codex、Claude Desktop 和 CodeBuddy 中处理任务 | [安装与使用](agent-plugins.md) · [验签](plugin-signing.md) · [设备派单](device-dispatch.md) · [侧栏](codebuddy-sidebar.md) · [OAuth](agent-oauth.md) · [联通验证](plugin-e2e.md) · [插件与远程部署提案](agent-workbench-design.md) · [交互原型](prototypes/agent-workbench.html) |
 
 ## 技术和维护
 

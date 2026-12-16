@@ -104,7 +104,8 @@ def test_documents_share_repo_and_upload_separate_files(setup_runner):
 from test_mcp import mcp_db, published_task
 
 
-def test_platform_reject_resume_and_resubmit_with_persisted_runner(mcp_db,setup_runner):
+@pytest.mark.parametrize('after_acceptance', [False, True])
+def test_platform_reject_resume_and_resubmit_with_persisted_runner(mcp_db,setup_runner,after_acceptance):
     from task_center.agent_runner.runner import Runner
     from task_center.models import Project, UserWorkspace, Task
     from task_center.services import TaskService
@@ -143,9 +144,16 @@ def test_platform_reject_resume_and_resubmit_with_persisted_runner(mcp_db,setup_
             service=TaskService(db,mcp_db['admin'])
             latest=service.list_deliveries(ident)[0]
             assert latest['version']==index+1
-            service.action(ident,'reject' if index<2 else 'accept',dict(
+            service.action(ident,'reject' if index<2 and not after_acceptance else 'accept',dict(
                 expected_version=db.get(Task,ident).version,delivery_id=latest['id'],
                 delivery_version=latest['version'],reason=f'补充第{index+1}项'))
+        if after_acceptance and index < 2:
+            assert run(r.scan())['archived'] == [ident]
+            assert ident not in r.state['jobs']
+            with mcp_db['factory']() as db:
+                TaskService(db,mcp_db['admin']).action(ident,'return_accepted',dict(
+                    expected_version=db.get(Task,ident).version,delivery_id=latest['id'],
+                    delivery_version=latest['version'],reason=f'补充第{index+1}项'))
     final=run(r.scan())
     assert not final['dispatches'] and final['archived']==[ident]
     assert ident not in r.state['jobs'] and r.state['history'][-1]['state']=='accepted'

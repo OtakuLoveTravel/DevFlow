@@ -153,6 +153,8 @@ class Delivery(Base):
     __table_args__ = (UniqueConstraint("task_id", "version"),)
     id = pk(); task_id = fk("tasks"); version = Column(Integer); summary = Column(Text)
     file_ids = Column(JSON, default=list); links = Column(JSON, default=list); test_evidence = Column(Text, default="")
+    delivery_review = Column(Text)
+    delivery_review_hints = Column(JSON, default=list, nullable=False, server_default='[]')
     worklog_ids = Column(JSON, default=list); created_by = fk("users"); created_at = Column(String, default=now)
 
 class TaskReview(Base):

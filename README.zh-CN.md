@@ -44,4 +44,4 @@ DevFlow 是面向小型研发团队的自托管任务管理工具。团队可以
 
 DevFlow 使用 Vue 3、FastAPI 和本地 SQLite。未配置模型或 SMTP 时，仍可手工建单、交付与验收。AI 自主执行需要明确授权并配置客户端，最终由人验收。
 
-正式使用请另建数据目录。关闭演示模式不会删除已有演示账号。更多操作见[安装与备份](docs/getting-started.md)、[智能订阅](docs/agent-subscription.md)、[MCP 接口契约](docs/mcp-contract.md)和[完整界面截图](docs/screenshots.md)。
+正式使用请另建数据目录。关闭演示模式不会删除已有演示账号。更多操作见[安装与备份](docs/getting-started.md)、[后台自动执行](docs/agent-subscription.md)、[智能体插件](docs/agent-plugins.md)、[MCP 接口契约](docs/mcp-contract.md)和[完整界面截图](docs/screenshots.md)。

@@ -24,6 +24,7 @@ const labels:Record<string,string> = {
   "task.cancel": "终止任务",
   "task.submit": "提交验收",
   "task.accept": "验收通过",
+  "task.return_accepted": "验收后退回",
   "task.reject": "验收退回",
   "task.record_test": "登记测试",
   "task.release": "发布上线",

@@ -158,7 +158,7 @@ def execute_tool(db,actor,conversation,run,tool):
         allowed={
             'update_progress':{'task_id','expected_version','progress','note','blocked_reason','blocked_until'},
             'log_work':{'task_id','work_date','minutes','note','started_at','ended_at'},
-            'submit_result':{'task_id','expected_version','summary','file_ids','links','test_evidence','worklog_ids'},
+            'submit_result':{'task_id','expected_version','summary','file_ids','links','test_evidence','delivery_review','worklog_ids'},
         }[tool['name']]
         if set(args)-allowed: raise AppError('MODEL_TOOL_INVALID','工具参数含未允许字段')
         payload={k:v for k,v in args.items() if k!='task_id'}
@@ -171,7 +171,7 @@ def execute_tool(db,actor,conversation,run,tool):
             return existing.result
         db.info['defer_commit']=True
         if tool['name']=='log_work': result=svc.log_work(task_id,payload)
-        elif tool['name']=='submit_result': result=svc.action(task_id,'submit',payload)
+        elif tool['name']=='submit_result': result=svc.action(task_id,'submit',payload,model_submission=True)
         else: result=svc.action(task_id,'progress',payload)
         db.add(AssistantToolOperation(source_key=source_key,actor_id=actor.id,tool=tool['name'],args_hash=digest,result=result)); db.flush()
         return result

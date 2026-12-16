@@ -2,7 +2,7 @@
 import { t as tr, locale } from '../i18n'
 
 import {computed,ref,watch} from 'vue'
-import {ArrowRight,Refresh,Search,Warning,Clock,Finished,Calendar,Flag,Close} from '@element-plus/icons-vue'
+import {ArrowRight,Refresh,Search,Warning,Clock,Finished,Flag,Close} from '@element-plus/icons-vue'
 import {ElMessage} from 'element-plus'
 import {api,query} from '../api/client'
 import {businessDate,hours,isOverdue,nameOf,types,weekStartDate,type Row} from '../domain'
@@ -180,7 +180,6 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
   details.value?.open(title,rows,note)
 }
 
-const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Finished}
 </script>
 <template>
  <el-empty v-if="!allowed" :description="tr('暂无可管理的项目或团队')"/>
@@ -221,10 +220,8 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
   </div>
   <div class="focus-strip" role="group" :aria-label="tr('按重点筛选任务')">
    <button v-for="g in queue.groups" :key="g.label" :class="g.tone" :aria-pressed="filter===g.label" @click="pickGroup(g.label)">
-    <el-icon><component :is="symbols[g.tone]"/></el-icon>
     <span>{{g.label}}</span>
     <strong :class="{zero:!g.rows.length}">{{g.rows.length}}</strong>
-    <el-icon class="go"><ArrowRight/></el-icon>
    </button>
   </div>
 
@@ -248,10 +245,11 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
     <div ref="taskList" class="task-list" role="region" tabindex="0" :aria-label="view==='review'?tr('待我验收任务列表'):tr('优先处理任务列表')">
     <article v-for="t in paged" :key="t.id" class="work-item">
      <button class="item-main" @click="open(t)" :title="[t.number,t.title].filter(Boolean).join(' ')">
-      <span class="type" :class="t.type">{{types[t.type]||tr('任务')}}</span>
       <span class="item-copy">
        <b>{{t.title}}</b>
        <small>
+        <span v-if="t.number" class="number">{{t.number}}</span>
+        <span>{{types[t.type]||tr('任务')}}</span>
         <PriorityBadge :priority="t.priority"/>
         <span>{{project(t)}}</span>
         <span v-if="t.assignee_id">{{person(t)}}</span>
@@ -267,7 +265,7 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
       <small :class="{late:isOverdue(t,day),today:t.due_date===day}" :title="t.due_date||tr('未设期限')">{{deadlineLabel(t,day)}}</small>
      </div>
      <el-button :loading="busy===t.id" :disabled="!!busy||loading" text type="primary" class="next-step" @click="handle(t)">
-      {{rowStep(t).label}}<el-icon><ArrowRight/></el-icon>
+      {{rowStep(t).label}}
      </el-button>
     </article>
     <div v-if="!paged.length&&!loading" class="board-empty">
@@ -360,10 +358,10 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
  </section>
 </template>
 <style scoped>
-.role-board{--ink:#19382f;--sub:#60766d;--line:#e2ebe5;--main:#126852;--soft:#f2f7f4;color:var(--ink);min-width:0;font-size:13px;padding-bottom:18px;container-type:inline-size}
+.role-board{--ink:var(--text-strong);--sub:var(--text-muted);--line:var(--line-color);--main:#126550;--soft:var(--surface-subtle);color:var(--ink);min-width:0;font-size:13px;padding-bottom:18px;container-type:inline-size}
 .role-board :where(button:not(.el-button),select){font:inherit;cursor:pointer;color:inherit;border:0;background:none;text-align:left;padding:0}
 .role-board button:focus-visible,.role-board select:focus-visible{outline:2px solid #4d9683;outline-offset:2px}
-.role-board select{font-size:12px;background:white;border:1px solid #d9e4dd;border-radius:7px;padding:0 8px;height:32px;max-width:100%;color:#3f5a50;min-width:0}
+.role-board select{font-size:12px;background:white;border:1px solid #d9e4dd;border-radius:4px;padding:0 8px;height:32px;max-width:100%;color:#3f5a50;min-width:0}
 .role-board small{font-size:12px;color:var(--sub)}
 .role-board .late{color:#b94333}
 .role-board .today{color:#a45e12}
@@ -374,8 +372,8 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
 .role-switch{gap:21px;min-width:0}
 .role-switch button{position:relative;white-space:nowrap;color:#53695f;font-size:14px;padding:11px 0 14px;line-height:1.4}
 .role-switch button:hover,.role-switch button[aria-pressed=true]{color:var(--main);font-weight:600}
-.role-switch button[aria-pressed=true]::after{position:absolute;content:"";bottom:-1px;background:var(--main);left:0;right:0;height:3px;border-radius:3px}
-.role-switch span{font-size:11px;padding:1px 5px;border-radius:6px;background:#e3f1e9;margin-left:4px;color:var(--main)}
+.role-switch button[aria-pressed=true]::after{position:absolute;content:"";bottom:-1px;background:var(--main);left:0;right:0;height:2px}
+.role-switch span{font-size:12px;margin-left:5px;color:var(--main)}
 .mobile-view{display:none}
 .board-tools{flex:none;gap:6px;padding-bottom:5px}
 .board-tools :deep(.el-button){margin:0}
@@ -384,21 +382,19 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
 .context-control label{gap:10px}
 .notices{flex-wrap:wrap;font-size:12px;gap:5px 12px;border:1px solid #f2dfc0;color:#935319;background:#fff9e9;border-radius:9px;padding:10px 12px;margin-bottom:12px}
 .notices a{color:inherit;text-decoration:none}
-.focus-strip,.board-card{background:#fff;border:1px solid var(--line);border-radius:12px;min-width:0}
-.focus-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:8px;padding:4px;gap:5px}
-.focus-strip button{display:flex;position:relative;align-items:center;gap:11px;padding:7px 12px;border-radius:8px;white-space:nowrap;font-size:14px;color:#476157;min-width:0}
-.focus-strip button+button::before{position:absolute;content:"";height:28px;left:-3px;width:1px;background:var(--line)}
-.focus-strip button:hover,.focus-strip button[aria-pressed=true]{background:var(--tint)}
-.focus-strip button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--tone)}
-.focus-strip button>.el-icon:first-child{display:grid;place-items:center;font-size:18px;background:var(--tint);color:var(--tone);width:34px;height:34px;border-radius:10px}
-.focus-strip strong{margin-left:auto;font-size:24px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--tone)}
-.focus-strip strong.zero{color:#7a8e85}
-.focus-strip .go{font-size:12px;color:#95a89f}
-.green{--tone:#17745e;--tint:#e5f5ed}.red{--tone:#bf4c38;--tint:#fff0ec}.amber{--tone:#a9600f;--tint:#fff4df}.blue{--tone:#3c69a5;--tint:#ecf3ff}
-.board-layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(311px,31%,398px);gap:14px;align-items:start}
-.card-title{min-height:42px;padding:8px 12px;gap:8px}
+.focus-strip{display:flex;align-items:center;gap:6px;margin:0 0 12px;border-bottom:1px solid var(--line);padding-bottom:8px;min-width:0;flex-wrap:wrap}
+.focus-strip button{display:flex;align-items:center;gap:8px;padding:6px 11px;border-radius:4px;white-space:nowrap;font-size:13px;color:var(--sub);min-width:0}
+.focus-strip button:hover{background:var(--soft)}
+.focus-strip button[aria-pressed=true]{background:#e5f0eb;color:var(--main);font-weight:600}
+.focus-strip strong{font-size:15px;line-height:1.3;font-weight:600;font-variant-numeric:tabular-nums;color:var(--ink)}
+.focus-strip strong.zero{color:#74817c}
+.focus-strip .red strong:not(.zero){color:#b7392b}
+.focus-strip .amber strong:not(.zero){color:#905511}
+.board-card{min-width:0;border-radius:0;background:white}
+.board-layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,30%,380px);gap:22px;align-items:start}
+.card-title{min-height:42px;padding:7px 0 10px;gap:8px}
 .card-title h3{margin:0;font-size:15px;line-height:1.45;font-weight:650;white-space:nowrap}
-.card-title h3 span{font-size:12px;padding:2px 7px;background:#ecf4ef;border-radius:6px;color:#456659;vertical-align:middle;margin-left:4px}
+.card-title h3 span{font-size:13px;color:var(--sub);font-weight:400;margin-left:5px}
 .card-title button,.more{font-size:12px;color:var(--main)}
 .priority-card .card-title{padding-bottom:8px}
 .list-controls{min-width:0;gap:9px;width:min(60%,342px)}
@@ -406,17 +402,15 @@ const symbols:Record<string,any>={red:Warning,green:Calendar,amber:Flag,blue:Fin
 .current-filter{padding:0 17px 12px;gap:12px;font-size:12px;color:var(--main)}
 .current-filter button:first-child{padding:6px 9px;background:#e6f4ee;border-radius:7px}
 .current-filter .el-icon{margin-left:6px}
-.work-item{display:grid;grid-template-columns:minmax(0,1fr) 83px 85px;align-items:center;gap:10px;border-top:1px solid #edf2ee;padding:9px 12px}
+.work-item{display:grid;grid-template-columns:minmax(0,1fr) 83px 85px;align-items:center;gap:10px;border-top:1px solid #edf2ee;padding:10px 2px}
 .work-item:hover,.member:hover,.recent:hover{background:#f8fbf9}
 .item-main{gap:10px;align-items:flex-start;min-width:0;width:100%;text-align:left}
 .item-main:hover b,.project-link:hover span,.recent:hover span{color:var(--main);text-decoration:underline;text-underline-offset:3px}
-.type{display:inline-block;text-align:center;min-width:56px;flex-shrink:0;margin-top:1px;font-size:11px;font-weight:550;border-radius:5px;line-height:1.75;white-space:nowrap;padding:0 6px;color:#50665b;background:#eef3f0}
-.type.requirement{background:#e5f4ef;color:#1b735a}.type.ticket{background:#fff3de;color:#915512}.type.bug{background:#ffede7;color:#ae4930}.type.development{background:#eaf2ff;color:#3a67a2}.type.document{background:#f0edf9;color:#705196}
 .item-copy{display:block;min-width:0;flex:1}
 .item-copy b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;font-weight:600;line-height:1.5;font-size:14px;overflow:hidden;overflow-wrap:anywhere}
 .item-copy small{gap:3px 7px;margin-top:5px;line-height:1.55;flex-wrap:wrap}
 .item-copy small span{white-space:nowrap;max-width:100%;text-overflow:ellipsis;overflow:hidden}
-.item-copy small span+span:before{content:"·";color:#8b9f94;margin-right:7px}
+.item-copy small span+span:not(.priority-badge):before{content:"·";color:#8b9f94;margin-right:7px}
 .item-copy small .warning{color:#a25b16}
 .task-state{flex-direction:column;gap:5px;white-space:nowrap}
 .task-state small{font-variant-numeric:tabular-nums}
@@ -431,7 +425,9 @@ progress::-moz-progress-bar{background:#43a187}
 .board-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding:60px 12px;color:var(--sub);border-top:1px solid var(--line)}
 .board-empty .el-icon{font-size:27px;color:#41947e}
 .queue-footer{border-top:1px solid var(--line);padding:10px 17px;color:var(--sub);font-size:12px;flex-wrap:wrap;gap:6px}
-.insights{display:grid;min-width:0;gap:13px}
+.insights{display:grid;min-width:0;gap:14px;border-left:1px solid var(--line);padding-left:21px}
+.insights .board-card+.board-card{border-top:1px solid var(--line);padding-top:9px}
+.item-copy .number{font-variant-numeric:tabular-nums}
 .week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;padding:3px 13px 15px}
 .week button{display:grid;justify-items:center;border-radius:8px;padding:8px 0 6px;gap:6px;font-size:11px;color:var(--sub)}
 .week strong{font-weight:600;font-size:15px;color:var(--ink)}
@@ -491,14 +487,15 @@ progress::-moz-progress-bar{background:#43a187}
  .role-switch{gap:15px}.role-switch button{font-size:13px}
  .board-layout{gap:12px}.focus-strip button{padding:7px 10px;gap:8px}
  .work-item{grid-template-columns:minmax(0,1fr) 77px 75px;gap:5px;padding-left:14px}
- .type{padding:0 5px}.item-main{gap:7px}.refreshed{display:none}
+ .item-main{gap:7px}.refreshed{display:none}
 }
 @container (max-width:893px){
  .board-layout{grid-template-columns:minmax(0,1fr)}
  .insights{grid-template-columns:repeat(auto-fit,minmax(min(299px,100%),1fr));align-items:start}
- .focus-strip .go{display:none}.role-switch{gap:12px}
+ .insights{padding-left:0;border-left:0}.role-switch{gap:12px}
 }
 @media(max-width:940px){
+ .insights{padding-left:0;border-left:0}
  .board-layout{grid-template-columns:minmax(0,1fr)}
 }
 @container (max-width:730px){
@@ -508,16 +505,15 @@ progress::-moz-progress-bar{background:#43a187}
  .board-tools{padding-bottom:0;gap:2px}
  .board-tools :deep(.el-button){font-size:12px}
  .board-tools :deep(.analysis-trigger){padding:0 9px}
- .focus-strip{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:10px;gap:2px;padding:5px}
- .focus-strip button{padding:8px 10px;font-size:13px;gap:7px}
- .focus-strip button:nth-child(odd)::before{display:none}
- .focus-strip button>.el-icon:first-child{width:24px;height:24px;font-size:15px;border-radius:7px}
- .focus-strip strong{font-size:20px}
- .priority-card .card-title{padding:13px;flex-wrap:wrap;gap:10px}
+ .focus-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:5px;gap:0;padding-bottom:7px}
+ .focus-strip button{padding:6px 2px;justify-content:center;gap:4px;font-size:12px;white-space:normal}
+ :lang(en) .focus-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .focus-strip strong{font-size:14px}
+ .priority-card .card-title{padding:9px 0;flex-wrap:wrap;gap:10px}
  .list-controls{width:100%}
- .card-title{padding:12px 14px}
+ .card-title{padding:10px 0}
  .role-board .list-controls select{max-width:114px}
- .work-item{grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:12px 13px 9px}
+ .work-item{grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:12px 1px 9px}
  .item-main{grid-column:1/-1}
  .task-state{flex-direction:row;gap:10px}
  .item-copy small{gap:3px 6px}
@@ -526,7 +522,7 @@ progress::-moz-progress-bar{background:#43a187}
  .queue-footer :deep(.el-pagination){margin:auto;max-width:100%;overflow-x:auto}
 }
 @container (max-width:340px){
- .focus-strip button{font-size:12px;padding:8px 5px}
+ .focus-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
  .board-tools :deep(.analysis-trigger .el-icon){display:none}
  .role-board .mobile-view{max-width:116px}
  .delivery{padding:12px;gap:10px}

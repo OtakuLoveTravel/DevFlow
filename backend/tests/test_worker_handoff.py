@@ -197,3 +197,13 @@ def test_identical_artifact_contents_keep_distinct_filenames(handoff):
     assert run(r.scan())['submitted']
     assert names == ['one.txt','two.txt']
     assert [a['file_ids'] for n,a in p.calls if n=='submit_result'] == [['one.txt','two.txt']]
+
+
+def test_worker_delivery_review_forwarded_without_modifying_summary(handoff):
+    r, platform, repo, _, root = handoff
+    review = '已核对截图和手册步骤，未验证生产。'
+    outcome(root, commit(repo), delivery_review=review)
+    assert run(r.scan())['submitted']
+    submitted, = [args for name, args in platform.calls if name == 'submit_result']
+    assert submitted['delivery_review'] == review
+    assert review not in submitted['summary']

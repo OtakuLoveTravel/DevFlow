@@ -201,6 +201,15 @@ async def test_official_sdk_client_lists_and_creates_tasks(mcp_db, protocol):
                     assert client.protocol_version == ('2026-07-28' if protocol == 'modern' else '2025-11-25')
                     tools = await client.list_tools()
                     assert 'submit_result' in {tool.name for tool in tools.tools}
+                    workbench = next(t for t in tools.tools if t.name == 'list_my_tasks')
+                    uri = workbench.meta['ui']['resourceUri']
+                    assert uri == 'ui://devflow/workbench/v1/drafts'
+                    resources = await client.list_resources()
+                    assert [r.uri for r in resources.resources] == [uri]
+                    ui = (await client.read_resource(uri)).contents[0]
+                    assert ui.mime_type == 'text/html;profile=mcp-app'
+                    assert 'ui/initialize' in ui.text and 'CAN_CREATE' not in ui.text
+                    assert mcp_db['token'] not in ui.text
                     result = await client.call_tool('create_task', {'request_id': 'sdk-create', 'task': {'title': '真实 MCP SDK 草稿', 'project_id': 'p1', 'owner_team_id': 'team1', 'type': 'development'}})
                     assert result.is_error is False
                     assert result.structured_content['data']['status'] == 'draft'
@@ -733,3 +742,52 @@ def test_mcp_precise_worklog_optional_minutes_preserves_idempotency(mcp_db):
         rows=effective_worklogs(db,[task['id']]);assert sum(w.minutes for w in rows)==150
         assert {w.work_date for w in rows}=={'2026-12-07','2026-12-08'}
         assert sum(w.raw_minutes for w in rows)==240
+
+
+def test_delivery_review_keeps_original_and_returns_advisory_hints(mcp_db):
+    from task_center.automation import _latest_deliveries
+    from task_center.core.errors import AppError
+    from task_center.entrypoints.mcp.service import dispatch
+    task = published_task(mcp_db)
+    token = mcp_db['token']
+    claim = dispatch(token, 'claim_task', {'request_id':'claim', 'task_id':task['id'], 'expected_version':task['version']})['data']
+    args = dict(task_id=task['id'], expected_version=claim['version'], lease_id=claim['lease_id'],
+                summary='全面提升了体验。希望这对您有帮助。')
+    for i, invalid in enumerate([' ', '文'*501, 1, None]):
+        with pytest.raises(AppError) as error:
+            dispatch(token, 'submit_result', dict(args, request_id=f'invalid-{i}', delivery_review=invalid))
+        assert error.value.code == 'VALIDATION_ERROR'
+    for i, invalid in enumerate([[' '], ['字'*151], ['重复']*11, ['检查', 1], None, '非列表']):
+        with pytest.raises(AppError) as error:
+            dispatch(token, 'submit_result', dict(args, request_id=f'invalid-warning-{i}', quality_warnings=invalid))
+        assert error.value.code == 'VALIDATION_ERROR'
+    args.update(request_id='submit', delivery_review='核对了图表，尚未实机验证。',
+                quality_warnings=['  图片需人工核对 ', '图片需人工核对', '字'*150])
+    response = dispatch(token, 'submit_result', args)
+    assert dispatch(token, 'submit_result', args) == response
+    latest = dispatch(token, 'get_task', {'task_id':task['id']})['data']['latest_delivery']
+    with mcp_db['factory']() as db:
+        panel = _latest_deliveries(db, [task['id']])[task['id']]
+    for row in (response['data'], latest, panel):
+        assert row['delivery_review'] == args['delivery_review']
+        assert len(row['delivery_review_hints']) == 5
+        assert row['delivery_review_hints'][3:] == ['本机提示 · 图片需人工核对', '本机提示 · ' + '字'*150]
+    assert panel['summary'] == latest['summary'] == args['summary']
+
+
+@pytest.mark.asyncio
+async def test_workbench_rechecks_permissions_for_cached_uri(mcp_db):
+    from types import SimpleNamespace
+    from mcp.shared.exceptions import MCPError
+    from task_center.entrypoints.mcp.models import AgentCredential
+    from task_center.entrypoints.mcp.server import _list_resources, _read_resource
+    ctx = SimpleNamespace(request=SimpleNamespace(headers={'authorization': 'Bearer ' + mcp_db['token']}))
+    cached = (await _list_resources(ctx, None)).resources[0]
+    with mcp_db['factory']() as db:
+        db.get(AgentCredential, mcp_db['credential_id']).scopes = ['tasks:read']
+        db.commit()
+    with pytest.raises(MCPError):
+        await _read_resource(ctx, cached)
+    readonly = (await _list_resources(ctx, None)).resources[0]
+    assert readonly.uri.endswith('/read')
+    assert '||!false' in (await _read_resource(ctx, readonly)).contents[0].text

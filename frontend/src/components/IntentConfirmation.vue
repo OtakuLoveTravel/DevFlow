@@ -1,0 +1,93 @@
+<script setup lang="ts">
+import {computed,ref} from 'vue'
+import {ElMessage} from 'element-plus'
+import {api,download,query} from '../api/client'
+import {fmtDate,nameOf,type Row} from '../domain'
+import {t} from '../i18n'
+import {useAutomationData} from '../automation'
+import {useWorkspace} from '../stores/workspace'
+import DeliveryEvidence from './DeliveryEvidence.vue'
+import FilePreview from './FilePreview.vue'
+
+const props=defineProps<{intent:string}>()
+const store=useWorkspace()
+const path=computed(()=>/^[A-Za-z0-9_-]{1,160}$/.test(props.intent)?'/workbench/intents/'+props.intent:'')
+const {value:item,error,loading}=useAutomationData<Row>(()=>path.value,()=>store.user?.id)
+const {value:files}=useAutomationData<Row[]>(()=>item.value?.delivery?.file_ids?.length?
+  '/files'+query({task_id:item.value.task_id}):'',()=>store.user?.id)
+const labels=computed<Record<string,string>>(()=>({
+  start_here:t('在此对话处理'),publish:t('确认发布'),authorize:t('确认AI自主完成'),revoke:t('撤销AI自主执行'),
+  accept:t('验收通过'),reject:t('退回修改'),return_accepted:t('验收后退回')
+}))
+const action=computed(()=>item.value?.action)
+const review=computed(()=>['accept','reject','return_accepted'].includes(action.value))
+const noDelivery=computed(()=>review.value&&item.value?.delivery_id===null&&item.value?.delivery===null)
+const valid=computed(()=>path.value&&item.value?.id===props.intent&&item.value?.task_id&&item.value.task?.id===item.value.task_id&&
+  item.value?.task?.version===item.value?.expected_version&&Object.hasOwn(labels.value,action.value)&&
+  (!review.value||noDelivery.value||!!item.value.delivery_id&&item.value.delivery_id===item.value.delivery?.id))
+const needsReason=computed(()=>['reject','return_accepted'].includes(action.value))
+const input=ref(''),busy=ref(false),failure=ref(''),done=ref(false),preview=ref<Row|null>(null)
+const canSubmit=computed(()=>valid.value&&!busy.value&&!done.value&&!failure.value&&
+  (!(needsReason.value||action.value==='authorize')||!!input.value.trim()))
+async function confirm(){
+  if(!canSubmit.value)return
+  busy.value=true
+  const text=input.value.trim()
+  const body=action.value==='authorize'?{ai_instructions:text}:needsReason.value||action.value==='accept'&&text?{reason:text}:{}
+  try{
+    await api(path.value+'/confirm','POST',body)
+    done.value=true
+  }catch(e){
+    failure.value=(e as Error).message||t('操作结果未知，请到任务详情核对。')
+  }finally{busy.value=false}
+}
+async function saveFile(file:Row){
+  try{await download('/files/'+file.id+'/download',file.filename)}
+  catch(e){ElMessage.error((e as Error).message)}
+}
+</script>
+<template>
+<section class="plugin-panel">
+  <RouterLink to="/automation">{{t('返回智能订阅')}}</RouterLink>
+  <p v-if="loading" role="status">{{t('正在核对任务版本…')}}</p>
+  <p v-else-if="error||!valid||!item" role="alert">{{ error || t('操作链接无效，请回到客户端重新发起。') }}</p>
+  <template v-else>
+    <h2>{{ labels[action] }}</h2>
+    <p>{{ t('当前账号') }} · {{ store.user?.name }}</p>
+    <RouterLink :to="'/tasks/'+item.task_id">{{item.task.number}} · {{item.task.title}}</RouterLink>
+    <p v-if="done" role="status">{{ action==='start_here'?t('已确认。请返回发起请求的对话，继续处理本任务。'):t('操作已完成，请返回客户端刷新任务。') }}</p>
+    <p v-else-if="failure" role="alert">{{ failure }}　{{t('请查看最新任务状态，必要时重新发起操作。')}}</p>
+    <template v-else>
+      <p>{{nameOf(store.projects,item.task.project_id)}} · {{t('执行人')}} {{nameOf(store.users,item.task.assignee_id)}} · {{t('验收人')}} {{nameOf(store.users,item.task.acceptor_id)}}</p>
+      <p>{{ t('确认期限') }}　{{fmtDate(item.expires_at)}}</p>
+      <div class="notice">
+        <p>{{ item.task.description }}</p>
+        <p v-if="item.task.deliverable">{{t('完成要求')}}　{{item.task.deliverable}}</p>
+        <p v-if="item.task.acceptance_criteria">{{t('验收标准')}}　{{item.task.acceptance_criteria}}</p>
+        <p v-if="action==='start_here'&&item.task.ai_instructions">{{t('第三方Agent执行说明')}}　{{ item.task.ai_instructions }}</p>
+      </div>
+      <p v-if="action==='start_here'" role="alert">{{ t('仅确认本人刚在对话中发起的请求。确认后插件获得此任务 15 分钟租约，可读取任务文件、上传产出、回报进度、送验、续期或释放。不会开启后台调度。') }}</p>
+      <p v-if="noDelivery" role="alert">{{ t('此历史任务没有交付记录。请先核对原始资料和验收标准，再确认操作。') }}</p>
+      <DeliveryEvidence v-if="item.delivery" :delivery="item.delivery" :files="files||[]" @preview="preview=$event" @download="saveFile"/>
+      <p v-if="action==='return_accepted'" role="alert">{{t('退回后保留验收历史。任务将恢复执行，未分配的任务回到待开始。请说明修改要求。')}}</p>
+      <p v-if="action==='revoke'" role="alert">{{t('撤销后，本人在此任务上的 AI 执行授权失效。')}}</p>
+      <p v-if="action==='publish'">{{ t('发布会通知相应成员，不会自动确认 AI 执行。') }}</p>
+      <label v-if="action==='authorize'||needsReason||action==='accept'">
+        {{action==='authorize'?t('给第三方Agent的详细说明 *'):needsReason?t('退回原因 *'):t('验收意见')}}
+        <textarea v-model="input" rows="5" :disabled="busy" :maxlength="action==='authorize'?20000:2000"
+          :placeholder="action==='authorize'?t('请写清目标、允许修改的范围和验证方式。'):''"/>
+      </label>
+      <button type="button" class="primary" :disabled="!canSubmit" @click="confirm">{{labels[action]}}</button>
+      <RouterLink to="/automation">{{t('取消')}}</RouterLink>
+      <FilePreview :file="preview" @close="preview=null"/>
+    </template>
+  </template>
+</section>
+</template>
+<style scoped>
+@import './pluginPanel.css';
+.notice p{white-space:pre-wrap}
+label{display:block;margin:16px 0}
+textarea{display:block;width:100%;padding:10px;border:1px solid #b7cbc3;border-radius:3px}
+button{margin-right:14px}
+</style>

@@ -9,7 +9,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, RedirectResponse
+from task_center.agent_plugins import CLIENTS as PLUGINS, LABELS, VERSION, installer_bytes, plugin_bytes, plugin_origin, release, subscription_skill
 from sqlalchemy import select
 
 from task_center.core.database import get_db
@@ -17,6 +18,7 @@ from task_center.core.errors import AppError
 from task_center.entrypoints.mcp.server import bearer
 from task_center.entrypoints.mcp.service import authenticate, ensure_scope, _credential_projects
 from task_center.models import Project, User, UserWorkspace
+from task_center.plugin_signing import sign_manifest
 
 router = APIRouter(tags=['Agent 订阅'])
 ROOT = Path(__file__).resolve().parents[3]
@@ -49,7 +51,7 @@ def bundle_bytes():
     files[SKILL/'scripts/install_worker_skill.py']='devflow-subscription/scripts/install_worker_skill.py'
     files[SKILL/'scripts/setup_client.py']='devflow-subscription/scripts/setup_client.py'
     files[SKILL/'scripts/check_client.py']='devflow-subscription/scripts/check_client.py'
-    for name in ('SKILL.md','references/result.md','scripts/context.py'):
+    for name in ('SKILL.md','references/result.md','references/delivery-review.md','scripts/context.py'):
         files[ROOT/'skills/devflow-task-worker'/name]='devflow-subscription/worker-skill/'+name
     output = io.BytesIO()
     with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as archive:
@@ -77,11 +79,14 @@ def subscription():
         'skill_url':base+'/agent-subscription/SKILL.md','skill_sha256':hashlib.sha256(skill).hexdigest(),
         'bundle_url':base+'/agent-subscription/bundle.zip','bundle_sha256':hashlib.sha256(package).hexdigest(),
         'bootstrap_url':base+'/agent-subscription/subscribe.py','bootstrap_sha256':hashlib.sha256(bootstrap).hexdigest(),
+        'plugin_subscription':{'manifest_url':base+'/agent-subscription/v2/manifest.json',
+                               'install_url':base+'/install',
+                               'clients':{client:base+'/agent-subscription/plugins/'+client+'/SKILL.md' for client in LABELS}},
         'setup_fields':['account_name','personal_agent_key','local_project_mapping'],
         'clients':{'codex':'heartbeat','claude':'local_supervisor','codebuddy':'local_supervisor'},
         'task_policy':{'personal_execution_only':True,'human_ai_confirmation_required':True,'confirmation_scope':'task_and_user','instructions_field':'ai_instructions','unconfirmed_tasks_excluded':True},
         'schedule':{'status':'ACTIVE','kind':'heartbeat','single_controller_thread':True,'scan_interval_seconds':1800,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'max_parallel_non_document':1,'rework':'original_thread','reconcile_local_completion':True,'worker_protocol':'local-files-v1','scan_project_bound':False,'worker_instructions':'skill'},
-        'instructions':'先下载并校验同源 skill_url 和 bootstrap_url。根据当前客户端使用 --client codex、claude 或 codebuddy。Codex 更新原心跳，Claude Code 和 CodeBuddy Code 运行个人监督服务，使用客户端对应的 schedule.json。重新订阅使用 --update 保留配置和启停状态。首次订阅自动安装依赖、自检并注册本机服务，立即启用，无需再次确认。更新保留原暂停选择。Codex 绑定唯一心跳并执行首轮扫描，check_client.py 核验真实扫描。每位执行人需逐项确认，仅执行本人确认并填写 ai_instructions 的任务。'}
+        'instructions':'只订阅安装插件请使用 plugin_subscription 对应客户端入口，不启动后台执行。以下仅适用于用户要求的自动执行订阅。先下载并校验同源 skill_url 和 bootstrap_url。根据当前客户端使用 --client codex、claude 或 codebuddy。Codex 更新原心跳，Claude Code 和 CodeBuddy Code 运行个人监督服务，使用客户端对应的 schedule.json。重新订阅使用 --update 保留配置和启停状态。首次订阅自动安装依赖、自检并注册本机服务，立即启用，无需再次确认。更新保留原暂停选择。Codex 绑定唯一心跳并执行首轮扫描，check_client.py 核验真实扫描。每位执行人需逐项确认，仅执行本人确认并填写 ai_instructions 的任务。'}
 
 
 @router.get('/agent-subscription/SKILL.md')
@@ -115,3 +120,75 @@ def subscription_profile(request:Request, db=Depends(get_db)):
     workspaces = [{'project_id':w.project_id,'customer_id':w.customer_id,'local_directory':w.local_directory} for w in db.scalars(select(UserWorkspace).where(UserWorkspace.user_id==actor.id,UserWorkspace.project_id.in_(allowed)))]
     return {'account_name':actor.name,'user_id':actor.id,'credential_id':credential.id,'credential_name':credential.name,
         'project_ids':allowed,'projects':projects,'workspaces':workspaces}
+
+
+def _plugin_base():
+    try:
+        return plugin_origin(public_base())
+    except ValueError:
+        raise AppError('SUBSCRIPTION_URL_INVALID', '请检查公开平台地址', 503) from None
+
+
+def _download(filename, data, mime):
+    return Response(data, media_type=mime, headers={
+        'Cache-Control': 'no-cache',
+        'Content-Disposition': f'attachment; filename="devflow-{filename}"',
+        'ETag': '"' + hashlib.sha256(data).hexdigest() + '"',
+    })
+
+
+@router.get('/install')
+def install_page(client: str = 'codex'):
+    if client not in LABELS:
+        raise AppError('NOT_FOUND', '插件不存在', 404)
+    return RedirectResponse('/automation?install=' + client, status_code=302)
+
+
+@router.get('/agent-subscription/plugins/codebuddy-ide/workbench.vsix')
+def plugin_workbench_sidecar():
+    from task_center.agent_plugins import workbench_vsix
+    return _download('workbench.vsix', workbench_vsix(_plugin_base()), 'application/vsix')
+
+
+@router.get('/agent-subscription/plugins/codebuddy-ide/workbench.vsix.signature.json')
+def sidecar_signature():
+    return release('codebuddy-ide.zip', _plugin_base())['sidecar']['signature']
+
+
+@router.get('/agent-subscription/plugins/{name}')
+def download_plugin(name: str):
+    if name not in PLUGINS:
+        raise AppError('NOT_FOUND', '插件不存在', 404)
+    return _download(name, plugin_bytes(name, _plugin_base()), 'application/zip')
+
+
+@router.get('/agent-subscription/plugins/{client}/SKILL.md')
+def install_guide(client: str):
+    if client not in LABELS:
+        raise AppError('NOT_FOUND', '插件不存在', 404)
+    return Response(subscription_skill(client, _plugin_base()), media_type='text/markdown',
+                    headers={'Cache-Control': 'no-cache'})
+
+
+@router.get('/agent-subscription/plugins/{client}/signature.json')
+def plugin_signature(client: str):
+    name = next((name for name, value in PLUGINS.items() if value == client), None)
+    if not name:
+        raise AppError('NOT_FOUND', '插件不存在', 404)
+    return release(name, _plugin_base())['signature']
+
+
+@router.get('/agent-subscription/plugins/{client}/install.cjs')
+def install_script(client: str):
+    if client not in LABELS or client == 'claude':
+        raise AppError('NOT_FOUND', '插件安装器不存在', 404)
+    return _download(client + '-install.cjs', installer_bytes(client, _plugin_base()), 'application/octet-stream')
+
+
+@router.get('/agent-subscription/v2/manifest.json')
+def plugin_manifest():
+    base = _plugin_base()
+    return sign_manifest({'schema_version': 2, 'base_url': base, 'version': VERSION,
+                          'mcp_url': base + '/mcp', 'workbench_url': base + '/automation',
+                          'install_url': base + '/install',
+                          'plugins': [release(name, base) for name in PLUGINS]})

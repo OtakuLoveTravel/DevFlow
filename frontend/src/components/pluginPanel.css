@@ -1,0 +1,12 @@
+.plugin-panel{width:100%;flex:1 0 auto;box-sizing:border-box;background:#fff;padding:16px clamp(14px,2.3vw,32px);line-height:1.65;font-size:13px;color:#263e36;overflow-wrap:anywhere}
+.plugin-panel>*{max-width:870px}
+.plugin-panel h2{font-size:18px;margin:12px 0;font-weight:600}
+.plugin-panel h3{font-size:15px;margin:16px 0 6px;font-weight:600}
+.plugin-panel p{margin:5px 0;color:#455e54}
+.plugin-panel a{color:#12634d;text-decoration:none}
+.plugin-panel a:hover{text-decoration:underline}
+.plugin-panel button,.plugin-panel .primary{cursor:pointer;background:white;color:#176955;font:inherit;border-radius:3px;padding:5px 12px;border:1px solid #bdcfc7}
+.plugin-panel .primary{background:#176955;color:white;border-color:#176955}
+.plugin-panel button:disabled{cursor:not-allowed;opacity:.5}
+.plugin-panel .notice{border-top:1px solid #dce5e1;padding-top:12px;margin:14px 0}
+.plugin-panel [role=alert]{color:#92471a}

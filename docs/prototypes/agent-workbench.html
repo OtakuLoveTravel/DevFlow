@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DevFlow · 智能体任务工作台设计预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eff4f2;color:#193831;font:14px/1.65 system-ui,sans-serif;--green:#006b53;--line:#dce8e3}
+main{max-width:1010px;margin:auto;padding:26px 16px}
+nav,header,.row,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+nav{margin-bottom:20px}
+b{font-weight:650}
+.logo{background:#073d32;color:white;font:bold 18px/34px system-ui;text-align:center;width:34px;border-radius:10px}
+.space{flex:1}
+button,select,input,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px;background:white;padding:6px 11px;max-width:100%}
+button,select,summary{cursor:pointer}
+button{color:var(--green);font-weight:550;font-size:13px}
+button:hover,button.active{background:#e0f2eb;border-color:#8dc8b2}
+.primary{color:white;background:var(--green);border-color:var(--green)}
+.primary:hover{background:#075240}
+small,p,footer{font-size:13px;color:#547169}
+p{margin:5px 0}
+section,dialog{background:white;border:1px solid var(--line);border-radius:16px;padding:22px;box-shadow:0 8px 24px #123a3007;color:inherit}
+section{margin:10px auto;container-type:inline-size}
+h1,h2,h3{margin:0;font-size:20px;letter-spacing:-.4px}
+h3{font-size:16px;overflow-wrap:anywhere}
+#chart{display:flex;height:8px;gap:2px;border-radius:4px;overflow:hidden;margin:21px 0 12px}
+#tabs{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:14px}
+#tabs button{padding:4px 8px;color:#35564c;border-color:transparent}
+#tabs .active{border-color:#add8ca;color:var(--green)}
+i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px}
+article{padding:17px 0;border-top:1px solid var(--line)}
+article:last-child{padding-bottom:0}
+.tag{font-size:12px;padding:2px 8px;border-radius:6px;font-weight:600}
+details{color:var(--green);font-size:13px;margin-top:8px;overflow-wrap:anywhere}
+.actions{margin-top:11px;gap:7px}
+.actions button{padding:4px 10px}
+dialog{width:min(460px,93vw);box-shadow:0 12px 38px #0a281f22}
+dialog::backdrop{background:#072b255c}
+label{display:block;margin:12px 0}
+input,textarea,label select{width:100%;margin-top:4px}
+textarea{height:96px}
+ol{padding-left:20px}
+li{margin:8px 0}
+footer{justify-content:center;text-align:center}
+@container(max-width:540px){header{align-items:start}#tabs button{font-size:12px;padding:4px}.row h3{width:70%}}
+@media(max-width:600px){main{padding:12px 8px}section{padding:14px}nav{gap:6px}nav select{order:4;width:100%}}
+</style>
+<main>
+<nav><span class="logo">D</span><b>DevFlow</b><small>设计预览</small><div class="space"></div>
+<select id="host" aria-label="智能体客户端"><option>Codex</option><option>Claude Desktop</option><option>CodeBuddy IDE</option></select>
+<button id="connect">订阅安装</button><button id="reset">重置</button></nav>
+<small id="intro"></small>
+<section>
+<header><div><h1>我的任务</h1><p id="subtitle"></p></div><div class="space"></div><button id="create" class="primary">＋ 新增任务</button></header>
+<div id="chart" aria-hidden="true"></div><div id="tabs"></div>
+<div id="list" aria-live="polite"></div>
+</section>
+<footer>离线模拟 · 轮流扮演执行人、客户端和验收人 · 刷新即重置，无真实安装或任务变更</footer>
+</main>
+<dialog><form id="form"><div id="content"></div><div class="row"><div class="space"></div><button type="button" id="cancel">取消</button><button class="primary" id="ok">确定</button></div></form></dialog>
+<script>
+const $=s=>document.querySelector(s), modal=$('dialog'), host=$('#host')
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const states=['草稿','缺条件','可执行','已领取','执行中','受阻','待验收','已完成']
+const colors=['#64748b','#a66015','#007054','#7763a7','#007c8c','#bb4545','#3263a3','#496459']
+const next=['人工发布','本人确认 AI 授权','本机检查并领取','开始执行','提交送验','恢复执行','人工验收']
+const hints=['尚未发布，请核对任务要求','请执行人核对目标和允许修改的范围','已获本人授权，等待客户端检查工作区','已取得独占租约，等待启动会话','客户端持续续租，正在准备交付','等待处理阻塞原因','请验收人检查交付和验证记录','人工已通过，交付已归档']
+const modes=['Codex · 在对话中输入「查看我的任务」→ 打开独立工作台','Claude Desktop · 对话中的交互卡片预览','CodeBuddy IDE · 扩展侧栏设想']
+let tasks,filter,bindings,submit
+function init(){
+ tasks=[
+ {name:'项目介绍',project:'数据治理平台 · 成都研发部',type:'文件任务',due:'12-16',state:2,goal:'整理项目架构与快速启动说明，仅修改文档并校验链接。',log:['执行人已确认 AI 自主执行'],v:0},
+ {name:'MDT 打包发布 iOS',project:'MDT 系统 · 示例医院',type:'工单',due:'12-18',state:6,goal:'准备测试包，核对版本号与启动结果。',log:['交付 v1 · 测试包已生成，启动检查通过，等待人工复核'],v:1}]
+ tasks.forEach((t,i)=>t.id=i+1)
+ filter=-1;bindings=[true,false,false];host.selectedIndex=0;render()
+}
+function show(title,html,action,fn){
+ $('#content').innerHTML='<h2>'+title+'</h2>'+html
+ $('#ok').textContent=action;submit=fn;modal.showModal()
+}
+$('#cancel').onclick=()=>modal.close()
+$('#form').onsubmit=e=>{
+ e.preventDefault()
+ const data=Object.fromEntries(new FormData(e.target))
+ if(Object.values(data).some(x=>!x.trim()))return
+ modal.close();submit(data);render()
+}
+function render(){
+ const h=host.selectedIndex
+ $('#intro').textContent=modes[h]
+ $('section').style.maxWidth=['100%','700px','420px'][h]
+ $('#subtitle').textContent=(bindings[h]?'● 已订阅':'○ 未订阅 · 仅预览')+'  /  全部项目  /  '+tasks.filter(t=>t.state>0&&t.state!==7).length+' 项在办'
+ $('#chart').innerHTML='';$('#tabs').innerHTML=''
+ ;['全部',...states].forEach((s,i)=>{
+  const k=i-1,n=k<0?tasks.filter(t=>t.state>0&&t.state<7).length:tasks.filter(t=>t.state===k).length
+  if(!n&&(k===0||k===7))return
+  if(k>0&&k<7&&n)$('#chart').innerHTML+='<span data-phase="'+k+'" title="'+s+' '+n+'" style="cursor:pointer;background:'+colors[k]+';flex:'+n+'"></span>'
+  const b=document.createElement('button')
+  b.innerHTML=(k<0?'':'<i style="background:'+colors[k]+'"></i>')+s+' '+n
+  b.className=k===filter?'active':''
+  b.onclick=()=>{filter=k;render()};$('#tabs').append(b)
+ })
+ $('#chart').onclick=e=>{if(e.target.dataset.phase){filter=Number(e.target.dataset.phase);render()}}
+ $('#list').innerHTML=''
+ tasks.filter(t=>filter<0?(t.state>0&&t.state<7):filter===t.state).forEach(t=>{
+  const s=t.state,c=colors[s],a=document.createElement('article')
+  a.innerHTML='<div class="row"><h3>'+esc(t.name)+'</h3><div class="space"></div><span class="tag" style="color:'+c+';background:'+c+'12">'+states[s]+'</span></div>'+
+  '<p>TC-100'+t.id+' · '+t.project+' · '+t.type+' · '+t.due+' 截止</p>'+
+  '<div>'+esc(s===5?t.log.at(-1):hints[s])+'</div><details><summary>执行记录 · '+(t.v?'交付 v'+t.v:t.log.length+' 条')+'</summary><p>'+esc(t.goal)+'</p>'+t.log.map(x=>'<p>· '+esc(x)+'</p>').join('')+'</details><div class="row actions"></div>'
+  function button(label,click,primary=false){
+   const b=document.createElement('button');b.textContent=label;b.onclick=click
+   if(primary)b.className='primary';a.lastChild.append(b)
+  }
+  function move(to,event){t.state=to;t.log.push(event);filter=to===7?7:-1;render()}
+  const note=(title,action,value,fn)=>show(title,'<p>'+esc(t.name)+'</p><label>说明<textarea name="note" required>'+esc(value)+'</textarea></label>',action,d=>fn(d.note))
+  if(s>=3&&s<=5&&t.owner!==host.value){
+   a.lastChild.textContent='由 '+t.owner+' 持有租约，请切换到该客户端继续。'
+  }else if(s<7)button(next[s],()=>{
+   if(s>=2&&s<=5&&!bindings[h])return subscribe()
+   if(s===0)show('发布任务','<p>'+esc(t.name)+'</p><p>执行人 · 我　验收人 · 项目负责人</p><p>发布后仍需执行人单独授权。</p>','确认发布',()=>move(1,'人工已发布'))
+   if(s===1)note('执行人本人确认','授权本任务',t.goal,x=>move(2,'授权说明 · '+x))
+   if(s===2)show('本机预检','<p>'+t.project+'</p><ol><li>个人凭证与授权范围匹配</li><li>仓库、分支和工作区检查通过</li><li>任务版本一致，无其他客户端占用</li></ol>','领取任务',()=>{t.owner=host.value;move(3,t.owner+' 已领取')})
+   if(s===3)move(4,t.owner+' 已启动执行会话')
+   if(s===4)note('提交成果与验证记录','提交送验','模拟交付 · 已完成修改，回归测试通过。',x=>move(6,'交付 v'+(++t.v)+' · '+x))
+   if(s===5)note('说明阻塞如何解决','恢复执行','',x=>move(4,'恢复 · '+x))
+   if(s===6)show('人工复核交付 v'+t.v,'<p>'+esc(t.goal)+'</p><p>'+esc(t.log.at(-1))+'</p>','验收通过',()=>move(7,'验收人已通过'))
+  },true)
+  if(s===4&&t.owner===host.value)button('报告受阻',()=>note('记录阻塞原因','报告受阻','',x=>move(5,'受阻 · '+x)))
+  if(s===6)button('退回修改',()=>note('退回原因','确认退回','',x=>move(1,'退回后重新核对授权 · '+x)))
+  if(s>=2&&s<=5)button('撤销授权',()=>show('撤销本人授权','<p>将停止本人执行并释放租约。</p>','确认撤销',()=>move(1,'已撤销授权')))
+  $('#list').append(a)
+ })
+ if(!$('#list').children.length)$('#list').innerHTML='<p>此状态下暂无任务。</p>'
+}
+function subscribe(){
+ const i=host.selectedIndex
+ show('订阅到 '+host.value,'<p>https://tasks.example.org/agent-subscription</p><ol><li>核验同源清单和安装包摘要。</li><li>'+['安装 Codex 插件，关联项目会话。','内网安装 .mcpb 扩展，或添加远程连接器，按需另配 Claude Code 执行器。','连接 IDE 的 MCP 服务，按需另配 CodeBuddy Code 执行器。'][i]+'</li><li>本人登录授权，选择项目，自动执行时绑定仓库。</li><li>验证连接和首轮扫描，逐项确认 AI 执行。</li></ol><p>仅演示安装流程，无需输入凭证。</p>',bindings[i]?'模拟重新连接':'模拟完成订阅',()=>bindings[i]=true)
+}
+$('#connect').onclick=subscribe;host.onchange=render;$('#reset').onclick=init
+$('#create').onclick=()=>show('新增任务','<label>项目与客户<select name="project"><option>数据治理平台 · 成都研发部</option><option>MDT 系统 · 示例医院</option></select></label><label>任务类型<select name="type"><option>开发任务</option><option>需求</option><option>工单</option><option>文件任务</option><option>缺陷</option></select></label><label>标题<input name="name" required maxlength="80"></label><label>工作范围与完成要求<textarea name="goal" required></textarea></label><label>截止日期<input type="date" name="due" value="2026-12-21" required></label>','保存草稿',d=>{tasks.unshift({...d,id:tasks.length+1,state:0,log:['已保存草稿'],v:0});filter=0})
+init()
+</script>
+</html>

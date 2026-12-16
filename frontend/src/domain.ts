@@ -65,13 +65,13 @@ export function taskNextStep(task:Row,latest:Row|null){
   case 'draft':return step('publish',owner,tr('核对并发布'))
   case 'paused':return step('resume',owner,tr('等待恢复'))
   case 'todo':
-   if(!task.assignee_id)return step('claim','',tr('待项目成员认领'))
+   if(!task.assignee_id)return step('claim','',tr('待项目成员认领'),task.return_reason)
    if(task.blocked_reason)return step('progress',task.assignee_id,tr('协调解除阻塞'),task.blocked_reason)
-   return step('start',task.assignee_id,tr('开始执行'))
+   return step('start',task.assignee_id,tr('开始执行'),task.return_reason)
   case 'in_progress':{
    if(task.blocked_reason)return step('progress',task.assignee_id,tr('协调解除阻塞'),task.blocked_reason)
-   const rejection=latest?.reviews?.find((review:Row)=>review.result==='reject')
-   if(rejection||task.returned_for_changes)return step('submit',task.assignee_id,tr('修改后重新送验'),rejection?.reason||'')
+   const rejection=latest?.reviews?.find((review:Row)=>['reject','return_accepted'].includes(review.result))
+   if(rejection||task.returned_for_changes)return step('submit',task.assignee_id,tr('修改后重新送验'),rejection?.reason||task.return_reason||'')
    return step('submit',task.assignee_id,tr('完成工作并送验'))
   }
   case 'pending_review':return step('deliveries',task.acceptor_id||owner,tr('核对交付并验收'))

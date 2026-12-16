@@ -85,12 +85,14 @@ def route_account(db, task=None, team_id=None):
 
 TASK_MAIL_ACTIONS = {
     'publish': ('任务发布', '请查看完成要求并安排执行。'),
+    'return_accepted': ('验收后退回', '请查看验收后的退回原因，修改后重新送验。'),
     'reject': ('验收退回', '请查看退回原因，修改后重新送验。'),
     'submit': ('任务送验', '请核对最新交付和验证证据，决定通过或退回。'),
     'reassign': ('任务改派', '你是本次改派后的执行人，请查看任务并接手。'),
 }
 TASK_MAIL_EN = {
     'publish': ('Task assigned', 'Review the requirements and plan your work.'),
+    'return_accepted': ('Reopened after acceptance', 'Review the reason and resubmit the updated work.'),
     'reject': ('Changes requested', 'Check the feedback and resubmit your work.'),
     'submit': ('Ready for review', 'Review the latest delivery and verification evidence.'),
     'reassign': ('Task reassigned', 'You are now responsible for this task.'),
@@ -271,7 +273,7 @@ def _check_task_notice(db, note, task, user, action: str) -> None:
     from task_center.models import Delivery, Project, TaskCollaborator, TaskEvent
 
     phases = {'publish': ('todo',), 'reassign': ('todo', 'in_progress'),
-              'reject': ('in_progress',), 'submit': ('pending_review',)}
+              'reject': ('in_progress',), 'return_accepted': ('in_progress','todo'), 'submit': ('pending_review',)}
     if action not in phases:
         return
     stale = AppError('MAIL_TASK_STALE', '任务阶段、分工或交付版本已变化，通知已失效', 409)
@@ -281,7 +283,7 @@ def _check_task_notice(db, note, task, user, action: str) -> None:
         raise stale
     # 同一人可能被改派回来，同一阶段也可能在下一轮交付中重现。
     # 进展、工时和登记测试不会替代送验，不能简单按任务总版本作废。
-    replaced_by = ['cancel', 'accept', 'submit', 'reject']
+    replaced_by = ['cancel', 'accept', 'submit', 'reject', 'return_accepted']
     pause_at = None
     if action != 'submit':
         replaced_by.extend(('pause', 'reassign'))
@@ -294,7 +296,7 @@ def _check_task_notice(db, note, task, user, action: str) -> None:
     if db.scalar(select(TaskEvent.id).where(TaskEvent.task_id == task.id,
                  TaskEvent.action.in_(replaced_by), TaskEvent.created_at > note.created_at).limit(1)):
         raise stale
-    if action in ('submit', 'reject'):
+    if action in ('submit', 'reject', 'return_accepted'):
         delivery = db.scalar(select(Delivery).where(Delivery.task_id == task.id)
                              .order_by(Delivery.version.desc()).limit(1))
         if (delivery and delivery.created_at > note.created_at) or (not delivery and action == 'submit'):

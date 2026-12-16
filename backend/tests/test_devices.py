@@ -1,0 +1,295 @@
+"""Independent devices compete for a real SQLite lease. No live clients or credentials."""
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+
+from task_center.core.errors import AppError
+from task_center.devices import (Device, RunRequest, device_action, request_run, cancel_run,
+                                 devices, timestamp)
+from task_center.entrypoints.mcp.models import TaskLease
+from task_center.entrypoints.mcp.service import dispatch, issue_credential
+from task_center.models import Task
+from test_agent_runner import setup_runner, run
+from test_mcp import mcp_db, published_task
+
+KEY = 'a' * 32
+
+
+def client(ctx, *, dispatcher=False):
+    scopes = ['tasks:read', 'workbench:read', 'tasks:dispatch'] if dispatcher else [
+        'tasks:read', 'tasks:claim', 'tasks:write', 'results:submit']
+    with ctx['factory']() as db:
+        return issue_credential(db,ctx['admin'],{'name':'设备','user_id':'alice',
+            'project_ids':['p1'],'scopes':scopes})['token']
+
+
+def call(token,tool,**args):
+    return dispatch(token,tool,{'request_id':str(uuid4()), **args})['data']
+
+
+def register(token, **overrides):
+    return call(token,'device_heartbeat',**{'name':'测试设备','client':'codex','version':'1.0.0',
+        'capabilities':['execute'], 'enabled':True,'device_key':KEY,**overrides})
+
+
+def check_error(code, func, *args, **kwargs):
+    with pytest.raises(AppError) as e:
+        func(*args,**kwargs)
+    assert e.value.code == code
+
+
+def action(ctx,device,operation,principal='alice'):
+    with ctx['factory']() as db:
+        return device_action(device['id'],operation,db,ctx[principal])
+
+
+def test_workbench_batches_dispatch_and_filters_device_authorizations(mcp_db):
+    from sqlalchemy import event, insert
+    from task_center.entrypoints.mcp.models import AgentCredential
+    from task_center.models import Delivery
+    token = client(mcp_db, dispatcher=True)
+    device = register(mcp_db['token'])
+    with mcp_db['factory']() as db:
+        db.get(AgentCredential, mcp_db['credential_id']).task_types = ['ticket']
+        db.execute(insert(Task),[dict(id=f'b{i}',number=f'B{i}',title='分派测试',
+            project_id='p1',owner_team_id='team1',status='in_progress',created_by='admin',
+            assignee_id='alice',type='ticket' if i%2 else 'bug',
+            ai_confirmations={'alice':{'at':timestamp(),'instructions':'核对结果'}}) for i in range(100)])
+        db.execute(insert(Delivery),[dict(id=f'version{v}',version=v,task_id='b1',created_by='alice',
+            summary='核对记录',file_ids=[f'private-file-{v}'],links=[{'url':f'https://private.test/{v}'}])
+            for v in (1,2)])
+        db.commit()
+        def measure(limit):
+            queries=[]
+            def count(*args):
+                queries.append(1)
+            event.listen(db.bind, 'before_cursor_execute', count)
+            try:
+                page = dispatch(token,'get_workbench',{'view':'execute','limit':limit})['data']
+            finally:
+                event.remove(db.bind, 'before_cursor_execute', count)
+            return page, len(queries)
+        _, small = measure(1)
+        page, large = measure(100)
+    assert large <= small + 3
+    assert len(page['items'])==100
+    for row in page['items']:
+        allowed = row['type']=='ticket'
+        assert ('request_run' in row['allowed_actions'])==allowed
+        assert row['dispatch_device_ids']==([device['id']] if allowed else [])
+    current=next(row['delivery'] for row in page['items'] if row['id']=='b1')
+    assert current['file_count']==current['link_count']==1
+    assert current['attachments_changed'] and current['links_changed']
+    assert 'private-file' not in str(page) and 'private.test' not in str(page)
+
+
+def test_directed_claim_is_exclusive_versioned_and_idempotent(mcp_db):
+    ctx = mcp_db
+    task = published_task(ctx)
+    token, plugin = ctx['token'], client(ctx,dispatcher=True)
+    device = register(token)
+    args = {'task_id':task['id'],'expected_version':task['version']}
+    row, = dispatch(plugin, 'get_workbench', {'view':'execute'})['data']['items']
+    assert 'request_run' in row['allowed_actions'] and row['dispatch_device_ids']==[device['id']]
+    check_error('FORBIDDEN', call,token,'request_run',**args,device_id=device['id'])
+    attempt = dict(**args, device_id=device['id'],request_id='r1')
+    req = call(plugin,'request_run',**attempt)
+    assert call(plugin,'request_run',**attempt) == req
+    assert req['status'] == 'pending'
+    pending, = dispatch(plugin, 'get_workbench', {'view':'execute'})['data']['items']
+    assert 'request_run' not in pending['allowed_actions'] and 'cancel_run' in pending['allowed_actions']
+    assert pending['dispatch_device_ids']==[]
+    assert register(token)['has_pending']
+    assert KEY not in str(dispatch(plugin,'list_devices')['data'])
+    check_error('DEVICE_CONFLICT', register,token,device_key='b'*32)
+    check_error('RUN_RESERVED',call,client(ctx),'claim_task',**args)
+    check_error('RUN_RESERVED',call,token,'claim_task',**args,device_key=KEY)
+    check_error('DEVICE_CONFLICT',call,token,'claim_task',**args,run_request_id=req['id'])
+    def claim(i):
+        try:
+            return call(token,'claim_task',**args,device_key=KEY,run_request_id=req['id'])['lease_id']
+        except AppError as error:
+            return error.code
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(claim,range(2)))
+    with ctx['factory']() as db:
+        lease = db.scalar(select(TaskLease))
+        assert lease and lease.active and responses.count(lease.id) == 1
+        assert db.get(RunRequest,req['id']).status == 'claimed'
+    check_error('LEASE_CONFLICT',call,plugin,'cancel_run',task_id=task['id'],run_request_id=req['id'])
+    action(ctx,device,'disconnect')
+    check_error('UNAUTHENTICATED', register,token)
+    with ctx['factory']() as db:
+        assert not db.scalar(select(TaskLease)).active
+
+
+def test_device_controls_offline_expiry_cancel_and_reassign(mcp_db):
+    ctx = mcp_db
+    task = published_task(ctx)
+    token, other = ctx['token'],client(ctx)
+    device = register(token)
+    args = dict(device_id=device['id'], expected_version=task['version'],request_id='web')
+    def request(**overrides):
+        with ctx['factory']() as db:
+            return request_run(task['id'],{**args,**overrides},db,ctx['alice'])
+    check_error('NOT_FOUND',action,ctx,device,'disconnect','admin')
+    check_error('VERSION_CONFLICT', request, expected_version=1)
+    action(ctx,device,'pause')
+    check_error('DEVICE_DISABLED',request)
+    action(ctx,device,'resume')
+    with ctx['factory']() as db:
+        db.get(Device,device['id']).last_seen_at = timestamp(-190)
+        db.commit()
+    check_error('DEVICE_OFFLINE',request)
+    register(token)
+    action(ctx,device,'directed')
+    claim = dict(task_id=task['id'],expected_version=task['version'])
+    check_error('RUN_REQUIRED',call,token,'claim_task',**claim,device_key=KEY)
+    req = request()
+    assert request() == req
+    with ctx['factory']() as db:
+        db.get(RunRequest,req['id']).expires_at = timestamp(-1)
+        db.commit()
+        assert devices(db,ctx['alice'])['requests'][0]['status'] == 'expired'
+    check_error('RUN_RESERVED',call,other,'claim_task',**claim)
+    check_error('RUN_RESERVED',call,token,'claim_task',**claim,device_key=KEY,run_request_id=req['id'])
+    second = request(request_id='web2')
+    failed = call(token,'report_preflight',task_id=task['id'],run_request_id=second['id'],
+                  device_key=KEY,reason='WORKSPACE_NOT_CONFIGURED')
+    assert failed['status'] == 'failed'
+    check_error('RUN_RESERVED',call,other,'claim_task',**claim)
+    with ctx['factory']() as db:
+        assert cancel_run(second['id'],db,ctx['alice'])['status'] == 'cancelled'
+    assert call(other,'claim_task',**claim)['lease_id']
+
+
+def test_interactive_device_cannot_execute_or_be_selected(mcp_db):
+    ctx = mcp_db
+    token = ctx['token']
+    task = published_task(ctx)
+    device = call(token,'device_heartbeat',name='交互',client='codebuddy-ide',version='2',
+                  capabilities=['workbench'],enabled=False)
+    check_error('DEVICE_DISABLED',action,ctx,device,'automatic')
+    args = dict(task_id=task['id'],expected_version=task['version'])
+    check_error('DEVICE_DISABLED',call,token,'claim_task',**args)
+    check_error('DEVICE_DISABLED',call,client(ctx,dispatcher=True),'request_run',**args,device_id=device['id'])
+
+
+@pytest.mark.parametrize('changed',['version','revoke'])
+def test_changed_task_invalidates_request(mcp_db, changed):
+    from task_center.services import TaskService
+    ctx = mcp_db
+    token = ctx['token']
+    task = published_task(ctx)
+    device = register(token)
+    args = dict(task_id=task['id'],expected_version=task['version'])
+    req = call(client(ctx,dispatcher=True),'request_run',**args,device_id=device['id'])
+    with ctx['factory']() as db:
+        if changed == 'revoke':
+            TaskService(db,ctx['alice']).action(task['id'],'set_ai_execution',{
+                'expected_version':task['version'],'ai_execution_confirmed':False})
+        else:
+            db.get(Task,task['id']).version += 1
+            db.commit()
+            args['expected_version'] += 1
+    check_error('NOT_FOUND' if changed=='revoke' else 'RUN_RESERVED',call,token,'claim_task',
+                **args,device_key=KEY,run_request_id=req['id'])
+
+
+@pytest.mark.parametrize('case',['ok','no_mapping','paused','v1'])
+def test_runner_registers_and_preflights_before_claim(setup_runner,case):
+    runner,platform,repo,clock = setup_runner
+    original = platform.call
+    async def supports():
+        return case != 'v1'
+    async def device_call(name,args):
+        if name in ('device_heartbeat','report_preflight'):
+            platform.calls.append((name,args))
+            return {'paused':case=='paused','enabled':True}
+        return await original(name,args)
+    platform.supports_devices = supports
+    platform.call = device_call
+    if case != 'v1':
+        platform.task['dispatch'] = {'available':True,'run_request_id':'targeted'}
+    if case == 'no_mapping':
+        runner.config['projects'] = {}
+    result = run(runner.scan())
+    calls = dict(platform.calls)
+    if case == 'ok':
+        assert calls['claim_task']['run_request_id'] == 'targeted'
+        assert calls['claim_task']['device_key'] == calls['device_heartbeat']['device_key']
+    if case == 'no_mapping':
+        assert 'WORKSPACE_NOT_CONFIGURED' in calls['report_preflight']['reason']
+    if case == 'v1':
+        assert 'device_key' not in calls['claim_task']
+    assert bool(result['dispatches']) == (case in ('ok','v1'))
+
+
+@pytest.mark.asyncio
+async def test_device_discovery_real_mcp_and_web_roundtrip(mcp_db, setup_runner):
+    import httpx2
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from task_center.agent_runner.client import connect
+    from task_center.core.database import get_db
+    from task_center.core.security import get_principal
+    from task_center.devices import router
+    from task_center.entrypoints.mcp.server import create_mcp_app
+
+    ctx = mcp_db
+    task = published_task(ctx)
+    app = FastAPI()
+    app.include_router(router)
+    mcp = create_mcp_app()
+    app.mount('/mcp',mcp)
+    app.dependency_overrides[get_principal] = lambda:ctx['alice']
+    def session():
+        with ctx['factory']() as db:
+            yield db
+    app.dependency_overrides[get_db] = session
+    runner,_,_,clock = setup_runner
+    async with mcp.session_manager.run(), httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app),
+            headers={'Authorization':'Bearer '+ctx['token']}) as http:
+        async with connect('http://testserver/mcp',ctx['token'],http_client=http) as platform:
+            runner.platform = platform
+            await runner.supervise()
+            with TestClient(app) as web:
+                info = web.get('/api/v1/devices').json()['devices'][0]
+                assert info['enabled'] and info['online']
+                url = f"/api/v1/tasks/{task['id']}/request-run"
+                req = web.post(url,json={'device_id':info['id'],'expected_version':task['version'],
+                                       'request_id':'test-web-to-device'}).json()
+                assert req['status'] == 'pending'
+                clock[0] += 60
+                assert (await runner.device_heartbeat())['has_pending']
+                page = await platform.call('list_my_tasks',{})
+                dispatch_info = page['items'][0]['dispatch']
+                assert dispatch_info['available'] and dispatch_info['run_request_id'] == req['id']
+                await runner.preflight_failure(page['items'][0],'GIT_BRANCH_MISMATCH')
+                info = web.get('/api/v1/devices').json()['requests'][0]
+                assert info['status'] == 'failed' and 'GIT_BRANCH_MISMATCH' in info['reason']
+                assert web.post(f"/api/v1/run-requests/{req['id']}/cancel").json()['status'] == 'cancelled'
+
+
+def test_device_migration_upgrade_and_rollback(tmp_path):
+    from pathlib import Path
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect
+
+    root = Path(__file__).resolve().parents[1]
+    cfg = Config(str(root/'alembic.ini'))
+    cfg.set_main_option('script_location',str(root/'migrations'))
+    cfg.set_main_option('sqlalchemy.url',f'sqlite:///{tmp_path}/devices.sqlite3')
+    command.upgrade(cfg, '0027')
+    engine = create_engine(cfg.get_main_option('sqlalchemy.url'))
+    before = set(inspect(engine).get_table_names())
+    command.upgrade(cfg, '0028')
+    assert set(inspect(engine).get_table_names()) - before == {'agent_devices','agent_run_requests'}
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql('PRAGMA foreign_key_check').all() == []
+    command.downgrade(cfg,'0027')
+    assert set(inspect(engine).get_table_names()) == before
+    engine.dispose()

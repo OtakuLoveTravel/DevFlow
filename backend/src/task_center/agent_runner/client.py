@@ -38,6 +38,10 @@ class MCPClient:
     def __init__(self, session, http=None, url=None):
         self.session, self.http, self.url = session, http, url
 
+    async def supports_devices(self):
+        listed = await self.session.list_tools()
+        return any(item.name == 'device_heartbeat' for item in listed.tools)
+
     async def put(self, path, content):
         if not path.startswith('/api/v1/agent/uploads/') or urlsplit(path).netloc or '..' in path:
             raise PlatformError('UPLOAD_URL_REJECTED')

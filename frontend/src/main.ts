@@ -6,9 +6,10 @@ import en from 'element-plus/es/locale/lang/en'
 import dayjs from 'dayjs'
 import updateLocale from 'dayjs/plugin/updateLocale'
 import 'dayjs/locale/zh-cn'
-import ElementPlus,{ElConfigProvider} from 'element-plus'
+import { ElConfigProvider } from 'element-plus'
+import { registerComponents } from './ui'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import 'element-plus/dist/index.css'
+import './elementStyles'
 import './styles.css'
 import App from './App.vue'
 const routes=['/','/tasks','/tasks/:id','/mine','/timeline','/documents','/reports','/assistant','/organization','/deployments','/customers','/branches','/settings','/automation'].map(path=>({path,component:{template:'<span />'}}))
@@ -20,6 +21,8 @@ watchEffect(()=>{
  document.title=t('研发任务中心')+' · DevFlow'
  dayjs.locale(locale.value==='en-US'?'en':'zh-cn')
 })
-createApp({
+const app=createApp({
  render:()=>h(ElConfigProvider,{locale:locale.value==='en-US'?en:zhCn},()=>h(App))
-}).use(createPinia()).use(router).use(ElementPlus).mount('#app')
+}).use(createPinia()).use(router)
+registerComponents(app)
+app.mount('#app')

@@ -80,7 +80,7 @@ def capture_return_reasons(db: Session, visible_tasks: list[dict]) -> None:
     query = (select(Delivery.task_id, TaskReview.reason)
              .join(latest, (latest.c.task_id == Delivery.task_id) & (latest.c.version == Delivery.version))
              .join(TaskReview, (TaskReview.task_id == Delivery.task_id) & (TaskReview.delivery_id == Delivery.id))
-             .where(TaskReview.result == 'reject').order_by(TaskReview.created_at))
+             .where(TaskReview.result.in_(('reject','return_accepted'))).order_by(TaskReview.created_at))
     for task_id, reason in db.execute(query):
         returned[task_id]['return_reason'] = reason
 

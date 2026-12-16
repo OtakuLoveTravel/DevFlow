@@ -1,0 +1,31 @@
+services:
+  task-center:
+    image: ${DEVFLOW_IMAGE:?请设置本次构建镜像标签}
+    container_name: devflow-agents
+    environment:
+      TASK_CENTER_DATA_DIR: /data
+      TASK_CENTER_SEED_DEMO: "0"
+      TASK_CENTER_SESSION_COOKIE: devflow_agents_session
+      TASK_CENTER_DISABLE_SCHEDULER: "1"
+      TASK_CENTER_PUBLIC_URL: http://192.168.1.105:18016
+    ports:
+      - "192.168.1.105:18016:8000"
+    volumes:
+      - ./data:/data
+    mem_limit: 500m
+    memswap_limit: 500m
+    mem_reservation: 128m
+    shm_size: 16m
+    pids_limit: 128
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

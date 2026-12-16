@@ -21,7 +21,7 @@ const visibleFields=computed(()=>taskFieldDefinitions(task.value?.type,task.valu
  .filter(field=>!systemTaskFieldKeys.includes(field.key)&&field.key!=='_discarded_task'&&task.value?.fields?.[field.key]))
 const sourceRecord=computed(()=>task.value?.fields?.source||{}),sourceValues=computed(()=>sourceRecord.value.raw?.values||{}),sourceLinks=computed(()=>sourceRecord.value.raw?.hyperlinks||[])
 function safeLink(value:unknown){return typeof value==='string'&&/^https?:\/\//i.test(value)}
-const labels:Record<string,string>={get correct_effort_dates(){return tr('校正投入日期')},get set_execution_mode(){return tr('设置执行方式')},get set_owners(){return tr('设置任务负责人')},get claim(){return tr('认领任务')},get pause(){return tr('暂停任务')},get resume(){return tr('继续任务')},get publish(){return tr('确认发布')},get start(){return tr('开始执行')},get progress(){return tr('更新进展')},get submit(){return tr('提交验收')},get accept(){return tr('验收通过')},get reject(){return tr('退回修改')},get reassign(){return tr('改派执行人')},get reschedule(){return tr('调整计划')},get cancel(){return tr('终止任务')},get release(){return tr('登记上线')},get record_test(){return tr('登记测试')}}
+const labels:Record<string,string>={get correct_effort_dates(){return tr('校正投入日期')},get set_execution_mode(){return tr('设置执行方式')},get set_owners(){return tr('设置任务负责人')},get claim(){return tr('认领任务')},get pause(){return tr('暂停任务')},get resume(){return tr('继续任务')},get publish(){return tr('确认发布')},get start(){return tr('开始执行')},get progress(){return tr('更新进展')},get submit(){return tr('提交验收')},get accept(){return tr('验收通过')},get return_accepted(){return tr('验收后退回')},get reject(){return tr('退回修改')},get reassign(){return tr('改派执行人')},get reschedule(){return tr('调整计划')},get cancel(){return tr('终止任务')},get release(){return tr('登记上线')},get record_test(){return tr('登记测试')}}
 const actions=computed(()=>task.value?allowedActions(task.value,store.user!):[]),manager=computed(()=>actions.value.includes('set_owners')),canWork=computed(()=>store.user?.role!=='viewer'&&task.value&&(task.value.assignee_id===store.user?.id||manager.value||task.value.collaborator_ids?.includes(store.user?.id)))
 const canAddInputs=computed(()=>manager.value||(store.user?.role==='viewer'&&task.value?.status==='draft'&&actions.value.includes('edit')))
 const discardAction=computed(()=>actions.value.find((a):a is 'discard_task'|'discard_draft'=>a==='discard_task'||a==='discard_draft'))
@@ -41,7 +41,7 @@ async function discardCurrent(){
  }finally{saving.value=false}
 }
 const next=computed(()=>taskNextStep({...task.value,allowed_actions:actions.value},latestDelivery.value))
-const frequentActions=computed(()=>actions.value.filter(a=>['progress','submit','accept','reject','release'].includes(a)&&a!==next.value.action))
+const frequentActions=computed(()=>actions.value.filter(a=>['progress','submit','accept','reject','return_accepted','release'].includes(a)&&a!==next.value.action))
 const phaseReason=computed(()=>{
  const action=task.value?.status==='paused'?'pause':task.value?.status==='cancelled'?'cancel':''
  if(!action)return ''
@@ -49,6 +49,7 @@ const phaseReason=computed(()=>{
  return typeof event?.details?.reason==='string'?event.details.reason.trim():''
 })
 const secondaryActions=computed(()=>actions.value.filter(a=>!!labels[a]&&!['pause','cancel'].includes(a)&&!frequentActions.value.includes(a)&&a!==next.value.action))
+const stateActions=computed(()=>['pause','cancel'].filter(a=>actions.value.includes(a)&&a!==next.value.action))
 const recipients=computed(()=>publicationRecipients(task.value||{}).map(id=>nameOf(store.users,id)).join('、'))
 const acceptor=computed(()=>nameOf(store.users,task.value?.acceptor_id||task.value?.owner_ids?.[0]||task.value?.created_by))
 const stages=['draft','todo','in_progress','pending_review','accepted']
@@ -59,7 +60,7 @@ async function load(){if(disposed)return;const request=++detailRequest,id=props.
 
 const orderedDeliveries=computed(()=>[...deliveries.value].sort((a,b)=>b.version-a.version))
 const latestDelivery=computed(()=>orderedDeliveries.value[0]||null)
-function applyInitialAction(){if(initialActionHandled||!detailReady.value||!task.value||!currentTask(props.id))return;initialActionHandled=true;const name=props.initialAction;if(name==='deliveries'){tab.value='deliveries';return}if(props.inline&&name&&name!=='detail'&&!actions.value.includes(name)){ElMessage.info(tr('当前权限或任务状态不允许此操作'));return}if(!name||!actions.value.includes(name))return;if(name==='set_ai_execution'){openAiConfirmation();return}if(['set_execution_mode','accept','reject','submit','publish','progress','reassign','reschedule','set_owners','pause','cancel','resume'].includes(name))void beginAction(name)}
+function applyInitialAction(){if(initialActionHandled||!detailReady.value||!task.value||!currentTask(props.id))return;initialActionHandled=true;const name=props.initialAction;if(name==='deliveries'){tab.value='deliveries';return}if(props.inline&&name&&name!=='detail'&&!actions.value.includes(name)){ElMessage.info(tr('当前权限或任务状态不允许此操作'));return}if(!name||!actions.value.includes(name))return;if(name==='set_ai_execution'){openAiConfirmation();return}if(['set_execution_mode','accept','reject','return_accepted','submit','publish','progress','reassign','reschedule','set_owners','pause','cancel','resume'].includes(name))void beginAction(name)}
 async function after(){await load();emit('changed')}
 function validPlanDate(value:unknown):value is string{
  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return false
@@ -78,7 +79,7 @@ function resumePlan(row:Row){
 }
 function beforeToday(day:Date){return day.toLocaleDateString('en-CA')<today()}
 function beforeStart(day:Date){return beforeToday(day)||day.toLocaleDateString('en-CA')<actionData.start_date}
-async function beginAction(name:string){if(['pause','resume','cancel'].includes(name)&&!actions.value.includes(name))return;if(name==='deliveries'){tab.value='deliveries';return}if(['accept','reject'].includes(name)&&(!detailReady.value||deliveryLoadError.value)){ElMessage.error(tr('交付记录尚未读取成功，请刷新后核对成果再验收'));return}if(name==='start'){await execute(name,{});return}
+async function beginAction(name:string){if(['pause','resume','cancel','return_accepted'].includes(name)&&!actions.value.includes(name))return;if(name==='deliveries'){tab.value='deliveries';return}if(['accept','reject','return_accepted'].includes(name)&&(!detailReady.value||deliveryLoadError.value)){ElMessage.error(tr('交付记录尚未读取成功，请刷新后核对成果再验收'));return}if(name==='start'){await execute(name,{});return}
  actionName.value=name
  Object.keys(actionData).forEach(k=>delete actionData[k])
  if(name==='resume'&&task.value){
@@ -87,10 +88,16 @@ async function beginAction(name:string){if(['pause','resume','cancel'].includes(
  }
  Object.assign(actionData,{execution_mode:task.value?.execution_mode||'standard',completed_at:task.value?.completed_at||task.value?.accepted_at||'',summary:'',reason:'',note:'',progress:task.value?.progress||0,blocked_reason:task.value?.blocked_reason||'',blocked_until:task.value?.blocked_until||'',owner_ids:[...(task.value?.owner_ids||[])],assignee_id:task.value?.assignee_id||'',assignee_ids:[...new Set([task.value?.assignee_id,...(task.value?.collaborator_ids||[])].filter(Boolean))],start_date:name==='correct_effort_dates'?businessDate(task.value?.actual_start_at||task.value?.start_date):task.value?.start_date||'',due_date:task.value?.due_date||'',test_date:task.value?.test_date||'',review_date:task.value?.review_date||'',release_date:task.value?.release_date||'',file_ids:files.value.filter(f=>f.kind==='output'&&!fileVersions(f.id)).map(f=>f.id),test_evidence:'',links_text:'',actual_release_at:new Date().toISOString(),actual_test_at:new Date().toISOString()})}
 async function execute(name:string,data:Row){const id=props.id,original=task.value;if(!original||!currentTask(id)||saving.value)return;
- if(['pause','resume','cancel'].includes(name)&&!actions.value.includes(name))return
+ if(['pause','resume','cancel','return_accepted'].includes(name)&&!actions.value.includes(name))return
  saving.value=true
  try{
   let body:Row={...data,expected_version:original.version}
+  if(name==='return_accepted'||name==='reject'){
+   const reason=String(data.reason||'').trim()
+   if(!reason){ElMessage.warning(tr('请填写退回原因'));return}
+   if(!detailReady.value||deliveryLoadError.value){ElMessage.error(tr('交付记录尚未读取成功，请刷新后核对成果再验收'));return}
+   body={reason,expected_version:original.version,delivery_id:latestDelivery.value?.id??null}
+  }
   if(name==='resume'){
    const {start_date,due_date}=data
    if(!validPlanDate(start_date)||!validPlanDate(due_date)){ElMessage.warning(tr('请选择新的开始日期和结束日期'));return}
@@ -172,15 +179,14 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
    <div class="detail-actions">
     <el-button v-if="next.action" type="primary" :loading="saving" @click="beginAction(next.action)">{{next.action==='deliveries'?tr('查看交付'):labels[next.action]}}</el-button>
     <el-button v-for="action in frequentActions" :key="action" :disabled="saving" @click="beginAction(action)">{{labels[action]}}</el-button>
-    <el-button v-if="actions.includes('pause')" :disabled="saving" @click="beginAction('pause')">{{ tr('暂停任务') }}</el-button>
-    <el-button v-if="actions.includes('cancel')" type="danger" plain :disabled="saving" @click="beginAction('cancel')">{{ tr('终止任务') }}</el-button>
     <el-button v-if="actions.includes('edit')" :icon="Edit" @click="edit=true">{{ tr('编辑') }}</el-button>
     <el-button v-if="discardAction" type="danger" plain :disabled="saving" @click="discardCurrent">{{discardAction==='discard_draft'?tr('删除草稿'):tr('删除任务')}}</el-button>
     <el-button v-if="!task.fields?._discarded_draft&&!task.fields?._discarded_task" :icon="Plus" @click="relatedOpen=true">{{ tr('关联新任务') }}</el-button>
-    <el-dropdown v-if="secondaryActions.length" @command="beginAction">
+    <el-dropdown v-if="secondaryActions.length||stateActions.length" trigger="click" @command="beginAction">
      <el-button :disabled="saving">{{ tr('更多操作') }}</el-button>
      <template #dropdown><el-dropdown-menu>
       <el-dropdown-item v-for="action in secondaryActions" :key="action" :command="action">{{labels[action]}}</el-dropdown-item>
+      <el-dropdown-item v-for="(action,index) in stateActions" :key="action" :command="action" :divided="index===0&&!!secondaryActions.length" :class="{'danger-action':action==='cancel'}">{{labels[action]}}</el-dropdown-item>
      </el-dropdown-menu></template>
     </el-dropdown>
     <el-dropdown @command="exportTask"><el-button :icon="Download">{{ tr('导出') }}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="docx">{{ tr('Word 明细') }}</el-dropdown-item><el-dropdown-item command="xlsx">{{ tr('Excel 明细') }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
@@ -228,7 +234,7 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
 <RelatedTaskDialog v-if="relatedOpen&&task" :key="task.id" :task="task" @close="relatedOpen=false" @changed="after"/>
 <el-dialog v-model="edit" :title="task?.status==='draft'?tr('编辑任务草稿'):tr('编辑任务')" width="min(1000px,96vw)" class="compact-editor-dialog" align-center :close-on-click-modal="false" destroy-on-close><TaskForm v-if="task?.status==='draft'" :initial="task" :busy="saving" @save="saveEdit" @cancel="edit=false"/><TaskContentForm v-else-if="task" :can-authorize="actions.includes('set_ai_execution')" :initial="task" :busy="saving" @save="saveEdit" @cancel="edit=false"/></el-dialog>
 <el-dialog v-model="aiDialog" :title="tr('确认AI自主完成')" width="min(760px,96vw)" class="compact-editor-dialog" align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" destroy-on-close><el-form label-position="top" :disabled="saving" @submit.prevent="saveAiConfirmation"><strong class="preserve-text">{{task?.number}} {{task?.title}}</strong><p class="muted small">{{ tr('本次授权仅对本人的 Agent 生效，不能代替其他执行人确认。请写清目标、允许修改的范围和验证方式。') }}</p><el-form-item :label="tr('给第三方Agent的详细说明 *')"><el-input v-model="aiInstructions" type="textarea" :rows="8" maxlength="20000" show-word-limit :placeholder="tr('例如：修复扫码登录后页面未更新的问题。可修改登录状态同步代码，保留原有登录流程。完成后补充回归测试，说明修改文件和测试结果。')"/></el-form-item><div class="dialog-actions"><el-button v-if="task?.ai_execution_confirmed" :disabled="saving" type="warning" plain @click="revokeAiConfirmation">{{ tr('撤销AI自主执行') }}</el-button><el-button :disabled="saving" @click="aiDialog=false">{{ tr('取消') }}</el-button><el-button native-type="submit" type="primary" :loading="saving">{{ tr('确认并提供给Agent') }}</el-button></div></el-form></el-dialog>
-<el-dialog v-if="actionName" :key="actionName" :model-value="true" :title="labels[actionName]" width="min(900px,96vw)" class="compact-editor-dialog task-action-editor" align-center :close-on-click-modal="false" @close="actionName=''" destroy-on-close><el-form label-position="top" :disabled="saving" @submit.prevent="execute(actionName,actionData)"><section v-if="['accept','reject'].includes(actionName)" class="acceptance-evidence"><b>{{ tr('请先核对本次交付') }}</b><p class="muted small">{{ tr('验收后任务才算完成；请对照交付内容、验证结果和附件再提交意见。') }}</p><p>{{ tr('完成要求') }}　{{task?.deliverable||task?.acceptance_criteria||tr('未填写')}}</p>
+<el-dialog v-if="actionName" :key="actionName" :model-value="true" :title="labels[actionName]" width="min(900px,96vw)" class="compact-editor-dialog task-action-editor" align-center :close-on-click-modal="false" @close="actionName=''" destroy-on-close><el-form label-position="top" :disabled="saving" @submit.prevent="execute(actionName,actionData)"><section v-if="['accept','reject','return_accepted'].includes(actionName)" class="acceptance-evidence"><b>{{ tr('请先核对本次交付') }}</b><p class="muted small">{{ actionName==='return_accepted'?tr('退回后保留验收历史。任务将恢复执行，未分配的任务回到待开始。请说明修改要求。'):tr('验收后任务才算完成；请对照交付内容、验证结果和附件再提交意见。') }}</p><p>{{ tr('完成要求') }}　{{task?.deliverable||task?.acceptance_criteria||tr('未填写')}}</p>
  <p v-if="task?.acceptance_criteria&&task?.deliverable&&task.acceptance_criteria!==task.deliverable">{{ tr('验收标准') }}　{{task.acceptance_criteria}}</p>
  <DeliveryEvidence v-if="latestDelivery" :delivery="latestDelivery" :previous="orderedDeliveries[1]" :files="files" @preview="onlinePreview=$event" @download="fileDownload"/>
  <el-alert v-else :title="tr('暂无交付版本。若为历史任务，请先核实实际完成内容，再提交验收意见。')" type="warning" :closable="false"/>
@@ -263,7 +269,7 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
  <p v-if="next.reason" class="acceptance-copy">{{task?.blocked_reason?tr('受阻'):tr('上版退回')}}　{{next.reason}}</p>
  <el-form-item :label="tr('交付说明 *')"><el-input v-model="actionData.summary" type="textarea" :rows="4" :placeholder="task?.type==='ticket'?tr('请写明处理结论、实际回复和反馈记录'):tr('描述交付结果，以及如何满足验收标准')"/></el-form-item><el-form-item :label="task?.require_file?tr('选择本次产出文件 *'):tr('选择本次产出文件')"><el-select filterable v-model="actionData.file_ids" multiple :placeholder="tr('先在文件附件中上传产出')"><el-option v-for="f in files.filter(f=>f.kind==='output')" :key="f.id" :label="f.filename" :value="f.id"/></el-select></el-form-item><el-button :icon="Upload" type="primary" plain :loading="saving" @click="deliveryInput?.click()">{{ tr('上传本版产出') }}</el-button>
  <input ref="deliveryInput" type="file" hidden accept=".txt,.md,.csv,.json,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg" @change="upload($event,true)"/>
- <span class="muted small">　{{ tr('新文件自动选中，旧版文件可手动勾选。') }}</span><el-form-item :label="tr('提交或参考链接（每行一个）')"><el-input v-model="actionData.links_text" type="textarea" :rows="2"/></el-form-item><el-form-item :label="tr('测试与验证证据')"><el-input v-model="actionData.test_evidence" type="textarea" :rows="3"/></el-form-item><p class="muted small">{{ tr('只关联本次选中的文件。工时可选，送验会关联本人已登记的手工工时。') }}</p></template><el-form-item v-if="actionName==='reassign'" :label="tr('新执行人（可多选）*')"><el-select v-model="actionData.assignee_ids" multiple filterable><el-option v-for="u in store.users" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item><template v-if="actionName==='reschedule'"><el-form-item :label="tr('新的截止时间')"><el-date-picker v-model="actionData.due_date" value-format="YYYY-MM-DD"/></el-form-item></template><el-form-item v-if="['reject','reassign','reschedule','cancel','accept','pause'].includes(actionName)" :label="actionName==='accept'?tr('验收意见'):actionName==='cancel'?tr('终止原因 *'):actionName==='pause'?tr('暂停原因 *'):tr('操作原因 *')"><el-input v-model="actionData.reason" type="textarea" :rows="3" :placeholder="actionName==='reject'?tr('请说明未满足的标准及需要修改的内容'):tr('记录本次操作的原因与依据')"/></el-form-item><template v-if="actionName==='record_test'"><el-form-item :label="tr('实际测试时间')"><el-date-picker v-model="actionData.actual_test_at" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ"/></el-form-item><el-form-item :label="tr('测试结果 / 说明 *')"><el-input v-model="actionData.note" type="textarea" :rows="3" :placeholder="tr('说明测试范围、结果和可复核证据')"/></el-form-item></template><el-form-item v-if="actionName==='release'" :label="tr('实际上线时间')"><el-date-picker v-model="actionData.actual_release_at" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ"/></el-form-item><div class="dialog-actions"><el-button :disabled="saving" @click="actionName=''">{{ tr('取消') }}</el-button><el-button native-type="submit" :disabled="actionName==='submit'&&task?.require_file&&!actionData.file_ids?.length" :type="actionName==='cancel'?'danger':'primary'" :loading="saving">{{labels[actionName]}}</el-button></div></el-form></el-dialog>
+ <span class="muted small">　{{ tr('新文件自动选中，旧版文件可手动勾选。') }}</span><el-form-item :label="tr('提交或参考链接（每行一个）')"><el-input v-model="actionData.links_text" type="textarea" :rows="2"/></el-form-item><el-form-item :label="tr('测试与验证证据')"><el-input v-model="actionData.test_evidence" type="textarea" :rows="3"/></el-form-item><p class="muted small">{{ tr('只关联本次选中的文件。工时可选，送验会关联本人已登记的手工工时。') }}</p></template><el-form-item v-if="actionName==='reassign'" :label="tr('新执行人（可多选）*')"><el-select v-model="actionData.assignee_ids" multiple filterable><el-option v-for="u in store.users" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item><template v-if="actionName==='reschedule'"><el-form-item :label="tr('新的截止时间')"><el-date-picker v-model="actionData.due_date" value-format="YYYY-MM-DD"/></el-form-item></template><el-form-item v-if="['return_accepted','reject','reassign','reschedule','cancel','accept','pause'].includes(actionName)" :label="actionName==='accept'?tr('验收意见'):actionName==='cancel'?tr('终止原因 *'):actionName==='pause'?tr('暂停原因 *'):['reject','return_accepted'].includes(actionName)?tr('退回原因 *'):tr('操作原因 *')"><el-input v-model="actionData.reason" type="textarea" :rows="3" :placeholder="['reject','return_accepted'].includes(actionName)?tr('请说明未满足的标准及需要修改的内容'):tr('记录本次操作的原因与依据')"/></el-form-item><template v-if="actionName==='record_test'"><el-form-item :label="tr('实际测试时间')"><el-date-picker v-model="actionData.actual_test_at" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ"/></el-form-item><el-form-item :label="tr('测试结果 / 说明 *')"><el-input v-model="actionData.note" type="textarea" :rows="3" :placeholder="tr('说明测试范围、结果和可复核证据')"/></el-form-item></template><el-form-item v-if="actionName==='release'" :label="tr('实际上线时间')"><el-date-picker v-model="actionData.actual_release_at" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ"/></el-form-item><div class="dialog-actions"><el-button :disabled="saving" @click="actionName=''">{{ tr('取消') }}</el-button><el-button native-type="submit" :disabled="actionName==='submit'&&task?.require_file&&!actionData.file_ids?.length" :type="['cancel','return_accepted'].includes(actionName)?'danger':'primary'" :loading="saving">{{labels[actionName]}}</el-button></div></el-form></el-dialog>
 <el-dialog v-model="workDialog" :title="tr('登记实际工时')" width="min(820px,96vw)" class="compact-editor-dialog" align-center><el-form label-position="top" :disabled="saving" @submit.prevent="saveWork"><el-radio-group v-model="workMode" class="work-mode"><el-radio-button value="interval">{{ tr('按实际时间段') }}</el-radio-button><el-radio-button value="duration">{{ tr('按分钟补录') }}</el-radio-button></el-radio-group><div v-if="workMode==='interval'" class="form-grid"><el-form-item :label="tr('开始时间（北京时间）')"><el-date-picker v-model="work.started_at" type="datetime" format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DD HH:mm:ss"/></el-form-item><el-form-item :label="tr('结束时间（北京时间）')"><el-date-picker v-model="work.ended_at" type="datetime" format="YYYY-MM-DD HH:mm:ss" value-format="YYYY-MM-DD HH:mm:ss"/></el-form-item></div><div v-else class="form-grid"><el-form-item :label="tr('发生日期')"><el-date-picker v-model="work.work_date" value-format="YYYY-MM-DD"/></el-form-item><el-form-item :label="tr('实际工时（分钟）')"><el-input-number v-model="work.minutes" :min="1" :max="1440" :step="1"/></el-form-item></div><p class="muted small">{{ tr('时间段登记可自动合并同一成员的重叠投入；仅分钟补录无法判断实际重叠，请勿重复登记。') }}</p><el-form-item :label="tr('工作说明')"><el-input v-model="work.note" type="textarea" :rows="3"/></el-form-item><div class="dialog-actions"><el-button :disabled="saving" @click="workDialog=false">{{ tr('取消') }}</el-button><el-button native-type="submit" type="primary" :loading="saving">{{ tr('保存工时') }}</el-button></div></el-form></el-dialog>
 <FilePreview :file="onlinePreview" @close="onlinePreview=null"/><el-dialog :model-value="!!preview" :title="preview?.filename" width="760px" @close="preview=null"><el-tag>{{preview?.parse_status||tr('解析结果')}}</el-tag><pre class="file-preview">{{preview?.text||tr('文件没有可提取文本，请下载原件或人工补充。')}}</pre><div v-for="(e,i) in preview?.evidence||[]" :key="i" class="evidence">{{typeof e==='string'?e:JSON.stringify(e)}}</div></el-dialog>
 </template>
@@ -271,25 +277,27 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
 <style scoped>
 .detail-wrap{overflow-wrap:anywhere}
 .detail-top{margin-bottom:8px}
+.detail-top .task-number{font-size:13px;letter-spacing:0;color:#53665e;font-family:inherit;font-variant-numeric:tabular-nums}
+.el-dropdown-menu__item.danger-action{color:#ad382c}
 .detail-title,.detail-actions,.input-row{flex-wrap:wrap;gap:8px;color:#50675f;font-size:12px}
 .detail-heading{margin:7px 0 12px;font-size:21px}
 .detail-actions{margin:12px 0}
 .stage-track{list-style:none;display:flex;gap:4px;margin:0 0 12px;padding:0;font-size:12px}
-.stage-track li{flex:1;text-align:center;border-top:3px solid #e3ebe7;padding-top:6px;color:#697a74}
+.stage-track li{flex:1;text-align:center;border-top:2px solid #dce3df;padding-top:6px;color:#697a74}
 .stage-track .past{border-color:#9fc7b9}
 .stage-track .current{border-color:#176955;color:#176955;font-weight:700}
-.next-panel,.brief,.environment,.related-list{background:#f7faf9;border:1px solid #dce8e2;padding:12px 14px;border-radius:8px;margin-bottom:10px;font-size:13px;line-height:1.6}
-.next-panel{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;background:#f1f8f5;color:#176955}
+.next-panel,.brief,.environment,.related-list{background:white;border:0;border-bottom:1px solid var(--line-color);padding:12px 0;border-radius:0;margin-bottom:10px;font-size:13px;line-height:1.6}
+.next-panel{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;background:white;color:#31483f;border:0;padding:8px 0 0}
 .next-panel p{width:100%;color:#995326;margin:0;white-space:pre-wrap}
 .brief{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;background:#fff}
-.brief h3,.related-list h3{font-size:12px;color:#52675f;margin:0 0 4px}
+.brief h3,.related-list h3{font-size:13px;color:#52675f;margin:0 0 4px}
 .brief p{margin:0;white-space:pre-wrap;max-height:190px;overflow:auto}
 .related-list a{display:block;color:#176955;text-decoration:underline;margin-bottom:5px}
 .input-row{display:flex;align-items:center;margin-bottom:8px}
 .input-row .el-button{margin:0;max-width:100%;white-space:normal;height:auto}
-.detail-meta{background:#f7faf9;border-color:#dce8e2;padding:12px;gap:12px;margin-bottom:12px}
+.detail-meta{background:white;border:0;border-bottom:1px solid var(--line-color);border-radius:0;padding:12px 0 18px;gap:16px;margin-bottom:8px}
 .detail-meta>div>span{font-size:12px;color:#52675f;margin-bottom:4px}
-.detail-meta b,.detail-section p{font-size:13px;color:#324f43}
+.detail-meta b,.detail-section p{font-size:14px;font-weight:400;color:var(--text-strong)}
 .environment summary{cursor:pointer;color:#176955;font-weight:600}
 .environment[open] summary{margin-bottom:8px}
 .file-card{flex-wrap:wrap;gap:6px}

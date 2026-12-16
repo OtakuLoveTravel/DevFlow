@@ -23,7 +23,8 @@ from urllib.parse import urlsplit
 
 from .portable import NO_WINDOW, lock_runner, private_key_file
 from .client import PlatformError, normalize_exception
-from .worker import windows_read_fd, project_path, read_json, business_prompt, latest_rejection, DOCUMENT_INSTRUCTIONS
+from .worker import (windows_read_fd, project_path, read_json, business_prompt, latest_rejection,
+                     DOCUMENT_INSTRUCTIONS, quality_checklist, review_delivery)
 
 RESUME_SNAPSHOT_MAX_BYTES = 256 * 1024 * 1024
 
@@ -290,8 +291,12 @@ class Runner:
                            base_head=job['base_head'], document_rules='只写本人任务的 artifacts 目录，禁止修改共享仓库或 Git 提交。')
         if rejection := latest_rejection(job['snapshot']):
             payload['rework'] = rejection
+        # The optional checklist must not push an existing v1 assignment over the file limit.
+        payload['quality_checklist'] = quality_checklist(job['snapshot'])
         if len(json.dumps(payload, ensure_ascii=False, indent=2).encode()) > 2097152:
-            raise RunnerError('LOCAL_FILE_TOO_LARGE')
+            payload.pop('quality_checklist')
+            if len(json.dumps(payload, ensure_ascii=False, indent=2).encode()) > 2097152:
+                raise RunnerError('LOCAL_FILE_TOO_LARGE')
         return payload
 
     async def publish_assignment(self, job, materials=None):
@@ -368,6 +373,8 @@ class Runner:
         if (job['snapshot'].get('type') == 'document' or job.get('execution_profile') == 'document-output-v1') and not any(
                 path.suffix.lower() in OFFICE_EXTENSIONS for path in paths):
             raise RunnerError('OFFICE_DOCUMENT_REQUIRED')
+        # Only inspect the already authorized, validated output batch. Never trust worker-supplied hints.
+        warnings = review_delivery(result.get('summary'),result.get('rework_response'),paths)
         for path in paths:
             digest = file_digest(path)
             key = str(path)+':'+digest
@@ -380,6 +387,8 @@ class Runner:
         evidence.update(file_ids=file_ids, links=result.get('links', []))
         if job.get('execution_profile') == 'document-output-v1':
             evidence.update(artifact_paths=artifacts, document_artifacts=result.get('document_artifacts'))
+        if 'delivery_review' in result:
+            evidence['delivery_review'] = result['delivery_review']
         if 'rework_response' in result:
             evidence['rework_response'] = result['rework_response']
         await self.current(job)
@@ -387,7 +396,8 @@ class Runner:
             raise RunnerError('REQUIREMENTS_CHANGED_REVERIFY')
         # The outcome explicitly names the current requirements it verified.
         job['requirements_changed'] = False
-        await self.finish(job['task_id'], job['run_id'], Path(job['directory']), job['thread_id'], evidence)
+        await self.finish(job['task_id'], job['run_id'], Path(job['directory']), job['thread_id'], evidence,
+                          local_warnings=warnings)
         job['note'] = '本地提交与多轮验证证据已核对，等待下一轮扫描送验'
         self.save()
         self.worker_control(job, reason='已接收本地完成证据，等待调度送验；停止代码操作')
@@ -562,6 +572,38 @@ class Runner:
         if record['fingerprint'] != self.worktree_fingerprint(directory):
             raise RunnerError('RESUME_WORKTREE_CHANGED')
 
+    async def device_heartbeat(self):
+        # A fresh Runner is created for each supervisor cycle. Old servers have no device tools.
+        if self.paused() or not hasattr(self.platform, 'supports_devices'):
+            return {}
+        if hasattr(self, '_device') and self.now() - self._device_seen < 45:
+            return self._device
+        if not await self.platform.supports_devices():
+            return {}
+        if not self.state.get('device_key'):
+            self.state['device_key'] = uuid.uuid4().hex
+            self.save()
+        client = self.config.get('client', 'codex')
+        self._device = await self.platform.call('device_heartbeat', {
+            'request_id':str(uuid.uuid4()), 'client':client, 'device_key':self.state['device_key'],
+            'name':self.config.get('device_name') or f"{client} · {hashlib.sha256(self.state['device_key'].encode()).hexdigest()[:6]}",
+            'version':'2.0.0', 'enabled':True, 'capabilities':['execute','preflight','delivery']})
+        self._device_seen = self.now()
+        return self._device
+
+    async def preflight_failure(self, row, code):
+        request = row.get('dispatch', {}).get('run_request_id')
+        if request and self.state.get('device_key'):
+            # Never send raw exceptions, partial command output, repository paths or tokens.
+            reason = code if re.fullmatch(r'[A-Z][A-Z_0-9]{0,79}', code) else 'PREFLIGHT_FAILED'
+            labels = {'WORKSPACE_NOT_CONFIGURED':'未绑定本机项目', 'CLI_UNAVAILABLE':'请检查客户端安装及权限',
+                      'WORKSPACE_DIRTY':'仓库有未提交修改', 'WORKSPACE_PROJECT_MISMATCH':'工作区与项目不匹配',
+                      'GIT_BRANCH_MISMATCH':'分支与项目配置不一致', 'WORKSPACE_MISSING':'未登记本机工作区',
+                      'CUSTOMER_BRANCH_MISSING':'客户未绑定分支', 'GIT_URL_MISSING':'项目未配置 Git 地址'}
+            await self.platform.call('report_preflight', {'request_id':str(uuid.uuid4()),
+                'task_id':row['id'], 'run_request_id':request, 'device_key':self.state['device_key'],
+                'reason':labels.get(reason,'本机预检失败') + ' · ' + reason})
+
     async def scan(self, *, allow_dispatch=True, allow_rework=True):
         if self.paused():
             return {'paused':True, 'dispatches':[], 'submitted':[], 'drafts':[], 'issues':[]}
@@ -585,8 +627,14 @@ class Runner:
         rows = await self.pages(['todo', 'in_progress', 'pending_review'])
         await self.archive_accepted(reviewed, rows, result)
         # Rank the full queue before assigning the limited worker slots.
-        for row in sorted(rows, key=claim_order):
-            if not allow_dispatch:break
+        for row in sorted(rows, key=lambda r:(not r.get('dispatch',{}).get('run_request_id'), claim_order(r))):
+            dispatch = row.get('dispatch', {})
+            if not dispatch.get('available', True) or getattr(self, '_device_blocked', False):
+                continue
+            if not allow_dispatch:
+                if dispatch.get('run_request_id'):
+                    await self.preflight_failure(row, 'CLI_UNAVAILABLE')
+                continue
             ident = row['id']
             old = self.state['jobs'].get(ident)
             if old and old['state'] != 'pending_review':
@@ -596,6 +644,7 @@ class Runner:
             if row.get('ai_execution_confirmed') is not True or not str(row.get('ai_instructions') or '').strip() or row.get('execution_mode') == 'remote' or (row.get('fields') or {}).get('agent_execution_allowed') is False:
                 continue
             if row['project_id'] not in self.config['projects']:
+                await self.preflight_failure(row, 'WORKSPACE_NOT_CONFIGURED')
                 continue
             if sum(j['state'] in ACTIVE or bool(j.get('quarantined')) for j in self.state['jobs'].values()) >= limit:
                 break
@@ -615,6 +664,8 @@ class Runner:
                 resumption = self.state.get('resumptions', {}).get(ident)
                 document = self.document_task(task)
                 if task.get('returned_for_changes') and not latest_rejection(task):
+                    if not task.get('latest_delivery') and task.get('return_reason'):
+                        raise RunnerError('REWORK_ORIGINAL_SESSION_REQUIRED')
                     raise RunnerError('RETURN_FEEDBACK_MISSING')
                 if not document and self.non_document_busy():
                     continue
@@ -675,7 +726,12 @@ class Runner:
                 job['quarantined'] = True
                 self.state['jobs'][ident] = job
                 self.save()
-                await self.write(job, 'claim_task', {'task_id': ident, 'expected_version': task['version'], 'lease_seconds': 900})
+                claim = {'task_id':ident, 'expected_version':task['version'], 'lease_seconds':900}
+                if getattr(self, '_device', None):
+                    claim['device_key'] = self.state['device_key']
+                if dispatch.get('run_request_id'):
+                    claim['run_request_id'] = dispatch['run_request_id']
+                await self.write(job, 'claim_task', claim)
                 if resumption:
                     try:
                         self.validate_resumption(task, resumption, directory)
@@ -697,7 +753,19 @@ class Runner:
                     **({'thread_id':resume_thread} if resume_thread else {}),
                     'prompt': self.prompt(job)})
             except Exception as error:
-                result['issues'].append({'task_id': ident, 'code': self.error_code(error)})
+                code = self.error_code(error)
+                result['issues'].append({'task_id': ident, 'code':code})
+                if self.state['jobs'].get(ident) is old:
+                    try:
+                        await self.preflight_failure(row, code)
+                    except Exception as report_error:
+                        result['issues'].append({'task_id':ident, 'code':self.error_code(report_error)})
+                elif code in {'DEVICE_DISABLED','DEVICE_OFFLINE','DEVICE_CONFLICT','RUN_RESERVED','RUN_REQUIRED'}:
+                    # A definitive refusal took no lease and started no work. Do not quarantine the slot.
+                    if old:
+                        self.state['jobs'][ident] = old
+                    else:
+                        self.state['jobs'].pop(ident, None)
         self.state['last_scan_at'] = self.now()
         self.state['observed'] = {'draft_count': len(drafts), 'task_count': len(rows), 'issues': result['issues']}
         self.save()
@@ -755,6 +823,12 @@ class Runner:
                 self.worker_control(job, reason='订阅已暂停')
             return {'paused':True, 'issues':[], 'jobs':self.public_jobs()}
         issues = []
+        try:
+            device = await self.device_heartbeat()
+            self._device_blocked = device.get('paused',False) or not device.get('enabled',True)
+        except Exception as error:
+            self._device_blocked = True
+            issues.append({'code':self.error_code(error)})
         for job in self.state['jobs'].values():
             try:
                 if job.get('intent'):
@@ -906,6 +980,10 @@ class Runner:
         return hashlib.sha256(json.dumps(requirements(task),sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
     def validate_evidence(self, job, evidence):
+        if 'delivery_review' in evidence:
+            review = evidence['delivery_review']
+            if not isinstance(review, str) or not review.strip() or len(review) > 500:
+                raise RunnerError('INVALID_DELIVERY_REVIEW')
         if latest_rejection(job['snapshot']):
             response = evidence.get('rework_response')
             if not isinstance(response, str) or not response.strip():
@@ -949,7 +1027,7 @@ class Runner:
         verify_rounds()
         return actual
 
-    async def finish(self, task_id, run_id, directory, thread_id, evidence):
+    async def finish(self, task_id, run_id, directory, thread_id, evidence, *, local_warnings=None):
         # Local checkpoint: usable even when platform connectivity is down.
         if self.paused():
             raise RunnerError('RUNNER_PAUSED')
@@ -969,8 +1047,10 @@ class Runner:
         if job.get('requirements_changed'):
             raise RunnerError('REQUIREMENTS_CHANGED_REVERIFY')
         actual = self.validate_evidence(job,evidence)
+        if local_warnings is None:
+            local_warnings = review_delivery(evidence.get('summary'),evidence.get('rework_response'),[])
         job.update(state='ready_to_submit',commit_sha=actual,quarantined=True,last_activity_at=self.now(),
-            completion={'evidence':json.loads(json.dumps(evidence)), 'requirements_sha256':self.requirement_digest(job['snapshot']), 'ready_at':self.now()})
+            completion={'evidence':json.loads(json.dumps(evidence)), 'quality_warnings':local_warnings, 'requirements_sha256':self.requirement_digest(job['snapshot']), 'ready_at':self.now()})
         self.save()
         return {'task_id':task_id,'state':'ready_to_submit','commit_sha':actual}
 
@@ -995,8 +1075,27 @@ class Runner:
             summary += '\n文档附件独立交付\n' + json.dumps(evidence['document_artifacts'],ensure_ascii=False)
         else:
             summary += f"\n本地提交：{actual}；分支：{git(job['directory'], 'branch', '--show-current')}；未授权自动推送。"
+        optional = {}
+        warnings = job['completion'].get('quality_warnings',[])
+        if 'delivery_review' in evidence:
+            optional['delivery_review'] = evidence['delivery_review']
+        if warnings:
+            optional['quality_warnings'] = warnings
+        session = getattr(self.platform,'session',None)
+        if optional and session is not None:
+            # A v1 server rejects unrecognized arguments. A discovery failure must not block delivery.
+            try:
+                tools = (await session.list_tools()).tools
+                properties = next(t.input_schema for t in tools if t.name=='submit_result')['properties']
+                optional = {k:v for k,v in optional.items() if k in properties}
+            except Exception:
+                optional = {}
+        elif session is None:
+            # Legacy adapters expose no way to advertise the new field.
+            optional.pop('quality_warnings',None)
         result = await self.write(job, 'submit_result', {'task_id': job['task_id'], 'expected_version': job['version'], 'lease_id': job['lease_id'],
             'summary': summary,
+            **optional,
             'test_evidence': evidence['test_evidence'] + '\n' + json.dumps(evidence['verification_rounds'], ensure_ascii=False),
             'file_ids': evidence.get('file_ids', []), 'links': evidence.get('links', [])})
         return result
@@ -1061,7 +1160,7 @@ LOCAL_PERMISSION_DENIED或旧版PermissionError属于本地访问失败，不能
 定时监督负责续租及每半小时回报，不能替代真实验证。需求不清、权限不足或验证到上限仍失败时执行 {command} block {args} --note <原因> 并停止。禁止会话自行调用 recover 解除隔离；必须人工确认旧进程已结束。
 仅提交本任务文件，保留其他任务改动；提交标题与正文均用简体中文。不自行推送、验收、部署、发布草稿，不使用破坏性 Git 命令。
 平台业务变更只允许通过上述 Runner/MCP 工具完成；缺少动作必须报告阻塞，不得改用浏览器、普通 REST、数据库或人类登录会话绕过接口限制。
-验证通过后 Git 本地提交。生成 evidence JSON 文件：commit_sha、summary、test_evidence、verification_rounds（至少两项，含 command、exit_code、result）、file_ids、links。
+验证通过后 Git 本地提交。生成 evidence JSON 文件：commit_sha、summary、test_evidence、delivery_review（实际审校内容及局限，最多500字）、verification_rounds（至少两项，含 command、exit_code、result）、file_ids、links。
 证据应包含真实命令、时间和结果，未执行项目必须注明。材料文本通过 {command} read-file {args} --file-id <获授权文件ID> 读取。
 必交文件先通过 {command} upload {args} --file <本项目内文件绝对路径> 上传取得 file_id；不能虚构 file_id 或远端提交链接。
 验证、提交和附件完成后，最后执行 {command} finish {args} --evidence <证据JSON绝对路径> 登记本地完成；该命令不连接平台，断网时也保存检查点。成功后停止代码操作，由下一次半小时扫描自动送验并回填pending_review，不能再改提交或需求证据。

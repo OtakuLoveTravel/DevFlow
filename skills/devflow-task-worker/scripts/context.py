@@ -63,17 +63,41 @@ def main():
         sys.stdout.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser(description='只读当前会话的DevFlow任务信息')
     parser.add_argument('--wait',type=float,default=0)
-    parser.add_argument('--render',help='由调度器渲染任务消息；须为当前项目内assignment.json')
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--review',nargs='*',metavar='FILE',help='只读核查本轮 artifacts 内的成果，可追加 --stdin 检查交付说明')
+    parser.add_argument('--stdin',action='store_true',help='配合 --review 从标准输入读取纯文本交付说明')
+    mode.add_argument('--render',help='由调度器渲染任务消息；须为当前项目内assignment.json')
     args=parser.parse_args()
     try:
         if not 0<=args.wait<=30:raise ValueError('WAIT_INVALID')
+        if args.stdin and args.review is None:
+            raise ValueError('REVIEW_REQUIRED')
         if args.render:
             worker=worker_module()
             assignment=worker.read_json(worker.project_path(Path(args.render),Path.cwd()))
             print(worker.business_prompt(assignment['task']))
         else:
             binding = os.environ.get('DEVFLOW_WORKER_ID') or os.environ.get('CODEX_THREAD_ID','')
-            print(json.dumps(context(Path.cwd(),binding,args.wait),ensure_ascii=False))
+            result=context(Path.cwd(),binding,args.wait)
+            if args.review is not None:
+                worker=worker_module()
+                root=Path(result['assignment_path']).parent/'artifacts'
+                if not args.review and not args.stdin:
+                    raise ValueError('REVIEW_INPUT_REQUIRED')
+                if len(args.review)>20:
+                    raise ValueError('TOO_MANY_ARTIFACTS')
+                paths=[]
+                for name in args.review:
+                    path=worker.project_path(Path.cwd()/name,Path.cwd())
+                    if not path.is_relative_to(root) or not path.is_file():
+                        raise ValueError('REVIEW_OUTPUT_ONLY')
+                    paths.append(path)
+                prose=sys.stdin.buffer.read(1048577) if args.stdin else b''
+                if len(prose)>1048576:
+                    raise ValueError('LOCAL_FILE_TOO_LARGE')
+                result={'quality_warnings':worker.review_delivery(prose.decode('utf-8-sig'),'',paths),
+                        'automatic_check_only':True}
+            print(json.dumps(result,ensure_ascii=False))
         return 0
     except Exception as error:
         code=str(error) if isinstance(error,(ValueError,worker_module().WorkerStopped)) else type(error).__name__

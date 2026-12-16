@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from urllib.parse import urlparse
 from collections import defaultdict
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 from sqlalchemy.orm import load_only
 from sqlalchemy import select, update, func, or_, literal_column
@@ -15,6 +16,34 @@ from task_center.task_types import TASK_TYPES
 
 TYPES = set(TASK_TYPES)
 PRIORITIES = {"low", "normal", "high", "urgent"}
+
+class DeliveryStatus(NamedTuple):
+    count: int = 0
+    submitted_at: str | None = None
+    returned: bool = False
+    reason: str = ''
+
+def _delivery_review(data, *, interactive=False):
+    """执行端自述与服务端提示分开保存。只检查说明，绝不改写证据。"""
+    review = data.get('delivery_review')
+    if 'delivery_review' in data and (not isinstance(review, str) or not review.strip() or len(review) > 500):
+        raise AppError('VALIDATION_ERROR', '交付审校记录须为 1 至 500 字的非空文本')
+    summary = data['summary'].casefold()
+    hints = []
+    if any(term in summary for term in ('全面赋能', '全面提升', '显著提升', '彻底解决', 'game-changing')):
+        hints.append('交付说明含笼统评价，请核对具体变化')
+    if any(term in summary for term in ('希望这对您有帮助', '作为一个ai', 'as an ai', 'hope this helps')):
+        hints.append('交付说明可能残留对话用语')
+    if not str(data.get('test_evidence') or '').strip():
+        hints.append('未填写验证证据，请核对验证范围')
+    warnings = data.get('quality_warnings', [])
+    if (not isinstance(warnings,list) or len(warnings)>10 or
+            any(not isinstance(item,str) or not item.strip() or len(item)>150 for item in warnings)):
+        raise AppError('VALIDATION_ERROR','本机审校提示最多 10 条，每条 1 至 150 字')
+    for warning in dict.fromkeys(item.strip() for item in warnings):
+        hints.append(('送验前提示 · ' if interactive else '本机提示 · ') + warning)
+    return review, hints
+
 
 def recycled(task):
     fields = task.fields or {}
@@ -254,7 +283,7 @@ class TaskService:
         if not self.can_access(task,write): raise AppError("NOT_FOUND","任务不存在或无权访问",404)
         return task
 
-    def _delivery_summary(self, task_ids: list[str]) -> dict[str, tuple[int, str, bool]]:
+    def _delivery_summary(self, task_ids: list[str]) -> dict[str, DeliveryStatus]:
         if not task_ids:
             return {}
         latest = (
@@ -263,12 +292,26 @@ class TaskService:
             .where(Delivery.task_id.in_(task_ids))
             .group_by(Delivery.task_id).subquery()
         )
+        returned = TaskReview.result.in_(('reject','return_accepted'))
         query = (
-            select(Delivery.task_id, latest.c.delivery_count, Delivery.created_at, TaskReview.result)
+            select(Delivery.task_id, latest.c.delivery_count, Delivery.created_at,
+                   func.max(returned), func.max(TaskReview.reason).filter(returned))
             .join(latest, (Delivery.task_id == latest.c.task_id) & (Delivery.version == latest.c.version))
             .outerjoin(TaskReview, TaskReview.delivery_id == Delivery.id)
+            .group_by(Delivery.id, Delivery.task_id, latest.c.delivery_count, Delivery.created_at)
         )
-        return {key: (count, stamp, result == "reject") for key, count, stamp, result in self.db.execute(query)}
+        result = {key: DeliveryStatus(count, stamp, bool(rejected), reason or '')
+                  for key, count, stamp, rejected, reason in self.db.execute(query)}
+        # Older imports have no Delivery or TaskReview. Never invent a version to carry feedback.
+        missing = set(task_ids).difference(result)
+        if missing:
+            events = select(TaskEvent.task_id,TaskEvent.details).where(
+                TaskEvent.task_id.in_(missing), TaskEvent.action.in_(('return_accepted','reject'))
+            ).order_by(TaskEvent.created_at.desc(),TaskEvent.id.desc())
+            for key, details in self.db.execute(events):
+                if details and details.get('historical_without_delivery'):
+                    result.setdefault(key, DeliveryStatus(returned=True, reason=details.get('reason') or ''))
+        return result
 
     @staticmethod
     def _display_fields(task, keys=None):
@@ -276,6 +319,41 @@ class TaskService:
         if _imported_pending_review(task):
             data['progress'] = 100
         return data
+
+    def task_actions(self, task, collaborator_ids, executable):
+        actions=[]
+        if self.manages_drafts(task):
+            if task.status=='draft':actions.append('discard_draft')
+            if task.status=='cancelled' and (task.fields or {}).get('_discarded_draft'):actions.append('restore_draft')
+        if self.manages(task):
+            actions.append('set_owners')
+            if task.status!='cancelled':actions.append('set_execution_mode')
+            if task.status=='accepted':actions+=['correct_effort_dates']
+            if task.status not in ('accepted','cancelled'):actions+=['edit']
+            if task.status=='draft': actions+=['publish']
+            if task.status in ('todo','in_progress','pending_review'): actions+=['pause']
+            if task.status=='paused': actions+=['resume']
+            if task.status not in ('accepted','cancelled'): actions+=['reassign','reschedule','cancel']
+        if (not self.actor.agent_id and task.status not in ('accepted','cancelled')
+                and (self.manages(task) or (task.status != 'draft' and
+                     (task.assignee_id == self.actor.id or self.actor.id in collaborator_ids)))):
+            actions.append('set_ai_execution')
+        if task.status=='todo' and task.assignee_id is None and self.project_access(task.project_id):actions+=['claim']
+        if self.can_access(task,True) and task.status!='draft' and task.assignee_id is not None:
+            if task.status=='todo':actions+=['start']
+            if task.status in ('todo','in_progress'):actions+=['progress','worklog']
+            if task.status=='in_progress':actions+=['submit']
+            if task.status in ('in_progress','pending_review','accepted'):actions+=['record_test']
+        if (not self.actor.agent_id or self.member_operations) and (self.manages(task) or task.acceptor_id==self.actor.id) and task.status=='pending_review':actions+=['accept','reject']
+        if not self.actor.agent_id and task.status=='accepted' and (self.manages(task) or task.acceptor_id==self.actor.id):
+            actions.append('return_accepted')
+        if not self.actor.agent_id and self.manages(task) and task.status=='accepted':actions+=['release']
+        if self.actor.agent_id and not self.member_operations and not executable:actions=[]
+        if self.actor.role == 'viewer':
+            actions = self.viewer_actions(task)
+        elif (task.fields or {}).get('_discarded_task'):
+            actions = ['restore_task'] if self.manages_drafts(task) else []
+        return actions
 
     def task_dict(self, task):
         data=self._display_fields(task)
@@ -285,9 +363,10 @@ class TaskService:
                     ai_confirmed_by=self.actor.id if personal.get('at') else None,
                     ai_instructions=personal.get('instructions', ''))
         deliveries = self._view_cache["delivery_summary"] if self._view_cache is not None else self._delivery_summary([task.id])
-        count, submitted, rejected = deliveries.get(task.id, (0, None, False))
-        data.update(delivery_count=count, latest_delivery_at=submitted,
-                    returned_for_changes=task.status == "in_progress" and rejected)
+        summary = deliveries.get(task.id, DeliveryStatus())
+        returned = task.status in ('todo', 'in_progress') and summary.returned
+        data.update(delivery_count=summary.count, latest_delivery_at=summary.submitted_at,
+                    returned_for_changes=returned, return_reason=summary.reason if returned else '')
         from task_center.effort import effective_worklogs, effort_fields
         effort_logs=self._view_cache['effort_logs'].get(task.id,[]) if self._view_cache is not None else effective_worklogs(self.db,[task.id])
         if not self.reads_work(task):effort_logs=[w for w in effort_logs if w.user_id==self.actor.id]
@@ -307,36 +386,7 @@ class TaskService:
         data['plan_versions']=self._view_cache['plans'].get(task.id,[]) if self._view_cache is not None else [serialize(p) for p in self.db.scalars(select(PlanVersion).where(PlanVersion.task_id==task.id).order_by(PlanVersion.version))]
         data['customer_name']=self._view_cache['customers'].get(task.customer_id,'') if self._view_cache is not None else (self.db.get(Customer,task.customer_id).name if task.customer_id and self.db.get(Customer,task.customer_id) else '')
         data['missing_fields']=[k for k in ('assignee_id',) if not has_value(getattr(task,k))]
-        actions=[]
-        if self.manages_drafts(task):
-            if task.status=='draft':actions.append('discard_draft')
-            if task.status=='cancelled' and (task.fields or {}).get('_discarded_draft'):actions.append('restore_draft')
-        if self.manages(task):
-            actions.append('set_owners')
-            if task.status!='cancelled':actions.append('set_execution_mode')
-            if task.status=='accepted':actions+=['correct_effort_dates']
-            if task.status not in ('accepted','cancelled'):actions+=['edit']
-            if task.status=='draft': actions+=['publish']
-            if task.status in ('todo','in_progress','pending_review'): actions+=['pause']
-            if task.status=='paused': actions+=['resume']
-            if task.status not in ('accepted','cancelled'): actions+=['reassign','reschedule','cancel']
-        if (not self.actor.agent_id and task.status not in ('accepted','cancelled')
-                and (self.manages(task) or (task.status != 'draft' and
-                     (task.assignee_id == self.actor.id or self.actor.id in data['collaborator_ids'])))):
-            actions.append('set_ai_execution')
-        if task.status=='todo' and task.assignee_id is None and self.project_access(task.project_id):actions+=['claim']
-        if self.can_access(task,True) and task.status!='draft' and task.assignee_id is not None:
-            if task.status=='todo':actions+=['start']
-            if task.status in ('todo','in_progress'):actions+=['progress','worklog']
-            if task.status=='in_progress':actions+=['submit']
-            if task.status in ('in_progress','pending_review','accepted'):actions+=['record_test']
-        if (not self.actor.agent_id or self.member_operations) and (self.manages(task) or task.acceptor_id==self.actor.id) and task.status=='pending_review':actions+=['accept','reject']
-        if not self.actor.agent_id and self.manages(task) and task.status=='accepted':actions+=['release']
-        if self.actor.agent_id and not self.member_operations and not data['agent_executable']:actions=[]
-        if self.actor.role == 'viewer':
-            actions = self.viewer_actions(task)
-        elif (task.fields or {}).get('_discarded_task'):
-            actions = ['restore_task'] if self.manages_drafts(task) else []
+        actions=self.task_actions(task,data['collaborator_ids'],data['agent_executable'])
         data['allowed_actions']=actions
         data['available_actions']=actions
         if self._view_cache is not None:
@@ -799,7 +849,7 @@ class TaskService:
             self.db.rollback();raise
         finally:self.db.info['defer_commit']=previous
 
-    def action(self,task_id,action,data):
+    def action(self,task_id,action,data, *, model_submission=False):
         if self.member_operations and action not in {'publish','start','accept'}:
             raise AppError('FORBIDDEN','此任务管理入口不支持该动作',403)
         self.write_lock()
@@ -817,7 +867,9 @@ class TaskService:
             raise AppError('INVALID_TRANSITION','任务已删除，请先恢复',409)
         manage_actions={'discard_task','restore_task','discard_draft','restore_draft','correct_effort_dates','set_execution_mode','set_owners','publish','reassign','reschedule','cancel','release','pause','resume'}
         if action in manage_actions and not manager:raise AppError('FORBIDDEN','无管理操作权限',403)
-        if action in {'accept','reject'}:
+        if action == 'return_accepted' and (self.actor.agent_id or model_submission or self.db.info.get('draft_write_source')):
+            raise AppError('FORBIDDEN','验收后退回须由本人在平台确认',403)
+        if action in {'accept','reject','return_accepted'}:
             if (self.actor.agent_id and not self.member_operations) or not (manager or task.acceptor_id==self.actor.id):raise AppError('FORBIDDEN','无验收权限',403)
         elif action!='claim' and action not in manage_actions and not self.can_access(task,True):raise AppError('FORBIDDEN','无任务执行权限',403)
         if action in ('discard_draft','restore_draft') and not self.manages_drafts(task):raise AppError('FORBIDDEN','仅项目负责人可管理草稿回收站',403)
@@ -945,8 +997,30 @@ class TaskService:
                 url=link.get('url','') if isinstance(link,dict) else link
                 if not isinstance(url,str) or urlparse(url).scheme not in ('http','https'):raise AppError('VALIDATION_ERROR','交付链接只支持 HTTP/HTTPS')
             version=(self.db.scalar(select(func.max(Delivery.version)).where(Delivery.task_id==task.id)) or 0)+1
-            delivery=Delivery(id=uid(),task_id=task.id,version=version,summary=data['summary'],file_ids=file_ids,links=links,test_evidence=data.get('test_evidence',''),worklog_ids=work_ids,created_by=self.actor.id)
+            review, hints = _delivery_review(data, interactive='workbench:execute' in self.actor.scopes) if self.actor.agent_id or model_submission else (None, [])
+            delivery=Delivery(id=uid(),task_id=task.id,version=version,delivery_review=review,delivery_review_hints=hints,summary=data['summary'],file_ids=file_ids,links=links,test_evidence=data.get('test_evidence',''),worklog_ids=work_ids,created_by=self.actor.id)
             values={'status':'pending_review','progress':100,'blocked_reason':'','blocked_until':None};details={'delivery_id':delivery.id,'delivery_version':version}
+        elif action == 'return_accepted':
+            if current != 'accepted':
+                raise AppError('INVALID_TRANSITION','只能退回已验收的任务',409)
+            reason = data.get('reason')
+            if not isinstance(reason, str) or not reason.strip():
+                raise AppError('VALIDATION_ERROR','退回须说明原因')
+            delivery = self.db.scalar(select(Delivery).where(Delivery.task_id == task.id)
+                                      .order_by(Delivery.version.desc()).limit(1))
+            # Some imported acceptances have no corresponding Delivery. Keep that fact.
+            if (data.get('delivery_id') != (delivery.id if delivery else None) or
+                    ('delivery_version' in data and (not delivery or type(data['delivery_version']) is not int
+                                                   or data['delivery_version'] != delivery.version))):
+                raise AppError('VERSION_CONFLICT','验收必须针对最新交付版本',409)
+            details = dict(reason=reason.strip(), delivery_id=delivery.id if delivery else None,
+                           delivery_version=delivery.version if delivery else None,
+                           historical_without_delivery=not delivery, previous_status=current,
+                           previous_accepted_at=task.accepted_at, previous_completed_at=task.completed_at,
+                           previous_release_at=task.actual_release_at)
+            values = dict(status='in_progress' if task.assignee_id else 'todo',
+                          progress=90 if task.assignee_id else 0, accepted_at=None, completed_at=None,
+                          blocked_reason='', blocked_until=None)
         elif action in ('accept','reject'):
             if current!='pending_review':raise AppError('INVALID_TRANSITION','只有待验收任务可以评审')
             delivery=self.db.scalar(select(Delivery).where(Delivery.task_id==task.id).order_by(Delivery.version.desc()))
@@ -988,19 +1062,21 @@ class TaskService:
                 TaskLease.assignee_id==self.actor.id, TaskLease.active.is_(True)).values(active=False))
         if action=='set_owners':self._relations(task,{'owner_ids':data['owner_ids']})
         if action=='reassign' and 'collaborator_ids' in data:self._relations(task,{'collaborator_ids':data['collaborator_ids']})
-        if action in ('discard_task','restore_task','discard_draft','restore_draft','reassign','cancel','pause','claim','set_execution_mode','submit'):
+        if action in ('discard_task','restore_task','discard_draft','restore_draft','reassign','cancel','pause','claim','set_execution_mode','submit','return_accepted'):
             invalidate_task_leases(self.db, [task.id])
         if action in ('publish','reschedule','resume'):
             seq=(self.db.scalar(select(func.max(PlanVersion.version)).where(PlanVersion.task_id==task.id)) or 0)+1
             self.db.add(PlanVersion(task_id=task.id,version=seq,start_date=task.start_date,due_date=task.due_date,test_date=task.test_date,review_date=task.review_date,release_date=task.release_date,reason=details.get('reason','初始发布计划')))
             if action in ('reschedule','resume'):details['new_plan']={k:getattr(task,k) for k in ('start_date','due_date','test_date','review_date','release_date')}
-        if action in ('accept','correct_effort_dates'):
+        if action in ('accept','return_accepted','correct_effort_dates'):
             from task_center.effort import refresh_task
             refresh_task(self.db,task)
         if action=='submit':self.db.add(delivery)
-        if action in ('accept','reject') and delivery:self.db.add(TaskReview(task_id=task.id,delivery_id=delivery.id,reviewer_id=self.actor.id,result=action,reason=data.get('reason','')))
+        if action in ('accept','reject','return_accepted') and delivery:
+            self.db.add(TaskReview(task_id=task.id, delivery_id=delivery.id, reviewer_id=self.actor.id,
+                                   result=action, reason=details.get('reason','')))
         self._event(task,action,details)
-        if action in ('publish','reject','reassign','submit') and task.status!='draft':
+        if action in ('publish','reject','return_accepted','reassign','submit') and task.status!='draft':
             recipients=list(dict.fromkeys([old['assignee_id'],task.assignee_id]+old.get('collaborator_ids',[])+list(self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id==task.id))))) if action=='reassign' else None
             self._notify(task,action,recipients)
         elif action == 'resume' and task.status == 'pending_review':
@@ -1048,7 +1124,7 @@ class TaskService:
     def list_deliveries(self,task_id):
         self._load(task_id)
         reviews = defaultdict(list)
-        for review in self.db.scalars(select(TaskReview).where(TaskReview.task_id == task_id).order_by(TaskReview.created_at)):
+        for review in self.db.scalars(select(TaskReview).where(TaskReview.task_id == task_id).order_by(TaskReview.created_at, TaskReview.result != 'accept', TaskReview.id)):
             reviews[review.delivery_id].append(serialize(review))
         deliveries = self.db.scalars(select(Delivery).where(Delivery.task_id == task_id).order_by(Delivery.version.desc()))
         return [{**serialize(row), 'reviews': reviews[row.id]} for row in deliveries]

@@ -16,7 +16,7 @@ from task_center.entrypoints.mcp.service import _credential_projects, authorized
 from task_center.integrations.mail import TASK_MAIL_ACTIONS
 from task_center.integrations.records import Notification
 from task_center.models import (Customer, Delivery, File, Project, ProjectCustomer, ProjectMember, Task, TaskCollaborator,
-                                TaskDependency, TaskEvent, TaskFile, User, UserWorkspace)
+                                TaskDependency, TaskEvent, TaskFile, User, UserWorkspace, now)
 from task_center.services import TaskService, agent_executable, ai_execution_ready
 
 router = APIRouter(prefix='/api/v1', tags=['任务派发与个人订阅'])
@@ -71,6 +71,8 @@ def _input_check(db, actor, tasks, keys):
 
 def _credential_issue(task, keys, lease, missing_input_access):
     # 整条执行链必须在同一份授权内，不合并多把 Key 的权限。
+    if not lease:
+        keys = [(key, projects) for key, projects in keys if 'workbench:execute' not in key.scopes]
     if not keys:
         return '缺少有效的本人凭证'
     eligible = [key for key, projects in keys if task.project_id in projects]
@@ -110,11 +112,14 @@ def _task_gaps(task, user_id, project, configured, branch, dependency_blocked, k
         gaps.append(('set_ai_execution', '请本人确认 AI 自主执行'))
     if dependency_blocked:
         gaps.append(('detail', '前置任务尚未验收'))
-    if not project.git_url:
+    # 人在场的对话租约无需配置后台执行器的工作目录。其他权限和前置任务仍然核验。
+    interactive = lease and any(key.id == lease.credential_id and 'workbench:execute' in key.scopes
+                                for key, _ in keys)
+    if not project.git_url and not interactive:
         gaps.append(('repository', '项目未配置 Git 地址'))
-    if task.customer_id and not branch:
+    if task.customer_id and not branch and not interactive:
         gaps.append(('branch', '未配置客户 Git 分支'))
-    if not configured:
+    if not configured and not interactive:
         gaps.append(('workspace', '未配置个人工作区'))
     issue = _credential_issue(task, keys, lease, missing_input_access)
     if issue:
@@ -155,12 +160,13 @@ def _latest_deliveries(db, ids):
         Delivery.task_id.in_(ids)).group_by(Delivery.task_id).subquery()
     rows = db.scalars(select(Delivery).join(latest, (latest.c.task_id == Delivery.task_id)
                                            & (latest.c.version == Delivery.version)))
-    return {row.task_id: dict(version=row.version, summary=row.summary, test_evidence=row.test_evidence,
+    return {row.task_id: dict(id=row.id, version=row.version, summary=row.summary, test_evidence=row.test_evidence,
+                              delivery_review=row.delivery_review, delivery_review_hints=row.delivery_review_hints,
                               created_at=row.created_at, files=len(row.file_ids or []), links=len(row.links or []))
             for row in rows}
 
 
-def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id):
+def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id, *, stages_only=False):
     collaborations = select(TaskCollaborator.task_id).where(TaskCollaborator.user_id == actor.id)
     query = (select(Task, Customer.name).outerjoin(Customer, Customer.id == Task.customer_id)
              .where(Task.project_id.in_(projects), Task.status.in_(['todo', 'in_progress', 'paused', 'pending_review']),
@@ -180,8 +186,15 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
             ProjectCustomer.project_id.in_(projects), ProjectCustomer.git_branch != ''))}
     dependencies = set(db.scalars(select(TaskDependency.task_id).join(
         Task, Task.id == TaskDependency.depends_on_id).where(TaskDependency.task_id.in_(tasks), Task.status != 'accepted')))
+    paused_ids = [t.id for t in tasks.values() if t.status=='paused']
+    pause_reasons = {}
+    if paused_ids:
+        for event in db.scalars(select(TaskEvent).where(TaskEvent.task_id.in_(paused_ids),TaskEvent.action=='pause')
+                                .order_by(TaskEvent.created_at.desc(),TaskEvent.id.desc())):
+            pause_reasons.setdefault(event.task_id, (event.details or {}).get('reason',''))
     reports = _latest_reports(db, tasks, actor.id)
-    deliveries = _latest_deliveries(db, tasks)
+    deliveries = {} if stages_only else _latest_deliveries(db, tasks)
+    returns = {} if stages_only else service._delivery_summary([t.id for t in tasks.values() if t.status in ('todo','in_progress')])
     missing_input_access = _input_check(db, actor, tasks, keys)
     active = db.scalars(select(TaskLease).where(TaskLease.task_id.in_(tasks), TaskLease.active.is_(True)))
     leases = {lease.task_id: lease for lease in active if lease_is_current(db, lease, tasks[lease.task_id])}
@@ -195,8 +208,12 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
         gaps = [] if task.status == 'pending_review' else _task_gaps(
             task, actor.id, project, configured, (project.id, task.customer_id) in branches, task.id in dependencies, keys, None if peer else lease, missing_input_access)
         items.append(dict(
-            id=task.id, number=task.number, title=task.title, type=task.type, project=project.name, project_id=project.id, customer_id=task.customer_id,
+            id=task.id, version=task.version, number=task.number, title=task.title, type=task.type, project=project.name, project_id=project.id, customer_id=task.customer_id,
             customer=customer_name, due_date=task.due_date, status=task.status, progress=task.progress,
+            pause_reason=pause_reasons.get(task.id,''),
+            return_reason=returns[task.id].reason if task.id in returns else '',
+            allowed_actions=service.task_actions(task, service._view_cache['collaborators'].get(task.id,[]),
+                                                 ai_execution_ready(task,actor.id) and project.status!='paused'),
             can_edit=service.manages(task), confirmed=ai_execution_ready(task, actor.id), blocked_reason=task.blocked_reason,
             phase=_phase(task, gaps, lease, peer, event), gaps=[label for _, label in gaps],
             remedies=[dict(action=action, label=label) for action,label in gaps],
@@ -210,7 +227,13 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
 @router.get('/automation')
 def automation(project_id: str | None = None, customer_id: str | None = None, team_id: str | None = None,
                db: Session = Depends(get_db), actor: Principal = Depends(get_principal)) -> dict:
+    return subscription_overview(db, actor, project_id, customer_id, team_id)
+
+
+def subscription_overview(db, actor, project_id, customer_id, team_id, *, project_ids=None, stages_only=False):
     query = select(Project)
+    if project_ids is not None:
+        query = query.where(Project.id.in_(project_ids))
     if actor.role != 'admin':
         query = query.where(Project.id.in_(select(ProjectMember.project_id).where(ProjectMember.user_id == actor.id)))
     if project_id:
@@ -232,12 +255,12 @@ def automation(project_id: str | None = None, customer_id: str | None = None, te
             pass
     managed = set(db.scalars(select(ProjectMember.project_id).where(
         ProjectMember.user_id == actor.id, ProjectMember.role == 'manager')))
-    return dict(subscription_url=address, projects=[
+    return dict(as_of=now(), subscription_url=address, projects=[
         dict(id=p.id, name=p.name,
              can_manage=not actor.agent_id and actor.role!='viewer' and (actor.role=='admin' or p.id in managed),
              paused=p.status == 'paused', repository=bool(p.git_url),
              workspace=(p.id, customer_id or '') in directories or (p.id, '') in directories,
              credentials=[dict(name=key.name, task_types=key.task_types, scopes=key.scopes)
-                          for key, scope in keys if p.id in scope])
+                          for key, scope in keys if p.id in scope and 'workbench:execute' not in key.scopes])
         for p in projects.values()],
-        tasks=_personal_tasks(db, actor, projects, directories, keys, customer_id, team_id))
+        tasks=_personal_tasks(db, actor, projects, directories, keys, customer_id, team_id, stages_only=stages_only))

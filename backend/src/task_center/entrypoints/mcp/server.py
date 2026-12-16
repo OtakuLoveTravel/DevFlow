@@ -4,12 +4,15 @@ The application lifespan must enter ``app.session_manager.run()`` once.
 """
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import logging
 import os
 import time
 from collections import defaultdict, deque
 from urllib.parse import urlparse
+from pathlib import Path
+from mcp.shared.exceptions import MCPError
 
 import anyio
 from mcp import types
@@ -21,7 +24,8 @@ from starlette.responses import JSONResponse
 
 from task_center.core import database
 from task_center.core.errors import AppError
-from .service import TOOL_SCOPE, WRITE_TOOLS, authenticate, dispatch, token_digest
+from task_center.agent_oauth import challenge, check_transport
+from .service import INTERACTIVE_BLOCKED, TOOL_SCOPE, WRITE_TOOLS, authenticate, dispatch, token_digest
 from .tools import TOOL_DESCRIPTIONS, TOOL_SCHEMAS
 
 logger = logging.getLogger(__name__)
@@ -34,14 +38,75 @@ def bearer(headers):
     return value[7:].strip()
 
 
-async def _list_tools(ctx, params):
+UI_MIME = 'text/html;profile=mcp-app'
+WORKBENCH = Path(__file__).with_name('workbench.html').read_text(encoding='utf-8')
+
+
+def _resource_uri(scopes):
+    mode = 'drafts' if 'tasks:create' in scopes else 'read'
+    if 'workbench:read' in scopes:
+        mode += '-dispatch' if 'tasks:dispatch' in scopes else ''
+        mode += '-projects' if 'tasks:read' in scopes else ''
+        mode += '-work' if 'workbench:execute' in scopes else ''
+        return f'ui://devflow/workbench/v2/{mode}'
+    return f'ui://devflow/workbench/v1/{mode}'
+
+
+async def _scopes(ctx):
     token = bearer(ctx.request.headers) if ctx.request else ''
     def read():
         with database.SessionLocal() as db:
-            credential, _ = authenticate(db, token)
+            credential, _ = authenticate(db, token, mcp=True)
             return set(credential.scopes)
-    scopes = await anyio.to_thread.run_sync(read)
-    return types.ListToolsResult(tools=[types.Tool(name=name, description=TOOL_DESCRIPTIONS[name], inputSchema=schema, annotations=types.ToolAnnotations(readOnlyHint=name not in WRITE_TOOLS, destructiveHint=False, idempotentHint=True, openWorldHint=False)) for name, schema in TOOL_SCHEMAS.items() if TOOL_SCOPE[name] in scopes])
+    return await anyio.to_thread.run_sync(read)
+
+
+async def _list_resources(ctx, params):
+    scopes = await _scopes(ctx)
+    resources = []
+    if scopes.intersection({'workbench:read', 'tasks:read'}):
+        resources.append(types.Resource(uri=_resource_uri(scopes), name='DevFlow 我的任务', mimeType=UI_MIME))
+    return types.ListResourcesResult(resources=resources)
+
+
+async def _read_resource(ctx, params):
+    scopes = await _scopes(ctx)
+    if not scopes.intersection({'workbench:read', 'tasks:read'}) or str(params.uri) != _resource_uri(scopes):
+        raise MCPError(-32002, '工作台资源不存在')
+    if 'workbench:read' in scopes:
+        from task_center.agent_subscription import _plugin_base
+        source = Path(__file__).with_name('workbench-v2.html').read_text(encoding='utf-8')
+        html = source.replace('__DEVFLOW_HOST__', json.dumps({
+            'base': _plugin_base(), 'create': 'tasks:create' in scopes, 'projects':'tasks:read' in scopes,
+            'dispatch':'tasks:dispatch' in scopes, 'work':'workbench:execute' in scopes,
+        }))
+    else:
+        html = WORKBENCH.replace('CAN_CREATE', json.dumps('tasks:create' in scopes))
+    return types.ReadResourceResult(contents=[
+        types.TextResourceContents(uri=params.uri, mimeType=UI_MIME, text=html)
+    ])
+
+
+async def _list_tools(ctx, params):
+    scopes = await _scopes(ctx)
+    tools = []
+    for name, schema in TOOL_SCHEMAS.items():
+        if TOOL_SCOPE[name] not in scopes:
+            continue
+        if 'workbench:execute' in scopes and name in INTERACTIVE_BLOCKED:
+            continue
+        if 'workbench:execute' in scopes and name == 'renew_claim':
+            schema = deepcopy(schema)
+            schema['properties']['lease_seconds']['maximum'] = 900
+        app_tool = 'get_workbench' if 'workbench:read' in scopes else 'list_my_tasks'
+        meta = {'ui': {'resourceUri': _resource_uri(scopes)}} if name == app_tool else None
+        if name == 'get_workbench' and 'workbench:execute' in scopes:
+            meta['devflow/workbenchMode'] = 'interactive'
+        tools.append(types.Tool(
+            name=name, description=TOOL_DESCRIPTIONS[name], inputSchema=schema, _meta=meta,
+            annotations=types.ToolAnnotations(readOnlyHint=name not in WRITE_TOOLS, destructiveHint=False,
+                                              idempotentHint=True, openWorldHint=False)))
+    return types.ListToolsResult(tools=tools)
 
 
 async def _call_tool(ctx, params):
@@ -59,7 +124,7 @@ async def _call_tool(ctx, params):
 
 
 def get_mcp_server():
-    return Server('研发任务中心', version='1.0.0', instructions='只操作明确授权的任务。更新前读取 version；写入传唯一 request_id。执行前领取租约；成果用 submit_result 送验。新增仅产生草稿。用户明确委托的任务管理需要tasks:manage，且只能行使代表成员已有权限；自动订阅不发布或验收，不自行改派、合并或部署。', on_list_tools=_list_tools, on_call_tool=_call_tool, get_tool_input_schema=TOOL_SCHEMAS.get)
+    return Server('研发任务中心', version='1.0.0', instructions='只操作明确授权的任务。更新前读取 version；写入传唯一 request_id。执行前领取租约；成果用 submit_result 送验。新增仅产生草稿。用户明确委托的任务管理需要tasks:manage，且只能行使代表成员已有权限；自动订阅不发布或验收，不自行改派、合并或部署。', on_list_resources=_list_resources, on_read_resource=_read_resource, on_list_tools=_list_tools, on_call_tool=_call_tool, get_tool_input_schema=TOOL_SCHEMAS.get)
 
 
 class AuthenticatedMCPApp:
@@ -83,12 +148,13 @@ class AuthenticatedMCPApp:
         request = Request(scope, receive)
         token = bearer(request.headers)
         try:
+            check_transport(request, token)
             def check():
                 with database.SessionLocal() as db:
-                    authenticate(db, token)
+                    authenticate(db, token, mcp=True)
             await anyio.to_thread.run_sync(check)
         except AppError as error:
-            await JSONResponse({'code': error.code, 'message': str(getattr(error, 'message', error))}, status_code=401, headers={'WWW-Authenticate': 'Bearer'})(scope, receive, send)
+            await JSONResponse({'code': error.code, 'message': str(getattr(error, 'message', error))}, status_code=401, headers={'WWW-Authenticate': challenge()})(scope, receive, send)
             return
         key = token_digest(token)
         timestamps = self._requests[key]

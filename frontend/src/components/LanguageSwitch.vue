@@ -31,8 +31,8 @@ async function switchLanguage(){
  </button>
 </template>
 <style scoped>
-.language-switch{background:transparent;border:1px solid #ceddd9;border-radius:8px;color:#175344;font:inherit;font-size:13px;font-weight:600;padding:7px 10px;white-space:nowrap;cursor:pointer}
+.language-switch{background:transparent;border:1px solid transparent;border-radius:4px;color:#445650;font:inherit;font-size:13px;font-weight:400;padding:7px 5px;white-space:nowrap;cursor:pointer}
 .language-switch:hover{background:#edf7f2}
 .language-switch:disabled{opacity:.6;cursor:wait}
-.login-form .language-switch{float:right}
+
 </style>

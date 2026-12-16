@@ -41,6 +41,31 @@ def test_public_manifest_and_bundle_deploy_without_personal_secrets(monkeypatch)
     assert b'tc_agent_' not in bundle.content
 
 
+def test_v1_subscription_still_works_without_workbench_or_review_fields(monkeypatch):
+    from task_center.main import app
+    from task_center.entrypoints.mcp.tools import TOOL_SCHEMAS
+    base = 'https://tasks.example.org'
+    monkeypatch.setenv('TASK_CENTER_PUBLIC_URL', base)
+    client = TestClient(app)
+    v1 = client.get('/agent-subscription').json()
+    assert v1['schema_version'] == 1
+    assert v1['profile_url'] == base + '/api/v1/agent-subscription/profile'
+    assert v1['setup_fields'] == ['account_name', 'personal_agent_key', 'local_project_mapping']
+    plan = v1['schedule']
+    assert plan['worker_protocol'] == 'local-files-v1'
+    assert plan['rework'] == 'original_thread'
+    assert plan['single_controller_thread'] and plan['supervise_interval_seconds'] == 60
+    assert v1['task_policy']['human_ai_confirmation_required'] is True
+    assert v1['plugin_subscription']['manifest_url'] == base + '/agent-subscription/v2/manifest.json'
+    # Keep releases within the previous bootstrap's archive safety limits.
+    archive = zipfile.ZipFile(io.BytesIO(client.get('/agent-subscription/bundle.zip').content))
+    assert len(archive.infolist()) <= 50
+    assert sum(i.file_size for i in archive.infolist()) <= 4194304
+    assert 'devflow-subscription/worker-skill/references/delivery-review.md' in archive.namelist()
+    assert set(TOOL_SCHEMAS['submit_result']['required']) == {
+        'request_id', 'task_id', 'expected_version', 'lease_id', 'summary'}
+
+
 def test_container_builds_copy_all_runtime_subscription_sources():
     from pathlib import Path
     deploy=Path(__file__).resolve().parents[2]/'deploy'
@@ -87,3 +112,62 @@ def test_bootstrap_script_has_same_origin_verified_entry(monkeypatch):
     response=c.get('/agent-subscription/subscribe.py')
     assert response.status_code==200
     assert hashlib.sha256(response.content).hexdigest()==m['bootstrap_sha256']
+
+
+def test_plugin_manifest_downloads_match_public_hashes(monkeypatch, tmp_path):
+    import base64
+    import json
+    from cryptography.hazmat.primitives.serialization import load_der_public_key
+    from task_center.main import app
+    monkeypatch.setenv('TASK_CENTER_PLUGIN_SIGNING_KEY_FILE', str(tmp_path/'plugins.ed25519'))
+    monkeypatch.setenv('TASK_CENTER_PUBLIC_URL', 'https://tasks.example.org')
+    client = TestClient(app)
+    manifest = client.get('/agent-subscription/v2/manifest.json').json()
+    signature = manifest.pop('signature')
+    data = base64.b64decode(signature['payload'])
+    key = load_der_public_key(base64.b64decode(signature['public_key']))
+    key.verify(base64.b64decode(signature['signature']), data)
+    assert json.loads(data) == manifest
+    assert manifest['schema_version'] == 2
+    assert {p['name'] for p in manifest['plugins']} == {'claude.mcpb', 'codex.zip', 'codebuddy.zip', 'codebuddy-ide.zip'}
+    for plugin in manifest['plugins']:
+        proof = client.get('/agent-subscription/plugins/' + plugin['client'] + '/signature.json').json()
+        assert proof == plugin['signature']
+        key.verify(base64.b64decode(proof['signature']), base64.b64decode(proof['payload']))
+        path = '/agent-subscription/plugins/' + plugin['name']
+        assert plugin['url'] == 'https://tasks.example.org' + path
+        response = client.get(path)
+        assert response.status_code == 200
+        assert hashlib.sha256(response.content).hexdigest() == plugin['sha256']
+        assert zipfile.is_zipfile(io.BytesIO(response.content))
+    assert client.get('/agent-subscription/plugins/private.json').status_code == 404
+    assert client.get('/agent-subscription/plugins/other/signature.json').status_code == 404
+
+
+def test_independent_instance_uses_separate_cookie_and_skips_scheduler(monkeypatch, mcp_db):
+    from task_center import main
+    from task_center.core.database import get_db
+    monkeypatch.setenv('TASK_CENTER_SESSION_COOKIE', 'devflow_agents_session')
+    monkeypatch.setenv('TASK_CENTER_DISABLE_SCHEDULER', '1')
+    monkeypatch.setenv('TASK_CENTER_SKIP_MIGRATIONS', '1')
+    monkeypatch.setenv('TASK_CENTER_SEED_DEMO', '0')
+    monkeypatch.setattr(main, 'init_db', lambda: None)
+    monkeypatch.setattr('task_center.seed.initialize_admin', lambda: None)
+    monkeypatch.setattr(main, 'initialize_from_environment', lambda: None)
+    monkeypatch.setattr(main, 'recover_generation_runs', lambda: None)
+    def never_schedule():
+        raise AssertionError('isolated service must not start scheduler')
+    monkeypatch.setattr(main, 'scheduler_loop', never_schedule)
+    def session():
+        with mcp_db['factory']() as db:
+            yield db
+    monkeypatch.setitem(main.app.dependency_overrides, get_db, session)
+    with TestClient(main.app) as client:
+        login = client.post('/api/v1/auth/login', json={'identifier':'admin@test.local','password':'Admin123!'})
+        assert login.status_code == 200
+        assert 'devflow_agents_session' in login.cookies and 'tc_session' not in login.cookies
+        assert client.get('/api/v1/auth/me').status_code == 200
+        token = login.cookies['devflow_agents_session']
+        client.cookies.clear()
+        client.cookies.set('tc_session', token)
+        assert client.get('/api/v1/auth/me').status_code == 401

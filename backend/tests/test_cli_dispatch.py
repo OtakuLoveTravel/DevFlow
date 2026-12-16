@@ -49,6 +49,7 @@ Path('.agent-tmp/seen.json').write_text(json.dumps([sys.stdin.read(),sys.argv,os
     job = r.state['jobs']['t1']
     assert children[job['run_id']].wait(timeout=10)==0
     message,args,binding = json.loads((repo/'.agent-tmp/seen.json').read_text())
+    assert 'references/delivery-review.md' in args[args.index('--append-system-prompt')+1]
     assert '开发任务' in message and 'result.json' not in message and binding==job['thread_id']
     assert (binding in args)==(client=='claude')
     root = repo/'.agent-tmp/devflow'/job['run_id']
@@ -64,6 +65,7 @@ Path('.agent-tmp/seen.json').write_text(json.dumps([sys.stdin.read(),sys.argv,os
     second=r.state['jobs']['t1']
     assert children[second['run_id']].wait(timeout=10)==0
     message,args,actual=json.loads((repo/'.agent-tmp/seen.json').read_text())
+    assert 'references/delivery-review.md' in args[args.index('--append-system-prompt')+1]
     assert actual==binding and '日期格式需调整' in message
     assert '--session-id' not in args
     if client=='claude':

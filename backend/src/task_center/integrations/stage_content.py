@@ -75,7 +75,7 @@ def _reason(task):
     if task.get('status') == 'pending_review':
         return '已送验，等待验收'
     if task.get('returned_for_changes'):
-        review = max((e for e in task.get('events', []) if e.get('action') == 'reject'),
+        review = max((e for e in task.get('events', []) if e.get('action') in ('reject','return_accepted')),
                      key=lambda e: e.get('created_at', ''), default={})
         reason = task.get('return_reason') or (review.get('details') or {}).get('reason')
         return f'验收退回，{reason.strip()}' if isinstance(reason, str) and reason.strip() else '验收退回，本版未含原因'

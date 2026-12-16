@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DevFlow · 我的任务</title>
+<style>
+:root{color-scheme:light dark;--accent:light-dark(#006f56,#7adcc5);--line:light-dark(#d5e5e0,#34584f);--dim:light-dark(#526b63,#acc7bd)}
+body{margin:0;padding:14px;font:14px/1.6 system-ui;color:light-dark(#17382f,#effaf6)}
+header,nav,.row{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+h1{font-size:17px;margin:0 auto 0 0}
+button,select,input,textarea{border:1px solid var(--line);color:inherit;background:transparent;padding:6px 10px;border-radius:7px;font:inherit;box-sizing:border-box}
+button{font-size:13px;color:var(--accent);cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}
+button.active,button:hover{background:light-dark(#e2f4ee,#143c32)}
+.primary{background:#006f56;color:white}.primary:hover{background:#075842}
+#scope,small{font-size:12px;color:var(--dim)}
+#scope{margin:5px 0 12px}
+article,form{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}summary span{float:right;font-weight:500;font-size:12px;color:var(--accent)}
+p{margin:6px 0;overflow-wrap:anywhere;white-space:pre-line}
+label{display:block;margin:8px 0}
+select,input,textarea{display:block;width:100%;background:Canvas}
+#notice{color:var(--accent)}#more{margin-top:10px}
+</style>
+<header><h1>我的任务</h1><button id="reload">刷新</button><button id="add" class="primary" hidden>＋ 新增任务</button></header>
+<div id="scope">仅显示本人已授权的任务 · 统计范围为当前已加载列表</div>
+<form id="draft" hidden>
+<label>项目<select id="project" required></select></label>
+<label>团队<select id="team" required></select></label>
+<label>客户<select id="customer" required></select></label>
+<label>类型<select id="kind"><option value="development">开发任务</option><option value="ticket">工单</option><option value="bug">缺陷</option><option value="document">文件任务</option><option value="requirement">需求</option></select></label>
+<label>标题<input id="title" required maxlength="300" pattern=".*\S.*"></label>
+<label>完成要求<textarea id="criteria" rows="2"></textarea></label>
+<div class="row"><button type="button" id="cancel">取消</button><button id="save" class="primary">保存草稿</button><small>保存后仍需发布和本人授权</small></div>
+</form>
+<p role="status" id="notice">正在连接智能体…</p>
+<nav id="filters"></nav><main></main>
+<button id="more" hidden>加载更多</button>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const labels={draft:'草稿',todo:'待执行',in_progress:'执行中',pending_review:'待验收',paused:'已暂停',completed:'已完成',cancelled:'已终止'}
+let rows=[],phase='',cursor=null,query={},serial=0,epoch=0,projects=[],attempt
+const pending=new Map()
+const send=data=>parent.postMessage({jsonrpc:'2.0',...data},'*')
+function rpc(method,params){
+  const id=++serial
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{pending.delete(id);reject(Error('响应超时，请核对结果后重试。'))},30000)
+    pending.set(id,msg=>{
+      clearTimeout(timer)
+      if(msg.error) reject(Error(msg.error.message))
+      else resolve(msg.result)
+    })
+    send({id,method,params})
+  })
+}
+function report(message){$('notice').textContent=message}
+function read(result){
+  const body=result.structuredContent
+  if(result.isError||!body?.ok)throw Error(body?.message||'请求未完成，请核对权限。')
+  return body.data
+}
+async function call(name,args){return read(await rpc('tools/call',{name,arguments:args}))}
+function node(tag,text){const el=document.createElement(tag);el.textContent=text;return el}
+function draw(){
+  const list=document.querySelector('main')
+  list.replaceChildren()
+  $('filters').replaceChildren()
+  const counts=new Map([['',rows.length]])
+  for(const row of rows)counts.set(row.status,(counts.get(row.status)||0)+1)
+  if(!counts.has(phase))phase=''
+  for(const [key,n] of counts){
+    const b=node('button',(key?(labels[key]||key):'全部')+' '+n)
+    b.className=phase===key?'active':''
+    b.onclick=()=>{phase=key;draw()}
+    $('filters').append(b)
+  }
+  for(const t of rows){
+    if(phase&&phase!==t.status)continue
+    const article=node('article',''),details=node('details',''),title=node('summary',t.title)
+    title.prepend(node('span',labels[t.status]||t.status))
+    details.append(title,node('small',[t.number,t.customer_name,t.due_date&&t.due_date+' 截止'].filter(Boolean).join(' · ')))
+    for(const value of [t.description,t.acceptance_criteria,t.blocked_reason])if(value)details.append(node('p',value))
+    if(t.execution_lease)details.append(node('p',t.execution_lease.owned_by_me?'本凭证已领取':'其他客户端已领取'))
+    article.append(details);list.append(article)
+  }
+  if(!rows.length)list.append(node('p','当前范围没有任务。未确认的任务请在平台智能订阅中查看。'))
+  $('more').hidden=!cursor
+}
+function applyPage(page,append){
+  const items=new Map((append?rows:[]).map(t=>[t.id,t]))
+  for(const row of page.items)items.set(row.id,row)
+  rows=[...items.values()];cursor=page.next_cursor;draw()
+}
+async function load(append){
+  const ticket=++epoch
+  report('正在读取…')
+  try{
+    const args={...query}
+    if(append)args.cursor=cursor
+    const page=await call('list_my_tasks',args)
+    if(ticket===epoch){applyPage(page,append);report('')}
+  }catch(e){if(ticket===epoch){rows=[];cursor=null;draw();report(e.message)}}
+}
+$('reload').onclick=()=>load(false)
+$('more').onclick=()=>load(true)
+function options(el,items){
+  el.replaceChildren(new Option('请选择',''))
+  for(const [id,label] of items)el.add(new Option(label,id))
+  if(items.length===1)el.selectedIndex=1
+}
+$('project').onchange=()=>{
+  const p=projects.find(p=>p.id===$('project').value)
+  options($('team'),(p?.teams||[]).map(t=>[t.id,t.name]))
+  options($('customer'),(p?.customer_links||[]).map(c=>[c.customer_id,c.customer_name]))
+}
+$('add').onclick=async()=>{
+  $('add').disabled=true
+  try{
+    projects=[]
+    let next
+    do{
+      const page=await call('list_projects',{limit:100,...(next?{cursor:next}:{})})
+      projects.push(...page.items);next=page.next_cursor
+    }while(next)
+    options($('project'),projects.map(p=>[p.id,p.name]))
+    if(projects.some(p=>p.id===query.project_id))$('project').value=query.project_id
+    $('project').onchange()
+    $('draft').hidden=false
+    report('请核对项目、团队与客户后保存。')
+  }catch(e){report(e.message)}
+  finally{$('add').disabled=false}
+}
+$('cancel').onclick=()=>{$('draft').hidden=true;report('')}
+$('draft').onsubmit=async e=>{
+  e.preventDefault()
+  if($('save').disabled)return
+  const task={title:$('title').value.trim(),type:$('kind').value,project_id:$('project').value,
+    owner_team_id:$('team').value,customer_id:$('customer').value,acceptance_criteria:$('criteria').value.trim()}
+  if(!task.title)return
+  const signature=JSON.stringify(task)
+  if(attempt?.signature!==signature)attempt={signature,id:crypto.randomUUID()}
+  for(const control of e.target.elements)control.disabled=true
+  $('add').disabled=true
+  try{
+    const saved=await call('create_task',{task,request_id:attempt.id})
+    report('草稿已保存 · '+(saved.number||saved.id)+'。请到任务中心发布。')
+    attempt=null;e.target.reset();e.target.hidden=true
+  }catch(err){report(err.message)}
+  finally{for(const control of e.target.elements)control.disabled=false;$('add').disabled=false}
+}
+window.addEventListener('message',e=>{
+  const m=e.data
+  if(e.source!==parent||m?.jsonrpc!=='2.0')return
+  if(pending.has(m.id)&&!m.method){pending.get(m.id)(m);pending.delete(m.id);return}
+  if(m.method==='ui/notifications/tool-input')query=m.params?.arguments||{}
+  if(m.method==='ui/notifications/tool-result'){
+    ++epoch
+    try{applyPage(read(m.params),false);report('')}
+    catch(err){rows=[];cursor=null;draw();report(err.message)}
+  }
+  if(m.method==='ui/resource-teardown')send({id:m.id,result:{}})
+})
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'1.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+  send({method:'ui/notifications/initialized',params:{}})
+  $('reload').hidden=!result.hostCapabilities?.serverTools
+  $('add').hidden=$('reload').hidden||!CAN_CREATE
+  new ResizeObserver(()=>send({method:'ui/notifications/size-changed',params:{height:document.body.offsetHeight}})).observe(document.body)
+}).catch(err=>report(err.message))
+</script>
+</html>

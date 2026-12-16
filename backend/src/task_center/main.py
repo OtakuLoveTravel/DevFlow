@@ -27,6 +27,11 @@ from task_center.file_preview import router as file_preview_router
 from task_center.entrypoints.mcp.api import router as mcp_router
 from task_center.entrypoints.mcp.server import create_mcp_app
 from task_center.agent_subscription import router as subscription_router
+from task_center.plugin_pairing import router as pairing_router
+from task_center.workbench import router as workbench_router
+from task_center.devices import router as devices_router
+from task_center.agent_oauth import router as oauth_router
+from starlette.routing import Route
 from task_center.automation import router as automation_router
 
 logger=logging.getLogger('task_center')
@@ -53,6 +58,9 @@ async def lifespan(app):
         initialize_admin()
     initialize_from_environment();recover_generation_runs()
     async with mcp_app.session_manager.run():
+        if os.getenv('TASK_CENTER_DISABLE_SCHEDULER') == '1':
+            yield
+            return
         worker=asyncio.create_task(scheduler_loop())
         try:yield
         finally:
@@ -75,7 +83,7 @@ async def request_context(request:Request,call_next):
         response.headers['Content-Language'] = language
     response.headers['X-Request-ID']=request.state.request_id
     response.headers['X-Content-Type-Options']='nosniff'
-    response.headers['Referrer-Policy']='same-origin'
+    response.headers.setdefault('Referrer-Policy','same-origin')
     # 仅已授权的附件预览响应允许本系统同源嵌入，其他页面继续拒绝嵌入。
     response.headers['X-Frame-Options']=response.headers.get('X-Frame-Options','DENY')
     if request.url.path.startswith('/api/'):response.headers['Cache-Control']='no-store'
@@ -101,8 +109,13 @@ async def storage_error(request,exc):
 
 app.include_router(router);app.include_router(extended_router);app.include_router(mcp_router)
 app.include_router(subscription_router)
+app.include_router(pairing_router)
+app.include_router(workbench_router)
+app.include_router(devices_router)
+app.include_router(oauth_router)
 app.include_router(automation_router)
 app.include_router(file_preview_router);app.include_router(dashboard_router);app.include_router(deployment_router);app.include_router(workspace_router);app.include_router(imports_router)
+app.router.routes.append(Route('/mcp',mcp_app,methods=['GET','POST','DELETE']))
 app.mount('/mcp',mcp_app)
 
 @app.get('/health/live')

@@ -95,7 +95,7 @@ describe('项目工作流真实组件交互',()=>{
  })
  it('任务客户下拉列出全部客户，切换项目不清空独立选择',async()=>{const {state,app,store}=mount(TaskForm);await flush();store.customers=[{id:'a',name:'客户甲'},{id:'b',name:'客户乙'}];store.projectCustomers=[{project_id:'p',customer_id:'a'}];expect(state.projectCustomers.map((c:any)=>c.id)).toEqual(['a','b']);state.form.customer_id='b';state.form.project_id='q';await flush();expect(state.form.customer_id).toBe('b');app.unmount()})
 
- it('永久Agent令牌显式选择且不传天数，轮换沿用有效期模式',async()=>{const {state,app}=mount(SettingsPanel,{},'manager');await flush();state.openCredential();expect(state.credential.permanent).toBe(false);state.credential.permanent=true;Object.assign(state.credential,{name:'永久接入',project_ids:['p']});vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({token:'synthetic-token'})));await state.saveCredential();let body=JSON.parse(String(writes().at(-1)![1]!.body));expect(body.permanent).toBe(true);expect(body).not.toHaveProperty('expires_in_days');vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({token:'synthetic-rotated'})));await state.rotate({id:'credential',name:'永久接入',permanent:true});body=JSON.parse(String(writes().at(-1)![1]!.body));expect(body).toEqual({});app.unmount()})
+ it('永久Agent令牌显式选择且不传天数，轮换沿用有效期模式',async()=>{const {state,app}=mount(SettingsPanel,{},'manager');await flush();state.openCredential();expect(state.credential.permanent).toBe(false);state.credential.permanent=true;Object.assign(state.credential,{name:'永久接入',project_ids:['p']});vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({token:'synthetic-token'})));await state.saveCredential();let body=JSON.parse(String(writes().at(-1)![1]!.body));expect(body.permanent).toBe(true);expect(body).not.toHaveProperty('expires_in_days');vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({token:'synthetic-rotated'})));await state.rotate({id:'credential',name:'永久接入',permanent:true,active:true});body=JSON.parse(String(writes().at(-1)![1]!.body));expect(body).toEqual({});app.unmount()})
 
  it('截止时间默认倒序且排序在分页前生效，切换创建时间后新任务在前',async()=>{
   const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.rows=[{id:'old',due_date:'2026-12-01',created_at:'2026-11-01'},{id:'new',due_date:'2026-12-10',created_at:'2026-12-10'},{id:'missing',created_at:'2026-12-11'}];expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['new','old','missing']);state.page=3;state.sortField='created_at';await nextTick();expect(state.page).toBe(1);expect(state.sortDirection).toBe('desc');expect(state.pagedRows.map((r:any)=>r.id)).toEqual(['missing','new','old']);state.sortDirection='asc';await nextTick();expect(state.pagedRows[0].id).toBe('old');app.unmount()
@@ -598,5 +598,264 @@ it('大型 Office 文档与 PDF 可作为附件，其他文件保留原限制',a
  const files=['manual.DOCX','table.xlsx','slides.pptx','extra.pdf','other.txt'].map(name=>({name,size:80*1024*1024,lastModified:0} as File))
  state.addAttachments(files)
  expect(state.attachments.map((row:any)=>row.file.name)).toEqual(files.slice(0,4).map(file=>file.name))
+ app.unmount()
+})
+
+it('订阅分段按本人完整列表计数，筛选不写入任务或凭证',async()=>{
+ const {state,app}=mount(AutomationPanel)
+ await flush()
+ state.data={tasks:[{id:'a',phase:'ready'},{id:'b',phase:'review'},{id:'c',phase:'review'}],projects:[]}
+ state.phase='ready'
+ expect(state.filters.filter((s:any)=>s.key&&s.count).map((s:any)=>[s.key,s.count])).toEqual([['ready',1],['review',2]])
+ expect(state.filtered.map((row:any)=>row.id)).toEqual(['a'])
+ expect(writes()).toHaveLength(0)
+ app.unmount()
+})
+
+import PluginPairing from '../src/components/PluginPairing.vue'
+import {verifyManifest,pluginNames} from '../src/pluginInstall'
+
+it('校验四端安装包来源，拒绝重复客户端、跨站链接和无效摘要',()=>{
+ const origin='https://tasks.example.org'
+ const plugins=Object.keys(pluginNames).map(client=>({
+  client,name:client,url:origin+'/agent-subscription/plugins/'+(client==='claude'?'claude.mcpb':client+'.zip'),
+  subscription_url:origin+'/agent-subscription/plugins/'+client+'/SKILL.md',
+  signature_url:origin+'/agent-subscription/plugins/'+client+'/signature.json',
+  signature:{algorithm:'Ed25519',fingerprint:'a'.repeat(64)},
+  sha256:'7'.repeat(64),version:'1.1.0',command:'node -e',windows_command:'node -e',prompt:'subscribe'
+ }))
+ const check=(list:any[])=>verifyManifest({base_url:origin,plugins:list},origin)
+ expect(check(plugins).size).toBe(4)
+ const ide=plugins.find(item=>item.client==='codebuddy-ide')!
+ const sidecar={name:'workbench.vsix',url:origin+'/agent-subscription/plugins/codebuddy-ide/workbench.vsix',
+   version:ide.version,sha256:'a'.repeat(64),signature:ide.signature}
+ expect(check([{...ide,sidecar}]).get('codebuddy-ide')?.sidecar).toEqual(sidecar)
+ for(const patch of [{url:'https://other.example.org/workbench.vsix'},{name:'other.vsix'},
+   {signature:{...ide.signature,fingerprint:'b'.repeat(64)}},{sha256:''}]){
+   expect(()=>check([{...ide,sidecar:{...sidecar,...patch}}])).toThrow()
+ }
+ expect(()=>check([...plugins,plugins[0]])).toThrow()
+ for(const patch of [{url:'https://other.example.org/plugin.zip'},{client:'unknown'},{subscription_url:'//other'},{signature_url:'https://example.net/sig'},{signature:null},{sha256:''},{command:''}]){
+  expect(()=>check([{...plugins[0],...patch}])).toThrow()
+ }
+})
+
+const pairing={client:'codex',user_code:'1234-ABCD',status:'pending',expires_in:600}
+it('私网授权必须选择项目并核对风险，禁止重复提交，凭证领取后停止轮询',async()=>{
+ vi.useFakeTimers()
+ vi.stubGlobal('location',new URL('http://192.168.0.12:18016'))
+ const grant=vi.mocked(fetch).mockResolvedValueOnce(Response.json(pairing))
+ const {state,app}=mount(PluginPairing,{device:'abc'})
+ await flush()
+ expect(state.projects).toEqual([])
+ state.confirmed=true
+ expect(state.allowed).toBe(false)
+ state.projects=['p','q']
+ expect(state.allowed).toBe(false)
+ state.trustHttp=true
+ expect(state.allowed).toBe(true)
+ grant.mockResolvedValueOnce(Response.json({status:'approved'}))
+ await Promise.all([state.decide('approve'),state.decide('approve'),state.decide('deny')])
+ expect(writes().length).toBe(1)
+ expect(writes()[0]![0]).toBe('/api/v1/plugin-pairing/abc/approve')
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({project_ids:['p','q'],can_create:false,can_dispatch:false,can_work:false,trust_http:true})
+ grant.mockResolvedValueOnce(Response.json({...pairing,status:'connected'}))
+ await vi.advanceTimersByTimeAsync(3000)
+ expect(state.grant.status).toBe('connected')
+ await vi.advanceTimersByTimeAsync(10000)
+ expect(grant).toHaveBeenCalledTimes(3)
+ app.unmount()
+})
+
+it('授权默认仅当前项目，过期关闭，拒绝无需勾选或传入项目',async()=>{
+ vi.useFakeTimers()
+ vi.stubGlobal('location',new URL('https://tasks.example.org'))
+ for(const expire of [true,false]){
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({...pairing,expires_in:1}))
+  const {state,app}=mount(PluginPairing,{device:'test'},'member',store=>{store.projectId='q'})
+  await flush()
+  expect(state.projects).toEqual(['q'])
+  if(expire){
+   state.confirmed=true
+   await vi.advanceTimersByTimeAsync(1100)
+   expect(state.grant.status).toBe('expired')
+   await state.decide('approve')
+   expect(writes()).toHaveLength(0)
+  }else{
+   vi.mocked(fetch).mockResolvedValueOnce(Response.json({status:'denied'}))
+   await state.decide('deny')
+   expect(writes()[0]![0]).toBe('/api/v1/plugin-pairing/test/deny')
+   expect(writes()[0]![1]?.body).toBe('{}')
+   expect(state.grant.status).toBe('denied')
+  }
+  app.unmount()
+ }
+})
+
+import IntentConfirmation from '../src/components/IntentConfirmation.vue'
+import WorkbenchRows from '../src/components/WorkbenchRows.vue'
+import DeviceManager from '../src/components/DeviceManager.vue'
+
+it('已验收退回依据权限、原因和最新交付，兼容已核实无交付的历史任务',async()=>{
+ for(const withDelivery of [true,false]){
+  const {state,app}=mount(TaskDetail,{id:'task'})
+  await flush()
+  state.task={id:'task',version:8,status:'accepted',allowed_actions:[]}
+  state.detailReady=true
+  state.deliveries=withDelivery?[{id:'v1',version:1},{id:'v2',version:2}]:[]
+  await state.execute('return_accepted',{reason:'不允许'})
+  state.task.allowed_actions=['return_accepted']
+  await state.execute('return_accepted',{reason:'   '})
+  state.deliveryLoadError=true
+  await state.execute('return_accepted',{reason:'未成功读取'})
+  expect(writes()).toHaveLength(withDelivery?0:1)
+  state.deliveryLoadError=false
+  await state.beginAction('return_accepted')
+  expect(state.actionName).toBe('return_accepted')
+  await state.execute('return_accepted',{reason:' 修正交付 ',delivery_id:'v1'})
+  const [path,init]=writes().at(-1)!
+  expect(path).toBe('/api/v1/tasks/task/return_accepted')
+  expect(JSON.parse(String(init?.body))).toEqual({expected_version:8,delivery_id:withDelivery?'v2':null,reason:'修正交付'})
+  app.unmount()
+ }
+})
+
+import AgentCredentialPermissions from '../src/components/AgentCredentialPermissions.vue'
+import {agentScopes,agentScopeNames} from '../src/agentCredentialScopes'
+
+it('对话处理仅在配对时单独授权，与派发及草稿权限无关',async()=>{
+ vi.stubGlobal('location',new URL('https://tasks.example.org'))
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json(pairing))
+ const {state,app}=mount(PluginPairing,{device:'test'},'member',store=>{store.projectId='p'})
+ await flush()
+ expect(state.canWork).toBe(false)
+ state.canWork=true
+ state.confirmed=true
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json({status:'approved'}))
+ await state.decide('approve')
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({project_ids:['p'],can_create:false,can_dispatch:false,can_work:true,trust_http:false})
+ app.unmount()
+})
+
+it('管理界面只读显示对话处理凭证，禁止自行授予或移除对话权限',async()=>{
+ expect(agentScopes).not.toContain('workbench:execute')
+ expect(agentScopeNames['workbench:execute']).toBeTruthy()
+ for(const paired of [true,false]){
+  const scopes=paired?['workbench:execute','tasks:read']:['tasks:read']
+  const {state,app}=mount(AgentCredentialPermissions,{credential:{id:'key',active:true,scopes}})
+  state.open()
+  expect(state.paired).toBe(paired)
+  state.selected=paired?['tasks:read']:['tasks:read','workbench:execute']
+  await state.save()
+  expect(writes()).toHaveLength(0)
+  app.unmount()
+ }
+})
+
+it('在此对话处理每次需用户确认，核对链接，确认不传其他权限或启动后台任务',async()=>{
+ const item={id:'abc',task_id:'task',task:{id:'task',version:4},expected_version:4,action:'start_here'}
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json({...item,id:'def'}))
+ const {state,app}=mount(IntentConfirmation,{intent:'abc'})
+ await flush()
+ await state.confirm()
+ expect(writes()).toHaveLength(0)
+ state.item=item
+ expect(state.canSubmit).toBe(true)
+ expect(writes()).toHaveLength(0)
+ await Promise.all([state.confirm(),state.confirm()])
+ expect(writes()).toHaveLength(1)
+ expect(writes()[0]![0]).toBe('/api/v1/workbench/intents/abc/confirm')
+ expect(writes()[0]![1]?.body).toBe('{}')
+ app.unmount()
+})
+
+it('无交付的历史待验和已验收任务允许确认，仅原接口明确返回双 null 才接受',async()=>{
+ for(const action of ['accept','reject','return_accepted']){
+  const item={id:'abc',task_id:'task',task:{id:'task',version:4},expected_version:4,action}
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(item))
+  const {state,app}=mount(IntentConfirmation,{intent:'abc'})
+  await flush()
+  state.input='历史资料'
+  expect(state.canSubmit).toBeFalsy()
+  state.item={...item,delivery:null,delivery_id:null}
+  expect(state.noDelivery).toBe(true)
+  state.input=''
+  expect(state.canSubmit).toBe(action==='accept')
+  state.input='已核对历史资料'
+  expect(state.canSubmit).toBe(true)
+  app.unmount()
+ }
+})
+
+it('人工操作意图校验任务与交付版本，提交前不写入，重复确认仅发一次',async()=>{
+ const item={id:'abc',task_id:'task',task:{id:'task',version:4},expected_version:4,
+   delivery_id:'d2',delivery:{id:'d1'},action:'return_accepted'}
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json(item))
+ const {state,app}=mount(IntentConfirmation,{intent:'abc'})
+ await flush()
+ expect(state.canSubmit).toBeFalsy()
+ state.item={...item,delivery:{id:'d2'}}
+ expect(state.canSubmit).toBeFalsy()
+ state.input='修改说明'
+ state.item={...state.item,expected_version:3}
+ expect(state.canSubmit).toBeFalsy()
+ state.item={...state.item,expected_version:4}
+ expect(state.canSubmit).toBe(true)
+ expect(writes()).toHaveLength(0)
+ await Promise.all([state.confirm(),state.confirm()])
+ expect(writes()).toHaveLength(1)
+ expect(writes()[0]![0]).toBe('/api/v1/workbench/intents/abc/confirm')
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({reason:'修改说明'})
+ app.unmount()
+})
+
+it('验收按已验收和待验收分别查询，项目、客户和编号查询变更后重置游标',async()=>{
+ const {state,app}=mount(WorkbenchRows,{view:'review'},'member',store=>{store.projectId='p';store.customerId='c'})
+ await flush()
+ expect(state.path).toContain('view=review&phase=review')
+ state.cursors=['old']
+ state.phase='completed'
+ state.term=' TC-12 '
+ state.search()
+ await flush()
+ expect(state.path).toBe('/workbench?project_id=p&customer_id=c&view=review&phase=completed&q=TC-12')
+ expect(writes()).toHaveLength(0)
+ app.unmount()
+})
+
+it('离线、暂停、吊销、无执行能力的设备不派发，暂停后仅发一次管理动作',async()=>{
+ const {state,app}=mount(DeviceManager,{tasks:[]})
+ await flush()
+ const device={id:'dev',online:true,enabled:true,capabilities:['execute']}
+ expect(state.available(device)).toBe(true)
+ for(const patch of [{online:false},{paused:true},{revoked:true},{capabilities:[]},{enabled:false}]){
+   expect(state.available({...device,...patch})).toBe(false)
+ }
+ await Promise.all([state.operate(device,'pause'),state.operate(device,'pause')])
+ expect(writes()).toHaveLength(1)
+ expect(writes()[0]![0]).toBe('/api/v1/devices/dev/pause')
+ app.unmount()
+})
+
+it('自动执行入口只读预览，选择且生成后才有启用指令，变更宿主或重新打开均清空选择',async()=>{
+ const {state,app}=mount(AutomationPanel,{preview:'codebuddy'})
+ await flush()
+ state.data={tasks:[{phase:'ready'},{phase:'missing'},{phase:'review'}],projects:[],subscription_url:'https://example.test/agent-subscription'}
+ expect(state.client).toBe('codebuddy')
+ expect(state.guide).toBe(true)
+ expect(state.previewTasks).toHaveLength(2)
+ expect(state.prompt).toBe('')
+ state.consent=true
+ expect(state.prompt).toBe('')
+ state.generated=true
+ expect(state.prompt).toContain('--client codebuddy')
+ state.client='claude'
+ expect(state.prompt).toBe('')
+ expect(state.consent).toBe(false)
+ state.consent=true
+ state.generated=true
+ state.guide=false
+ expect(state.prompt).toBe('')
+ expect(writes()).toHaveLength(0)
  app.unmount()
 })

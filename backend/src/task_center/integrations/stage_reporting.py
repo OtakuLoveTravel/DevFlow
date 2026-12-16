@@ -63,10 +63,10 @@ def _period_facts(db, actor, team, subject, projects, cadence, start, end, next_
                          or subject.id in row['collaborator_ids'])}
             logs = service.listed_worklogs(tasks)
         # 仅退回后重新执行的任务需要最新一版的验收结果。
-        active = [tid for tid,t in tasks.items() if t['status']=='in_progress']
-        for tid, (_, _, rejected) in service._delivery_summary(active).items():
-            tasks[tid]['returned_for_changes'] = rejected
-    events = select(TaskEvent).where(TaskEvent.task_id.in_(tasks), TaskEvent.action.in_(('progress', 'reject', 'submit')))
+        active = [tid for tid,t in tasks.items() if t['status'] in ('todo','in_progress')]
+        for tid, summary in service._delivery_summary(active).items():
+            tasks[tid]['returned_for_changes'] = summary.returned
+    events = select(TaskEvent).where(TaskEvent.task_id.in_(tasks), TaskEvent.action.in_(('progress', 'reject', 'return_accepted', 'submit')))
     deliveries = select(Delivery).where(Delivery.task_id.in_(tasks))
     if subject:
         capture_return_reasons(db, list(tasks.values()))

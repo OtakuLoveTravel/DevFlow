@@ -9,7 +9,13 @@ description: Use when a user supplies a DevFlow task-platform subscription URL, 
 
 以下使用 `https://tasks.example.org/agent-subscription` 作为占位地址。实际操作只使用本人确认的平台地址。
 
-## 首次订阅
+## 订阅安装交互插件
+
+用户要在智能体里看任务、建单、处理验收，或仅要求安装插件时，走交互订阅。读取指定平台的 `/agent-subscription/v2/manifest.json`，也可以从旧订阅的 `plugin_subscription.manifest_url` 找到。核实客户端、来源、签名指纹和安装包摘要，打开对应的同源 `subscription_url`。Codex、CodeBuddy IDE 和 CodeBuddy Code 分别使用对应安装器。Claude Desktop 用本人确认的 `.mcpb`。不得把设备码、授权链接以外的配对响应放进聊天。授权页由用户本人选择项目及权限。安装后以 `get_workbench` 只读核验，失败时保留错误原因，不把安装成功说成已连接。
+
+交互插件不运行下面的执行器安装流程，不创建定时任务、不扫描仓库、不拿执行器密钥。仅在用户明确要求本机自动执行时，另配独立凭证和项目映射。只要求预览时保持执行关闭。
+
+## 首次订阅自动执行器
 
 1. 读取用户指定的订阅清单，核对 `schema_version`、`base_url`、`skill_url`、`bootstrap_url`、`profile_url`、`mcp_url` 和 `bundle_url`。所有地址须与指定来源的协议、主机和端口一致。遇到跳转、来源不符、URL 内含凭证或校验失败时停止。远程默认使用 HTTPS。受信内网确需 HTTP 时，只能由操作人在安装或升级时显式设置 `DEVFLOW_TRUSTED_HTTP_ORIGIN`，值仅含协议、私有 IP 字面量和端口，不带路径或末尾斜杠。仅信任完全匹配的来源，不自动设置例外，不改变已有运行配置。
 2. 下载同源技能和安装脚本，分别核对清单中的 `skill_sha256` 与 `bootstrap_sha256`，通过后再执行。安装器还会核对 `bundle_sha256` 和包内技能。散列校验不能代替可信传输。

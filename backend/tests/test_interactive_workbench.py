@@ -1,0 +1,226 @@
+"""Interactive execution uses a real pairing, browser, CSRF, SQLite transaction and MCP dispatch."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+import pytest
+from sqlalchemy import select
+
+from task_center import devices, workbench
+from task_center.core.errors import AppError
+from task_center.entrypoints.mcp.api import rotate_credential
+from task_center.entrypoints.mcp.models import TaskLease
+from task_center.entrypoints.mcp.service import dispatch, update_credential_scopes
+from task_center.models import AuditEvent
+from task_center.services import TaskService
+from test_mcp import mcp_db, published_task
+from test_devices import call, register
+from test_plugin_pairing import client, start, poll, login, APPROVAL
+from test_plugin_workbench import board, intent, BASE, key
+
+
+@pytest.fixture
+def paired(client):
+    client.app.include_router(workbench.router)
+    client.app.include_router(devices.router)
+    headers = login(client)
+    path, data, _ = start(client)
+    assert client.post(path+'/approve',headers=headers,json=dict(APPROVAL,can_work=True)).status_code == 200
+    return poll(client,data)['token'], headers
+
+
+def here(token,task):
+    return BASE+'/intents/'+intent(token,task,'start_here')['id']+'/confirm'
+
+
+def get_task(token,task):
+    return dispatch(token,'get_task',dict(task_id=task['id']))['data']
+
+
+def test_review_outputs_is_private_read_only_and_bound_to_the_lease(client, paired, mcp_db, monkeypatch, tmp_path):
+    from task_center.core import database
+    from task_center.models import File
+    root = tmp_path/'review'
+    (root/'files').mkdir(parents=True)
+    monkeypatch.setattr(database, 'DATA_DIR', root)
+    token, headers = paired
+    task = published_task(mcp_db, title='核对导出页面')
+    other = published_task(mcp_db, title='另一个任务')
+    assert client.post(here(token,task),headers=headers,json={}).status_code==200
+    detail = get_task(token,task)
+    assert 'UI' in {c['id'] for c in detail['quality_checklist']}
+    with mcp_db['factory']() as db:
+        for ident, owner in [('visible',task),('foreign',other)]:
+            (root/'files'/ident).write_text('敏感数字 87654\n[待填写]',encoding='utf-8')
+            db.add(File(id=ident,storage_key=ident,task_id=owner['id'],created_by='alice',
+                        kind='output',filename='内部文件.txt',ready=True))
+        db.commit()
+    args = dict(task_id=task['id'],lease_id=detail['execution_lease']['lease_id'],
+                expected_version=detail['version'],summary='希望以上对你有所帮助',file_ids=['visible'])
+    for principal, patch, code in [(mcp_db['token'],{},'FORBIDDEN'),(token,{'lease_id':'other'},'LEASE_CONFLICT'),
+                                    (token,{'expected_version':999},'VERSION_CONFLICT'),
+                                    (token,{'file_ids':['foreign']},'NOT_FOUND')]:
+        with pytest.raises(AppError) as exc:
+            dispatch(principal,'review_delivery',{**args,**patch})
+        assert exc.value.code==code
+    review = dispatch(token,'review_delivery',args)['data']
+    warnings = review['quality_warnings']
+    assert len(warnings)==2 and '第2行' in warnings[1]
+    assert all(term not in str(review) for term in ('敏感数字','87654','内部文件','[待填写]'))
+    assert get_task(token,task)['version']==detail['version']
+    assert (root/'files'/'visible').read_text(encoding='utf-8')=='敏感数字 87654\n[待填写]'
+    result=call(token,'submit_result',**args,quality_warnings=warnings)
+    assert any(item.startswith('送验前提示') for item in result['delivery_review_hints'])
+    with pytest.raises(AppError):
+        dispatch(token,'review_delivery',args)
+
+
+def test_confirm_claim_once_and_submit(client,paired,mcp_db):
+    token, headers = paired
+    task = published_task(mcp_db)
+    assert 'start_here' in board(token)['items'][0]['allowed_actions']
+    assert 'claim_task' not in get_task(token,task)['allowed_actions']
+    with pytest.raises(AppError):
+        call(token,'claim_task',task_id=task['id'],expected_version=task['version'])
+    url = here(token,task)
+    assert client.post(url,json={}).status_code == 403
+    assert client.post(url,headers=headers,json={'lease_seconds':1800}).status_code == 422
+    assert not get_task(token,task)['execution_lease']
+    with ThreadPoolExecutor(2) as pool:
+        replies = list(pool.map(lambda _:client.post(url,headers=headers,json={}),range(2)))
+    assert sorted(r.status_code for r in replies)==[200,410]
+    assert 'lease_id' not in str([r.json() for r in replies])
+    detail = get_task(token,task)
+    lease = detail['execution_lease']
+    assert lease['owned_by_me'] and detail['status']=='in_progress'
+    assert 880 < (datetime.fromisoformat(lease['expires_at']) - datetime.now(timezone.utc)).total_seconds() <= 900
+    item, = board(token)['items']
+    assert 'lease_id' not in str(item) and item['lease_expires_at']==lease['expires_at']
+    assert {'update_progress','renew_claim','release_claim','submit_result'} <= set(item['allowed_actions'])
+    assert 'start_here' not in item['allowed_actions']
+    assert 'lease_id' not in get_task(mcp_db['token'],task)['execution_lease']
+    change = dict(task_id=task['id'],lease_id=lease['lease_id'])
+    with pytest.raises(AppError):
+        call(mcp_db['token'],'update_progress',**change,expected_version=detail['version'],progress=90)
+    with pytest.raises(AppError):
+        call(token,'renew_claim',**change,lease_version=1,lease_seconds=1800)
+    assert call(token,'renew_claim',**change,lease_version=1)['lease_version']==2
+    progress = call(token,'update_progress',**change,expected_version=detail['version'],progress=60,blocked_reason='待复验')
+    assert board(token)['items'][0]['phase']=='blocked'
+    result = call(token,'submit_result',**change,expected_version=progress['version'],summary='复验完成',test_evidence='通过两次重试')
+    assert result['status']=='pending_review'
+    assert not get_task(token,task)['execution_lease']
+    with mcp_db['factory']() as db:
+        action=db.scalar(select(AuditEvent).where(AuditEvent.action=='agent.workbench.start_here'))
+        assert action.actor_id=='alice' and action.details['task_id']==task['id']
+
+
+def test_interactive_device_cannot_become_unattended(client,paired,mcp_db):
+    token, headers = paired
+    task = published_task(mcp_db)
+    with pytest.raises(AppError):
+        register(token)
+    device = register(token,capabilities=['workbench'],enabled=False)
+    assert device['can_work'] and not device['enabled']
+    device_url = '/api/v1/devices/'+device['id']+'/'
+    assert client.post(device_url+'automatic',headers=headers).status_code==409
+    with mcp_db['factory']() as db:
+        with pytest.raises(AppError):
+            rotate_credential(device['credential_id'],{},db,mcp_db['admin'])
+        with pytest.raises(AppError) as exc:
+            update_credential_scopes(db,mcp_db['admin'],device['credential_id'],{})
+        assert exc.value.code=='FORBIDDEN'
+    assert client.post(here(token,task),headers=headers,json={}).status_code==200
+    detail = get_task(token,task)
+    change=dict(task_id=task['id'],lease_id=detail['execution_lease']['lease_id'],expected_version=detail['version'])
+    for action in ('pause','resume','disconnect'):
+        assert client.post(device_url+action,headers=headers).status_code==200
+        with pytest.raises(AppError):
+            call(token,'update_progress',**change,progress=10)
+    with pytest.raises(AppError):
+        board(token)
+
+
+def test_reservation_and_competing_lease(client,paired,mcp_db):
+    token, headers = paired
+    task = published_task(mcp_db)
+    url = here(token,task)
+    device = register(mcp_db['token'])
+    args=dict(task_id=task['id'],expected_version=task['version'])
+    with mcp_db['factory']() as db:
+        request=devices.request_run(task['id'],dict(request_id='run',device_id=device['id'],
+                                   expected_version=task['version']),db,mcp_db['alice'])
+    assert 'start_here' not in board(token)['items'][0]['allowed_actions']
+    assert client.post(url,headers=headers,json={}).json()['code']=='RUN_RESERVED'
+    claim = call(mcp_db['token'],'claim_task',**args,device_key='a'*32,run_request_id=request['id'])
+    assert client.post(url,headers=headers,json={}).status_code==409
+    row,=board(token)['items']
+    assert not set(row['allowed_actions']).intersection({'start_here','renew_claim','submit_result'})
+    with mcp_db['factory']() as db:
+        assert db.get(TaskLease,claim['lease_id']).active
+
+
+def test_start_requires_both_opt_ins_and_live_approval(client,paired,mcp_db):
+    token, headers = paired
+    task=published_task(mcp_db,human_confirm=False)
+    assert 'start_here' not in board(token)['items'][0]['allowed_actions']
+    with pytest.raises(AppError):
+        here(token,task)
+    with mcp_db['factory']() as db:
+        task=TaskService(db,mcp_db['alice']).action(task['id'],'set_ai_execution',
+            dict(expected_version=task['version'],ai_execution_confirmed=True,ai_instructions='复核后送验'))
+    with pytest.raises(AppError):
+        here(key(mcp_db),task)
+    url=here(token,task)
+    with mcp_db['factory']() as db:
+        TaskService(db,mcp_db['alice']).action(task['id'],'set_ai_execution',
+            dict(expected_version=task['version'],ai_execution_confirmed=False))
+    assert client.post(url,headers=headers,json={}).status_code==409
+
+
+def test_release_requires_fresh_confirmation_and_revocation_ends_write(client,paired,mcp_db):
+    token, headers = paired
+    task=published_task(mcp_db)
+    url=here(token,task)
+    assert client.post(url,headers=headers,json={}).status_code==200
+    detail=get_task(token,task)
+    lease=detail['execution_lease']
+    assert not call(token,'release_claim',task_id=task['id'],lease_id=lease['lease_id'],
+                    lease_version=lease['lease_version'])['active']
+    assert client.post(url,headers=headers,json={}).status_code==410
+    assert 'start_here' in board(token)['items'][0]['allowed_actions']
+    new=intent(token,detail,'start_here',request_id='restart')
+    assert client.post(BASE+'/intents/'+new['id']+'/confirm',headers=headers,json={}).status_code==200
+    current=get_task(token,task)
+    new_lease=current['execution_lease']['lease_id']
+    assert new_lease != lease['lease_id']
+    with mcp_db['factory']() as db:
+        TaskService(db,mcp_db['alice']).action(task['id'],'set_ai_execution',
+            dict(expected_version=current['version'],ai_execution_confirmed=False))
+        assert not db.get(TaskLease,new_lease).active
+    with pytest.raises(AppError):
+        call(token,'update_progress',task_id=task['id'],lease_id=new_lease,expected_version=current['version'],progress=50)
+
+
+@pytest.mark.asyncio
+async def test_interactive_tool_discovery(paired):
+    import httpx2
+    from fastapi import FastAPI
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from task_center.entrypoints.mcp.server import create_mcp_app
+    token,_ = paired
+    mcp_app = create_mcp_app()
+    app = FastAPI()
+    app.mount('/mcp', mcp_app)
+    async with mcp_app.session_manager.run():
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app),
+                                      headers={'Authorization':f'Bearer {token}'},follow_redirects=True) as http:
+            async with streamable_http_client('http://testserver/mcp/',http_client=http) as streams:
+                async with ClientSession(*streams) as session:
+                    await session.discover()
+                    tools = {t.name:t for t in (await session.list_tools()).tools}
+                    assert tools['get_workbench'].meta['devflow/workbenchMode']=='interactive'
+                    assert {'prepare_upload','complete_upload','submit_result','renew_claim','release_claim',
+                            'update_progress','create_task_intent'} <= tools.keys()
+                    assert not {'claim_task','update_task','report_preflight','change_task_status','request_run',
+                                'cancel_run','create_task','complete_task'}.intersection(tools)

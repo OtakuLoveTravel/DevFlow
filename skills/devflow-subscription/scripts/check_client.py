@@ -38,7 +38,7 @@ def check(root, *, preflight=False):
     settings = json.loads(config.read_bytes())
     client = settings.get('client','codex')
     worker=root.parent/'devflow-task-worker' if client=='codex' else root/'worker-skill'
-    for name in ('SKILL.md','scripts/context.py','scripts/worker.py','references/result.md'):
+    for name in ('SKILL.md','scripts/context.py','scripts/worker.py','references/result.md','references/delivery-review.md'):
         if not (worker/name).is_file() or not (worker/name).stat().st_size:
             return 'WORKER_SKILL_MISSING'
     if not (root/'runtime/scripts/codex_supervisor.py').is_file():

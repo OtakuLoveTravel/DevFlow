@@ -52,8 +52,12 @@ def require_manager(principal):
     if principal.role not in ("admin", "manager") or principal.agent_id:
         raise AppError("FORBIDDEN", "需要主管权限", 403)
 
+def session_cookie():
+    return os.getenv('TASK_CENTER_SESSION_COOKIE') or 'tc_session'
+
+
 def get_principal(request: Request, db=Depends(get_db)):
-    token = request.cookies.get("tc_session", "")
+    token = request.cookies.get(session_cookie(), "")
     session = db.scalar(select(WebSession).where(WebSession.token_hash == hashlib.sha256(token.encode()).hexdigest())) if token else None
     if not session or session.expires_at <= datetime.now(timezone.utc).isoformat():
         raise AppError("UNAUTHENTICATED", "请先登录", 401)

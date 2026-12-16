@@ -1,0 +1,121 @@
+<script setup lang="ts">
+import {computed,onMounted,onScopeDispose,ref} from 'vue'
+import {api} from '../api/client'
+import {t} from '../i18n'
+import {useWorkspace} from '../stores/workspace'
+import {knownClient,pluginNames,type PluginClient} from '../pluginInstall'
+
+const props=defineProps<{device:string}>()
+const store=useWorkspace()
+type Grant={client:PluginClient;user_code:string;status:'pending'|'approved'|'denied'|'expired'|'connected';expires_in:number}
+const grant=ref<Grant>()
+const projects=ref<string[]>(store.projectId?[store.projectId]:[])
+const canDispatch=ref(false),canWork=ref(false)
+const canCreate=ref(false),confirmed=ref(false),trustHttp=ref(false)
+const site=location.origin
+const http=location.protocol==='http:'&&!['127.0.0.1','localhost','[::1]'].includes(location.hostname)
+const busy=ref(false),error=ref(''),remaining=ref(0)
+const path='/plugin-pairing/'+encodeURIComponent(props.device)
+const projectScope=computed(()=>projects.value.length>0 && projects.value.every(id=>store.projects.some(p=>p.id===id)))
+const pending=computed(()=>grant.value?.status==='pending' && !busy.value && !error.value && remaining.value>0)
+const allowed=computed(()=>pending.value && projectScope.value && confirmed.value && (!http||trustHttp.value))
+let poll:ReturnType<typeof setTimeout>,clock:ReturnType<typeof setTimeout>
+let deadline=0
+const controller=new AbortController()
+onScopeDispose(()=>{controller.abort();clearTimeout(poll);clearTimeout(clock)})
+function tick(){
+  remaining.value=Math.max(0,Math.ceil((deadline-Date.now())/1000))
+  if(!remaining.value){
+    if(grant.value?.status==='pending')grant.value.status='expired'
+  }else clock=setTimeout(tick,Math.min(1000,deadline-Date.now()))
+}
+function apply(next:Grant){
+  if(controller.signal.aborted)return
+  clearTimeout(clock)
+  clearTimeout(poll)
+  if(!['pending','approved','denied','expired','connected'].includes(next.status) ||
+    (next.status!=='expired' && (!knownClient(next.client)||!next.user_code||!Number.isFinite(next.expires_in))))throw Error()
+  if(grant.value && grant.value.user_code!==next.user_code)confirmed.value=false
+  grant.value=next
+  if(['pending','approved'].includes(next.status)){
+    deadline=Date.now()+next.expires_in*1000
+    tick()
+    if(next.status==='approved')poll=setTimeout(inspect,3000)
+  }
+}
+async function inspect(){
+  if(busy.value||controller.signal.aborted)return
+  busy.value=true
+  error.value=''
+  try{
+    if(!/^[a-zA-Z0-9_-]{1,128}$/.test(props.device))throw Error()
+    apply(await api(path,'GET',undefined,{signal:controller.signal}))
+  }catch{error.value=t('无法核对配对状态，请重试或重新发起连接。')}
+  finally{busy.value=false}
+}
+async function decide(action:'approve'|'deny'){
+  if(!pending.value || Date.now()>=deadline || (action==='approve'&&!allowed.value))return
+  busy.value=true
+  clearTimeout(clock)
+  const payload=action==='approve'?{project_ids:[...projects.value],can_create:canCreate.value,can_dispatch:canDispatch.value,can_work:canWork.value,trust_http:http&&trustHttp.value}:{}
+  try{
+    const response=await api(path+'/'+action,'POST',payload)
+    if(response.status!==(action==='approve'?'approved':'denied'))throw Error()
+    apply({...grant.value!,status:response.status,expires_in:remaining.value})
+  }catch(e){
+    confirmed.value=false
+    error.value=(e as Error).message||t('操作结果未知，请重新核对配对状态。')
+  }finally{busy.value=false}
+}
+onMounted(inspect)
+</script>
+<template>
+<section class="plugin-panel">
+  <RouterLink to="/automation">{{ t('返回智能订阅') }}</RouterLink>
+  <h2>{{ t('授权本机插件') }}</h2>
+  <p>{{ t('当前账号') }} · {{ store.user?.name }}</p>
+  <p v-if="error" role="alert">{{ error }} <button type="button" @click="inspect">{{ t('重试') }}</button></p>
+  <p v-else-if="!grant" role="status">{{ t('正在核对配对状态…') }}</p>
+  <p v-else-if="grant.status==='expired'" role="alert">{{ t('配对已过期，请在客户端重新发起连接。') }}</p>
+  <template v-else>
+    <div class="notice">
+      <strong>{{ pluginNames[grant.client] }} · {{ t('设备核对码') }}</strong>
+      <code>{{ grant.user_code }}</code>
+      <p v-if="grant.status==='pending'||grant.status==='approved'">{{ t('剩余 {n} 秒',{n:remaining}) }}</p>
+    </div>
+    <template v-if="grant.status==='pending'">
+      <p role="alert">{{ t('仅授权刚刚由本人发起的设备。核对码不一致或来源不明时，请拒绝。') }}</p>
+      <h3>{{ t('允许读取的项目（至少一项）') }}</h3>
+      <p>{{ t('仅可读取所选项目内本人获准查看的任务。凭证有效期为 90 天，可在在线 MCP 中吊销。') }}</p>
+      <fieldset :disabled="busy">
+        <div class="projects">
+          <label v-for="project in store.projects" :key="project.id">
+            <input type="checkbox" v-model="projects" :value="project.id">{{ project.name }}
+          </label>
+          <p v-if="!store.projects.length">{{ t('暂无可选项目，请联系项目负责人。') }}</p>
+        </div>
+        <label><input type="checkbox" v-model="canCreate">{{ t('同时允许创建任务草稿（可选）') }}</label>
+        <label><input type="checkbox" v-model="canDispatch">{{ t('允许派发到已授权设备（可选）。仍需本人确认任务 AI 授权，并启用本机执行订阅。') }}</label>
+        <label><input type="checkbox" v-model="canWork">{{ t('允许在此对话处理任务（可选）') }}</label>
+        <p v-if="canWork">{{ t('仅限本人已授权 AI 执行的任务。每次开始前须在网页确认，插件获得该任务 15 分钟租约，可在对话中读取任务文件、上传产出、回报进度、送验、续期或释放。不会开启后台调度。') }}</p>
+        <label v-if="http" role="alert"><input type="checkbox" v-model="trustHttp">{{ t('我信任当前内网站点 {site}，了解 HTTP 明文传输可能泄露凭证和任务内容。',{site}) }}</label>
+        <label><input type="checkbox" v-model="confirmed">{{ t('已核对设备与核对码，确认是我发起的连接。') }}</label>
+      </fieldset>
+      <button type="button" class="primary" :disabled="!allowed" @click="decide('approve')">{{ t('授权所选项目') }}</button>
+      <button type="button" :disabled="!pending" @click="decide('deny')">{{ t('拒绝授权') }}</button>
+    </template>
+    <p v-else-if="grant.status==='approved'" role="status">{{ t('已授权，正在等待本机插件领取凭证。请保持客户端运行。') }}</p>
+    <p v-else-if="grant.status==='connected'" role="status">{{ t('本机插件已领取凭证。请返回客户端查询任务，确认连接是否正常。') }}</p>
+    <p v-else role="status">{{ t('配对已拒绝，未发放凭证。') }}</p>
+  </template>
+</section>
+</template>
+<style scoped>
+@import './pluginPanel.css';
+code{display:block;font-size:26px;font-weight:650;letter-spacing:3px}
+fieldset{min-width:0;padding:0;margin:14px 0;border:0}
+.projects{max-height:170px;overflow:auto;border:1px solid #dbe8e2;padding:5px 12px;border-radius:2px}
+label{display:flex;align-items:flex-start;gap:8px;margin:9px 0;cursor:pointer}
+input{margin:4px 0 0;accent-color:#176955;flex:none}
+button{margin:0 8px 6px 0}
+</style>

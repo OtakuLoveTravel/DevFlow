@@ -18,6 +18,7 @@ COPY --from=python-build /app/.venv /app/.venv
 COPY backend/alembic.ini backend/requirements.lock backend/pyproject.toml /app/backend/
 COPY backend/src/ /app/backend/src/
 COPY backend/migrations/ /app/backend/migrations/
+COPY plugins/ /app/plugins/
 COPY skills/devflow-subscription/ /app/skills/devflow-subscription/
 COPY skills/devflow-task-worker/ /app/skills/devflow-task-worker/
 COPY scripts/codex_runner.py scripts/codex_supervisor.py scripts/devflow_worker.py scripts/restore.py /app/scripts/

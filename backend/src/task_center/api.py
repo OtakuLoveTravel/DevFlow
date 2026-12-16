@@ -6,7 +6,7 @@ from fastapi import APIRouter,Depends,Request,Response,UploadFile,File as Upload
 from fastapi.responses import FileResponse
 from sqlalchemy import select,or_,func
 from task_center.core.database import get_db,DATA_DIR
-from task_center.core.security import get_principal,principal_for_user,hash_password,verify_password,require_manager,reads_organization
+from task_center.core.security import session_cookie,get_principal,principal_for_user,hash_password,verify_password,require_manager,reads_organization
 from task_center.core.errors import AppError
 from task_center.models import *
 from task_center.services import TYPES,TaskService,serialize,check_date,invalidate_task_leases
@@ -40,12 +40,12 @@ def login(data:dict,response:Response,request:Request,db=Depends(get_db)):
     if not user or not user.active or not isinstance(password,str) or not verify_password(password,user.password_hash):raise AppError('INVALID_CREDENTIALS','邮箱或密码错误',401)
     token=secrets.token_urlsafe(32);csrf=secrets.token_urlsafe(24)
     db.add(WebSession(token_hash=hashlib.sha256(token.encode()).hexdigest(),user_id=user.id,csrf=csrf,expires_at=(datetime.now(timezone.utc)+timedelta(hours=12)).isoformat()));db.commit()
-    response.set_cookie('tc_session',token,httponly=True,secure=request.url.scheme=='https',samesite='lax',max_age=43200,path='/')
+    response.set_cookie(session_cookie(),token,httponly=True,secure=request.url.scheme=='https',samesite='lax',max_age=43200,path='/')
     return {'user':user_public(user),'csrf_token':csrf}
 
 @router.get('/auth/me')
 def me(request:Request,actor=Depends(get_principal),db=Depends(get_db)):
-    token=request.cookies.get('tc_session','');session=db.scalar(select(WebSession).where(WebSession.token_hash==hashlib.sha256(token.encode()).hexdigest()))
+    token=request.cookies.get(session_cookie(),'');session=db.scalar(select(WebSession).where(WebSession.token_hash==hashlib.sha256(token.encode()).hexdigest()))
     user = db.get(User, actor.id)
     return {**user_public(user), 'locale': user.locale, 'csrf_token': session.csrf}
 
@@ -62,11 +62,11 @@ def save_locale(data: dict, actor=Depends(get_principal), db=Depends(get_db)) ->
 
 @router.post('/auth/logout')
 def logout(request:Request,response:Response,actor=Depends(get_principal),db=Depends(get_db)):
-    token=request.cookies.get('tc_session','');db.query(WebSession).filter(WebSession.token_hash==hashlib.sha256(token.encode()).hexdigest()).delete();db.commit();response.delete_cookie('tc_session',path='/');return {'ok':True}
+    token=request.cookies.get(session_cookie(),'');db.query(WebSession).filter(WebSession.token_hash==hashlib.sha256(token.encode()).hexdigest()).delete();db.commit();response.delete_cookie(session_cookie(),path='/');return {'ok':True}
 
 @router.post('/auth/password/change')
 def change_password(data:dict,request:Request,actor=Depends(get_principal),db=Depends(get_db)):
-    token=request.cookies.get('tc_session','')
+    token=request.cookies.get(session_cookie(),'')
     user=identity.change_password(db,db.get(User,actor.id),data.get('current_password'),data.get('new_password'),hashlib.sha256(token.encode()).hexdigest())
     return user_public(user)
 

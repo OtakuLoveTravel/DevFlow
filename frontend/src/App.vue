@@ -1,24 +1,28 @@
 <script setup lang="ts">
 import {t} from './i18n'
+import DevFlowMark from './components/DevFlowMark.vue'
 import LanguageSwitch from './components/LanguageSwitch.vue'
-import {computed,onMounted,ref,watch} from 'vue'
+import {computed,defineAsyncComponent,onMounted,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
-import {Grid,List,User,Calendar,DataAnalysis,ChatDotRound,Setting,SwitchButton,Plus,ArrowRight,Connection,Loading,Menu,Close,OfficeBuilding,Share,Operation,Monitor,Document} from '@element-plus/icons-vue'
+import {Grid,List,User,Calendar,DataAnalysis,ChatDotRound,Setting,SwitchButton,Plus,Connection,Loading,Menu,Close,OfficeBuilding,Share,Operation,Monitor,Document} from '@element-plus/icons-vue'
 import {useWorkspace} from './stores/workspace'
 import {useAssistantLauncher} from './composables/useAssistantLauncher'
 import {isManager,canCreateTasks,today} from './domain'
-import AutomationPanel from './components/AutomationPanel.vue'
-import DeploymentsPanel from './components/DeploymentsPanel.vue'
-import CustomersPanel from './components/CustomersPanel.vue'
-import DocumentsPanel from './components/DocumentsPanel.vue'
-import Dashboard from './components/Dashboard.vue'
-import TasksPanel from './components/TasksPanel.vue'
-import TimelinePanel from './components/TimelinePanel.vue'
-import ReportsPanel from './components/ReportsPanel.vue'
-import OrganizationPanel from './components/OrganizationPanel.vue'
-import AssistantPanel from './components/AssistantPanel.vue'
-import SettingsPanel from './components/SettingsPanel.vue'
+const Dashboard=defineAsyncComponent(()=>import('./components/Dashboard.vue'))
+const TasksPanel=defineAsyncComponent(()=>import('./components/TasksPanel.vue'))
+const SettingsPanel=defineAsyncComponent(()=>import('./components/SettingsPanel.vue'))
+const PluginPairing=defineAsyncComponent(()=>import('./components/PluginPairing.vue'))
+const PluginInstall=defineAsyncComponent(()=>import('./components/PluginInstall.vue'))
+const IntentConfirmation=defineAsyncComponent(()=>import('./components/IntentConfirmation.vue'))
+const AutomationPanel=defineAsyncComponent(()=>import('./components/AutomationPanel.vue'))
+const DeploymentsPanel=defineAsyncComponent(()=>import('./components/DeploymentsPanel.vue'))
+const CustomersPanel=defineAsyncComponent(()=>import('./components/CustomersPanel.vue'))
+const DocumentsPanel=defineAsyncComponent(()=>import('./components/DocumentsPanel.vue'))
+const TimelinePanel=defineAsyncComponent(()=>import('./components/TimelinePanel.vue'))
+const ReportsPanel=defineAsyncComponent(()=>import('./components/ReportsPanel.vue'))
+const OrganizationPanel=defineAsyncComponent(()=>import('./components/OrganizationPanel.vue'))
+const AssistantPanel=defineAsyncComponent(()=>import('./components/AssistantPanel.vue'))
 const store=useWorkspace(),route=useRoute(),router=useRouter()
 const {assistantOpen,assistantVisited,openAssistant,closeAssistant}=useAssistantLauncher(()=>store.user,()=>route.path,path=>router.replace(path))
 const loginForm=ref({identifier:'',password:''}),logging=ref(false),createKey=ref(0)
@@ -43,11 +47,14 @@ const visibleGroups=computed(()=>groups.value.map(group=>({...group,items:group.
 const nav=computed(()=>visibleGroups.value.flatMap(group=>group.items))
 const activePath=computed(()=>route.path==='/assistant'?'/':route.path.startsWith('/tasks/')?'/tasks':route.path)
 const current=computed(()=>nav.value.find(n=>n.path===activePath.value))
-const controls=computed(()=>!['/settings','/assistant','/organization','/reports','/documents'].includes(activePath.value))
+const intent=computed(()=>route.path==='/automation' && 'intent' in route.query ? (typeof route.query.intent==='string'?route.query.intent:'') : null)
+const device=computed(()=>route.path==='/automation' && 'device' in route.query ? (typeof route.query.device==='string'?route.query.device:'') : null)
+const install=computed(()=>route.path==='/automation' && 'install' in route.query ? (typeof route.query.install==='string'?route.query.install:'') : null)
+const controls=computed(()=>intent.value===null && device.value===null && install.value===null && !['/settings','/assistant','/organization','/reports','/documents'].includes(activePath.value))
 const workspaceRole=computed(()=>viewer.value?t('只读成员'):store.user?.role==='admin'?t('组织管理员'):isManager(store.user!)?t('主管工作台'):t('成员工作台'))
 watch(()=>route.fullPath,()=>{menu.value=false})
 const dateText=today()
-async function login(){logging.value=true;try{await store.login(loginForm.value.identifier,loginForm.value.password);loginForm.value.password='';ElMessage.success(t('登录成功'))}catch(e){ElMessage.error((e as Error).message)}finally{logging.value=false}}
+async function login(){logging.value=true;try{await store.login(loginForm.value.identifier,loginForm.value.password);loginForm.value.password=''}catch(e){ElMessage.error((e as Error).message)}finally{logging.value=false}}
 async function logout(){try{await store.logout();loginForm.value={identifier:'',password:''};menu.value=false;await router.replace('/')}catch(e){ElMessage.error((e as Error).message)}}
 async function newTask(){if(activePath.value!='/tasks')await router.push('/tasks');createKey.value++}
 const passwordForm=ref({current:'',next:'',confirm:''}),changingPassword=ref(false)
@@ -58,15 +65,27 @@ onMounted(()=>store.restore())
 <template>
  <div v-if="!store.ready" class="boot-state"><el-icon class="is-loading" :size="28"><Loading/></el-icon><h3>{{t('正在连接研发任务中心')}}</h3></div>
  <div v-else-if="!store.user" class="login-page">
-  <div class="login-story"><div class="brand-mark">D</div><span class="eyebrow light">{{t('DEVFLOW / 研发任务中心')}}</span><h1>{{t('让每一项工作，')}}<br>{{t('都有清晰的下一步。')}}</h1><p>{{t('从需求到交付，从个人执行到团队协作。')}}<br>{{t('统一任务、计划、工时和 Agent 工作流。')}}</p><div class="login-dots"><span></span><span></span><span></span></div><div class="login-footer">{{t('一个团队，一处工作空间。')}}</div></div>
-  <div class="login-form-wrap"><div class="login-form"><LanguageSwitch/><span class="eyebrow">WELCOME BACK</span><h2>{{t('登录工作空间')}}</h2><p class="muted">{{t('使用组织账号，继续你的工作。')}}</p><el-form @submit.prevent="login" label-position="top" size="large"><el-form-item :label="t('用户名 / 已绑定邮箱')"><el-input v-model="loginForm.identifier" autocomplete="username" :placeholder="t('请输入用户名或已绑定邮箱')"/></el-form-item><el-form-item :label="t('密码')"><el-input v-model="loginForm.password" type="password" show-password autocomplete="current-password" :placeholder="t('请输入登录密码')"/></el-form-item><el-button native-type="submit" type="primary" :loading="logging" class="login-submit">{{t('登录')}}<el-icon><ArrowRight/></el-icon></el-button></el-form><p class="login-hint">{{t('仅供组织内部使用 · 数据按团队和项目授权')}}</p></div></div>
+  <section class="login-form" aria-labelledby="signin-heading">
+   <div class="signin-brand"><DevFlowMark/><b>DevFlow</b><LanguageSwitch/></div>
+   <h1 id="signin-heading">{{t('研发任务中心')}}</h1>
+   <el-form @submit.prevent="login" label-position="top" size="large">
+    <el-form-item :label="t('用户名 / 已绑定邮箱')">
+     <el-input v-model="loginForm.identifier" autocomplete="username" :placeholder="t('请输入用户名或已绑定邮箱')"/>
+    </el-form-item>
+    <el-form-item :label="t('密码')">
+     <el-input v-model="loginForm.password" type="password" show-password autocomplete="current-password" :placeholder="t('请输入登录密码')"/>
+    </el-form-item>
+    <el-button native-type="submit" type="primary" :loading="logging" class="login-submit">{{t('登录')}}</el-button>
+   </el-form>
+   <p class="login-hint">{{t('仅供组织内部使用 · 数据按团队和项目授权')}}</p>
+  </section>
  </div>
  <div v-else-if="store.user.must_change_password" class="boot-state"><LanguageSwitch/><h2>{{t('首次登录，请修改临时密码')}}</h2><p>{{t('修改后即可进入工作空间。')}}</p><el-form style="width:min(380px,90vw)" label-position="top" @submit.prevent="changePassword"><el-form-item :label="t('当前临时密码')"><el-input v-model="passwordForm.current" type="password" show-password autocomplete="current-password"/></el-form-item><el-form-item :label="t('新密码（至少8位）')"><el-input v-model="passwordForm.next" type="password" show-password autocomplete="new-password"/></el-form-item><el-form-item :label="t('确认新密码')"><el-input v-model="passwordForm.confirm" type="password" show-password autocomplete="new-password"/></el-form-item><el-button native-type="submit" type="primary" :loading="changingPassword">{{t('修改密码并进入')}}</el-button><el-button @click="logout">{{t('退出登录')}}</el-button></el-form></div>
  <div v-else class="app-shell" :class="{'nav-expanded':menu}" @keydown.esc="menu=false">
   <button v-if="menu" class="nav-shade" :aria-label="t('收起导航')" @click="menu=false"/>
   <aside id="workspace-nav" class="sidebar">
    <RouterLink to="/" class="brand" @click="menu=false">
-    <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#BBF2CA"/><path d="M8 8h10a10 10 0 0 1 0 20H8l5-7h5a3 3 0 0 0 0-6H8z" fill="#104b3b"/><path d="m8 15 5 6-5 7z" fill="#529576"/></svg>
+    <DevFlowMark/>
     <div><strong>DevFlow</strong><span>{{t('研发任务中心')}}</span></div>
    </RouterLink>
    <nav :aria-label="t('主导航')">
@@ -78,7 +97,7 @@ onMounted(()=>store.restore())
     </template>
    </nav>
    <div class="sidebar-bottom"><div class="profile">
-    <div class="avatar">{{store.user.name?.slice(0,1)}}</div><div><b>{{store.user.name}}</b><span>{{workspaceRole}}</span></div>
+    <div class="avatar" aria-hidden="true">{{store.user.name?.slice(0,1)}}</div><div><b>{{store.user.name}}</b><span v-if="workspaceRole!==store.user.name">{{workspaceRole}}</span></div>
     <el-button text :icon="SwitchButton" :title="t('退出登录')" :aria-label="t('退出登录')" @click="logout"/>
    </div></div>
   </aside>
@@ -104,7 +123,7 @@ onMounted(()=>store.restore())
      <button v-if="!viewer" class="assistant-trigger" :aria-label="t('打开智能助手')" :aria-expanded="assistantOpen" aria-controls="intelligent-assistant" @click="openAssistant">
       <el-icon><ChatDotRound/></el-icon><span>{{t('智能助手')}}</span>
      </button>
-     <el-button v-if="canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">{{t('新建任务')}}</el-button>
+     <el-button v-if="intent===null && device===null && install===null && canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine','/automation'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">{{t('新建任务')}}</el-button>
     </div>
    </header>
    <section class="page-content" :class="{'task-workspace':['/tasks','/mine'].includes(activePath)}">
@@ -117,7 +136,10 @@ onMounted(()=>store.restore())
     <OrganizationPanel v-else-if="current && activePath==='/organization'"/>
     <DeploymentsPanel v-else-if="activePath==='/deployments'"/>
     <CustomersPanel v-else-if="current && (activePath==='/customers'||activePath==='/branches')" :mode="activePath==='/customers'?'customers':'branches'"/>
-    <AutomationPanel v-else-if="current&&activePath==='/automation'"/>
+    <IntentConfirmation v-else-if="current && intent!==null" :key="store.user.id+':'+intent" :intent="intent"/>
+    <PluginPairing v-else-if="current && device!==null" :key="store.user.id+':'+device" :device="device"/>
+    <PluginInstall v-else-if="current && install!==null" :key="store.user.id+':'+install" :client="install"/>
+    <AutomationPanel v-else-if="current&&activePath==='/automation'" :preview="typeof route.query.preview==='string'?route.query.preview:undefined"/>
     <SettingsPanel v-else-if="activePath==='/settings'" :initial-tab="String(route.query.tab||'')"/>
     <el-empty v-else :description="t('当前账号无权查看此页面')"><RouterLink to="/" class="text-link">{{t('返回工作总览')}}</RouterLink></el-empty>
     </div>

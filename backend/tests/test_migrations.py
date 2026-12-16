@@ -81,3 +81,25 @@ def test_0025_only_migrates_identifiable_personal_consent(tmp_path):
         assert json.loads(rows['old-task'])=={'old-user':{'at':'2026-12-14','instructions':'执行验证'}}
         assert json.loads(rows['unknown'])=={}
     engine.dispose()
+
+
+def test_delivery_review_upgrade_and_downgrade_preserve_existing_evidence(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    cfg = Config(str(root/'alembic.ini'))
+    cfg.set_main_option('script_location', str(root/'migrations'))
+    cfg.set_main_option('sqlalchemy.url', f'sqlite:///{tmp_path}/reviews.sqlite3')
+    command.upgrade(cfg, '0025')
+    engine = create_engine(cfg.get_main_option('sqlalchemy.url'))
+    with engine.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO users(id,name,password_hash,role,active) VALUES('u','负责人','hash','admin',1)")
+        conn.exec_driver_sql("INSERT INTO teams(id,name,manager_id) VALUES('g','团队','u')")
+        conn.exec_driver_sql("INSERT INTO projects(id,name) VALUES('p','项目')")
+        conn.exec_driver_sql("INSERT INTO tasks(id,number,title,project_id,owner_team_id,created_by,status,version) VALUES('t','T','任务','p','g','u','pending_review',2)")
+        conn.exec_driver_sql("INSERT INTO deliveries(id,task_id,version,summary,test_evidence,created_by) VALUES('d','t',1,'旧版','未上线','u')")
+    command.upgrade(cfg, '0026')
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql('SELECT delivery_review,delivery_review_hints FROM deliveries').one() == (None, '[]')
+    command.downgrade(cfg, '0025')
+    with engine.connect() as conn:
+        assert conn.exec_driver_sql('SELECT summary,test_evidence FROM deliveries').one() == ('旧版','未上线')
+    engine.dispose()

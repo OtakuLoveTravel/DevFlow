@@ -23,12 +23,12 @@ const label=computed(()=>priorities[level.value]||tr('未设置'))
 
 <style scoped>
 .priority-badge{
- display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;
- border-radius:5px;padding:3px 7px;vertical-align:middle;white-space:nowrap;
- font-size:12px;line-height:16px;font-weight:600;color:#586675;background:#f1f3f5;
+ display:inline-flex;align-items:center;gap:4px;flex:none;
+ white-space:nowrap;font-size:12px;line-height:16px;font-weight:400;color:#5d6965;
+ font-variant-numeric:tabular-nums;
 }
-.priority-badge[data-priority="urgent"]{color:#aa1c4b;background:#ffe8ef}
-.priority-badge[data-priority="high"]{color:#914b08;background:#fff0d6}
-.priority-badge[data-priority="normal"]{color:#235a9f;background:#e9f2ff}
-.priority-badge[data-priority="low"]{color:#486561;background:#eaf2ef}
+.priority-badge[data-priority="urgent"]{color:#ad3428;font-weight:600}
+.priority-badge[data-priority="high"]{color:#8e5314}
+.priority-badge[data-priority="normal"]{color:#526661}
+.priority-badge[data-priority="low"]{color:#63726e}
 </style>

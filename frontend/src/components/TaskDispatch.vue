@@ -55,7 +55,7 @@ watch(() => props.task.id, () => { expanded.value = false })
 </template>
 
 <style scoped>
-.dispatch{margin:10px 0;padding:10px 12px;color:#586e66;background:#f7faf9;border:1px solid #dce7e2;border-radius:8px;font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+.dispatch{margin:6px 0 12px;padding:8px 0;color:var(--text-muted);background:white;border-bottom:1px solid var(--line-color);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
 header,article>div{display:flex;align-items:center;flex-wrap:wrap;gap:2px 10px}
 header{margin-bottom:5px}strong{color:#223e35;margin-right:auto;font-size:13px}
 article{padding:4px 0;border-top:1px solid #e3ebe8}time{margin-left:auto;font-size:11px}

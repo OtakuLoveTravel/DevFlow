@@ -16,12 +16,13 @@ const running={
 const buttons=(html:string)=>[...html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)]
  .map(m=>m[1]!.replace(/<[^>]*>/g,'').trim())
 
-async function renderActions(row:Record<string,unknown>,mine=false){
+async function renderActions(row:Record<string,unknown>,mine=false,expanded=false){
  const pinia=createPinia(),store=useWorkspace(pinia)
  store.user={id:'u',name:'测试成员',role:'member'}
  store.users=[store.user]
  const panel={...TasksPanel,setup(props:any,ctx:any){
   const state=(TasksPanel as any).setup(props,ctx)
+  state.expandActions.value=expanded
   state.loading.value=false
   state.rows.value=[row]
   return state
@@ -46,7 +47,30 @@ async function renderActions(row:Record<string,unknown>,mine=false){
  return {actions:mobile,table,card}
 }
 
-describe.each([false,true])('平铺任务操作 mine=%s',mine=>{
+describe.each([false,true])('任务行操作 mine=%s',mine=>{
+ it('常用操作直接可见，更多操作可展开，也可一次性平铺',async()=>{
+  const direct=await renderActions(running,mine)
+  const expanded=await renderActions(running,mine,true)
+  for(const fragment of [direct.table,direct.card]){
+   const [primary,extra]=fragment.split(/<details[^>]+class="row-disclosure"/)
+   expect(primary).toContain('送验')
+   expect(primary).not.toContain('终止任务')
+   expect(extra).toContain('更多操作')
+   expect(extra).toContain('终止任务')
+  }
+  expect(expanded.actions).toEqual(direct.actions)
+  for(const fragment of [expanded.table,expanded.card])expect(fragment).not.toContain('更多操作')
+ })
+ it('待验收的退回与已验收的验收后退回均在折叠区外，按权限互斥',async()=>{
+  for(const [status,action,label] of [['pending_review','reject','退回'],['accepted','return_accepted','验收后退回']]){
+   const result=await renderActions({...running,status,allowed_actions:[...management,action]},mine)
+   for(const fragment of [result.table,result.card]){
+    const labels=buttons(fragment.split('<details')[0]!)
+    expect(labels).toContain(label)
+    expect(labels).not.toContain(label==='退回'?'验收后退回':'退回')
+   }
+  }
+ })
  it('权限最多的工作项按固定顺序呈现九个入口，AI 确认不重复',async()=>{
   const {actions,table,card}=await renderActions(running,mine)
   expect(actions).toEqual(['送验','进度','编辑','AI 确认','调整截止','改派','负责人','暂停任务','终止任务'])

@@ -8,7 +8,7 @@
 
 以官方 SDK 支持的正式协议版本为准，目标验证 2026-07-28 与既有 2025-11-25 客户端的兼容路径。新旧传输在会话与流处理上存在区别，按 SDK/协议适配，不手写混合协议。业务租约、幂等记录与任务版本不依赖 MCP 协议会话。[MCP 传输规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 
-服务支持 tools/list 与 tools/call；可增加只读 resource 模板作为发现便利，但所有关键能力都由工具提供。Origin/Host 允许名单、HTTPS、请求大小与速率限制在入口执行；未带 Origin 的非浏览器客户端仍须鉴权。
+服务支持 tools/list、tools/call、resources/list 和 resources/read，提供只读插件页面资源，但所有关键能力都由工具提供。Origin/Host 允许名单、HTTPS、请求大小与速率限制在入口执行；未带 Origin 的非浏览器客户端仍须鉴权。
 
 ## 2. Agent 身份与授权
 
@@ -204,3 +204,15 @@ prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upl
 任务管理必须由用户明确委托；自动订阅仍使用list_my_tasks，只扫描本人执行或共同执行且人工确认AI执行的任务，不自动发布草稿或调用complete_task。提交成果仍使用submit_result，要求有效租约及结果授权，止于pending_review。管理读取不等于执行授权；不能通过tasks:manage自行确认AI执行。
 
 本人可在系统设置→在线MCP→权限，为原Key增加tasks:manage，密钥不变。该操作使用人类登录和CSRF保护的PATCH /api/v1/agent-credentials/{id}/scopes，提交scopes和expected_scopes；仅本人或组织管理员可修改，Agent Bearer不可调用。旧Key不自动增加权限；移除scope使该Key现有租约失效，增加scope不撤销原租约。所有任务操作继续记录代表成员及Agent凭证审计。
+
+## 插件与审校扩展
+
+详见[插件安装指南](agent-plugins.md)。原自动执行订阅沿用 v1 清单、个人凭证和既有 MCP 工具。无需追加工作台权限。
+
+- 持有 `workbench:read` 时，`get_workbench` 返回按权限区分的 `ui://devflow/workbench/v2/{mode}` 工作台。支持执行、创建和验收视图。新建草稿仍检查创建权限。
+- `create_task_intent` 生成短期请求。网页端核对登录身份、任务版本与相关交付版本，由本人提交 `POST /api/v1/workbench/intents/{id}/confirm`。仅打开链接不会执行。已验收退回使用 `return_accepted`，要求有权管理任务或为原验收人，且填写原因。
+- `workbench:execute` 配合执行权限和本次人工确认使用。交互工作台可在租约内检查交付、回报与送验。审校提示 `quality_warnings` 可省略，至多 10 条，每条至多 150 字符。旧客户端仍可按原字段送验。
+
+没有工作台权限时，`list_my_tasks` 的 `_meta.ui.resourceUri` 指向按权限区分的 `ui://devflow/workbench/v1/read` 或 `ui://devflow/workbench/v1/drafts`。通过 `resources/list` 和 `resources/read` 获取 HTML。读取时重新校验凭证范围。UI 不能替代工具的权限校验，密钥不进入页面。
+
+`submit_result` 新增可选的 `delivery_review`，提供时应为 1 至 500 个字符的非空白字符串。描述本轮实际审校内容、改动和未核实项。迁移 0026 按交付版本保存自述及系统生成的 `delivery_review_hints` 提示列表。旧版记录不推断已审校。该字段不替代验证证据，不增加验收权限。

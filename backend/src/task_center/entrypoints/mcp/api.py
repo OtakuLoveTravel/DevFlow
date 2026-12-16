@@ -132,6 +132,10 @@ def rotate_credential(credential_id: str, data: dict | None = None, db=Depends(g
     credential = db.get(AgentCredential, credential_id)
     if not credential or (actor.role != 'admin' and credential.user_id != actor.id):
         raise AppError('NOT_FOUND', '凭证不存在', 404)
+    if 'workbench:execute' in credential.scopes:
+        raise AppError('FORBIDDEN', '交互插件请撤销后重新配对', 403)
+    if credential.id.startswith('oauth_'):
+        raise AppError('FORBIDDEN', 'OAuth 凭证只能撤销后重新授权', 403)
     expires_at=credential_expiry(data or {},previous=credential)
     if not credential.active:
         raise AppError('INVALID_TRANSITION', '已吊销凭证不能轮换，请重新创建独立身份')

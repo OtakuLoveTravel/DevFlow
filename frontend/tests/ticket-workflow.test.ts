@@ -62,3 +62,18 @@ it('按版本展示提交、验证、验收人与退回理由，排除历史产�
  expect(html).not.toContain('其他版.csv')
  expect(html).not.toContain('href="javascript:')
 })
+
+it('交付审校区分执行方说明、自动提示及未记录，不把审校当作验收通过',async()=>{
+ for(const note of [null,'  ','已核对 <原件>']){
+  const app=createSSRApp(DeliveryEvidence,{
+   delivery:{version:1,delivery_review:note,delivery_review_hints:['交付说明可能残留对话用语']},
+   files:[]
+  })
+  app.use(createPinia())
+  const html=await renderToString(app)
+  expect(html).toContain('执行方自述')
+  expect(html).toContain(note?.trim()?'已核对 &lt;原件&gt;':'未记录')
+  expect(html).toContain('交付说明可能残留对话用语')
+  expect(html).not.toContain('验收通过')
+ }
+})

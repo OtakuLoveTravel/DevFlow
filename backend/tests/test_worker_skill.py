@@ -100,3 +100,26 @@ def test_packaged_worker_context_runs_without_mcp_and_renders_only_task(handoff,
     r=subprocess.run([sys.executable,'-S',str(script),'--render',str(root/'assignment.json')],cwd=repo,capture_output=True,text=True)
     assert r.returncode==0 and '开发任务' in r.stdout and '任务来源：DevFlow' in r.stdout
     assert 'result.json' not in r.stdout and str(repo) not in r.stdout
+
+
+def test_delivery_review_is_packaged_and_restored_on_idle_upgrade(tmp_path):
+    source = package(tmp_path/'download')
+    home, codex = tmp_path/'skills', tmp_path/'codex'
+    review = 'references/delivery-review.md'
+    text = (source/review).read_text(encoding='utf-8')
+    assert all(name in text for name in ('op7418/Humanizer-zh', 'blader/humanizer'))
+    assert text.count('MIT License') == 2
+    assert review in (source/'SKILL.md').read_text(encoding='utf-8')
+    module = installer()
+    module.install(source, home, codex)
+    installed = home/'devflow-task-worker'/review
+    assert installed.read_bytes() == (source/review).read_bytes()
+    installed.unlink()  # Simulate the previous file set.
+    runtime = home/'devflow-subscription'
+    runtime.mkdir()
+    config = runtime/'config.json'
+    config.write_text(json.dumps({'state_dir': str(tmp_path/'state')}))
+    (runtime/'.subscription.json').write_text(json.dumps({'config': str(config)}))
+    module.install(source, home, codex)
+    assert installed.read_bytes() == (source/review).read_bytes()
+    assert module.install(source, home, codex)['unchanged']
