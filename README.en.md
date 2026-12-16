@@ -1,71 +1,112 @@
-# DevFlow
+# DevFlow user guide
 
-**English** · [简体中文](README.zh-CN.md) · [Project home](README.md) · [MulanPSL-2.0](LICENSE)
+[Project home](README.md) · [简体中文](README.zh-CN.md) · [Run the English demo](README.md#try-devflow) · [Documentation index](docs/README.md)
 
-DevFlow is a self-hosted workspace for developers and small teams. Use it on your own to plan the day and look back on the week. With a team, keep assignments, handoffs, test results and review decisions on the same task. You can also authorize AI agents to carry out specific work.
-
-[Try the English demo](README.md#try-devflow) · [90-second simulation](docs/parallel/devflow-demo.webm) · [Documentation in Chinese](docs/README.md)
+**DevFlow is a self-hosted workspace for developers and small teams who work with AI agents.** A developer can plan the day, a lead can find a blocked handoff, and a reviewer can compare two deliveries. They all use the same task, with its source material, acceptance criteria and history.
 
 ## Product tour
 
-### Start with your own day
+These screenshots come from an isolated English demo with fictional accounts and projects. The administrator sees the organization. A developer sees their own priorities and the projects they can access.
 
-Pin up to three priorities in **My tasks → Today** without changing the team’s priorities. Record who you are waiting for, defer an item or set a reminder while the page is open. Private notes stay out of team reports. When an idea needs input from others, preview it as a draft before sharing it.
+[Plan your day](#plan-your-day) · [Turn notes into tasks](#turn-notes-into-tasks) · [Coordinate teams](#coordinate-teams) · [Review a delivery](#review-a-delivery) · [Work with AI agents](#work-with-ai-agents) · [Check a report](#check-a-report)
 
-Use **My tasks → Notifications** to separate reviews from changes requested on your own work. Preview a recurring reminder before enabling it. Planning, rule-based task capture and standard reports work without a model.
+## Plan your day
 
-Ask the assistant to organize meeting notes or use **Batch drafts** in the task center to review multiple items. Open **Execution** to check the current device and review the branch, commit and tests before switching devices. **Needs attention only** includes blocked, paused and returned tasks, pending handoffs and execution issues. Manage plugins, devices and external integrations under **Plugins & devices** in the subscriptions workspace.
+Open **My tasks → Today**. Check deadlines and star up to three priorities. Your order is personal, so moving a task to the top of your day leaves the project priority unchanged.
 
-![Overview with priorities, upcoming deadlines and project risks](docs/assets/tour/overview-en.png)
+![A developer’s plan with a starred task, due dates and separate tabs for waiting and completed work](docs/assets/tour/today-en.png)
 
-### Follow a customer issue through delivery
+For a reminder such as “Ask the customer for a sample this afternoon,” start with a private note. If a teammate needs to follow up, preview the note as a task draft and add the context they need. Private notes stay out of team reports.
 
-Suppose the columns in an exported spreadsheet appear in the wrong order.
+Open **Notifications** to separate new assignments, requested changes and deliveries waiting for your review. Marking a message as read leaves the delivery pending. Open the version, check its evidence and record your decision.
 
-1. **Define the result.** Support attaches a sample to the ticket. A product manager extracts action items from meeting notes, checks the proposed owners and saves drafts. The linked bug specifies that both single and batch exports must preserve the column order shown on screen.
-2. **Plan the work.** Assign a developer and a reviewer. Expand the project in **Timeline** to check whether the schedule leaves time for regression testing.
-   ![Expanded project schedules and individual task bars](docs/assets/tour/timeline-en.png)
+[Developer notifications](docs/assets/tour/inbox-en.png) · [Administrator overview](docs/assets/tour/overview-en.png)
 
-3. **Find the bottleneck.** The **Virtual office** shows unclaimed, queued and active work alongside pending reviews. If testing is waiting for a batch sample, the lead can see who needs to supply it. The office uses reported task events. Private notes, screens and full agent conversations stay out of the replay.
-4. **Compare revisions.** The first delivery passes the single export test but fails the batch test. The reviewer records the failing case and requests changes. Both versions remain available when the developer resubmits.
-5. **Reuse the solution.** Save the reproduction steps, affected version and fix as a case for review. Preview a workflow template with roles for support, engineering and testing. A preview lets the team check the sequence before anyone starts work.
+## Turn notes into tasks
 
-[View a handoff replay](docs/assets/tour/office-replay-en.png) · [Explore workflow design](docs/assets/tour/office-design-case-en.png)
+Choose an entry point based on how much work remains to define the task.
 
-![Task list with priorities, assignees and actions available to the signed-in user](docs/assets/tour/tasks-en.png)
+| What you have | Where to start | What to check |
+| --- | --- | --- |
+| A specific defect | New task | Reproduction steps, impact, expected result and sample files |
+| A list of agreed actions | Tasks → Batch drafts | One action per line, duplicates removed, owner and date checked |
+| A long discussion | AI assistant | Correct project and customer, supporting material and any uncertain details |
 
-![Virtual office with the active tasks, queues and review status of each team member](docs/assets/tour/office-scene-en.png)
+![Batch drafts extracted from sample notes for support, engineering and QA](docs/assets/tour/drafts-en.png)
 
-### Choose how much work to delegate
+For example, ask the assistant to prepare a list for review.
 
-DevFlow manages permissions, task history and review. A connected AI client performs authorized work in a configured workspace. Start with a read-only request such as “List the three tasks that have waited longest for review and include links.” With draft access, ask the agent to turn meeting notes into proposed tasks and flag missing owners.
+> Extract the follow-up actions from these notes. Keep owners and dates that people agreed to. Flag missing decisions and let me review the suggestions before publishing anything.
 
-Autonomous execution requires explicit authorization. An agent can submit results for human review. Submission alone does not merge code or deploy it.
+**A suggestion becomes a draft when you confirm creation. Publishing is a separate action.** Before publishing, choose who will do the work and who will review it. Replace “Fix the export” with a testable requirement such as “Single and batch exports must preserve the column order shown on screen. Attach two redacted samples and the regression results.”
 
-| Entry point | What to expect |
+![Task list showing identifiers, status, priority, assignees and available actions](docs/assets/tour/tasks-en.png)
+
+Link the customer ticket to the defect and engineering tasks so support can find the fix later. For recurring problems, save a case under **Find solutions** with the affected version, reproduction steps and source.
+
+[Task authoring](docs/member-task-authoring.md) · [Attachments](docs/task-attachments.md) · [Customer and material scope](docs/assistant-customer.md)
+
+## Coordinate teams
+
+Use **Timeline** to check whether development, integration and regression testing overlap. Expand a project for individual dates or choose **Board & calendar** to see the schedule by day.
+
+![Expanded projects and task bars on the same timeline](docs/assets/tour/timeline-en.png)
+
+Open **Virtual office** to see who needs help now. The office builds a floor plan from visible accounts and team memberships. It supports layouts for 1–100 people, reorganizes rooms as departments grow and counts a cross-team member once on the full map.
+
+![Office floor plan showing reception, a meeting room, management offices and team desks](docs/assets/tour/office-scene-en.png)
+
+- **Find someone.** Filter by department, project or role. Search for a name or task. Zoom and drag the map, then use **Fit all** to return to the full layout. The [member list](docs/assets/tour/office-members-en.png) makes it easy to compare workloads.
+- **Understand seating.** Explicit job titles place a person at reception, in a management office or with supervisors. An administrator does not automatically occupy the owner’s office. Seating has no effect on access rights.
+- **Locate a blocker.** Select a desk to inspect active, queued and waiting work. Check whether someone needs a sample, a scheduling decision or a review. Desk status reflects reported work and cannot establish attendance.
+- **Choose a layout.** Under **Layout and appearance**, switch between the floor plan and list views, choose illustrated avatars, pixel art or initials, and change the desk colors. The browser remembers preferences for each account.
+
+![A selected desk with a queue of active and waiting tasks](docs/assets/tour/office-drawer-en.png)
+
+[Floor plan and zoom controls](docs/office-floor.md) · [Workflow preview](docs/assets/tour/office-design-case-en.png) · [Team responsibilities](docs/small-team-workflow.md)
+
+## Review a delivery
+
+In this example, the developer tested a date filter for a single day. The reviewer asked for a range spanning two months. The developer checked that case and cleared the filter, then submitted a second version.
+
+![Step history for TC-DEMO-002 with the first submission, a request for changes and a second submission](docs/assets/tour/office-steps-en.png)
+
+**Step history** shows the sequence of events. **Delivery versions** lets the reviewer inspect what changed between submissions. Version two still needs a decision. Use **Animation and replay** to follow a handoff along the time slider and identify the next person responsible.
+
+![A task handoff with the historical event and next owner visible on the replay timeline](docs/assets/tour/office-replay-en.png)
+
+## Work with AI agents
+
+Use the web app for project administration, assignment and acceptance. The desktop workspace connects to your team’s service for daily work and device operations. You can build the macOS client locally. For a Windows trial, choose the x64 or ARM64 package for your device. A plugin lets you ask about tasks inside a development tool. Check that each client uses the intended service, account and project before granting access.
+
+| Goal | What to do |
 | --- | --- |
-| Web app | Plan, assign, review and report without an AI client. |
-| Codex and Claude Desktop | Request access to tasks, drafts and authorized work through a paired client. |
-| CodeBuddy IDE and Code CLI | Install separately. Available interface components vary by client. |
-| Cursor | Experimental MCP access for queries and optional drafts. Dispatch and conversational execution are unavailable. |
-| Subscription client | Pick up eligible assignments in a configured workspace and submit results for review. |
+| Check assigned work | Open **Agent subscriptions → Plugins & devices**. Pair the client with read access and verify which projects it can see. |
+| Prepare tasks | Grant draft access if needed. Review suggestions, owners and acceptance criteria before publishing. |
+| Run an authorized task | Check the subscription scope, execution environment and working directory. Confirm that the task is eligible for that device. |
+| Continue in another session | Record the branch, commit, tests and remaining work. Confirm the previous executor stopped, then verify the receiving workspace. |
 
-In a [recorded Codex handoff test](docs/parallel/codex-native.md), session A checked the baseline, saved the handoff and confirmed it had stopped. Session B verified the project, Git revision and workspace. Once the operator approved the switch, B ran regression tests and submitted the results. A supervisor accepted the delivery in the web app. The test used demo data and made no remote code changes.
+![A member’s task subscriptions with assigned work, client activity and available actions](docs/assets/tour/subscription-en.png)
 
-When a device goes offline, check its last reported step and confirm that execution has stopped before switching devices. See the [client matrix](docs/parallel/client-matrix.md), [plugin guide](docs/agent-plugins.md) and [MCP reference](docs/mcp-contract.md) for permissions and tested capabilities. These guides are in Chinese.
+Under **Tasks → Execution**, select **Needs attention only** to find blocked, paused or returned tasks, pending handoffs and execution issues. If a device goes offline, inspect the last reported step and confirm whether the process is still running. **A handoff record does not transfer uncommitted local files.**
 
-### Check what the weekly report actually proves
+Codex, Claude Desktop, CodeBuddy IDE and CodeBuddy Code CLI have separate setup paths. Cursor support is experimental. Available actions depend on the client and permissions. Planning, rule-based task capture, human review and standard reports work without an AI model.
 
-After a repository is connected, DevFlow uses explicit task IDs to link commits to tasks. Ambiguous matches need review. Unmatched changes stay out of evidence reports. You can also record work manually.
+[Plugin screen](docs/assets/tour/plugins-en.png) · [Client setup](docs/agent-plugins.md) · [Task subscriptions](docs/agent-subscription.md) · [Recorded Codex handoff](docs/parallel/codex-native.md)
 
-A commit shows that code changed. A submission identifies the revision offered for review. Acceptance records a reviewer’s decision. Check deployment records separately to establish what reached production.
+## Check a report
 
-Use **Reports → Work log → Risks** to investigate overdue work, blockers, review delays and capacity issues. In **Reports**, review daily, weekly or monthly results by project. Personal reports count work you performed or contributed to. Assigning or reviewing a task alone does not count as implementing it. Weeks run Monday through Sunday in Beijing time. Export weekly and monthly reports to Word or Excel, or configure email delivery with a verified address.
+Use **Reports** for personal and team results. To verify an item in a weekly report, follow it back to the underlying work.
 
-![Engineering team weekly report with a summary and work grouped by project](docs/assets/tour/team-week-en.png)
+1. Choose a team, member and period you can access. Dates use Beijing time. Weeks run Monday through Sunday and months follow the calendar.
+2. Find the task under its project. Check who contributed, the delivery version and the reviewer’s decision. Assigning or reviewing a task alone does not count as implementing it.
+3. Open **Work log → Tasks & commits** to check linked Git activity. Review ambiguous matches when a commit mentions several task IDs. You can also record work manually without a repository connection.
+4. Open **Risks** to find overdue work, blockers and delayed reviews. Export weekly or monthly reports to Word or Excel. For scheduled delivery, configure outgoing mail, verify the recipient address and subscribe.
 
-## Running DevFlow
+![A weekly team report organized by project, including completed work, outstanding issues and next week’s plan](docs/assets/tour/team-week-en.png)
 
-The Vue 3 interface and FastAPI service run together with a local SQLite database. Manual task management works without a model or SMTP server. AI execution requires explicit authorization and a configured client. A person reviews each delivery.
+A commit records a code change. A submission identifies the revision offered for review. Acceptance records the reviewer’s decision. Check **Deployments** separately when you need to establish what reached a customer environment.
 
-Use a separate data directory for production. Disabling demo mode does not remove existing demo accounts. See the [setup and backup guide](docs/getting-started.md), [agent setup](docs/agent-subscription.md) and [MCP contract](docs/mcp-contract.md) in Chinese.
+[Reports and email](docs/weekly-mail-and-manual-refresh.md) · [Setup and backups](docs/getting-started.md) · [Access controls](docs/organization-and-login.md) · [Contributing](CONTRIBUTING.md)
+
+The linked technical guides are primarily in Chinese. The [English quick start](README.md#try-devflow) includes the demo command and a link to the sample accounts.
