@@ -9,7 +9,7 @@
   "当前没有待验收的任务": "No reviews due",
   "在左侧复制任务提示词，发到 Codex 项目对话。核对一次授权后，等待自动领取和接力。": "Copy a task prompt into a Codex project chat. Authorize once to enable automatic claiming and handoff.",
   "用 DevFlow 无人值守接力处理任务 {number}。先核对本机项目、分支和工作区，发起一次授权。确认后自动领取、执行，在交接点新建一个同项目的 Codex 会话接力，复核后送验。不要推送、部署或自动验收。": "Run task {number} in DevFlow with unattended handoff. Verify the local project, branch and workspace. Request approval once, then claim and execute, open one successor Codex thread in this project at handoff, check the result and submit it for review. Do not push, deploy or accept the delivery.",
-  "若没有新会话，请先核对 Codex 侧栏。确认启动失败后可撤销，再到执行与交接核对冻结状态。": "Check the Codex sidebar first. If launch failed, revoke and review the frozen handoff under Execution and handoff.",
+  "若没有新会话，请先核对 Codex 侧栏。确认启动失败后可撤销，再到「执行进度」核对冻结状态。": "Check the Codex sidebar first. If launch failed, revoke and review the frozen handoff under Execution.",
   "核对任务操作": "Review task action",
   "设备配对": "Pair a device",
   "自动接力": "Auto handoff",

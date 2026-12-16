@@ -152,8 +152,18 @@ def overview(response: Response, db=Depends(get_db), actor=Depends(get_principal
             continue
         item = {k: row[k] for k in ('id', 'title', 'number', 'project_id', 'status', 'version',
                                      'assignee_id', 'acceptor_id', 'blocked_reason')}
-        item['exception'] = bool(row['returned_for_changes'] or (row['status'] == 'in_progress' and
-            (handoff.pending(db, row['id']) or orchestration.execution_policy(db, db.get(Task, row['id']))['route'])))
+        reason = None
+        if row['returned_for_changes']:
+            reason = 'changes_requested'
+        elif row['status'] == 'in_progress':
+            if handoff.pending(db, row['id']):
+                reason = 'pending_handoff'
+            else:
+                policy = orchestration.execution_policy(db, db.get(Task, row['id']))
+                if policy['route']:
+                    reason = policy['fault'] or 'check_stop'
+        item['exception'] = bool(reason)
+        item['attention_reason'] = reason
         items.append(item)
     return dict(items=items, as_of=now())
 

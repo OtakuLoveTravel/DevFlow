@@ -5,7 +5,7 @@ export const kinds=['git','merge','review','ci','build','deploy','document','ai'
 const labels:Record<string,[string,string]>={
  task_record:['任务记录','Task record'],execution_attempt:['执行尝试','Execution attempt'],
  task_review:['验收记录','Review record'],weekly_capacity:['周容量与任务估时','Weekly capacity and estimates'],
- activity:['开发活动','Activity'],report:['证据报告','Reports'],risks:['风险简报','Risks'],
+ activity:['任务与提交','Tasks & commits'],report:['项目证据与导出','Evidence & exports'],risks:['风险简报','Risks'],
  day:['日报','Day'],week:['周报','Week'],month:['月报','Month'],
  failed:['失败','Failed'],succeeded:['成功','Succeeded'],git:['提交','Commit'],merge:['合并请求','Merge request'],review:['审查','Review'],ci:['持续集成','CI'],
  build:['构建','Build'],deploy:['部署','Deploy'],document:['文档','Document'],ai:['智能体成果','AI output'],

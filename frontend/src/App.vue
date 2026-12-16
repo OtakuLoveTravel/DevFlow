@@ -10,10 +10,10 @@ import {Grid,List,User,Calendar,DataAnalysis,ChatDotRound,Setting,SwitchButton,P
 import {useWorkspace} from './stores/workspace'
 import {useAssistantLauncher} from './composables/useAssistantLauncher'
 import {isManager,canCreateTasks,today} from './domain'
+import {workspaceSection} from './workspaceNavigation'
 const Feature01=defineAsyncComponent(()=>import('./components/Feature01.vue'))
 const Feature02=defineAsyncComponent(()=>import('./components/Feature02.vue'))
 const Feature03=defineAsyncComponent(()=>import('./components/Feature03.vue'))
-const Feature04=defineAsyncComponent(()=>import('./components/Feature04.vue'))
 const Feature05=defineAsyncComponent(()=>import('./components/Feature05.vue'))
 const Feature06=defineAsyncComponent(()=>import('./components/Feature06.vue'))
 const VirtualOffice=defineAsyncComponent(()=>import('./components/VirtualOffice.vue'))
@@ -46,15 +46,9 @@ const groups=computed(()=>[
   {path:'/office',label:t('虚拟办公室'),icon:OfficeBuilding},
   {path:'/organization',label:t('团队与项目'),icon:Connection,restricted:true},
   {path:'/documents',label:t('文档管理'),icon:Document},
-  {path:'/reports',label:t('报告中心'),icon:DataAnalysis},{path:'/automation',label:t('智能订阅'),icon:Operation}]},
- {title:t('效率工具'),items:[
-  {path:'/feature-01',label:t('集成与订阅'),icon:Connection},
-  {path:'/feature-02',label:t('今日计划'),icon:Calendar},
-  {path:'/feature-03',label:t('收件箱与规则'),icon:Operation},
-  {path:'/feature-04',label:t('开发活动与风险'),icon:DataAnalysis},
-  {path:'/feature-05',label:t('执行与交接'),icon:Share},
-  {path:'/feature-06',label:t('材料与知识'),icon:Document},
-]},
+  {path:'/reports',label:t('报告中心'),icon:DataAnalysis},store.user?.role==='viewer'
+   ?{path:'/feature-01',label:t('连接插件'),icon:Connection}
+   :{path:'/automation',label:t('智能订阅'),icon:Operation}]},
  {title:t('管理'),items:[
   {path:'/deployments',label:t('实施管理'),icon:Monitor},
   {path:'/customers',label:t('客户档案'),icon:OfficeBuilding,restricted:true},
@@ -66,7 +60,8 @@ const visibleGroups=computed(()=>groups.value.map(group=>({...group,items:group.
 )})))
 const nav=computed(()=>visibleGroups.value.flatMap(group=>group.items))
 const activePath=computed(()=>route.path==='/assistant'?'/':route.path.startsWith('/tasks/')?'/tasks':route.path)
-const current=computed(()=>nav.value.find(n=>n.path===activePath.value))
+const section=computed(()=>workspaceSection(activePath.value,!!route.query.project,viewer.value))
+const current=computed(()=>nav.value.find(n=>n.path===section.value.parent))
 const intent=computed(()=>route.path==='/automation' && 'intent' in route.query ? (typeof route.query.intent==='string'?route.query.intent:'') : null)
 const device=computed(()=>route.path==='/automation' && 'device' in route.query ? (typeof route.query.device==='string'?route.query.device:'') : null)
 const install=computed(()=>route.path==='/automation' && 'install' in route.query ? (typeof route.query.install==='string'?route.query.install:'') : null)
@@ -122,7 +117,7 @@ onMounted(()=>store.restore())
    <nav :aria-label="t('主导航')">
     <template v-for="group in visibleGroups" :key="group.title">
      <span class="group-name">{{group.title}}</span>
-     <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" :title="item.label" :aria-label="item.label" :class="{active:activePath===item.path}" @click="menu=false">
+     <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" :title="item.label" :aria-label="item.label" :class="{active:section.parent===item.path}" @click="menu=false">
       <el-icon><component :is="item.icon"/></el-icon><span>{{item.label}}</span>
      </RouterLink>
     </template>
@@ -162,13 +157,15 @@ onMounted(()=>store.restore())
     </div>
    </header>
    <section class="page-content" :class="{'task-workspace':['/tasks','/mine'].includes(activePath)}">
+    <nav v-if="current && section.links.length && route.path===activePath && !relayPage && intent===null && install===null && device===null" class="workspace-links" :aria-label="current.label">
+     <RouterLink v-for="[url,zh,en] in section.links" :key="url" :to="url" :aria-current="activePath===url?'page':undefined">{{locale==='en-US'?en:zh}}</RouterLink>
+    </nav>
     <div class="page-body" :class="{'page-body--list':['/tasks','/mine','/customers','/branches','/deployments','/organization','/settings','/documents'].includes(activePath)}">
     <DesktopHome v-if="desktop&&activePath==='/'" :key="store.user.id"/>
     <Dashboard v-else-if="activePath==='/'"/>
     <Feature01 v-else-if="current && activePath==='/feature-01'" :key="store.user.id"/>
     <Feature02 v-else-if="current && activePath==='/feature-02'" :key="store.user.id"/>
-    <Feature03 v-else-if="current && activePath==='/feature-03'" :key="store.user.id"/>
-    <Feature04 v-else-if="current && activePath==='/feature-04'" :key="store.user.id"/>
+    <Feature03 v-else-if="current && activePath==='/feature-03'" :key="store.user.id+route.fullPath"/>
     <Feature05 v-else-if="current && activePath==='/feature-05'" :key="store.user.id"/>
     <Feature06 v-else-if="current && activePath==='/feature-06'" :key="store.user.id"/>
     <VirtualOffice v-else-if="activePath==='/office'" :key="store.user.id"/>
@@ -189,10 +186,21 @@ onMounted(()=>store.restore())
     </div>
    </section>
   </main>
-  <el-dialog v-if="!viewer" v-model="assistantOpen" :title="t('智能助手')" width="min(1100px,96vw)" align-center class="assistant-floating assistant-dialog" :destroy-on-close="false" :close-on-click-modal="false" :close-on-press-escape="true" @close="closeAssistant"><div id="intelligent-assistant" class="assistant-dialog-content"><AssistantPanel v-if="assistantVisited"/></div></el-dialog>
+  <el-dialog v-if="!viewer" v-model="assistantOpen" :title="t('智能助手')" width="min(1100px,96vw)" align-center class="assistant-floating assistant-dialog" :destroy-on-close="false" :close-on-click-modal="false" :close-on-press-escape="true" @close="closeAssistant">
+   <template #header="{titleId,titleClass}">
+    <span :id="titleId" :class="titleClass">{{t('智能助手')}}</span>
+    <RouterLink v-if="canCreateTasks(store.user,store.projects)" class="batch-link" to="/feature-06" @click="closeAssistant">{{locale==='en-US'?'Batch drafts from notes':'从材料批量建单'}}</RouterLink>
+   </template>
+   <div id="intelligent-assistant" class="assistant-dialog-content"><AssistantPanel v-if="assistantVisited"/></div></el-dialog>
  </div>
 </template>
 <style>
+.workspace-links{display:flex;flex:none;flex-wrap:wrap;gap:0 20px;border-bottom:1px solid #dce8e2}
+.workspace-links a,.batch-link{color:#48645a;font-size:14px;text-decoration:none}
+.workspace-links a{padding:6px 0 10px;border-bottom:2px solid transparent}
+.workspace-links a[aria-current],.workspace-links a:hover,.batch-link{color:var(--accent);border-color:currentColor;font-weight:600}
+.batch-link{margin-left:14px;font-size:13px}
+
 .app-shell.desktop-shell .main{margin-left:0;width:100%}
 .app-shell.desktop-shell .main .topbar{padding:10px 22px;min-height:56px;gap:12px}
 .app-shell.desktop-shell .main .page-content{padding:16px 15px 20px 22px}

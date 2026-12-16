@@ -22,7 +22,7 @@ async function render(component:any,role='member',props={},verified=true){
 describe('报告阅读与范围',()=>{
  it('周月报共用一个日期定位器，成员不显示团队报告或代选成员',async()=>{
   const html=await render(ReportsPanel)
-  for(const label of ['个人报告','周报','月报','日报','周期分析','邮件订阅','导出 Word'])expect(html).toContain(label)
+  for(const label of ['个人报告','工作记录','周报','月报','日报','周期分析','邮件订阅','导出 Word'])expect(html).toContain(label)
   expect(html).not.toContain('团队报告')
   expect(html).not.toContain('报告成员')
   expect(html.match(/el-date-editor--week\b/g)).toHaveLength(1)

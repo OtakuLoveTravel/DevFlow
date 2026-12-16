@@ -21,7 +21,7 @@ it('bilingual entry and escaped evidence',async()=>{
   for (const language of ['zh-CN','en-US'] as const) {
     locale.value=language
     const page=await renderToString(createSSRApp(Feature05))
-    expect(page).toContain(language==='zh-CN'?'执行与交接':'Execution and handoffs')
+    expect(page).toContain(language==='zh-CN'?'任务执行与设备交接':'Task execution and device handoffs')
     const handoff={snapshot:{handoff_id:'h',state:'ready',version:4,created_at:'',evidence:{goal:'<script>'}},blockers:['version_changed']}
     const html=await renderToString(createSSRApp(HandoffPanel,{handoff}))
     expect(html).toContain(language==='zh-CN'?'版本已变':'Version changed')

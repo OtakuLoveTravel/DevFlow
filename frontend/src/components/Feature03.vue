@@ -7,25 +7,27 @@ import {label as l} from '../feature03'
 import InboxPanel from './InboxPanel.vue'
 import WorkflowRules from './WorkflowRules.vue'
 import ScheduleBoard from './ScheduleBoard.vue'
-import TimelinePanel from './TimelinePanel.vue'
 
 const store=useWorkspace(), route=useRoute()
 const project=ref(store.projects.find(p=>p.id===route.query.project)?.id||store.projectId||store.projects[0]?.id||'')
-const tab=ref(route.query.project ? 'board':'inbox')
+const tab=ref('inbox')
 </script>
 <template>
-<FeatureWorkspace :page="3">
+<FeatureWorkspace :page="3" :show-guide="!route.query.project">
 
  <section class="messages panel" :key="store.user?.id">
-  <h2 class="feature-heading">{{l('收件箱与规则','Inbox and rules')}}</h2>
+  <template v-if="route.query.project">
+   <nav><RouterLink to="/timeline">{{l('返回计划与甘特','Back to Gantt')}}</RouterLink></nav>
+   <ScheduleBoard :initial="project" @select="project=$event"/>
+  </template>
+  <template v-else>
   <nav :aria-label="l('消息与协作','Messages and planning')">
-   <button v-for="(title,key) in {inbox:l('收件箱','Inbox'),rules:l('消息规则','Rules'),board:l('排期与动态','Schedule & activity'),timeline:l('甘特图','Gantt')}"
+   <button v-for="(title,key) in {inbox:l('收件箱','Inbox'),rules:l('消息规则','Rules')}"
     :key="key" :aria-pressed="tab===key" @click="tab=key">{{title}}</button>
   </nav>
   <InboxPanel v-if="tab==='inbox'"/>
   <WorkflowRules v-else-if="tab==='rules'"/>
-  <ScheduleBoard v-else-if="tab==='board'" :initial="project" @select="project=$event"/>
-  <TimelinePanel v-else :embedded-project="project"/>
+  </template>
  </section>
 </FeatureWorkspace>
 </template>

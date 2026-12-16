@@ -89,7 +89,7 @@ async function revoke(id:string){
        {{t('最新交付')}} v{{r.latest_delivery_version}}
        <template v-if="r.acceptor_id && r.task_status==='pending_review'"> · {{nameOf(store.users,r.acceptor_id)}}</template>
       </small>
-      <small v-if="r.state==='launching'">{{t('若没有新会话，请先核对 Codex 侧栏。确认启动失败后可撤销，再到执行与交接核对冻结状态。')}}</small>
+      <small v-if="r.state==='launching'">{{t('若没有新会话，请先核对 Codex 侧栏。确认启动失败后可撤销，再到「执行进度」核对冻结状态。')}}</small>
      </div>
      <div class="links">
       <RouterLink :to="'/office?task='+r.task_id">{{t('步骤回放')}}</RouterLink>

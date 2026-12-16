@@ -173,7 +173,7 @@ function skills(n:any,e:Event){n.skills=(e.target as HTMLInputElement).value.spl
     <ol><li v-for="(stage,i) in plan.stages" :key="i">{{stage.map(title).join(' + ')}}</li></ol>
     <p v-for="n in plan.nodes" :key="n.id">{{destination(n.id)}} · {{tr('候选','Candidates')}} {{plan.candidates[n.id].map(who).join(', ')||'—'}} · {{n.output}} → {{plan.next[n.id].map(destination).join(', ')||tr('结束','End')}}</p>
     <p v-if="!dirty">{{tr('版本标识','Version ID')}} {{plan.template_version}}</p>
-    <a v-if="plan.ready&&!dirty" href="/feature-05">{{tr('到执行与交接核对并确认','Review and confirm in Execution')}}</a>
+    <a v-if="plan.ready&&!dirty" href="/feature-05">{{tr('到「执行进度」核对并确认','Review and confirm in Execution')}}</a>
   </article>
 </template>
 <style scoped>

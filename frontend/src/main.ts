@@ -12,8 +12,10 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import './elementStyles'
 import './styles.css'
 import App from './App.vue'
-const routes=['/','/feature-01','/feature-02','/feature-03','/feature-04','/feature-05','/feature-06','/office','/tasks','/tasks/:id','/mine','/timeline','/documents','/reports','/assistant','/organization','/deployments','/customers','/branches','/settings','/automation'].map(path=>({path,component:{template:'<span />'}}))
-const router=createRouter({history:createWebHistory(),routes})
+const routes=['/','/feature-01','/feature-02','/feature-03','/feature-05','/feature-06','/office','/tasks','/tasks/:id','/mine','/timeline','/documents','/reports','/assistant','/organization','/deployments','/customers','/branches','/settings','/automation'].map(path=>({path,component:{template:'<span />'}}))
+const router=createRouter({history:createWebHistory(),routes:[
+ ...routes,{path:'/feature-04',redirect:to=>({path:'/reports',query:{...to.query,tab:'activity'},hash:to.hash})}
+]})
 dayjs.extend(updateLocale)
 dayjs.updateLocale('en',{weekStart:1})
 watchEffect(()=>{

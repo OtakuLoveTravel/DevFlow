@@ -10,6 +10,7 @@ import {useKeywordPagination} from '../composables/useKeywordFilter'
 import {useWorkspace} from '../stores/workspace'
 import {type Row,today,fmtDate,weekRangeLabel} from '../domain'
 import {cadenceNames,mayViewTeam,offsetPeriod,periodStart,reportSubjects,validDate,type Cadence,type ReportScope} from '../reportCenter'
+import Feature04 from './Feature04.vue'
 import ReportAnalysis from './ReportAnalysis.vue'
 import ReportPaper from './ReportPaper.vue'
 import ReportWeekDetails from './ReportWeekDetails.vue'
@@ -20,7 +21,7 @@ const props=defineProps<{query?:Row}>()
 const store=useWorkspace(),user=computed<Row>(()=>store.user||{})
 const viewer=computed(()=>user.value.role==='viewer')
 const mounted=ref(false),linkError=ref(''),content=ref<HTMLElement>()
-const mode=ref<'report'|'analysis'|'subscriptions'>('report'),scope=ref<ReportScope>('personal')
+const mode=ref<'report'|'analysis'|'subscriptions'|'activity'>('report'),scope=ref<ReportScope>('personal')
 const cadence=ref<Cadence>('weekly')
 const narrowScreen=typeof window==='undefined'?undefined:window.matchMedia?.('(max-width: 640px)')
 const narrow=ref(!!narrowScreen?.matches)
@@ -28,9 +29,9 @@ const compact=computed(()=>narrow.value&&cadence.value!=='daily')
 function resizeTools(){narrow.value=!!narrowScreen?.matches}
 const tab=computed({
  get:()=>mode.value==='report'?cadence.value:mode.value,
- set:(value:Cadence|'analysis'|'subscriptions')=>{
+ set:(value:Cadence|'analysis'|'subscriptions'|'activity')=>{
   if(viewer.value&&value==='subscriptions')return
-  if(value==='analysis'||value==='subscriptions')mode.value=value
+  if(value==='analysis'||value==='subscriptions'||value==='activity')mode.value=value
   else{mode.value='report';cadence.value=value}
  }
 })
@@ -269,6 +270,7 @@ function restore(){
 }
 function applyQuery(){
  const q=props.query
+ if(q?.tab==='activity'){linkError.value='';tab.value='activity';return true}
  if(q?.tab==='subscriptions'){linkError.value='';tab.value='subscriptions';return true}
  if(!q||!['cadence','report_type','team_id','date','user_id','snapshot_id'].some(key=>key in q))return false
  const teams=q.report_type==='team'?teamOptions.value:personalOptions.value
@@ -315,6 +317,7 @@ onBeforeUnmount(()=>{
     <nav class="report-tabs" :aria-label="t('报告范围')">
      <button type="button" :aria-pressed="mode==='report'&&scope==='personal'" @click="showReports('personal')"><el-icon><User/></el-icon>{{t('个人报告')}}</button>
      <button v-if="teamOptions.length" type="button" :aria-pressed="mode==='report'&&scope==='team'" @click="showReports('team')"><el-icon><OfficeBuilding/></el-icon>{{t('团队报告')}}</button>
+     <button type="button" :aria-pressed="tab==='activity'" @click="tab='activity'">{{locale==='en-US'?'Work log':'工作记录'}}</button>
      <button type="button" :aria-pressed="tab==='analysis'" @click="tab='analysis'"><el-icon><DataAnalysis/></el-icon>{{t('周期分析')}}</button>
      <button v-if="!viewer" type="button" :aria-pressed="tab==='subscriptions'" @click="tab='subscriptions'"><el-icon><Message/></el-icon>{{t('邮件订阅')}}</button>
     </nav>
@@ -383,7 +386,8 @@ onBeforeUnmount(()=>{
   </div>
   <div class="report-content" ref="content">
    <div v-if="saveWarning" class="notice screen-only" role="alert">{{saveWarning}} <el-button :disabled="running" @click="loadReport">{{t('重新读取')}}</el-button></div>
-   <ReportAnalysis v-if="tab==='analysis'" :key="user.id"/>
+   <Feature04 v-if="tab==='activity'" :key="user.id"/>
+   <ReportAnalysis v-else-if="tab==='analysis'" :key="user.id"/>
    <PersonalReports v-else-if="tab==='subscriptions'" :key="user.id" :team-id="reportTeam" :cadence="cadence" :scope="scope"/>
    <div v-else-if="linkError" class="notice" role="alert">{{linkError}} <el-button @click="showReports('personal')">{{t('查看个人报告')}}</el-button></div>
    <el-skeleton v-else-if="!mounted||busy" class="preview-placeholder" :rows="9" animated/>
@@ -439,7 +443,7 @@ onBeforeUnmount(()=>{
 .scope-line,.report-tabs,.subjects,.period-line,.navigator,.report-actions,.period,.paper-links{display:flex;align-items:center;gap:10px}
 .scope-line,.period-line{flex-wrap:wrap}
 .scope-line{justify-content:space-between}
-.report-tabs{flex-flow:row nowrap;gap:22px;max-width:100%}
+.report-tabs{flex-flow:row wrap;gap:0 18px;max-width:100%}
 button{font-family:inherit}
 nav button,.period button,.navigator button,.period-reset,.version{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:none;border:0;color:#4d635a;font-size:13px;cursor:pointer;padding:0;white-space:nowrap}
 nav button{position:relative;height:44px;font-size:14px}

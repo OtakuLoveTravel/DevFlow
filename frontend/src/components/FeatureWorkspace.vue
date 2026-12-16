@@ -3,7 +3,7 @@ import {computed, ref, watch} from 'vue'
 import {locale, t} from '../i18n'
 import {copyInstallText} from '../pluginInstall'
 
-const props = defineProps<{page: 1 | 2 | 3 | 4 | 5 | 6}>()
+const props = withDefaults(defineProps<{page: 1 | 2 | 3 | 4 | 5 | 6; showGuide?:boolean}>(),{showGuide:true})
 const guides = {
   1: {
     purpose: '连接客户端，管理设备和项目订阅。',
@@ -24,13 +24,13 @@ const guides = {
     prompt: '请读我的 DevFlow 收件箱，按任务列出待验收和退回修改的事项，附上任务链接。'
   },
   4: {
-    purpose: '核对开发记录，查看交付报告和项目风险。',
-    first: '选项目，在「开发活动」核对提交与任务的关联。打开「证据报告」选周期，或到「风险简报」查看阻塞。',
+    purpose: '按项目核对任务和代码提交，查看风险或导出交付证据。',
+    first: '选择项目，核对任务和提交的关联。日报、周报和月报请在「个人报告」或「团队报告」查看。',
     example: '例如，周会前核对哪些任务已验收，哪些只有提交记录。',
     prompt: '请用 DevFlow 生成我的本周周报，注明每项工作的证据，单独列出缺少交付记录的任务。'
   },
   5: {
-    purpose: '查看任务执行进度，安排设备切换和交接。',
+    purpose: '查看任务在哪台设备上执行、做到哪一步。换设备继续时，先保存分支、提交和测试记录，确认原设备已停止，再在新设备接手。',
     first: '按任务号或标题找到任务，查看执行设备和最近一步。换设备前先确认原设备已停止。',
     example: '例如，电脑离线后先查最后一次上报，再决定是否交接。',
     prompt: '请通过 DevFlow 查询我正在执行的任务，列出最近上报的步骤和交接状态。信息不足时标注未知，不要启动或停止任务。'
@@ -60,8 +60,8 @@ async function copy(){
 
 <template>
   <div class="feature-workspace">
-    <p class="purpose">{{t(guide.purpose)}}</p>
-    <details class="feature-intro">
+    <p v-if="showGuide!==false" class="purpose">{{t(guide.purpose)}}</p>
+    <details v-if="showGuide!==false" class="feature-intro">
       <summary>{{t('使用帮助与示例')}}</summary>
       <div class="guide-columns">
         <div class="web-guide">

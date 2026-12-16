@@ -8,6 +8,18 @@ import { tr,label,actions,inputStatus } from '../execution05'
 import HandoffPanel from './HandoffPanel.vue'
 import DeviceManager from './DeviceManager.vue'
 
+function attention(task:Record<string,any>){
+  if(task.blocked_reason)return tr('已阻塞','Blocked')
+  switch(task.attention_reason){
+    case 'changes_requested':return tr('退回修改','Changes requested')
+    case 'pending_handoff':return tr('等待交接','Handoff pending')
+    case 'failed':return tr('执行失败','Execution failed')
+    case 'timeout':return tr('执行超时','Timed out')
+    case 'expired':return tr('设备租约已过期','Device lease expired')
+    case 'check_stop':return tr('核对停止状态','Check stop status')
+    default:return task.exception?tr('需关注','Needs attention'):''
+  }
+}
 const tasks=ref<any[]>([]), selected=ref(''), query=ref(''), exceptions=ref(false)
 const view=ref<any>(), ticket=ref<any>(), busy=ref(false), error=ref(''), note=ref(''), devices=ref(false)
 const action=ref(''), target=ref(''), reason=ref(''), checked=ref(false)
@@ -67,9 +79,9 @@ onUnmounted(()=>{generation++;document.removeEventListener('visibilitychange',sy
 <FeatureWorkspace :page="5">
 
 <main class="execution">
-  <header><h2>{{tr('执行与交接','Execution and handoffs')}}</h2>
+  <header><h2>{{tr('任务执行与设备交接','Task execution and device handoffs')}}</h2>
     <input type="search" v-model="query" :aria-label="tr('搜索任务号或标题','Find a task')" :placeholder="tr('搜索任务号或标题','Find a task')" />
-    <label><input type="checkbox" v-model="exceptions"/> {{tr('只看异常','Exceptions only')}}</label>
+    <label><input type="checkbox" v-model="exceptions"/> {{tr('只看需关注的任务','Needs attention only')}}</label>
     <button :disabled="busy" @click="clearForm();load()">{{tr('刷新','Refresh')}}</button>
     <button @click="devices=true">{{tr('管理设备','Manage devices')}}</button>
   </header>
@@ -77,7 +89,8 @@ onUnmounted(()=>{generation++;document.removeEventListener('visibilitychange',sy
   <div class="layout">
     <aside>
       <button v-for="t in filtered" :key="t.id" :aria-current="t.id===selected" :disabled="busy" @click="choose(t.id)">
-        <small>{{t.number}} · {{label(t.status)}}</small><br>{{t.title}}
+        <small>{{t.number}} · {{label(t.status)}}</small>
+        <small v-if="attention(t)" class="attention">{{attention(t)}}</small><br>{{t.title}}
       </button><p v-if="!filtered.length">{{tr('没有可见任务','No visible tasks')}}</p>
     </aside>
     <article v-if="view && current">
@@ -168,6 +181,7 @@ onUnmounted(()=>{generation++;document.removeEventListener('visibilitychange',sy
 </template>
 <style scoped>
 
+aside button .attention{color:#995517;font-weight:600;margin-left:6px}
 nav{margin-bottom:12px}nav a{color:#176955}header,form,nav{display:flex;flex-wrap:wrap;align-items:center;gap:10px}h2{margin-right:auto}
 .layout{display:grid;grid-template-columns:minmax(215px,28%) minmax(0,1fr);gap:14px}
 aside{display:flex;flex-direction:column;gap:8px;max-height:74vh;overflow:auto}

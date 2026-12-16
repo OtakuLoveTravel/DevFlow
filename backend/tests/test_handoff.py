@@ -330,6 +330,22 @@ def test_local_handoff_checker_never_confirms_dirty_or_unsynced(monkeypatch):
     assert check('other', commit) == 'BRANCH_MISMATCH'
 
 
+def test_execution_attention_explains_pending_transfer(mcp_db, active):
+    from fastapi import Response
+    from task_center.feature05 import overview
+
+    def task():
+        with mcp_db['factory']() as db:
+            rows = overview(Response(), db, mcp_db['admin'])['items']
+            return next(row for row in rows if row['id'] == active['task_id'])
+
+    assert task()['attention_reason'] is None
+    stop_args(mcp_db['token'], active)
+    row = task()
+    assert row['exception'] and row['attention_reason'] == 'pending_handoff'
+    assert 'main.py' not in str(row)
+
+
 def test_office_waits_for_handoff_without_leaking_evidence(mcp_db, active):
     from task_center.team_flow import build_team_flow
     def desk():

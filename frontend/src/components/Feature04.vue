@@ -84,7 +84,7 @@ onMounted(load)
 
 <section class="f04">
  <div class="tool-strip">
-    <nav><button v-for="t in ['activity','report','risks']" :key="t" :aria-pressed="tab===t" @click="tab=t">{{label(t)}}</button></nav>
+    <nav><button v-for="t in ['activity','risks','report']" :key="t" :aria-pressed="tab===t" @click="tab=t">{{label(t)}}</button></nav>
     <header class="line">
   <h2>{{tr('活动与交付分析','Activity and delivery')}}</h2>
   <select v-model="project" :aria-label="tr('项目','Project')"><option v-for="p in projects" :key="p.id" :value="p.id">{{p.name}}</option></select>
@@ -109,7 +109,7 @@ onMounted(load)
   <template v-if="brief&&tab==='report'">
    <div class="line">
     <strong>{{brief.team?tr('团队','Team'):tr('个人','Personal')}} · {{brief.start}} → {{brief.end_exclusive}} {{tr('（不含）','(exclusive)')}}</strong>
-    <button v-if="!key" class="primary" :disabled="busy" @click="write('/briefs'+query(params))">{{tr('保存快照','Save snapshot')}}</button>
+    <button v-if="!key" class="primary" :disabled="busy" @click="write('/briefs'+query(params))">{{tr('保存证据快照','Save evidence snapshot')}}</button>
     <button v-for="fmt in ['docx','xlsx','pptx','txt']" :key="fmt" @click="saveFile(fmt)">{{fmt==='txt'?tr('晨会提纲','Stand-up'):fmt.toUpperCase()}}</button>
    </div>
    <small>{{tr('按发生时间归集证据，状态和下一步以查询时为准。预览不保存、不发信。','Evidence uses event time. Status and next steps reflect query time. Preview does not save or send.')}}</small>
