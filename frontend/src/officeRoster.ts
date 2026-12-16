@@ -48,7 +48,7 @@ export function appearance(id:string){
 }
 
 // 逻辑像素与 OfficeMap 中的工位尺寸共用，分组之间保留通行空间。
-const seatWidth=148, rowHeight=156, passage=64, hall=64, spine=60, serviceWidth=254
+const seatWidth=148, rowHeight=156, passage=64, hall=64
 function divide<T>(items:T[],capacity:number){
  const count=Math.ceil(items.length/capacity)
  return Array.from({length:count},(_,i)=>items.slice(
@@ -65,18 +65,12 @@ export function isLead(d:OfficeDesk,teamId:string){
 
 export function floorPlan<D extends OfficeDesk>(desks:D[],department:string){
  const zones=new Map<string,Zone<D>>()
- const suites:Zone<D>[]=[]
- const addSuite=(area:Area)=>suites.push({id:'@'+area,name:'',area,people:[]})
- if(!department&&desks.length){
-  addSuite('manager')
-  addSuite('general')
-  addSuite('owner')
- }
+ const suites=new Map<Area, Zone<D>>()
  for(const desk of desks){
   const job=desk.profile?.position
   if(job&&job!=='lead'){
-   if(!suites.some(s=>s.area===job))addSuite(job)
-   suites.find(s=>s.area===job)!.people.push(desk)
+   if(!suites.has(job))suites.set(job,{id:'@'+job,name:'',area:job,people:[]})
+   suites.get(job)!.people.push(desk)
    continue
   }
   const teams=desk.profile?.teams??[]
@@ -88,7 +82,7 @@ export function floorPlan<D extends OfficeDesk>(desks:D[],department:string){
  }
  function makeRooms(zone:Zone<D>,zoneIndex:number){
   const normal=zone.area==='office'
-  const parts=zone.people.length?divide(zone.people,normal?12:4):[[] as D[]]
+  const parts=divide(zone.people,normal?12:4)
   return parts.map((people,index)=>{
    const leads=normal?people.filter(d=>isLead(d,zone.id)):[]
    const others=people.filter(d=>!leads.includes(d))
@@ -97,20 +91,22 @@ export function floorPlan<D extends OfficeDesk>(desks:D[],department:string){
     return {lead:leads.includes(members[0]),width:cols*seatWidth,rows:divide(members,cols)}
    })
    const width=Math.max(normal?276:310,pods.reduce((sum,p)=>sum+p.width,0)+passage*(pods.length-1)+106)
-   const height=Math.max(1,...pods.map(p=>p.rows.length))*rowHeight+148
+   const height=Math.max(1,...pods.map(p=>p.rows.length))*rowHeight+222
    return {...zone,zoneIndex,people,pods,width,height,number:index+1,total:parts.length}
   })
  }
  // 入口靠近来访区。管理办公室在远侧，部门内均分房间和桌组。
- const executive=suites.filter(s=>s.area!=='reception').flatMap(makeRooms)
- const reception=suites.filter(s=>s.area==='reception').flatMap(makeRooms)
+ const executive=(['manager','general','owner'] as const).flatMap(area=>suites.get(area)??[]).flatMap(makeRooms)
+ const reception=suites.has('reception')?makeRooms(suites.get('reception')!,0):[]
  const rooms=[...zones.values()].sort((a,b)=>b.people.length-a.people.length||a.id.localeCompare(b.id)).flatMap(makeRooms)
- const gap=8,shared=serviceWidth
+ const gap=8
  function arrange(columns:number){
   const strips=[...divide(executive,Math.max(3,columns)),...divide(rooms,columns),...divide(reception,columns)]
   const widths=strips.map(strip=>strip.reduce((w,r)=>w+r.width+gap,-gap))
   const breadth=Math.max(0,...widths)
-  const width=shared+spine+breadth
+  // 一条横向走道可连接上下两排房间，更多排才需要纵向通道。
+  const spine=strips.length>2?60:0
+  const width=spine+breadth
   const corridors:number[]=[]
   let height=0
   const positioned=strips.flatMap((strip,i)=>{
@@ -118,7 +114,7 @@ export function floorPlan<D extends OfficeDesk>(desks:D[],department:string){
    const stripHeight=Math.max(...strip.map(room=>room.height))
    const spare=breadth-widths[i]
    const row=reverse?[...strip].reverse():strip
-   let x=shared+spine
+   let x=spine
    const result=row.map((room,j)=>{
     const roomWidth=j===row.length-1?width-x:
      room.width+Math.floor(spare*room.width/(widths[i]-gap*(row.length-1)))
@@ -134,8 +130,7 @@ export function floorPlan<D extends OfficeDesk>(desks:D[],department:string){
   })
   // 宽屏下同时考虑外框比例和总面积，减少缩放后的空白。
   const score=Math.max(width/2,height)*.6+Math.sqrt(width*height/2)*.4
-  return {rooms:positioned,width,height,score,corridors,shared,spine,hall,departments:zones.size,
-   hasReception:reception.length>0}
+  return {rooms:positioned,width,height,score,corridors,spine,hall,departments:zones.size}
  }
  let best=arrange(1)
  for(let n=2;n<=Math.max(rooms.length,executive.length,reception.length);n++){

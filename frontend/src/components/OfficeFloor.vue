@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import {computed} from 'vue'
 import {locale,t} from '../i18n'
-import type {OfficeDesk} from '../office'
+import {deskMood} from '../officeMood'
+import type {OfficeDesk,OfficeHandoff} from '../office'
 import {deskState} from '../officeMotion'
 import {groupDesks,layoutFor,type Preferences} from '../officeRoster'
 import OfficeMap from './OfficeMap.vue'
 import OfficePortrait from './OfficePortrait.vue'
 
-const props=defineProps<{desks:OfficeDesk[];department:string;settings:Preferences;masked:boolean}>()
+const props=defineProps<{desks:OfficeDesk[];handoffs?:OfficeHandoff[];authorized?:OfficeHandoff[];department:string;settings:Preferences;masked:boolean}>()
 defineEmits<{select:[id:string]}>()
 const tr=(zh:string,en:string)=>locale.value==='en-US'?en:zh
 const layout=computed(()=>layoutFor(props.masked?'compact':props.settings.layout,props.desks))
@@ -29,7 +30,7 @@ const rows=computed(()=>props.desks.map((d,index)=>{
  const state=blocked?'blocked':review?'review':deskState(d)
  const status={
   blocked:t('阻塞'),review:t('待验收'),typing:t('进行中'),ready:tr('排队中','Queued'),
-  waiting:tr('等待中','Waiting'),idle:tr('暂无任务','No tasks'),unknown:tr('状态未知','Unknown')
+  waiting:tr('等待中','Waiting'),idle:tr('摸鱼中','On a break'),unknown:tr('状态未知','Unknown')
  }[state]
  return {...d,state,label:status,item,blocked,review,name:props.masked?t('工位')+' '+(index+1):d.name}
 }))
@@ -49,12 +50,12 @@ const stats=computed(()=>[
    <small v-if="layout==='map'">{{tr('每人一席，点击工位查看工作队列','One desk per person · Select a desk to view work')}}</small>
    <small v-if="layout==='teams'">{{tr('跨部门成员分区展示，人数按账号去重','Shared members appear in each team and count once overall')}}</small>
   </header>
-  <OfficeMap v-if="layout==='map'&&rows.length" :rows="rows" :department="department" :settings="settings" @select="$emit('select',$event)"/>
+  <OfficeMap v-if="layout==='map'&&rows.length" :rows="rows" :handoffs="handoffs" :authorized="authorized" :department="department" :settings="settings" @select="$emit('select',$event)"/>
   <section v-for="group in layout==='map'?[]:groups" :key="group.id" class="zone">
    <h3 v-if="layout==='teams'">{{group.name||tr('未显示部门','No visible team')}} <small>{{group.people.length}}</small></h3>
    <div class="people">
     <button v-for="d in group.people" :key="d.id" type="button" :disabled="masked" @click="$emit('select',d.id)">
-      <div class="avatar"><OfficePortrait :uid="masked?d.name:d.id" :name="d.name" :theme="settings.theme" :portrait="masked?'pixel':settings.portrait" :working="!!d.current"/></div>
+      <div class="avatar"><OfficePortrait :mood="masked?undefined:deskMood(d)" :uid="masked?d.name:d.id" :name="d.name" :theme="settings.theme" :portrait="masked?'pixel':settings.portrait" :working="!!d.current"/></div>
       <div class="person">
        <div class="name"><strong>{{d.name}}</strong><span :class="d.state">{{d.label}}</span></div>
        <small v-if="!masked">{{assignment(d,layout==='teams'?group.id:department)}}</small>

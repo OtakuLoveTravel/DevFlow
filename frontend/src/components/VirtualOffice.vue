@@ -376,7 +376,7 @@ onUnmounted(()=>{
    <div class="empty" v-if="memberView&&!desks.length&&all.length">{{t('没有符合条件的工位')}} <button @click="clearFilters">{{t('清除筛选')}}</button></div>
    <OfficeDecisions v-if="!screen&&point<0" :snapshot="snapshot" @task="open"
     @execution="id=>router.push({path:'/feature-05',query:{task:id}})"/>
-   <OfficeFloor v-if="view==='floor'||(screen&&view!=='scene')" :desks="desks" :department="department" :settings="settings" :masked="screen" @select="inspect"/>
+   <OfficeFloor v-if="view==='floor'||(screen&&view!=='scene')" :desks="desks" :handoffs="screen?[]:events" :authorized="screen?[]:snapshot.handoffs" :department="department" :settings="settings" :masked="screen" @select="inspect"/>
    <OfficeDirectory v-else-if="!screen&&view!=='scene'" :snapshot="snapshot" :desks="desks" :projects="store.projectOptions.map(p=>({id:p.id,name:p.name}))" :lanes="view==='projects'" :positions="view==='positions'" @select="inspect" @open="open"/>
    <OfficeScene v-else :key="String(screen)" :desks="visible"
     :matches="desks.length===all.length?undefined:desks.map(d=>d.id)"

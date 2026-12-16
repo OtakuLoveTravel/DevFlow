@@ -1,34 +1,40 @@
 <script setup lang="ts">
 import {computed,ref,onMounted,onUnmounted,nextTick,watch} from 'vue'
 import {locale,t} from '../i18n'
-import type {OfficeDesk} from '../office'
+import type {OfficeDesk,OfficeHandoff} from '../office'
 import {floorPlan,type Preferences} from '../officeRoster'
 import OfficeFurniture from './OfficeFurniture.vue'
-import OfficeCommons from './OfficeCommons.vue'
+import {windowPane,shelf,officeSofa,printerCabinet} from '../officeArt'
+import {deskMood,moodLabel} from '../officeMood'
+import OfficeWalker from './OfficeWalker.vue'
+import {useMapTrips} from '../officeMapTrips'
 import OfficePortrait from './OfficePortrait.vue'
 
 type Seat=OfficeDesk & {state:string;label:string}
-const props=defineProps<{rows:Seat[];settings:Preferences;department:string}>()
+const props=defineProps<{rows:Seat[];handoffs?:OfficeHandoff[];authorized?:OfficeHandoff[];settings:Preferences;department:string}>()
 defineEmits<{select:[id:string]}>()
 const tr=(zh:string,en:string)=>locale.value==='en-US'?en:zh
 const plan=computed(()=>floorPlan(props.rows,props.department))
 const titles=computed(()=>({
  owner:tr('老板办公室','Owner’s office'),general:tr('总经理办公室','General manager'),
- manager:tr('经理办公室','Manager’s office'),reception:tr('前台','Reception'),office:tr('普通办公区','Open office')
+ manager:tr('经理办公室','Manager’s office'),reception:tr('前台','Reception'),office:tr('未显示部门','No visible team')
 }))
-const amenities=computed(()=>{
- const slots=Math.max(1,Math.min(5,Math.floor(plan.value.height/208)))
- return Array.from({length:slots},(_,i)=>{
-  const end=slots-i
-  if(end===1)return plan.value.hasReception?'waiting':'reception'
-  return end%2===0?'meeting':'lounge'
- })
-})
+const canvas=ref<HTMLElement>()
 const viewport=ref<HTMLElement>()
 const width=ref(0),height=ref(0),manual=ref<number|null>(null)
 const fit=computed(()=>Math.min((width.value-24)/plan.value.width,(height.value-24)/plan.value.height))
 const scale=computed(()=>manual.value??(width.value?Math.max(.01,Math.min(1.5,fit.value)):1))
 const percent=computed(()=>Math.round(scale.value*100))
+const {trips,replay,finish,latest,reduced}=useMapTrips(props,canvas,scale,plan)
+function sending(id:string){return trips.value.find(t=>t.event.from_id===id)}
+function status(d:Seat){
+ const trip=sending(d.id)
+ if(trip)return trip.arrived?tr('返回工位','Returning'):tr('递送中','Delivering')
+ if(trips.value.some(t=>t.event.to_id===d.id&&t.arrived))return tr('已接收','Received')
+ if(d.profile?.active===false)return tr('已停用','Disabled')
+ const mood=moodLabel(deskMood(d),locale.value==='en-US')
+ return mood&&mood!==d.label?d.label+' · '+mood:d.label
+}
 let observer:ResizeObserver
 onMounted(()=>{
  observer=new ResizeObserver(([entry])=>{
@@ -87,124 +93,148 @@ function role(d:Seat,teamId:string){
 </script>
 <template>
  <div class="map-tools">
-  <span>{{tr('办公区域分布图','Office floor plan')}} · {{plan.departments}} {{tr('个部门分区','team zones')}} · {{plan.rooms.length}} {{tr('间办公室','rooms')}}</span>
+  <span>{{tr('工位分布图','Office floor plan')}} · {{plan.rooms.length}} {{tr('间办公室','rooms')}}</span>
   <button :aria-label="tr('缩小','Zoom out')" :disabled="scale<=.01" @click="zoom(scale/1.25)">−</button>
   <button :title="tr('恢复原始大小','Actual size')" @click="zoom(1)">{{percent}}%</button>
   <button :aria-label="tr('放大','Zoom in')" :disabled="scale>=3" @click="zoom(scale*1.25)">+</button>
   <button @click="zoom(null)">{{tr('适应全图','Fit all')}}</button>
+  <button v-if="latest&&!reduced" :disabled="!!trips.length" @click="replay">{{tr('回放最近交接','Replay last handoff')}}</button>
+  <small v-if="trips.length" role="status">{{trips[0].event.number}} · {{rows.find(d=>d.id===trips[0].event.from_id)?.name}} → {{rows.find(d=>d.id===trips[0].event.to_id)?.name}}<template v-if="trips.length>1"> +{{trips.length-1}}</template></small>
   <details><summary>{{tr('如何归座','Seating rules')}}</summary>
-   <p>{{tr('在「团队与项目」的成员职责说明中单独写一行“职务：总经理”。可填写老板、总经理、经理、主管或前台。部门负责人默认归入主管区。未指定职务的管理办公室保留空房。','In a member’s responsibilities, add a separate line such as “Job title: General Manager”. Titles include Owner, General Manager, Manager, Supervisor and Receptionist. Team leads sit in the supervisor area by default.')}}</p>
+   <p>{{tr('在「团队与项目」的成员职责说明中单独写一行“职务：总经理”。可填写老板、总经理、经理、主管或前台。只显示有成员的房间。','In a member’s responsibilities, add a separate line such as “Job title: General Manager”. Titles include Owner, General Manager, Manager, Supervisor and Receptionist. Only occupied rooms are shown.')}}</p>
   </details>
  </div>
- <div class="viewport" ref="viewport" tabindex="0" :aria-label="tr('办公区域分布图','Office floor plan')"
+ <div class="viewport" ref="viewport" tabindex="0" :aria-label="tr('工位分布图','Office floor plan')"
   @wheel="wheel" @pointerdown="start" @pointermove="move" @pointerup="stop" @pointercancel="stop"
   @keydown.+.prevent="zoom(scale*1.25)" @keydown.-.prevent="zoom(scale/1.25)">
   <div class="extent" :style="{width:plan.width*scale+'px',height:plan.height*scale+'px'}">
-   <div class="plan" :style="{transform:'scale('+scale+')',width:plan.width+'px',height:plan.height+'px'}">
-    <div class="commons" v-if="plan.shared" :style="{width:plan.shared+'px'}">
-     <OfficeCommons v-for="(kind,i) in amenities" :key="i" :kind="kind"/>
-    </div>
-    <div class="spine" :style="{left:plan.shared+'px',width:plan.spine+'px'}"></div>
-    <div v-for="(y,index) in plan.corridors" :key="y" class="hall" :style="{top:y+'px',height:plan.hall+'px',left:plan.shared+'px'}">
-     <b>{{index+1}}</b><span>{{tr('主走廊','Corridor')}}</span>
-     <span v-if="index===plan.corridors.length-1">{{tr('← 入口与接待','← Entrance')}}</span>
-    </div>
+   <div ref="canvas" class="plan" :class="settings.theme" :style="{transform:'scale('+scale+')',width:plan.width+'px',height:plan.height+'px'}">
+
     <section v-for="room in plan.rooms" :key="room.id+'-'+room.number" class="room" :class="{reverse:room.reverse}"
-     :data-zone="room.zoneIndex%5" :data-area="room.area"
+     :data-area="room.area"
      :style="{left:room.x+'px',top:room.y+'px',width:room.width+'px',height:room.height+'px'}">
      <header>
-      <strong>{{room.area==='office'?room.name||tr('普通办公区','Open office'):titles[room.area]}}</strong>
+      <svg v-if="room.width>=700" aria-hidden="true" class="window first" viewBox="-4 0 200 74" v-html="windowPane"/>
+      <svg v-if="room.width>=760||room.width>=510&&room.width<700" class="bookcase" viewBox="0 0 114 69" aria-hidden="true" v-html="shelf"/>
+      <strong>{{room.area==='office'?room.name||titles.office:titles[room.area]}}</strong>
       <span v-if="room.total>1">{{tr('第','Room ')}}{{room.number}}{{tr('室','')}}</span>
       <b v-if="room.people.length">{{room.people.length}} {{tr('人','seats')}}</b>
-      <span v-else>{{tr('未入座','Unoccupied')}}</span>
+      <svg v-if="room.width>=800||room.width>=600&&room.width<700" class="noticeboard" viewBox="0 0 96 60" aria-hidden="true">
+       <rect x="2" y="3" width="92" height="54" rx="4" fill="#c89a68" stroke="#906442" stroke-width="4"/>
+       <g transform="rotate(-6 25 27)">
+        <path fill="#fff9e8" d="M10 10h30v36H10z"/>
+        <path d="M15 20h19m-19 6h17m-17 6h12" stroke="#7a9ca1" stroke-width="3"/>
+        <circle cx="26" cy="11" r="3" fill="#c85540"/>
+       </g>
+       <path fill="#ffe28b" d="M48 12h17v16H48z"/>
+       <path fill="#b4dace" d="M69 12h16v16H69z"/>
+       <path d="M49 34h33v13H49z" fill="#f8eee1" transform="rotate(6 65 40)"/>
+       <circle cx="65" cy="34" r="2.5" fill="#42716e"/>
+      </svg>
+      <svg aria-hidden="true" class="window" viewBox="-4 0 200 74" v-html="windowPane"/>
      </header>
      <div class="desks">
       <OfficeFurniture v-if="room.lounge" kind="sofa" class="visitors"/>
-      <OfficeFurniture v-if="!room.people.length" kind="suite" class="vacant"/>
-      <div class="pod" :class="{lead:pod.lead}" v-for="(pod,i) in room.pods" :key="i" :style="{width:pod.width+'px'}">
-       <small v-if="room.area==='office'" class="area-label">{{pod.lead?tr('主管区','Team leads'):tr('普通办公区','Open office')}}</small>
+
+      <div class="pod" v-for="(pod,i) in room.pods" :key="i" :style="{width:pod.width+'px'}">
        <div class="bench" v-for="(members,j) in pod.rows" :key="j">
-        <button v-for="d in members" :key="d.id" class="station" :class="d.state" @click="$emit('select',d.id)"
-         :title="[d.name,role(d,room.id),d.label,d.current?.title,...d.profile?.teams.map(team=>team.name)??[]].filter(Boolean).join(' · ')">
-         <OfficePortrait :uid="d.id" :name="d.name" :theme="settings.theme" :portrait="settings.portrait" :working="!!d.current"/>
+        <button v-for="d in members" :key="d.id" class="station" :data-uid="d.id" :class="d.state" @click="$emit('select',d.id)"
+         :title="[d.name,role(d,room.id),status(d),d.current?.title,...d.profile?.teams.map(team=>team.name)??[]].filter(Boolean).join(' · ')">
+         <OfficePortrait :mood="deskMood(d)" :away="!!sending(d.id)" :uid="d.id" :name="d.name" :theme="settings.theme" :portrait="settings.portrait" :working="!!d.current"/>
          <span class="plate"><strong>{{d.name}}</strong><small>{{role(d,room.id)}}</small></span>
-         <span class="status">{{d.label}}</span>
+         <span class="status">{{status(d)}}</span>
         </button>
        </div>
       </div>
      </div>
       <OfficeFurniture v-if="room.width>680&&room.area!=='office'" kind="shelf" class="shelf"/>
-     <div class="door"></div>
-     <svg class="plant" viewBox="0 0 54 70" aria-hidden="true">
+     <div v-if="plan.rooms.length>1" class="door"></div>
+     <template v-if="plan.rooms.length===1">
+      <svg v-if="room.width>=450" class="couch" viewBox="0 0 250 112" aria-hidden="true">
+       <g v-html="officeSofa"/>
+       <ellipse cx="210" cy="99" rx="32" ry="9" fill="#70452028"/>
+       <path d="M210 69v24m-22 5 22-11 22 11" stroke="#825838" stroke-width="8" stroke-linecap="round"/>
+       <ellipse cx="210" cy="63" rx="37" ry="22" fill="#9a6743"/>
+       <ellipse cx="210" cy="57" rx="37" ry="22" fill="#f4be7c"/>
+       <g transform="rotate(12 220 55)">
+        <rect x="209" y="44" width="21" height="25" rx="2" fill="#547f91"/>
+        <path d="M211 65h18m-15-15h11" stroke="#fff1d2" stroke-width="3"/>
+       </g>
+       <circle cx="186" cy="55" r="4" fill="none" stroke="#fff7e7" stroke-width="3"/>
+       <rect x="189" y="45" width="15" height="17" rx="4" fill="#fff7e7"/>
+       <ellipse cx="196.5" cy="46" rx="6" ry="3" fill="#734932"/>
+      </svg>
+      <OfficeFurniture v-if="room.width>=630" kind="water" class="cooler"/>
+      <svg class="printer" viewBox="0 -6 145 114" aria-hidden="true" v-html="printerCabinet"/>
+     </template>
+     <svg v-if="plan.rooms.length>1" class="plant" viewBox="0 0 54 70" aria-hidden="true">
       <ellipse cx="27" cy="64" rx="22" ry="5" fill="#17271422"/>
       <path d="M27 44Q-10 38 4 21Q24 20 27 44M27 41Q7 4 26 3Q43 6 27 41" fill="#438f6b"/>
       <path d="M26 44Q34 8 52 18Q55 38 26 44" fill="#83b465"/>
       <path d="M12 39H43L39 63H16Z" fill="#b86b49"/><rect x="10" y="38" width="35" height="7" rx="3" fill="#e6976f"/>
      </svg>
     </section>
+    <OfficeWalker v-for="trip in trips" :key="trip.event.id" :path="trip.path" :uid="trip.event.from_id" :direction="trip.direction"
+      @arrived="trip.arrived=true" @done="finish(trip.event.id)"/>
    </div>
   </div>
  </div>
 </template>
 <style scoped>
 .map-tools{display:flex;gap:5px;align-items:center;flex-wrap:wrap;font-size:13px;margin:6px 0 10px}
+.map-tools small{max-width:100%}
 .map-tools details[open]{flex-basis:100%}
 .map-tools summary{cursor:pointer;color:var(--accent)}
 .map-tools span{margin-inline-end:auto;font-weight:600}
 button{color:inherit;font:inherit;cursor:pointer}
 .map-tools button{border:1px solid var(--edge);border-radius:6px;background:var(--tile);padding:4px 10px;min-width:32px;min-height:32px}
 button:disabled{opacity:.5}
-.viewport{overflow:auto;height:clamp(370px,57vh,720px);display:flex;position:relative;cursor:grab;user-select:none;border-radius:9px;background:radial-gradient(var(--edge) 1px,transparent 1px) 0 0 / 14px 14px,var(--desk);overscroll-behavior:contain}
+.viewport{overflow:auto;height:clamp(370px,57vh,720px);display:flex;position:relative;cursor:grab;user-select:none;border-radius:9px;background:var(--desk);overscroll-behavior:contain}
 .viewport:active{cursor:grabbing}
 .extent{position:relative;margin:auto;flex:none;overflow:clip}
-.plan{position:absolute;transform-origin:0 0;background:var(--desk)}
-.commons{position:absolute;inset:0 auto 0 0;display:grid;grid-auto-rows:1fr;gap:8px}
-.spine,.hall{position:absolute;background:var(--desk);display:flex;align-items:center;color:var(--muted)}
-.spine{top:0;bottom:0;justify-content:center}
-.spine:after{content:'';height:100%;border-left:2px dashed var(--muted);opacity:.35}
-.hall{right:0;gap:17px;font-size:17px;letter-spacing:3px}
-.hall b{display:grid;place-items:center;background:var(--muted);color:var(--tile);width:32px;height:32px;margin-left:14px;border-radius:50%;letter-spacing:0}
-.hall:after{content:'';flex:1;border-top:2px dashed currentColor;opacity:.4}
-.room{--zone:#367e79;box-sizing:border-box;position:absolute;display:flex;flex-direction:column;
- border:5px solid var(--muted);border-radius:6px;overflow:visible;
- background:repeating-linear-gradient(0deg,transparent 0 29px,#8c754310 29px 30px),var(--tile)}
-.room[data-area="owner"]{--zone:#896030}
-.room[data-zone="1"]{--zone:#476da2}
-.room[data-zone="2"]{--zone:#905779}
-.room[data-zone="3"]{--zone:#916428}
-.room[data-zone="4"]{--zone:#607839}
+.plan{position:absolute;transform-origin:0 0;--wood:url(../officeWood.svg);background:var(--wood)}
+.plan.night{--wood:linear-gradient(#241d29aa,#241d29aa),url(../officeWood.svg)}
+.night .window{filter:brightness(.7) saturate(.8)}
+.room{--zone:var(--accent);box-sizing:border-box;position:absolute;display:flex;flex-direction:column;
+ border:5px solid transparent;overflow:visible;
+ background:none}
 .reverse{flex-direction:column-reverse}
-.door{position:absolute;bottom:-6px;left:50%;width:78px;height:8px;background:var(--desk);transform:translateX(-50%);border-inline:5px solid var(--muted)}
+.door{position:absolute;bottom:-6px;left:50%;width:78px;height:8px;background:none;transform:translateX(-50%);border-inline:5px solid var(--muted)}
 .door:after{content:'';position:absolute;bottom:5px;left:0;width:38px;height:34px;border-left:4px solid var(--muted);border-top:1px solid var(--edge);border-radius:0 100% 0 0}
 .reverse .door{top:-6px;bottom:auto;transform:translateX(-50%) rotate(180deg)}
-header{display:flex;align-items:center;gap:8px;padding:0 12px;height:45px;background:var(--paper);border-left:9px solid var(--zone);color:var(--ink);font-size:18px}
-header:after{content:'';flex:1;min-width:32px;max-width:210px;height:24px;margin-left:auto;background:repeating-linear-gradient(90deg,#acdbec 0 34px,#fff 34px 37px);border:2px solid var(--edge);border-radius:3px}
+header{display:flex;align-items:center;gap:8px;padding:0 12px;height:66px;box-sizing:border-box;background:var(--paper);border-bottom:5px solid #ac805e;color:var(--ink);font-size:18px}
+.window{width:156px;max-width:44%;margin-left:auto;flex:none}
+.window.first{margin-left:0;margin-right:auto}
+.bookcase,.noticeboard{width:88px;flex:none;pointer-events:none}
+.bookcase{margin-right:auto}
+.noticeboard{margin-left:auto}
+.couch,.printer,.cooler{position:absolute;pointer-events:none;bottom:-53px}
+.couch{width:160px;left:20px}
+.printer{width:94px;right:20px}
+.cooler{width:118px;right:108px}
+.reverse header{border-top:5px solid #ac805e;border-bottom:none}
 header strong{min-width:0}
 header span,header b{flex:none;font-size:15px}
 header b{background:var(--zone);color:white;padding:1px 10px;border-radius:7px}
 strong,small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block}
 .plant{position:absolute;width:38px;bottom:10px;right:7px}
 .reverse .plant{top:10px;bottom:auto}
-.desks{flex:1;display:flex;align-items:center;justify-content:space-evenly;gap:64px;padding:12px 0 43px}
-.reverse .desks{padding:43px 0 12px}
+.desks{flex:1;display:flex;align-items:center;justify-content:space-evenly;gap:64px;padding:56px 0 58px}
+.reverse .desks{padding:58px 0 56px}
 .shelf{position:absolute;top:65px;right:12px;width:94px}
 .reverse .shelf{top:auto;bottom:66px}
 .visitors{width:190px;max-height:144px}
-.vacant{width:216px;max-height:150px}
-.pod.lead{outline:2px solid var(--zone)}
-.area-label{text-align:center;font-size:13px;font-weight:600;line-height:22px;letter-spacing:1px}
-.lead .area-label{background:var(--zone);color:white;border-radius:9px 9px 0 0}
-.pod{background:var(--paper);border-radius:10px;box-shadow:0 0 0 2px var(--edge)}
+
 .bench{display:flex;justify-content:center;position:relative;height:156px}
-.bench:before{content:'';position:absolute;left:8px;right:8px;top:70px;height:20px;border-radius:4px;background:var(--edge);border-bottom:4px solid var(--muted);opacity:.8}
-.bench+.bench{box-shadow:inset 0 3px var(--edge)}
 .station{position:relative;width:148px;height:156px;padding:0;border:0;background:none;display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:10px}
 .station:hover,.station:focus-visible,.map-tools button:enabled:hover{outline:2px solid var(--accent)}
 .station .portrait{width:102px;flex:none}
-.plate{box-sizing:border-box;width:136px;border-radius:7px;background:var(--tile);border:1px solid var(--edge);line-height:1.35;padding:2px 4px;font-size:15px}
+.plate{box-sizing:border-box;width:136px;line-height:1.35;padding:2px 4px 0;font-size:15px}
 small{color:var(--muted);font-size:12px}
-.status{font-size:12px;line-height:19px;color:var(--muted);font-weight:600}
-.typing .status{color:var(--accent)}
-.blocked .status,.review .status{color:var(--alert)}
+.station .plate,.station .plate small,.station .status{color:#443326}
+.night .station .plate,.night .station .plate small,.night .station .status{color:#fff7ea}
+.status{white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:19px;color:var(--muted);font-weight:600}
+.station.typing .status{color:var(--accent)}
+.station.blocked .status,.station.review .status{color:var(--alert)}
 .status:before{content:'';display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%;margin-right:4px}
 </style>

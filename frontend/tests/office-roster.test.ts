@@ -71,8 +71,9 @@ it('管理办公室按职务归座，权限管理员不会被当作老板',async
  const office=rooms.find(r=>r.area==='office')!
  expect(office.people.map(d=>d.id)).toEqual(['admin','lead'])
  expect(office.pods.find(p=>p.lead)?.rows[0][0].id).toBe('lead')
- const html=await render([admin])
- for(const label of ['前台','饮水机','茶歇区','会议室','普通办公区','经理办公室','总经理办公室','老板办公室']){
+ const html=await render(staff)
+ expect(html).not.toMatch(/主管区|普通办公区|area-label|data-zone/)
+ for(const label of ['前台','经理办公室','总经理办公室','老板办公室']){
   expect(html).toContain(label)
  }
 })
@@ -84,4 +85,34 @@ it('13 人均分为相邻两室，房门通向走廊，每桌组不超过六人'
   expect(corridors).toContain(room.reverse?room.y-hall:room.y+room.height)
   expect(room.pods.every(pod=>pod.rows.flat().length<=6)).toBe(true)
  }
+})
+
+
+it('无职务的成员保留工位，空房间和公共区域不留占位',async()=>{
+ const staff=Array.from({length:7},(_,i)=>desk(String(i)))
+ const plan=floorPlan(staff,'')
+ expect(plan.rooms.map(r=>r.id)).toEqual(['dev'])
+ expect(plan.rooms[0]).toMatchObject({x:0,y:0,width:plan.width})
+ expect(plan.height).toBe(plan.rooms[0].height+plan.hall)
+ const map=(await render(staff)).split('</details>').pop()
+ for(const name of ['bookcase','noticeboard','printer','couch','cooler'])expect(map).toContain('class="'+name+'"')
+ const small=await render([desk('solo')])
+ expect(small).toContain('class="printer"')
+ expect(small).not.toMatch(/class="(bookcase|noticeboard|couch|cooler)"/)
+ expect(map).not.toMatch(/未入座|茶歇区|饮水机|会议室|经理办公室|老板办公室|data-area="reception"|class="commons"/)
+ expect(floorPlan([],'').rooms).toEqual([])
+})
+
+it('前台与办公室随可见成员增减，多条横走道之间预留纵向通路',()=>{
+ const staff=[desk('reception'),desk('owner'),desk('member')]
+ staff[0].profile!.position='reception'
+ staff[1].profile!.position='owner'
+ const plan=floorPlan(staff,'')
+ expect(plan.rooms.map(r=>r.area)).toEqual(['owner','office','reception'])
+ expect(plan.corridors).toHaveLength(2)
+ expect(plan.spine).toBeGreaterThan(0)
+ expect(plan.rooms.every(r=>r.x>=plan.spine)).toBe(true)
+ const filtered=floorPlan(staff.slice(1),'dev')
+ expect(filtered.rooms.map(r=>r.area)).toEqual(['owner','office'])
+ expect(filtered.spine).toBe(0)
 })
