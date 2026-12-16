@@ -6,7 +6,9 @@
 
 **DevFlow is a self-hosted workspace for developers and small teams.** Turn meeting notes into tasks, coordinate people and AI agents in a virtual office, and trace a reported result back to the delivery and the person who reviewed it.
 
-![DevFlow 虚拟办公室，按部门展示工位、正在处理的任务和需要协调的事项](docs/assets/tour/office-scene.png)
+![DevFlow 虚拟办公室，按部门展示工位、正在处理的任务和需要协调的事项](docs/assets/ui/office-scene-68ede97159.png)
+
+[浏览新版界面导览](docs/screenshots.md) · [执行进度](docs/assets/ui/attention-19cce97f15.png) · [团队日报](docs/assets/ui/daily-12ac2c88b6.png) · [周期分析](docs/assets/ui/analysis-4a260640c4.png)
 
 ## 从你的角色开始
 
@@ -21,7 +23,7 @@
 
 页面和操作随账号权限变化。个人计划、按规则拆分材料、人工验收和常规报告都可以在没有 AI 模型的情况下使用。
 
-![管理员工作总览，优先事项、未来七天到期安排和项目风险](docs/assets/tour/overview.png)
+![管理员工作总览，优先事项、未来七天到期安排和项目风险](docs/assets/ui/overview-21279c89fd.png)
 
 ## 跟一张任务走完一次交付
 
@@ -32,9 +34,9 @@
 3. **协调阻塞。** 测试缺一份批量样表时，在任务里记录原因。主管从虚拟办公室打开相应工位，查看当前工作和排队事项，再联系能提供样表的人。
 4. **逐版验收。** 第一版只修好了单次导出，验收人附上批量导出的失败样例并退回。第二版提交后，按原条件复核两个文件。后续需要说明修复范围时，直接查看交付版本和验收意见。
 
-![批量建单，从示例纪要提取支持、研发和测试待办](docs/assets/tour/drafts.png)
+![批量建单，从示例纪要提取支持、研发和测试待办](docs/assets/ui/drafts-efea44d679.png)
 
-[任务列表](docs/assets/tour/tasks.png) · [项目排期](docs/assets/tour/timeline.png) · [工位工作队列](docs/assets/tour/office-drawer.png) · [交付步骤回放](docs/assets/tour/office-steps.png)
+[任务列表](docs/assets/ui/tasks-a2246457e7.png) · [项目排期](docs/assets/ui/timeline-d82cb07087.png) · [工位工作队列](docs/assets/ui/office-drawer-6f180538b9.png) · [交付步骤回放](docs/assets/ui/office-steps-f1f8ca2f7d.png)
 
 ## 网页、桌面和插件怎么选
 
@@ -61,7 +63,7 @@ DevFlow 提供 Codex、Claude Desktop、CodeBuddy IDE 和 CodeBuddy Code CLI 的
 
 **代码提交、送验、验收和上线分别记录。** 一次提交能说明代码有改动，验收意见能说明哪一版符合要求。需要确认客户环境是否更新时，请再核对实施记录。
 
-![报告中心的团队周报，包含本周完成事项、未完成原因和下周计划](docs/assets/tour/team-week.png)
+![报告中心的团队周报，包含本周完成事项、未完成原因和下周计划](docs/assets/ui/team-week-9f5860fa75.png)
 
 ## How DevFlow works
 
@@ -71,9 +73,9 @@ Suppose a customer reports that an exported spreadsheet has the wrong column ord
 
 Use the web app for team administration or connect a desktop client to the same service for daily work. The desktop project supports local macOS builds and trial builds for Windows. A paired client can read or act on tasks within its granted scope. Before resuming elsewhere, check the last reported step, the Git revision and confirmation that the previous executor stopped. In **Reports**, switch between personal and team results, then use **Work log** to check the commits and evidence behind a claim.
 
-![English virtual office showing team rooms, individual desks and work that needs attention](docs/assets/tour/office-scene-en.png)
+![English virtual office showing team rooms, individual desks and work that needs attention](docs/assets/ui/office-scene-en-bbf7f2e39f.png)
 
-[English walkthrough](README.en.md) · [Task list](docs/assets/tour/tasks-en.png) · [Weekly team report](docs/assets/tour/team-week-en.png)
+[English walkthrough](README.en.md) · [Execution](docs/assets/ui/attention-en-48a7bfd52b.png) · [Team daily report](docs/assets/ui/daily-en-2bc785b406.png) · [Period analysis](docs/assets/ui/analysis-en-14cc3e16c0.png) · [Task list](docs/assets/ui/tasks-en-cda179fc3f.png) · [Weekly team report](docs/assets/ui/team-week-en-78698be696.png)
 
 ## 本地体验
 

@@ -1,5 +1,7 @@
 # 并行开发和质量评审
 
+> 本页图片保留验收时的界面和数据。查看当前版本请打开[新版界面导览](../screenshots.md)或[虚拟办公室分布图](../assets/ui/office-scene-68ede97159.png)。
+
 当前复核见[设计逐项验收表](design-audit.md)、[桌面工作台](../desktop.md)、[订阅状态](verification-subscription-ui.md)、[插件 2.1.4](verification-18.md)和 [Codex 两次真实会话演练](codex-native.md)。以下旧版本与阶段记录按当时的范围保留。
 
 2026-12-16，master。开始基线 89ad41d，并行期间基线变为 3a79318。保留其他工作，未自动提交、推送或部署。首批增量完成后继续全量开发。[总控与任务书](README.md)

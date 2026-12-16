@@ -1,5 +1,7 @@
 # 会话 00　集成与权限
 
+> 本页图片保留验收时的界面和数据。查看当前版本请打开[新版界面导览](../screenshots.md)或[虚拟办公室分布图](../assets/ui/office-scene-68ede97159.png)。
+
 [总控与接口约定](README.md)　[启动提示词](start-00.txt)　[交接记录](progress.md)
 
 ## 全量开发范围
