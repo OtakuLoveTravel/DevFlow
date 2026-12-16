@@ -10,9 +10,11 @@ DevFlow is a self-hosted workspace for developers and small teams. Use it on you
 
 ### Start with your own day
 
-Pin up to three priorities in **Today’s plan** without changing the team’s priorities. Record who you are waiting for, defer an item or set a reminder while the page is open. Private notes stay out of team reports. When an idea needs input from others, preview it as a draft before sharing it.
+Pin up to three priorities in **My tasks → Today** without changing the team’s priorities. Record who you are waiting for, defer an item or set a reminder while the page is open. Private notes stay out of team reports. When an idea needs input from others, preview it as a draft before sharing it.
 
-Use **Inbox** to separate reviews from changes requested on your own work. Preview a recurring reminder before enabling it. Planning, rule-based task capture and standard reports work without a model.
+Use **My tasks → Notifications** to separate reviews from changes requested on your own work. Preview a recurring reminder before enabling it. Planning, rule-based task capture and standard reports work without a model.
+
+Ask the assistant to organize meeting notes or use **Batch drafts** in the task center to review multiple items. Open **Execution** to check the current device and review the branch, commit and tests before switching devices. **Needs attention only** includes blocked, paused and returned tasks, pending handoffs and execution issues. Manage plugins, devices and external integrations under **Plugins & devices** in the subscriptions workspace.
 
 ![Overview with priorities, upcoming deadlines and project risks](docs/assets/tour/overview-en.png)
 
@@ -58,7 +60,7 @@ After a repository is connected, DevFlow uses explicit task IDs to link commits 
 
 A commit shows that code changed. A submission identifies the revision offered for review. Acceptance records a reviewer’s decision. Check deployment records separately to establish what reached production.
 
-Use **Work reports** to investigate overdue work, blockers, review delays and capacity issues. In **Reports**, review daily, weekly or monthly results by project. Personal reports count work you performed or contributed to. Assigning or reviewing a task alone does not count as implementing it. Weeks run Monday through Sunday in Beijing time. Export weekly and monthly reports to Word or Excel, or configure email delivery with a verified address.
+Use **Reports → Work log → Risks** to investigate overdue work, blockers, review delays and capacity issues. In **Reports**, review daily, weekly or monthly results by project. Personal reports count work you performed or contributed to. Assigning or reviewing a task alone does not count as implementing it. Weeks run Monday through Sunday in Beijing time. Export weekly and monthly reports to Word or Excel, or configure email delivery with a verified address.
 
 ![Engineering team weekly report with a summary and work grouped by project](docs/assets/tour/team-week-en.png)
 
