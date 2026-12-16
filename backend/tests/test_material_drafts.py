@@ -128,3 +128,92 @@ def test_minutes_split_roles_without_splitting_prose(mcp_db):
         assert rows[3]['type']=='document'
         assert len(set(x['location'] for x in rows))==5
         assert not db.query(Task).count()
+
+
+def test_source_locations_and_confirmation_digest(mcp_db):
+    with mcp_db['factory']() as db:
+        def call(name, **kw):
+            return invoke(db,mcp_db['alice'],name,dict(project_id='p1',**kw))
+        f = File(id='f',filename='memo.pdf',kind='source',ready=True,parse_status='parsed',
+                 text='[页 1] 前端调整\n后端接口\n[页 2] 测试回归',created_by='alice')
+        db.add(f)
+        db.flush()
+        result=call('extract_material',file_id='f')
+        a,b,c=result['items']
+        assert a['title']=='前端调整' and b['location'].startswith('页 1') and c['location'].startswith('页 2')
+        assert c['after']==[1,2]
+        f.text='[页 1] 替换内容'
+        with pytest.raises(AppError) as changed:
+            call('create_material_drafts',file_id='f',source_digest=result['source_digest'],
+                 request_id='changed',owner_team_id='team1',items=[dict(line=1,title='确认')])
+        assert changed.value.status==409 and not db.query(Task).count()
+
+
+def test_optional_recognition_never_sends_implicitly(mcp_db,monkeypatch):
+    from fastapi.testclient import TestClient
+    from task_center.main import app
+    from task_center import recognition06 as rec
+    from test_plugin_pairing import login
+    client=TestClient(app)
+    base='/api/v1/feature-06/recognize/audio'
+    headers=login(client)
+    monkeypatch.delenv('DEVFLOW_VOSK_MODEL',raising=False)
+    monkeypatch.delenv('DEVFLOW_TESSERACT',raising=False)
+    assert rec.capabilities()==dict(audio=False,screenshot=False)
+    mock_calls=[]
+    monkeypatch.setattr(rec,'_voice',lambda data:mock_calls.append(len(data)) or '检查导出')
+    def post(project_id):
+        return client.post(base,params=dict(project_id=project_id),headers=headers,
+                           files={'file':('note.wav',b'wave','audio/wav')})
+    assert post('p1').status_code==422
+    monkeypatch.setattr(rec,'capabilities',lambda:dict(audio=True,screenshot=True))
+    assert post('p2').status_code==403 and not mock_calls
+    assert post('p1').json()==dict(text='检查导出',manual=False)
+    assert mock_calls==[4]
+    with mcp_db['factory']() as db:
+        db.add(File(id='pic',filename='pic.png',kind='source',ready=True,created_by='alice'))
+        db.flush()
+        with pytest.raises(AppError):
+            invoke(db,mcp_db['admin'],'recognize_screenshot',dict(project_id='p1',file_id='pic'))
+        monkeypatch.setattr('task_center.file_preview.read_file',lambda *_:(None,b'mock'))
+        monkeypatch.setattr(rec,'_ocr',lambda data:'测试导出')
+        assert invoke(db,mcp_db['alice'],'recognize_screenshot',dict(project_id='p1',file_id='pic'))['text']=='测试导出'
+        assert not db.query(Task).count()
+
+
+def test_audio_decoding_rejects_invalid_input_without_model(monkeypatch):
+    import io,wave
+    from task_center import recognition06 as rec
+    monkeypatch.setattr(rec,'capabilities',lambda:dict(audio=True,screenshot=True))
+    audio=io.BytesIO()
+    with wave.open(audio,'wb') as writer:
+        writer.setparams((2,2,16000,0,'NONE',''))
+        writer.writeframes(b'\0'*40)
+    for raw in [audio.getvalue(),b'invalid']:
+        with pytest.raises(AppError) as err:
+            rec.recognize('audio',raw)
+        assert err.value.status==422
+
+
+def test_office_material_classification_and_editable_people(mcp_db):
+    with mcp_db['factory']() as db:
+        actor=mcp_db['alice']
+        data=dict(project_id='p1',text='周五前修复导出乱码\n核对移动端验收入口\n整理会议纪要\nFix export bug\n客户工单')
+        preview=invoke(db,actor,'extract_material',data)
+        assert [item['type'] for item in preview['items']]==['bug','development','document','bug','ticket']
+        assert not db.query(Task).count()
+        payload=dict(**data,source_digest=preview['source_digest'],request_id='reviewed-batch',owner_team_id='team1',
+            items=[dict(line=1,title='修复导出乱码',type='bug',assignee_id='alice',acceptor_id='admin')])
+        for changed in [dict(source='manual'),dict(text='修改原文'),dict(scene='personal')]:
+            with pytest.raises(AppError):
+                invoke(db,actor,'create_material_drafts',{**payload,**changed})
+        for people in [dict(assignee_id='missing'),dict(acceptor_id='alice')]:
+            with pytest.raises(AppError):
+                invoke(db,actor,'create_material_drafts',{**payload,'items':[{**payload['items'][0],**people}]})
+        assert not db.query(Task).count()
+        batch=invoke(db,actor,'create_material_drafts',payload)
+        assert batch==invoke(db,actor,'create_material_drafts',payload)
+        row=db.query(Task).one()
+        assert (row.assignee_id,row.acceptor_id,row.title,row.status)==('alice','admin','修复导出乱码','draft')
+        history=invoke(db,actor,'batch_details',dict(project_id='p1',batch_id=batch['batch_id']))
+        assert history['items'][0]['original']=='周五前修复导出乱码'

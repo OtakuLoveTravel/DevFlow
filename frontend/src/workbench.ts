@@ -20,7 +20,8 @@ export function scopeFor(user:Row, projects:Row[], teams:Row[]) {
 }
 export const isOpen=(t:Row)=>['todo','in_progress','pending_review'].includes(t.status)
 export const executes=(t:Row,id:string)=>t.assignee_id===id || !!t.collaborator_ids?.includes(id)
-export const reviews=(t:Row,id:string)=>t.acceptor_id===id || !!t.owner_ids?.includes(id)
+export const reviews=(t:Row,id:string)=>(t.acceptor_id===id || !!t.owner_ids?.includes(id)) &&
+  (t.status!=='pending_review'||!Array.isArray(t.allowed_actions)||t.allowed_actions.some((a:string)=>a==='accept'||a==='reject'))
 export function viewTasks(tasks:Row[], view:View, scope:ReturnType<typeof scopeFor>) {
   const seen=new Set<string>()
   return statisticalTasks(tasks).filter(t=>{

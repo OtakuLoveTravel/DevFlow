@@ -21,8 +21,15 @@ const path=computed(()=>'/workbench'+scope.value+(cursors.value.length?'&cursor=
 const {value:page,loading,error,refresh}=useAutomationData<{
   items:Row[];counts:Record<string,number>;as_of:string;next_cursor?:string
 }>(()=>path.value,()=>store.user?.id)
+const taskStatus=computed<Record<string,string>>(()=>({...statuses,accepted:t('已验收')}))
+function acceptance(task:Row){
+  const review=task.delivery?.reviews?.at(-1)
+  if(task.status!=='accepted'||review?.result!=='accept')return ''
+  const reviewer=store.users.find(row=>row.id===review.reviewer_id)?.name
+  return [t('验收通过'),reviewer,fmtDate(review.created_at)].filter(Boolean).join(' · ')
+}
 const filters=computed(():Record<string,string>=>props.view==='review'?
-  {review:t('待验收'),completed:t('已验收')}:{all:t('全部'),...statuses})
+  {review:t('待验收'),completed:t('已验收')}:{all:t('全部'),...taskStatus.value})
 const groups=computed(()=>Object.entries(filters.value).map(([key,label])=>({
   key:key==='all'?'':key,label,count:page.value?.counts[key]||0
 })))
@@ -50,13 +57,17 @@ defineExpose({refresh})
     <article v-for="task in page.items" :key="task.id">
       <header>
         <button class="title" type="button" @click="emit('open',task.id,'detail')">{{task.title}}</button>
-        <span>{{statuses[task.status]}}</span>
+        <span>{{taskStatus[task.status]}}</span>
       </header>
       <p>{{task.number}} · {{task.project}}{{task.customer?' / '+task.customer:''}} · {{types[task.type]}} · {{task.due_date?t('{date} 截止',{date:task.due_date}):t('未设期限')}}</p>
-      <p v-if="task.return_reason" class="warn">{{t('退回原因')}}　{{task.return_reason}}</p>
-      <details v-if="task.delivery">
-        <summary>{{ t('交付版本 v') }}{{task.delivery.version}} · {{task.delivery.summary}}</summary>
-        <p>{{t('验证证据')}}　{{task.delivery.test_evidence||t('未填写')}}</p>
+      <p v-if="task.return_reason" class="warn">{{['pending_review','accepted'].includes(task.status)?t('上次退回原因'):t('退回原因')}}　{{task.return_reason}}</p>
+      <p v-if="acceptance(task)">{{acceptance(task)}}</p>
+      <p v-if="!task.delivery&&['pending_review','accepted'].includes(task.status)">{{t('这里没有交付记录，请打开任务核对详情。')}}</p>
+      <p v-if="task.delivery?.summary" class="preview">{{task.delivery.summary}}</p>
+      <details v-if="task.delivery" :key="task.delivery.version">
+        <summary>{{ t('交付版本 v') }}{{task.delivery.version}} · {{fmtDate(task.delivery.created_at)}} · {{t('查看说明和验证证据')}}</summary>
+        <p class="evidence">{{task.delivery.summary||t('暂无交付说明')}}</p>
+        <p class="evidence">{{t('验证证据')}}　{{task.delivery.test_evidence||t('未填写')}}</p>
         <DeliveryReview :delivery="task.delivery"/>
       </details>
       <footer>
@@ -76,19 +87,20 @@ defineExpose({refresh})
 </section>
 </template>
 <style scoped>
-.workbench-rows{min-height:0;display:flex;flex-direction:column;background:white;padding:12px 16px}
+.workbench-rows{min-height:0;min-width:0;overflow-wrap:anywhere;display:flex;flex-direction:column;background:white;padding:12px 16px}
 form,header,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 form{margin-bottom:9px}
-button,input{font:inherit;padding:5px 10px;border-radius:3px;background:white;border:1px solid #dce6e1;color:#176955;cursor:pointer}
+button,input{font:inherit;padding:5px 10px;border-radius:6px;background:white;border:1px solid #dce6e1;color:#166553;cursor:pointer}
 input{cursor:text;max-width:100%}
 button:hover,button[aria-pressed=true]{background:#e3f2ec}
 button:disabled{opacity:.5;cursor:default}
-button.title{font-size:14px;font-weight:600;text-align:left;border:none;padding:0;color:#213c32}
-button.warn{color:#92471a}
+button.title{overflow-wrap:anywhere;min-width:0;flex:1 1 170px;font-size:14px;font-weight:600;text-align:left;border:none;padding:0;color:#213c32}
+.preview{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#1d302c}article:has(details[open]) .preview{display:none}
+.evidence{white-space:pre-wrap;color:#1d302c}.warn{color:#92471a}
 header{justify-content:space-between}
-p,small{color:#587167;margin:5px 0;font-size:12px}
+p,small{color:#667772;margin:5px 0;font-size:13px}
 article{padding:12px 0;border-top:1px solid #e3ece8}
-footer{margin-top:8px;gap:16px}article footer button{border:0;padding:0;background:none}article footer button:hover{background:none;text-decoration:underline}
-summary{cursor:pointer;color:#176955;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+footer{margin-top:8px;gap:16px}article footer button{border:0;min-height:30px;padding:0;background:none}article footer button:hover{background:none;text-decoration:underline}
+summary{cursor:pointer;color:#166553;overflow-wrap:anywhere}
 .rows{overflow:auto;min-height:0}
 </style>

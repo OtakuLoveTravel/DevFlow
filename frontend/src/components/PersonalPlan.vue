@@ -4,27 +4,49 @@ import {useRoute,useRouter} from 'vue-router'
 import {api,download,query} from '../api/client'
 import {newRequestId} from '../browserCrypto'
 import {useWorkspace} from '../stores/workspace'
+import {syncDesktopDraft} from '../desktop'
 import {fmtDate,type Row} from '../domain'
-import {draftKey,moveFocus,recognize,restoreLocal,safeIntent,saveLocal,shiftDay,tr} from '../personal'
+import {draftKey,moveFocus,recognize,restoreLocal,saveLocal,shiftDay,tr} from '../personal'
 import {locale} from '../i18n'
 import QuickDraft from './QuickDraft.vue'
 import OnboardingPanel from './OnboardingPanel.vue'
 import PersonalMobile from './PersonalMobile.vue'
 import TaskDetail from './TaskDetail.vue'
 import {ArrowLeft,ArrowRight,MoreFilled,Star,StarFilled,Plus,Check,Clock} from '@element-plus/icons-vue'
-import {planTabs,planRows,planDate,type PlanTab} from '../planList'
+import {planTabs,planRows,planDate,defaultPlanTab,myReviews,type PlanTab} from '../planList'
 
 const store=useWorkspace(),router=useRouter(),route=useRoute(),user=store.user!
 const viewer=user.role==='viewer',plan=ref<Row>(),day=ref(''),error=ref(''),feedback=ref(''),busy=ref(false)
 const quick=ref(route.query.quick==='1'),source=ref<Row>(),active=ref<Row>(),edit=ref<Row>()
-const text=ref(''),saved=ref(''),link=ref(''),online=ref(navigator.onLine),now=ref(Date.now())
-const drag=ref(''),install=ref<Row>(),input=ref<HTMLTextAreaElement>()
+const text=ref(''),saved=ref(''),online=ref(navigator.onLine),now=ref(Date.now())
+const drag=ref(''),input=ref<HTMLTextAreaElement>()
 let session='',previous='',request='',timer=0,disposed=false,mic:Row|undefined
 const tab=ref<PlanTab>('open'),noteOpen=ref(false),detail=ref('')
-const extra=ref<''|'summary'|'entry'|'mobile'>('')
+const extra=ref<''|'summary'|'entry'>('')
+const inline=ref<InstanceType<typeof QuickDraft>>()
+const noteKey=Symbol('note')
+const editedNote=computed(()=>!!text.value.trim()&&text.value!==saved.value)
+const dirty=computed(()=>!!inline.value?.dirty||editedNote.value)
+function protectDraft(event:BeforeUnloadEvent){
+  if(!dirty.value)return
+  event.preventDefault()
+  event.returnValue=true
+}
+function canLeaveDraft(includeNotes=false){
+  if(inline.value?.busy)return false
+  return (!inline.value?.dirty&&(!includeNotes||!editedNote.value))||
+    window.confirm(tr('有未保存的内容。要放弃修改吗？','Discard your unsaved changes?'))
+}
+watch(editedNote,enabled=>syncDesktopDraft(noteKey,enabled),{flush:'sync'})
+watch(dirty,enabled=>{
+  if(enabled)window.addEventListener('beforeunload',protectDraft)
+  else window.removeEventListener('beforeunload',protectDraft)
+},{flush:'sync'})
+const removeGuard=router.beforeEach?.((to,from)=>to.path===from.path||canLeaveDraft(true))
+const reviewIds=computed(()=>plan.value?myReviews(plan.value):new Set<string>())
 const tabs=computed(()=>plan.value?planTabs(plan.value):[])
 const visible=computed(()=>plan.value?planRows(plan.value,tab.value).map(row=>({
- row,deadline:planDate(row,tab.value,plan.value!.today),priority:plan.value!.focus.indexOf(row.id)
+ row,deadline:planDate(row,tab.value,plan.value!.today,day.value),priority:plan.value!.focus.indexOf(row.id)
 })):[])
 const groups=computed(()=>[
   ['notes',tr('私人速记','Private notes')],['running',tr('执行中与待办','My work')],
@@ -42,6 +64,11 @@ function nextReminder(){
   if(Number.isFinite(next))timer=window.setTimeout(nextReminder,Math.min(next-now.value,2147483647))
 }
 watch(items,nextReminder)
+watch(noteOpen,open=>{if(!open)mic?.abort()})
+function beginDrag(event:DragEvent,id:string){
+  drag.value=id
+  event.dataTransfer?.setData('application/x-devflow-priority','priority')
+}
 const focus=computed<Row[]>(()=>plan.value?.focus.map((id:string)=>items.value.find(r=>r.id===id)).filter(Boolean)||[])
 const carry=computed<Row[]>(()=>plan.value?.carry_focus?.map((id:string)=>items.value.find(r=>r.id===id)).filter(Boolean)||[])
 const risks=computed(()=>items.value.filter(r=>!r.completed&&r.status!=='accepted'&&(
@@ -51,6 +78,9 @@ const empty=computed(()=>tab.value==='done'?tr('还没有完成的事项','No co
   tr('当前没有待办','No open items'))
 function pickTab(key:PlanTab){tab.value=key;edit.value=undefined}
 function showNote(){
+  if(!canLeaveDraft())return
+  edit.value=undefined
+  feedback.value=error.value=''
   noteOpen.value=true
   extra.value=''
   quick.value=false
@@ -70,7 +100,13 @@ function more(command:string){
   if(command==='draft'&&!viewer)openDraft()
   else if(command==='refresh')change(day.value)
   else if(command==='export')run(()=>download('/today/export'))
-  else if(command==='summary'||command==='entry'||command==='mobile')extra.value=command
+  else if(command==='summary'||command==='entry'){
+    if(!canLeaveDraft())return
+    noteOpen.value=quick.value=false
+    active.value=edit.value=undefined
+    feedback.value=error.value=''
+    extra.value=command
+  }
 }
 function rowAction(command:string,r:Row){
   if(!online.value||busy.value||viewer)return
@@ -85,10 +121,11 @@ function rowAction(command:string,r:Row){
   }
 }
 async function run(fn:()=>Promise<void>){
-  if(busy.value)return
+  if(disposed||busy.value)return
   busy.value=true
   feedback.value=error.value=''
   try{await fn()}catch(e){
+    if(disposed)return
     error.value=(e as Error).message
     if([401,428].includes((e as Row).status))forget()
     else if((e as Row).status===403)await checkSession()
@@ -98,9 +135,9 @@ async function load(key=day.value){
   const result=await api('/today/plan'+query({day:key}))
   if(disposed)return
   if(result.user_id!==user.id){forget();location.reload();return}
-  if(day.value!==result.day)tab.value='open'
+  const dayChanged=!plan.value||day.value!==result.day
   plan.value=result
-  if(tab.value==='focus'?!focus.value.length:!tabs.value.some(t=>t.key===tab.value))tab.value='open'
+  if(dayChanged||(tab.value==='focus'?!focus.value.length:!tabs.value.some(t=>t.key===tab.value)))tab.value=defaultPlanTab(result)
   day.value=result.day
   active.value=items.value.find(r=>r.id===active.value?.id)
   edit.value=undefined
@@ -112,7 +149,7 @@ function forget(){
   mic?.abort()
   quick.value=noteOpen.value=false
   detail.value=extra.value=''
-  sessionStorage.removeItem(draftKey)
+  clearLocal()
 }
 async function checkSession(){
   if(disposed||!session||!navigator.onLine)return
@@ -126,55 +163,77 @@ async function checkSession(){
   location.reload()
 }
 function connect(){online.value=navigator.onLine;void checkSession()}
-function offer(e:Event){e.preventDefault();install.value=e}
 function dictate(){
   mic?.abort()
-  mic=recognize(window,locale.value,value=>text.value+=value,()=>error.value=tr('无法使用本地语音，请键入或使用系统听写','Local speech unavailable. Type or use keyboard dictation.'))
+  mic=recognize(window,locale.value,value=>{text.value=(text.value+value).slice(0,5000)},()=>error.value=tr('无法使用本地语音，请键入或使用系统听写','Local speech unavailable. Type or use keyboard dictation.'))
 }
 onMounted(()=>{
   window.addEventListener('focus',checkSession)
   window.addEventListener('online',connect)
   window.addEventListener('offline',connect)
-  window.addEventListener('beforeinstallprompt',offer)
+  initialize()
+})
+function initialize(){
   run(async()=>{
     const me=await api('/auth/me')
     if(disposed)return
     if(me.id!==user.id){forget();location.reload();return}
     session=me.csrf_token
     await load()
-    if(!quick.value&&!viewer&&!items.value.length&&!plan.value?.purpose)extra.value='entry'
-    saved.value=await restoreLocal(sessionStorage,session)
-    if(!saved.value)sessionStorage.removeItem(draftKey)
+    if(disposed||!session)return
+    if(!quick.value&&!viewer){
+      if(route.query.note==='1')showNote()
+      else if(route.query.tab==='focus'&&focus.value.length)tab.value='focus'
+      else if(route.query.guide==='1'||(!items.value.length&&!plan.value?.purpose))extra.value='entry'
+    }
+    const secret=session
+    try{
+      const restored=await restoreLocal(sessionStorage,secret)
+      if(disposed||session!==secret)return
+      saved.value=restored
+      if(!restored)clearLocal()
+    }catch{ /* Storage may be disabled. Online notes remain available. */ }
   })
-})
+}
 onBeforeUnmount(()=>{
   disposed=true
+  removeGuard?.()
+  window.removeEventListener('beforeunload',protectDraft)
+  syncDesktopDraft(noteKey,false)
   mic?.abort()
   clearTimeout(timer)
   window.removeEventListener('focus',checkSession)
   window.removeEventListener('online',connect)
   window.removeEventListener('offline',connect)
-  window.removeEventListener('beforeinstallprompt',offer)
 })
 function capture(){
   if(!text.value.trim()||!online.value)return
   run(async()=>{
+    mic?.abort()
     const payload={text:text.value,day:day.value}
     const value=JSON.stringify(payload)
     if(value!==previous){request=newRequestId();previous=value}
     await api('/today/capture','POST',{...payload,request_id:request})
-    if(saved.value===text.value)clearLocal()
+    if(disposed||!session)return
+    if(saved.value===payload.text)clearLocal()
     previous=text.value=''
     noteOpen.value=false
     tab.value='open'
     await load()
   })
 }
-function clearLocal(){sessionStorage.removeItem(draftKey);saved.value=''}
+function clearLocal(){
+  saved.value=''
+  try{sessionStorage.removeItem(draftKey)}catch{ /* Storage is unavailable. */ }
+}
 function local(){
   run(async()=>{
-    await saveLocal(sessionStorage,session,text.value)
-    saved.value=text.value
+    mic?.abort()
+    const secret=session,content=text.value
+    const current=()=>!disposed&&secret===session
+    await saveLocal(sessionStorage,secret,content,current)
+    if(!current())return
+    saved.value=content
     feedback.value='local'
   })
 }
@@ -187,10 +246,12 @@ function reorder(ids:string[]){
 function choose(purpose:string){
   run(async()=>{
     await preferences({purpose})
+    if(disposed||!session)return
     await load()
+    if(disposed||!session)return
     extra.value=''
     if(purpose==='skip')await router.push('/')
-    else if(purpose==='ai')await router.push('/automation')
+    else if(purpose==='ai')await router.push('/feature-01')
     else if(purpose==='projects')await router.push('/office')
     else if(purpose==='personal')showNote()
     else openDraft()
@@ -209,6 +270,8 @@ function saveEdit(row:Row){
   update(row,changes)
 }
 function openDraft(row?:Row){
+  if(quick.value&&row?.id===source.value?.id)return
+  if(!canLeaveDraft())return
   source.value=row
   extra.value=''
   quick.value=true
@@ -216,34 +279,26 @@ function openDraft(row?:Row){
   noteOpen.value=false
 }
 function openTask(row:Row){
+  if(!canLeaveDraft())return
+  extra.value=''
   active.value=row
   quick.value=false
   noteOpen.value=false
-}
-function follow(){
-  run(async()=>{
-    const path=safeIntent(link.value,location.origin)
-    if(!path)throw new Error(tr('请粘贴本站确认链接','Paste a confirmation link from this site'))
-    const id=path.split('=')[1]
-    const data=await api('/workbench/intents/'+id)
-    if(!safeIntent(path,location.origin,Date.parse(data.expires_at)))throw new Error(tr('链接已过期','Expired link'))
-    await router.push(path)
-  })
 }
 </script>
 <template>
 <div class="personal-plan">
   <p role="alert" v-if="error">{{error}}</p>
-  <p role="status" v-if="feedback">{{tr('仅保存在本标签页，本次登录有效','Saved for this tab and sign-in only')}}</p>
+  <p role="status" v-if="feedback&&noteOpen">{{tr('仅保存在本标签页，本次登录有效','Saved for this tab and sign-in only')}}</p>
   <p v-if="!online">{{tr('离线中，可手动保存标签页草稿。','Offline. You can save a draft in this tab.')}}</p>
   <p v-if="!plan&&busy">{{tr('正在读取计划…','Loading plan…')}}</p>
-  <button v-if="!plan&&error" :disabled="busy||!online" @click="change(day)">{{tr('重试','Retry')}}</button>
+  <button v-if="!plan&&error" :disabled="busy||!online" @click="initialize">{{tr('重试','Retry')}}</button>
   <template v-if="plan">
     <header class="day-tools">
       <div class="day-picker">
         <button class="bare" :disabled="busy||!online" :aria-label="tr('前一天','Previous day')" @click="change(shiftDay(day,-1))"><el-icon><ArrowLeft/></el-icon></button>
         <el-date-picker :key="locale" :model-value="day" :disabled="busy||!online" type="date" :clearable="false"
-          value-format="YYYY-MM-DD" :format="locale==='zh-CN'?'M月D日 ddd':'ddd, MMM D'"
+          value-format="YYYY-MM-DD" :format="day.slice(0,4)===plan.today.slice(0,4)?(locale==='zh-CN'?'M月D日 ddd':'ddd, MMM D'):(locale==='zh-CN'?'YYYY年M月D日':'MMM D, YYYY')"
           :aria-label="tr('计划日期','Plan date')" :editable="false" @change="(d:string)=>d&&change(d)"/>
         <button class="bare" :disabled="busy||!online" :aria-label="tr('后一天','Next day')" @click="change(tomorrow)"><el-icon><ArrowRight/></el-icon></button>
         <button v-if="day!==plan.today" class="bare today" :disabled="busy||!online" @click="change('')">{{tr('今天','Today')}}</button>
@@ -261,7 +316,6 @@ function follow(){
               <el-dropdown-item command="refresh" :disabled="!online">{{tr('刷新','Refresh')}}</el-dropdown-item>
               <el-dropdown-item command="export" :disabled="!online">{{tr('导出个人计划','Export my plan')}}</el-dropdown-item>
               <el-dropdown-item divided command="entry">{{tr('使用引导','Getting started')}}</el-dropdown-item>
-              <el-dropdown-item command="mobile" :disabled="!online">{{tr('手机确认与安装','Mobile confirmations & installation')}}</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -272,41 +326,33 @@ function follow(){
       <label>{{tr('私人速记 · 仅本人可见','Private note · only you')}}<textarea ref="input" maxlength="5000" rows="2" v-model="text" :disabled="busy" @keydown.ctrl.enter="capture" @keydown.meta.enter="capture"/></label>
       <div class="bar">
         <button :disabled="busy||!online||!text.trim()" class="primary" @click="capture">{{tr('保存速记','Save note')}}</button>
-        <button @click="dictate">{{tr('语音输入','Dictate')}}</button>
+        <button :disabled="busy" @click="dictate">{{tr('语音输入','Dictate')}}</button>
         <button :disabled="busy||!text.trim()" @click="local">{{tr('仅存本标签页','Save in this tab only')}}</button>
-        <template v-if="saved"><button @click="text=saved">{{tr('恢复本地草稿','Restore tab draft')}}</button><button @click="clearLocal">{{tr('清除本地草稿','Clear tab draft')}}</button></template>
-        <button @click="noteOpen=false">{{tr('收起','Close')}}</button>
+        <template v-if="saved"><button :disabled="busy" @click="text=saved">{{tr('恢复本地草稿','Restore tab draft')}}</button><button :disabled="busy" @click="clearLocal">{{tr('清除本地草稿','Clear tab draft')}}</button></template>
+        <button @click="noteOpen=false;error='';feedback=''">{{tr('收起','Close')}}</button>
       </div>
     </section>
     <button v-else-if="!viewer&&(saved||text)" class="bare restore" @click="showNote">{{tr('继续编辑私人速记','Continue editing your note')}}</button>
     <fieldset v-if="quick||active" :disabled="busy||!online">
-      <QuickDraft v-if="quick&&!viewer" :key="source?.id||'new'" :source="source" @saved="change(day)" @close="quick=false;source=undefined"/>
-      <PersonalMobile v-if="active&&online" :key="active.id" :task="active" @close="active=undefined" @changed="change(day)"/>
+      <QuickDraft v-if="quick&&!viewer" ref="inline" class="inline-capture" :key="source?.id||'new'" :source="source" :purpose="plan.purpose" @saved="change(day)" @close="quick=false;source=undefined"/>
+      <PersonalMobile v-if="active" :online="online" :key="active.id" :task="active" @close="active=undefined" @changed="change(day)"/>
     </fieldset>
-    <TaskDetail v-if="detail&&online" :id="detail" @close="detail=''" @changed="change(day)" @related="id=>detail=id" @settings="router.push('/settings')"/>
-    <section v-if="extra" class="paper">
+    <TaskDetail v-if="detail&&online" :key="detail" :id="detail" :initial-action="reviewIds.has(detail)?'deliveries':undefined" @close="detail=''" @changed="change(day)" @related="id=>detail=id" @settings="router.push('/settings')"/>
+    <section v-if="extra==='summary'" class="paper">
       <div class="bar">
-        <strong>{{extra==='summary'?tr('个人简报','Personal briefing'):extra==='entry'?tr('使用引导','Getting started'):tr('手机确认与安装','Mobile confirmations & installation')}}</strong>
-        <button @click="extra=''">{{tr('收起','Close')}}</button>
+        <strong>{{tr('个人简报','Personal briefing')}}</strong>
+        <button @click="extra='';error=''">{{tr('收起','Close')}}</button>
       </div>
-      <template v-if="extra==='summary'">
         <div class="bar"><span v-for="[key,label] in groups" :key="key">{{label}} · {{plan[key].length}}</span></div>
         <p>{{tr('逾期、阻塞和到期提醒','Overdue, blocked and reminders')}} · {{risks.length}}</p>
-        <p v-for="r in risks" :key="r.id">{{r.title||r.text}} · {{r.due_date||fmtDate(r.remind_at)}}</p>
+        <p v-for="r in risks" :key="r.id">{{r.title||r.text}}<template v-if="r.due_date||r.remind_at"> · {{r.due_date||fmtDate(r.remind_at)}}</template></p>
         <p v-for="r in plan.review" :key="r.id">
           <button @click="detail=r.id">{{tr('验收','Review')}} · {{r.number}} {{r.title}}</button>
         </p>
-      </template>
-      <fieldset v-else :disabled="busy||!online">
-        <OnboardingPanel v-if="extra==='entry'" :count="items.length" :purpose="plan.purpose||''" @choose="choose"/>
-        <template v-else>
-          <input v-model="link" :placeholder="tr('粘贴本站确认链接','Paste a confirmation link')">
-          <button @click="follow">{{tr('核对最新版本','Check latest version')}}</button>
-          <button v-if="install" @click="install.prompt();install=undefined">{{tr('安装应用','Install app')}}</button>
-          <p>{{tr('可从浏览器菜单添加到主屏幕。仅在联网登录后确认。','Use the browser menu to add to Home Screen. Sign in online before confirming.')}}</p>
-        </template>
-      </fieldset>
     </section>
+    <fieldset v-else-if="extra==='entry'||(!quick&&!noteOpen&&!active&&!viewer&&!plan.purpose)" :disabled="busy||!online">
+      <OnboardingPanel :count="items.length" :purpose="plan.purpose||''" :expand="extra==='entry'" @choose="choose"/>
+    </fieldset>
     <div class="carry" v-if="!viewer&&carry.length">
       <button class="bare" :disabled="busy||!online" @click="reorder([...plan.focus,...carry.map(r=>r.id)])">{{tr('延续昨日重点','Carry over yesterday’s priorities')}}</button>
       <small>{{carry.map(r=>r.title||r.text).join(' · ')}}</small>
@@ -319,14 +365,15 @@ function follow(){
       <button v-if="focus.length" class="bare pinned-tab" :aria-pressed="tab==='focus'" @click="pickTab('focus')">
         {{tr('今日重点','Priorities')}}<span>{{focus.length}} / 3</span>
       </button>
+      <small v-else-if="plan.overloaded&&tab!=='done'&&tab!=='later'" class="load-warning" role="status">{{tr('共 ','')}}{{plan.active_count}}{{tr(' 项未完成',' open in total')}}</small>
     </nav>
     <p class="plan-empty" v-if="!visible.length">{{empty}}</p>
     <section class="day-list" :aria-label="tr('计划清单','Plan items')">
       <article v-for="{row:r,deadline,priority} in visible" :key="r.id" class="day-row" :class="{complete:tab==='done'}"
-        :draggable="!viewer&&online&&!busy&&priority>=0" @dragstart="drag=r.id" @dragend="drag=''"
+        :draggable="!viewer&&online&&!busy&&priority>=0" @dragstart="beginDrag($event,r.id)" @dragend="drag=''"
         @dragover.prevent @drop.prevent="!viewer&&online&&!busy&&drag&&priority>=0&&reorder(moveFocus(plan.focus,drag,priority))">
         <div class="day-item">
-          <button v-if="!viewer&&tab!=='done'&&tab!=='later'" class="bare priority" :class="{picked:priority>=0}"
+          <button v-if="!viewer&&tab!=='done'&&tab!=='later'" class="bare plan-star" :class="{picked:priority>=0}"
             :title="priority>=0?tr('取消重点','Unpin'):focus.length>=3?tr('已选满三项，请先取消一项','Unpin one priority first'):tr('加入重点','Pin')"
             :aria-label="(priority>=0?tr('取消重点','Unpin'):tr('加入重点','Pin'))+' '+(r.title||r.text)"
             :aria-pressed="priority>=0" :disabled="busy||!online||(priority<0&&focus.length>=3)" @click="togglePin(r)">
@@ -334,12 +381,14 @@ function follow(){
           </button>
           <span class="item-marker" v-else><el-icon v-if="tab==='done'"><Check/></el-icon><el-icon v-else><Clock/></el-icon></span>
           <div class="item-name">
-            <button v-if="r.number" class="bare subject" :disabled="!online" @click="detail=r.id">{{r.title}}</button>
+            <button v-if="r.number" class="bare subject" :aria-label="reviewIds.has(r.id)?tr('查看交付','View delivery')+' '+r.title:undefined" :disabled="!online" @click="detail=r.id">{{r.title}}</button>
             <p v-else class="subject">{{r.text}}</p>
             <small>
               <template v-if="r.number">{{r.project}} · {{r.number}}</template><template v-else>{{tr('私人速记','Private note')}}</template>
+              <template v-if="reviewIds.has(r.id)"> · {{tr('查看交付','View delivery')}}</template>
+              <template v-else-if="r.status==='pending_review'"> · {{tr('等待验收','Awaiting review')}}</template>
               <template v-if="r.waiting"> · {{tr('等待','Waiting for')}} {{r.waiting}}</template>
-              <template v-if="r.remind_at&&tab!=='done'"> · {{tr('提醒','Reminder')}} {{fmtDate(r.remind_at)}}</template>
+              <template v-if="r.remind_at&&tab!=='done'"> · <strong v-if="Date.parse(r.remind_at)<=now">{{tr('提醒已到','Reminder due')}}</strong><template v-else>{{tr('提醒','Reminder')}}</template> {{fmtDate(r.remind_at)}}</template>
               <template v-if="r.phase==='blocked'"> · {{tr('受阻','Blocked')}}</template>
             </small>
           </div>

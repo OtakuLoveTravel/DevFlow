@@ -1,10 +1,11 @@
 """流程定义和无副作用预演。运行、领取和验收始终由任务服务及 05 控制。"""
 from typing import Literal, Annotated
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from task_center.task_types import TASK_TYPES
 from sqlalchemy import select
 from task_center.content06 import Input, Write, Revision, append, latest, heads, manager, require
 from task_center.services import TaskService, recycled
-from task_center.models import ProjectMember, User, Task, Project, uid
+from task_center.models import ProjectMember, User, Task, TaskCollaborator, Project, uid
 
 Text = Annotated[str, Field(min_length=1,max_length=200)]
 
@@ -14,6 +15,14 @@ class Condition(BaseModel):
     field: Literal['type','priority','status']
     value: Text
 
+    @model_validator(mode='after')
+    def known_value(self):
+        allowed = {'type':TASK_TYPES,'priority':{'urgent','high','normal','low'},
+                   'status':{'draft','todo','in_progress','paused','pending_review','accepted','cancelled'}}
+        if self.value not in allowed[self.field]:
+            raise ValueError('请使用已定义的业务字段值')
+        return self
+
 
 class Node(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True)
@@ -22,9 +31,9 @@ class Node(BaseModel):
     role: Text
     display_name: str = Field(default="", max_length=48)
     mode: Literal['human','ai','hybrid'] = 'human'
-    owner_id: str = ''
-    queue: str = ''
-    fallback_id: str = ''
+    owner_id: str = Field(default='',max_length=128)
+    queue: str = Field(default='',max_length=200)
+    fallback_id: str = Field(default='',max_length=128)
     skills: list[Text] = Field(default_factory=list,max_length=20)
     inputs: str = Field(default='',max_length=500)
     output: Text
@@ -53,6 +62,7 @@ class Preview(Input):
 
 
 def graph(nodes):
+    require(any(not n['review'] for n in nodes),'至少需要一个执行步骤',422)
     pending = {n['id']:set(n['after']) for n in nodes}
     require(len(pending)==len(nodes), '步骤编号重复', 422)
     outgoing = {key:[] for key in pending}
@@ -77,7 +87,7 @@ def graph(nodes):
 
 def members(db, project_id):
     return {u.id:u for u in db.scalars(select(User).join(ProjectMember,ProjectMember.user_id==User.id)
-            .where(ProjectMember.project_id==project_id,User.role!='viewer'))}
+            .where(ProjectMember.project_id==project_id,User.role!='viewer',User.active.is_(True)))}
 
 
 def save_flow(db,actor,a):
@@ -92,6 +102,11 @@ def save_flow(db,actor,a):
 
 def list_flows(db,actor,a):
     return {'items':[dict(id=r.id,version=r.version,**r.body) for r in heads(db,a.project_id,'flow')]}
+
+
+def discover(db,actor,a,credential=None):
+    return {'items':[dict(template_version=r.id,version=r.version,name=r.body['name'])
+                     for r in heads(db,a.project_id,'flow') if r.body['enabled']]}
 
 
 class Simulate(Input):
@@ -163,14 +178,18 @@ def evaluate(db,actor,project_id,task_id,nodes,version,inactive):
         gaps.append('permission')
     workers = {n['owner_id'] or n['fallback_id'] for n in nodes if not n['review']}
     workers.add(task.assignee_id)
+    workers.update(db.scalars(select(TaskCollaborator.user_id).filter_by(task_id=task.id)))
     for i,n in enumerate(nodes):
         key = n['id']
         owner = n['owner_id'] or (n['fallback_id'] if n['queue'] else '')
-        candidates[key] = [u.id for u in people.values() if u.available and set(n['skills']) <= set(u.skills or [])]
+        candidates[key] = [u.id for u in people.values() if u.available and not u.must_change_password and set(n['skills']) <= set(u.skills or [])]
+        if n['review']:
+            candidates[key] = [uid for uid in candidates[key] if uid not in workers and
+                               (outgoing[key] or uid==task.acceptor_id)]
         if not owner or owner not in candidates[key]:
             gaps.append(key+':owner')
         if n['review']:
-            if owner in workers:
+            if owner in workers or (outgoing[key] and owner==task.acceptor_id==actor.id):
                 gaps.append(key+':self_review')
             if n['mode']!='human' or (not outgoing[key] and owner!=task.acceptor_id):
                 gaps.append(key+':reviewer')

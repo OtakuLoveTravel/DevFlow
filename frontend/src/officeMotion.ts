@@ -74,13 +74,43 @@ export function deliveryFrame(dx:number,dy:number,progress:number){
  }
 }
 
-// 与设计图一致的 1080 × 542 房间。跨排、跨过第三个工位时先走中间过道。
-export function roomFrame(origin:number[],target:number[],progress:number){
+// 工牌含选中框覆盖 y=222..282、468..528。头发最高 92，步幅上浮 9，
+// 手中文件距中心最远 41。过排只走两处竖向开口，横向通道留足头顶间距。
+const aisleY=390
+function gap(x:number,direction:number){
+ return x===171?331:x===909?749:540+direction*160
+}
+function aislePath(origin:number[],target:number[]){
  const [x,y]=origin,[a,b]=target,side=a>x?1:-1
- const out=x+side*118,entry=a-side*116
- const path=[{x,y},{x:out,y}]
- if(y!==b||Math.abs(x-a)>450)path.push({x:out,y:306},{x:entry,y:306},{x:entry,y:b})
- path.push({x:a-side*78,y:b-34})
+ const path=[{x,y}]
+ if(y===b&&Math.abs(x-a)<=450){
+  return [...path,{x:x+side*118,y},{x:a-side*78,y:b-(b===410?18:34)}]
+ }
+ const out=y===164?gap(x,side):y===aisleY?x:x+side*118
+ const entry=b===164?gap(a,-side):b===aisleY?a:a-side*116
+ if(y===164)path.push({x:out,y})
+ path.push({x:out,y:aisleY})
+ // 绕到下排桌前经过，避开坐在桌后的人。逆向交接错开通道。
+ const direction=entry>out?1:-1
+ for(const desk of direction>0?[365,715]:[715,365]){
+  if((desk-out)*direction>0&&(entry-desk)*direction>0){
+   const lane=direction>0?456:422
+   path.push({x:desk-direction*Math.min(64,Math.abs(desk-out)),y:lane},
+    {x:desk+direction*Math.min(64,Math.abs(entry-desk)),y:lane})
+  }
+ }
+ path.push({x:entry,y:aisleY})
+ if(b===aisleY)return path
+ if(b===164)path.push({x:entry,y:b})
+ const approach=b===164&&entry>a?-1:side
+ path.push({x:a-approach*78,y:b-(b===410?18:34)})
+ return path
+}
+
+export function roomFrame(origin:number[],target:number[],progress:number){
+ const [a,b]=target
+ const path=aislePath(origin,target)
+ const side=path[path.length-1].x<a?1:-1
  const move=progress<.43?progress/.43:progress>.59?(1-progress)/.41:1
  const p=pathPoint(path,Math.max(0,move))
  const f=Math.max(0,Math.min(1,(progress-.43)/.14)),put=Math.max(0,Math.min(1,(progress-.57)/.1))
@@ -97,10 +127,10 @@ export function tripFrame(seats:number[][],from:number,to:number,t:number){
  if(home===dest)return {...roomFrame(a,b,t),room:home,paperRoom:home}
  if(t<.21||t>.8){
   const f=t<.21?t/.21:(1-t)/.2
-  const p=pathPoint([{x:a[0],y:a[1]},{x:a[0]+118,y:a[1]},{x:a[0]+118,y:306},{x:1110,y:306}],f)
+  const p=pathPoint(aislePath(a,[1036,aisleY]),f)
   return {...p,walking:true,hand:false,reach:0,room:home,paperRoom:t<.21?home:dest,
    paperX:t<.21?p.x+24:b[0]-34,paperY:t<.21?p.y-20:b[1]+1}
  }
  const phase=t<.43?(t-.21)*.43/.22:t>.59?.59+(t-.59)*.41/.21:t
- return {...roomFrame([-148,306],b,phase),room:dest,paperRoom:dest}
+ return {...roomFrame([44,aisleY],b,phase),room:dest,paperRoom:dest}
 }

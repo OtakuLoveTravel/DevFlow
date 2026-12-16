@@ -304,3 +304,37 @@ def test_native_build_and_deployment_events():
     status, = f.incoming(dict(repo,deployment=dict(ref='DF-42'),deployment_status=dict(
         id=12,state='success',created_at='2026-12-14T12:00:00Z')), 'dev/app')
     assert status.kind=='deploy' and status.outcome=='succeeded' and 'DF-42' in status.message
+
+
+def test_ci_check_run_and_review_comment(ctx):
+    db,admin,_=ctx
+    name='demo/repo'
+    f.bind(f.Binding(name=name),'project',admin,db)
+    tasks=f.visible(db,admin,'project',write=True)
+    check=dict(id=100,status='completed',conclusion='failure',completed_at='2026-12-10T15:31:00Z',
+               name='Build DF-42',html_url='https://example.invalid/checks/100')
+    repo=dict(full_name=name)
+    assert not list(f.incoming(dict(repository=repo,check_run={**check,'status':'in_progress'}), name))
+    for _ in range(2):
+        data, = f.incoming(dict(repository=repo,check_run=check),name)
+        assert data.kind=='ci' and data.outcome=='failed'
+        f.save(db,admin,'project',data,tasks,hook=True)
+    review, = f.incoming(dict(repository=repo,pull_request=dict(title='DF-42',id=1),
+                    comment=dict(id=101,created_at='2026-12-10T16:31:00Z')),name)
+    assert review.kind=='review'
+    f.save(db,admin,'project',review,tasks,hook=True)
+    db.commit()
+    assert len(f.timeline('project',admin,db)['items'])==2
+
+
+def test_report_links_and_proof_details(ctx):
+    from task_center.integrations.brief_export import export
+    db,_,alice=ctx
+    f.record(f.ActivityInput(event_id='test',task_id='t',kind='ci',outcome='failed',
+             evidence_ref='ci-1',occurred_at='2026-12-10T16:00:00Z'),'project',alice,db)
+    report=f.report(db,alice,'project','day',date(2026,12,11))
+    item,=report['items']
+    assert item['url']=='/tasks/t'
+    proof=export(report,'txt').decode()
+    assert '持续集成' in proof and '失败' in proof and 'ci-1' in proof
+    assert '2026-12-11 00:00:00' in proof

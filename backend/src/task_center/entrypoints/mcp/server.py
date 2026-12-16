@@ -48,7 +48,7 @@ def _resource_uri(scopes):
         mode += '-dispatch' if 'tasks:dispatch' in scopes else ''
         mode += '-projects' if 'tasks:read' in scopes else ''
         mode += '-work' if 'workbench:execute' in scopes else ''
-        return f'ui://devflow/workbench/v2/{mode}-r211'
+        return f'ui://devflow/workbench/v2/{mode}-r214'
     return f'ui://devflow/workbench/v1/{mode}'
 
 
@@ -73,11 +73,16 @@ async def _list_resources(ctx, params):
 async def _read_resource(ctx, params):
     credential = await _identity(ctx)
     scopes = set(credential.scopes)
-    if not scopes.intersection({'workbench:read', 'tasks:read'}) or str(params.uri) not in {
-            _resource_uri(scopes), _resource_uri(scopes).removesuffix('-r211')}:
+    current = _resource_uri(scopes)
+    supported = {current}
+    if current.endswith('-r214'):
+        base = current.removesuffix('-r214')
+        supported.update({base, base + '-r211', base + '-r212', base + '-r213'})
+    if not scopes.intersection({'workbench:read', 'tasks:read'}) or str(params.uri) not in supported:
         raise MCPError(-32002, '工作台资源不存在')
     if 'workbench:read' in scopes:
         from task_center.agent_subscription import _plugin_base
+        load_extensions()
         source = Path(__file__).with_name('workbench-v2.html').read_text(encoding='utf-8')
         html = source.replace('__DEVFLOW_HOST__', json.dumps({
             'tools': [n for n in TOOL_SCHEMAS if tool_visible(n, credential)],
@@ -96,9 +101,32 @@ async def _list_tools(ctx, params):
     scopes = set(credential.scopes)
     load_extensions()
     tools = []
+    can_relay = tool_visible('claim_codex_relay', credential)
     for name, schema in TOOL_SCHEMAS.items():
         if not tool_visible(name, credential):
             continue
+        description = TOOL_DESCRIPTIONS[name]
+        if name == 'get_workbench' and not can_relay:
+            description = ('按权限查看本人任务。execute 我执行，created 我创建，review 我验收。无卡片时按任务号、'
+                           '标题、状态、截止日和下一步用文字回答。 '
+                           'View my tasks. Without cards, summarize task number, title, status, due date and next step.')
+        if name == 'create_task_intent' and not can_relay:
+            # Keep discovery consistent with execution. Never mutate shared tool schemas.
+            schema = deepcopy(schema)
+            schema['properties']['action']['enum'].remove('authorize_relay')
+            schema['properties'].pop('workspace', None)
+            description = ('生成十分钟有效的本人确认链接。仅按任务提供的动作请求，交接使用 resume_here 和 handoff，'
+                           '验收或退回需核对最新交付。此连接不支持自动接力。 '
+                           'Create a confirmation link for an available task action. '
+                           'Manual handoffs require resume_here and handoff. No automatic handoff.')
+            if 'workbench:execute' not in scopes:
+                actions = schema['properties']['action']['enum']
+                actions.remove('start_here')
+                actions.remove('resume_here')
+                schema['properties'].pop('handoff', None)
+                description = ('生成十分钟有效的本人确认链接。验收或退回需核对最新交付。当前连接无法直接执行任务。 '
+                               'Create a confirmation link. Check the latest delivery before accepting or returning it. '
+                               'This connection cannot run tasks.')
         if 'workbench:execute' in scopes and name == 'renew_claim':
             schema = deepcopy(schema)
             schema['properties']['lease_seconds']['maximum'] = 900
@@ -107,7 +135,7 @@ async def _list_tools(ctx, params):
         if name == 'get_workbench' and 'workbench:execute' in scopes:
             meta['devflow/workbenchMode'] = 'interactive'
         tools.append(types.Tool(
-            name=name, description=TOOL_DESCRIPTIONS[name], inputSchema=schema, _meta=meta,
+            name=name, description=description, inputSchema=schema, _meta=meta,
             annotations=types.ToolAnnotations(readOnlyHint=name not in WRITE_TOOLS, destructiveHint=False,
                                               idempotentHint=True, openWorldHint=False)))
     return types.ListToolsResult(tools=tools)

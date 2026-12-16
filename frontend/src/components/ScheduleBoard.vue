@@ -7,12 +7,14 @@ import {label as l,messageTerm,request,useAction,mergeEvents,shiftDays,shiftedDa
 import {statusLabel,today,type Row} from '../domain'
 
 const emit=defineEmits<{select:[id:string]}>()
-const props=defineProps<{initial:string}>()
+const props=defineProps<{initial:string;start?:string;end?:string}>()
 const store=useWorkspace(), {busy,error,run}=useAction()
 const project=ref(props.initial||store.projects[0]?.id||''), dates=ref(false), auto=ref(true)
 const rows=ref<Row[]>([]), conflicts=ref<Row[]>([]), history=ref<Signal[]>([])
 const selection=ref<string[]>([]), days=ref(1), reason=ref(''), at=ref(''), warning=ref('')
-const month=ref(today().slice(0,7))
+const start=ref(props.start||''),end=ref(props.end||'')
+const month=ref((props.start||today()).slice(0,7))
+const taskNames=computed(()=>new Map(rows.value.map(t=>[t.id,t.title])))
 const dragging=ref<{id:string;version:number}>()
 const preview=computed(()=>rows.value.filter(t=>selection.value.includes(t.id)).map(t=>({
  number:t.number, before:t.due_date, after:shiftedDate(t.due_date,days.value)
@@ -60,7 +62,7 @@ async function load(reset=false){
  try{
   const page=await request('/events'+query({run_id:key,cursor}))
   if(id!==epoch)return
-  const data=await request('/schedule'+query({project_id:key}))
+  const data=await request('/schedule'+query({project_id:key,start:start.value,end:end.value}))
   if(id!==epoch)return
   history.value=mergeEvents(history.value,page)
   const visible=new Set(data.tasks.map((t:Row)=>t.id))
@@ -88,6 +90,7 @@ function move(){
  })
 }
 watch(project,()=>{emit('select',project.value);load(true)},{immediate:true})
+watch([start,end],()=>{if(start.value)month.value=start.value.slice(0,7);load(true)})
 watch(auto,()=>{if(auto.value)load();else clearTimeout(timer)})
 onUnmounted(()=>{epoch++;clearTimeout(timer)})
 </script>
@@ -97,6 +100,9 @@ onUnmounted(()=>{epoch++;clearTimeout(timer)})
    <label>{{l('项目','Project')}}<select v-model="project" :disabled="busy">
     <option v-for="p in store.projects" :key="p.id" :value="p.id">{{p.name}}</option>
    </select></label>
+   <label>{{l('从','From')}}<input v-model="start" type="date" :disabled="busy"></label>
+   <label>{{l('到','Through')}}<input v-model="end" type="date" :disabled="busy"></label>
+   <button v-if="start||end" :disabled="busy" @click="start=end=''">{{l('清除日期','Clear dates')}}</button>
    <button @click="dates=!dates">{{dates?l('切换看板','Board'):l('截止日历','Due calendar')}}</button>
    <label><input v-model="auto" type="checkbox">{{l('自动刷新','Auto refresh')}}</label>
    <button @click="load()">{{l('刷新','Refresh')}}</button>
@@ -110,7 +116,7 @@ onUnmounted(()=>{epoch++;clearTimeout(timer)})
   <details v-if="conflicts.length" open>
    <summary>{{l('同一执行人排期重叠','Overlapping assignments')}} · {{conflicts.length}}</summary>
    <p v-for="pair in conflicts" :key="pair.numbers.join('/')">
-    <b>{{pair.assignee_name}}</b> · {{pair.start}} → {{pair.end}} · {{pair.numbers.join(' / ')}}
+    <b>{{pair.assignee_name}}</b> · {{pair.start}} → {{pair.end}} · <RouterLink v-for="id in pair.task_ids" :key="id" :to="'/tasks/'+id">{{taskNames.get(id)}} </RouterLink>
    </p>
   </details>
   <form v-if="selection.length" class="controls" @submit.prevent="move">
@@ -158,4 +164,13 @@ onUnmounted(()=>{epoch++;clearTimeout(timer)})
 .board section{background:#f4f8fb;border-radius:10px;padding:14px}
 .board b{display:block;margin-bottom:12px}
 .board a{color:#145c78}
+
+.board section,.calendar section{min-width:0;overflow-wrap:anywhere}
+@container (max-width:650px){
+ .calendar{display:block;overflow:visible}
+ .calendar>b{display:none}
+ .calendar section{min-height:0;display:grid;grid-template-columns:32px minmax(0,1fr);gap:4px;margin-bottom:3px}
+ .calendar section p{grid-column:2;margin:0}
+ .calendar section small{grid-column:1;grid-row:1}
+}
 </style>

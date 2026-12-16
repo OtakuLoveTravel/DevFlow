@@ -140,6 +140,11 @@ def test_rework_keeps_frontend_and_requires_fresh_regression(mcp_db):
                 assert nodes['test']['needs_review'] and nodes['test']['ready']
                 assert nodes['review']['missing'] == ['test']
                 assert nodes['frontend']['valid']
+                from task_center.team_flow import build_team_flow
+                office=build_team_flow(db,mcp_db['admin'],'p1')
+                affected={n['id'] for n in office['nodes'] if n['needs_review']}
+                assert affected=={ids['test']} and affected.issubset(office['decisions'])
+                assert 'test' not in [n['title'] for n in office['nodes'] if n['status']=='in_progress']
                 with pytest.raises(AppError):
                     perform('review', 'start')
                 db.rollback()
@@ -342,3 +347,12 @@ def test_office_role_names_require_visible_parent(mcp_db):
         assert job['name'] == '小前' and job['concurrency'] == 2 and job['root_id'] == root['id']
         restricted = build_team_flow(db, mcp_db['admin'], 'p1', task_id=child)
         assert restricted['nodes'][0]['job'] is None
+
+
+def test_suggestion_reason_preserves_human_review_and_load(mcp_db):
+    root=published_task(mcp_db)
+    plan=invoke(mcp_db,root,action='suggest_flow',request_id=str(uuid4()),target='zh-CN')
+    affected=plan['impact']['affected']
+    assert affected[-1]['recommendation']['basis']=='reviewer'
+    assert affected[0]['recommendation']['basis'] in ('load','skill')
+    assert affected[1]['recommendation']['assigned']>affected[0]['recommendation']['assigned']

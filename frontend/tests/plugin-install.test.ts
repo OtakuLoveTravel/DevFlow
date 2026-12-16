@@ -1,7 +1,14 @@
 import {afterEach,expect,it,vi} from 'vitest'
-import {checkSignature,copyInstallText,type Plugin} from '../src/pluginInstall'
+import {checkSignature,copyInstallText,olderPluginReport,type Plugin} from '../src/pluginInstall'
 
 afterEach(()=>vi.unstubAllGlobals())
+it('仅对可确认更旧的连接版本给出换会话提示',()=>{
+  expect(olderPluginReport('2.1.3','2.1.4')).toBe(true)
+  expect(olderPluginReport('2.0.4','2.1.4')).toBe(true)
+  expect(olderPluginReport('2.1.9','2.1.10')).toBe(true)
+  for(const report of ['2.1.4','2.10.1','3.0.0','unknown','',undefined,'2.0.3-test'])
+    expect(olderPluginReport(report,'2.1.4')).toBe(false)
+})
 it('签名绑定安装指令、来源和指纹，拒绝指令被替换',async()=>{
   const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']) as CryptoKeyPair
   const key=await crypto.subtle.exportKey('spki',keys.publicKey)

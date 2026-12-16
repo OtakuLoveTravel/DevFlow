@@ -153,5 +153,5 @@ def get_today_plan(db,actor,day:date,credential=None):
     carry = [i for i in previous if i in active and i not in focus][:3-len(focus)]
     return dict(day=key,carry_focus=carry,today=today().isoformat(),version=pref.version if pref else 0,focus=focus,
                 purpose=pref.purpose if pref else None,notes=[n for n in pending if not n['waiting']],
-                waiting=waiting,running=running,review=review,done=done,overloaded=len(active)>3,
+                waiting=waiting,running=running,review=review,done=done,active_count=len(active),overloaded=len(active)>3,
                 later=later+[n for n in personal if not n['completed'] and n['day']>key])

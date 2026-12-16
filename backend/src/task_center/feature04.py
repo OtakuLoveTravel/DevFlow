@@ -33,7 +33,7 @@ class Input(BaseModel):
 
 class ActivityInput(Input):
     source: str = Field(default='manual', min_length=1, max_length=150)
-    event_id: str = Field(min_length=1, max_length=200)
+    event_id: str = Field(default='', min_length=1, max_length=200)
     task_id: str | None = None
     kind: Literal['git','merge','review','ci','build','deploy','document','ai','test','case','block','unblock','intervention']
     outcome: Literal['failed','succeeded'] | None = None
@@ -99,6 +99,11 @@ def save(db, actor, project, data, tasks, *, hook=False):
         matches = [t.id for t in tasks.values() if t.number.upper() == numbers[0]]
         task_id = matches[0] if len(matches)==1 else None
     require(task_id is None or task_id in tasks, '任务不可用', 404)
+    if not event_id:
+        require(not hook and data.source == 'manual' and data.kind != 'git', '无效事件编号', 400)
+        # 只对手填记录生成内部去重键。保留用户输入的证据，说明仅用于匹配。
+        content = json.dumps([task_id, data.kind, stamp, data.evidence_ref, data.outcome], separators=(',', ':'))
+        event_id = 'manual:' + hashlib.sha256(content.encode()).hexdigest()
     row = db.scalar(select(Activity).filter_by(project_id=project, source=source, event_id=event_id))
     if row:
         same_event = row.kind == data.kind and (row.kind == 'git' or (
@@ -169,7 +174,7 @@ def incoming(payload, name):
         return
     attrs = payload.get('object_attributes') or {}
     pr = payload.get('pull_request') or payload.get('merge_request') or {}
-    review = payload.get('review') or {}
+    review = payload.get('review') or payload.get('comment') or {}
     run = payload.get('workflow_run') or {}
     if payload.get('object_kind') == 'note':
         review = attrs
@@ -184,6 +189,12 @@ def incoming(payload, name):
                       updated_at=payload.get('build_finished_at') or payload.get('build_started_at')
                       or payload.get('build_created_at'))
         message = (payload.get('commit') or {}).get('message','')
+    elif payload.get('check_run'):
+        target = payload['check_run']
+        if target['status'] != 'completed':
+            return
+        kind = 'ci'
+        message = ' '.join(str(x or '') for x in (target.get('name'), (target.get('check_suite') or {}).get('head_branch')))
     elif run:
         if run['status'] != 'completed':
             return
@@ -204,11 +215,12 @@ def incoming(payload, name):
             yield ActivityInput(source=name, event_id=item['id'], kind='git', message=item['message'],
                                 occurred_at=item['timestamp'], evidence_ref=item.get('url') or item['id'])
         return
-    stamp = target.get('submitted_at') or target.get('updated_at') or target.get('created_at')
+    stamp = target.get('completed_at') or target.get('submitted_at') or target.get('updated_at') or target.get('created_at')
     number = target.get('id') or target['deployment_id']
     ref = target.get('html_url') or target.get('url') or f'{kind}-{number}'
     outcome = {'failure':'failed','failed':'failed','success':'succeeded'}.get(target.get('conclusion') or target.get('status') or target.get('state'))
-    yield ActivityInput(source=name, event_id=f'{kind}:{number}:{stamp}', kind=kind, outcome=outcome,
+    namespace = 'check_run' if payload.get('check_run') else 'review_comment' if pr and payload.get('comment') else kind
+    yield ActivityInput(source=name, event_id=f'{namespace}:{number}:{stamp}', kind=kind, outcome=outcome,
                         message=message, occurred_at=stamp.replace(' UTC','+00:00'), evidence_ref=ref)
 
 

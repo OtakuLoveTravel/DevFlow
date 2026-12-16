@@ -4,9 +4,9 @@ from datetime import date
 from types import SimpleNamespace
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 from task_center.quick_capture import suggest
 
 from task_center.core.database import get_db
@@ -76,9 +76,17 @@ class Batch(Input):
     note_id: Id | None = None
     version: int | None = Field(default=None,strict=True)
 
+    @field_validator('confirmed', mode='before')
+    @classmethod
+    def check_confirmation(cls, value):
+        if value is not True:
+            raise ValueError("Explicit confirmation required")
+        return value
+
 
 @router.get('/plan')
-def plan(day:date|None=None,actor=Depends(get_principal),db=Depends(get_db)):
+def plan(response:Response,day:date|None=None,actor=Depends(get_principal),db=Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
     return dict(user_id=actor.id,**get_today_plan(db,actor,day or today()))
 
 
@@ -218,12 +226,14 @@ class DuplicateCheck(Input):
 
 @router.post('/duplicates')
 def duplicates(data:DuplicateCheck,actor=Depends(get_principal),db=Depends(get_db)):
-    from sqlalchemy import select
+    from sqlalchemy import func, select
     from task_center.models import Task
     from task_center.services import recycled
     service = TaskService(db,actor)
     choices(db,actor,data.project_id)
-    rows = db.scalars(select(Task).where(Task.project_id==data.project_id,Task.title.in_(data.titles)))
+    rows = db.scalars(select(Task).where(
+        Task.project_id==data.project_id,
+        func.lower(func.trim(Task.title)).in_([func.lower(t) for t in data.titles])))
     return [dict(id=t.id,number=t.number) for t in rows if not recycled(t) and service.can_access(t)]
 
 
@@ -271,11 +281,19 @@ def execute(db,credential,actor,name,a):
     from task_center.workbench import form_options, workbench
     check_access(db,credential,actor,name,a)
     if name=='get_started':
-        count = workbench(db,actor,dict(view='execute',limit=1),credential)['counts']['all']
-        state = ('no_project' if not actor.project_ids else 'read_only' if 'tasks:create' not in actor.scopes
-                 else 'ready' if count else 'empty')
+        if not actor.project_ids:
+            state, next_tool = 'no_project', None
+        elif 'tasks:create' not in actor.scopes:
+            state, next_tool = 'read_only', 'get_workbench'
+        else:
+            state, next_tool = 'empty', 'suggest_task_draft'
+            for view in ('execute','review','created'):
+                if workbench(db,actor,dict(view=view,limit=1),credential)['counts']['all']:
+                    state = 'ready'
+                    next_tool = 'get_workbench' if view=='created' else 'get_today_plan'
+                    break
         return dict(state=state,web='/feature-02',example='缺陷 导出列顺序错误，明天，验收标准：与模板一致',
-                    next_tool={'empty':'suggest_task_draft','ready':'get_today_plan','read_only':'get_workbench'}.get(state))
+                    next_tool=next_tool)
     try:
         if name=='suggest_task_draft':
             data = Suggest.model_validate(a)
@@ -297,7 +315,6 @@ def execute(db,credential,actor,name,a):
 
 @router.get('/offline.js',include_in_schema=False)
 def offline():
-    from fastapi.responses import Response
     # No intercepted API requests, stored pages, credentials or background sync.
     return Response("""
 self.addEventListener('fetch',event=>{

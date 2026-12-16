@@ -2,12 +2,13 @@
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
 from task_center.core.errors import AppError
 from task_center.integrations.records import Notification
-from task_center.models import Task, TaskDependency
+from task_center.models import ARCHIVED_DELIVERY, Delivery, Task, TaskDependency
 from task_center.records03 import InboxState, Rule, RuleRun
 from task_center.services import TaskService
 
@@ -35,15 +36,21 @@ def _items(db, actor, project_id=None, task_types=None):
              if t['status'] not in ('draft', 'accepted', 'cancelled')}
     states = dict(db.execute(select(InboxState.key, InboxState.value).where(
         InboxState.user_id == actor.id)).all())
-    uncertain = set(db.scalars(select(Notification.task_id).where(
-        Notification.recipient_user_id == actor.id, Notification.status.in_(['uncertain', 'unknown']))))
+    uncertain = {}
+    for task_id, ident, at in db.execute(select(Notification.task_id, Notification.id, Notification.created_at).where(
+            Notification.task_id.in_(tasks), Notification.recipient_user_id == actor.id,
+            Notification.status.in_(['uncertain', 'unknown']))):
+        uncertain.setdefault(task_id, []).append((ident, at))
+    channels = {}
     alerts = {}
     for run in db.scalars(select(RuleRun).join(Rule, Rule.id == RuleRun.rule_id).where(
             Rule.owner == actor.id, RuleRun.status.in_(['reminded', 'unknown', 'sending', 'sent', 'deferred', 'failed', 'verified']))
             .order_by(RuleRun.created_at)):
         for key, version in run.tasks.items():
             if key in tasks and tasks[key]['version'] == version:
-                if key not in alerts or alerts[key].status not in ('unknown', 'sending'):
+                if run.status in ('unknown', 'sending'):
+                    channels.setdefault(key, []).append((run.id, run.created_at))
+                else:
                     alerts[key] = run
     clock = datetime.now(UTC)
     today = clock.astimezone(ZoneInfo('Asia/Shanghai')).date().isoformat()
@@ -57,24 +64,26 @@ def _items(db, actor, project_id=None, task_types=None):
     flow_ids = set(db.scalars(select(FlowNode.task_id).where(FlowNode.task_id.in_(tasks))))
     results = []
     for key, task in tasks.items():
-        def add(kind, action, source='task', event=None):
+        def add(kind, action, source='task', event=None, *, deliveries=None, sources=None):
             ident = f"{key}:{kind}:{task['version']}"
             if event:
                 ident += ':' + event.id
+            if deliveries:
+                ident += ':' + sha256(repr(sorted(deliveries)).encode()).hexdigest()[:20]
             value = states.get(ident, {})
             results.append(dict(id=ident, task_id=key, number=task['number'], title=task['title'],
                                 version=task['version'], kind=kind, source=source, next_action=action,
-                                updated_at=event.created_at if event else task['updated_at'],
+                                sources=sources or [source],
+                                updated_at=max(at for _, at in deliveries) if deliveries else (
+                                    event.created_at if event else task['updated_at']),
                                 read=value.get('read', False), later=value.get('until', '') > clock.isoformat(),
                                 url='/tasks/' + key))
-        if key in uncertain:
-            add('unknown', 'verify', 'mail')
+        mail, channel = uncertain.get(key, []), channels.get(key, [])
+        if mail or channel:
+            sources = [source for source, rows in [('mail', mail), ('channel', channel)] if rows]
+            add('unknown', 'verify', sources[0], deliveries=mail + channel, sources=sources)
         if key in alerts:
-            run = alerts[key]
-            if run.status in ('unknown', 'sending'):
-                add('unknown', 'verify', 'channel', run)
-            else:
-                add('reminder', 'open', 'rule', run)
+            add('reminder', 'open', 'rule', alerts[key])
         if key in states.get('preferences', {}).get('following', []):
             add('following', 'open')
         if task['project_status'] == 'paused' or task['status'] == 'paused':
@@ -110,11 +119,23 @@ def _items(db, actor, project_id=None, task_types=None):
             add('failed', 'verify', 'execution')
         if task['agent_execution_reason'] == 'ai_confirmation_required' and 'set_ai_execution' in task['allowed_actions']:
             add('authorization', 'verify')
+    # 仅对通过任务授权、验收人和流程判断的消息定位最新版。旧台账归档不算送验。
+    reviews = {row['task_id']:row for row in results if row['kind']=='review'}
+    if reviews:
+        latest = (select(Delivery.task_id, func.max(Delivery.version).label('version'))
+                  .where(Delivery.task_id.in_(reviews)).group_by(Delivery.task_id).subquery())
+        versions = (select(Delivery.task_id, Delivery.id, Delivery.version)
+                    .join(latest, (Delivery.task_id==latest.c.task_id) & (Delivery.version==latest.c.version))
+                    .where(Delivery.summary != ARCHIVED_DELIVERY))
+        for key, delivery_id, version in db.execute(versions):
+            row = reviews[key]
+            row.update(delivery_id=delivery_id, delivery_version=version,
+                       url=row['url'] + '?' + urlencode({'delivery':delivery_id}))
     return sorted(results, key=lambda row: (row['updated_at'], row['id']), reverse=True)
 
 
 def get_notifications(db, actor, cursor=None, filter='all', limit=50, *, project_id=None, task_types=None,
-                      notification_id=None, cursor_owner=None):
+                      notification_id=None, cursor_owner=None, group_tasks=False):
     rows = _items(db, actor, project_id, task_types)
     if notification_id:
         row = next((r for r in rows if r['id'] == notification_id), None)
@@ -126,7 +147,9 @@ def get_notifications(db, actor, cursor=None, filter='all', limit=50, *, project
     else:
         rows = [r for r in rows if not r['later'] and (
             filter == 'all' or filter == r['kind'] or (filter == 'unread' and not r['read']))]
-    digest = sha256(repr((actor.id, cursor_owner, project_id, task_types, filter, rows)).encode()).hexdigest()[:20]
+    # Web groups messages before paging, keeping per-message actions and the original MCP limit.
+    scope = (actor.id, cursor_owner, project_id, task_types, filter, rows)
+    digest = sha256(repr(('task_groups', scope) if group_tasks else scope).encode()).hexdigest()[:20]
     offset = 0
     if cursor is not None:
         key, _, index = cursor.partition('.')
@@ -134,9 +157,19 @@ def get_notifications(db, actor, cursor=None, filter='all', limit=50, *, project
             raise AppError('CURSOR_EXPIRED', '列表已变更，请刷新', 409)
         offset = int(index)
     end = offset + limit
-    summary = dict(tasks=len({r['task_id'] for r in rows}), unread=sum(not r['read'] for r in rows),
+    summary = dict(tasks=len({r['task_id'] for r in rows if r.get('task_id')}), unread=sum(not r['read'] for r in rows),
                    by_kind=dict(Counter(r['kind'] for r in rows)))
-    return dict(items=rows[offset:end], total=len(rows), summary=summary, next_cursor=f'{digest}.{end}' if end < len(rows) else None)
+    count = len(rows)
+    if group_tasks:
+        groups = {}
+        for row in rows:
+            group = ('task', row['task_id']) if row.get('task_id') else ('message', row['id'])
+            groups.setdefault(group, []).append(row)
+        count = len(groups)
+        items = [item for group in list(groups.values())[offset:end] for item in group]
+    else:
+        items = rows[offset:end]
+    return dict(items=items, total=len(rows), summary=summary, next_cursor=f'{digest}.{end}' if end < count else None)
 
 
 def mark(db, actor, ident, action):

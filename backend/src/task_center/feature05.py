@@ -152,6 +152,7 @@ def overview(response: Response, db=Depends(get_db), actor=Depends(get_principal
             continue
         item = {k: row[k] for k in ('id', 'title', 'number', 'project_id', 'status', 'version',
                                      'assignee_id', 'acceptor_id', 'blocked_reason')}
+        item['assignee_name'] = row.get('assignee_name')
         reason = None
         if row['returned_for_changes']:
             reason = 'changes_requested'
@@ -192,7 +193,7 @@ def context(db, actor, task):
                 reservation=waiting.id if waiting and waiting.user_id == actor.id else None,
                 frozen=bool(snapshot), pending_handoff=dict(id=snapshot.id, state=snapshot.state,
                     version=snapshot.version) if snapshot and (manager or snapshot.user_id == actor.id) else None,
-                handoff=handoff.get_handoff(db, task, actor) if own else None,
+                handoff=handoff.get_handoff(db, task, actor, with_history=True) if own else None,
                 agents=orchestration.list_available_agents(db, actor, task.project_id, ['execute'], task.type, conflicts=conflicts)
                 if own else [], conflicts=conflicts, flow=flow, templates=[
                     dict(id=r.id, name=r.body['name'], version=r.version)
@@ -200,10 +201,61 @@ def context(db, actor, task):
                 ] if manager and not flow else [])
 
 
+def _progress(db, actor, task, status):
+    """Only the authorized Web task view gets participant names and delivery text."""
+    from sqlalchemy import func
+    from task_center.execution_records import StepEvent
+
+    delivery = None
+    people = {task.assignee_id, task.acceptor_id, actor.id}
+    if status.get('delivery'):
+        latest = next((row for row in TaskService(db, actor).list_deliveries(task.id)
+                       if row['id'] == status['delivery']['id']), None)
+        if latest:
+            review = latest['reviews'][-1] if latest['reviews'] else None
+            people.add(latest['created_by'])
+            if review:
+                people.add(review['reviewer_id'])
+            delivery = dict(summary=latest['summary'], author=latest['created_by'], at=latest['created_at'],
+                            review=dict(by=review['reviewer_id'], at=review['created_at'],
+                                        result=review['result'], reason=review['reason']) if review else None)
+    # Order sessions by their first public report, even when the last step was updated later.
+    if status['sessions']:
+        first = select(func.min(StepEvent.cursor)).where(StepEvent.task_id == task.id).group_by(
+            StepEvent.attempt_id, StepEvent.session_alias)
+        reports = db.execute(select(StepEvent.attempt_id, StepEvent.session_alias, StepEvent.user_id).where(
+            StepEvent.task_id == task.id, StepEvent.cursor.in_(first)).order_by(StepEvent.cursor))
+        index = {(attempt, alias): (i, user) for i, (attempt, alias, user) in enumerate(reports, 1)}
+        for row in status['sessions']:
+            number, user = index[(row['attempt_id'], row['session_alias'])]
+            people.add(user)
+            row.update(sequence=number, by=user)
+    transfers = []
+    for event in db.scalars(select(TaskEvent).where(
+            TaskEvent.task_id == task.id, TaskEvent.action.in_(('save_handoff','receive_handoff','abort_handoff'))
+            ).order_by(TaskEvent.created_at, TaskEvent.id)):
+        people.add(event.actor_id)
+        transfers.append(dict(by=event.actor_id, action=event.action, at=event.created_at))
+    names = dict(db.execute(select(User.id, User.name).where(User.id.in_(people - {None}))).all())
+    return dict(assignee=task.assignee_id, reviewer=task.acceptor_id, names=names, delivery=delivery,
+                transfers=transfers)
+
+
 @router.get('/{task_id}')
 def details(task_id: str, response: Response, db=Depends(get_db), actor=Depends(get_principal)):
     response.headers['Cache-Control'] = 'no-store'
-    return context(db, actor, visible(db, actor, task_id))
+    task = visible(db, actor, task_id)
+    result = context(db, actor, task)
+    result['progress'] = _progress(db, actor, task, result['status'])
+    if result['flow']:
+        # summary() already checked access to each node. Pending reviews belong to the reviewer.
+        from task_center.models import Task
+        nodes = result['flow']['nodes']
+        reviewers = dict(db.execute(select(Task.id, Task.acceptor_id).where(
+            Task.id.in_([node['id'] for node in nodes]))).all())
+        for node in nodes:
+            node['reviewer_id'] = reviewers.get(node['id'])
+    return result
 
 
 def change(db, actor, task, command, view):
@@ -301,6 +353,8 @@ def operate(task_id: str, command: Command, db=Depends(get_db), actor=Depends(ge
                 require(view['own'], 'FORBIDDEN')
             return old.result
     require(task.version == command.expected_version, 'VERSION_CONFLICT')
+    if task.status in ('accepted','cancelled') and command.action in ('remind','materials','retry','stop','takeover'):
+        raise AppError('INVALID_TRANSITION','已结束任务不能再发起执行请求',409)
     impact = dict(task_id=task.id, version=task.version, action=command.action, target=command.target,
                   approver=actor.id, executor=task.assignee_id, attempt=view['attempt'],
                   policy=view['status']['policy'], returns=view['returns'],
@@ -308,8 +362,9 @@ def operate(task_id: str, command: Command, db=Depends(get_db), actor=Depends(ge
                   delivery=view['status'].get('delivery'), frozen=view['frozen'], handoff=view['pending_handoff'],
                   affected=view['flow']['nodes'] if view['flow'] else [])
     if command.action == 'suggest_flow':
-        plan = orchestration.suggest_flow(db, actor, task, command.request_id, command.target)
-        impact['affected'] = [n.model_dump() for n in plan.nodes]
+        reasons = {}
+        plan = orchestration.suggest_flow(db, actor, task, command.request_id, command.target, reasons=reasons)
+        impact['affected'] = [dict(n.model_dump(), recommendation=reasons[n.id]) for n in plan.nodes]
     if command.action == 'instantiate':
         from task_center.flow_templates import preview_flow
         orchestration.check_root(TaskService(db, actor), task)

@@ -17,7 +17,7 @@
   padding:5px 10px;border:1px solid var(--line);border-radius:6px;color:var(--ink);background:white;box-sizing:border-box
 }
 .feature-workspace :is(.connections,.execution,.f04,.content06,.module03,.personal-plan) :is(input,textarea,select,button):focus-visible,
-.feature-workspace summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.feature-workspace summary:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .feature-workspace :is(.connections,.execution,.f04,.content06,.module03,.personal-plan) :is(button,select,input,textarea):hover:not(:disabled),
 .feature-workspace .connections nav a:hover{border-color:var(--accent)}
 .feature-workspace :is(.connections,.execution,.f04,.content06,.module03,.personal-plan) button:is(.primary,.primary06,[aria-pressed=true]),

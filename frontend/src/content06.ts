@@ -4,9 +4,13 @@ import {locale} from './i18n'
 import {newRequestId} from './browserCrypto'
 
 export type Item = {id:string,name:string}
+export type MaterialPolicy={revision:string|null;allow_sharing:boolean;retention_days:number|null}
+export type MaterialBatch={id:string;at:string;own?:boolean;shared?:boolean}
 export type Context = {
   project_id:string,actor_id:string,manager:boolean,teams:Item[],customers:Item[],members:Item[],
-  batches:{id:string,at:string}[]
+  recognition?:{audio?:boolean,screenshot?:boolean},
+  material_policy?:MaterialPolicy,
+  batches:MaterialBatch[]
 }
 export const tr = (zh:string,en:string) => locale.value==='en-US'?en:zh
 

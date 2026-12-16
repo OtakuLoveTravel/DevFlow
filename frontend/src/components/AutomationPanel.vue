@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {locale,t} from '../i18n'
-import {computed, ref, watch, nextTick} from 'vue'
+import {computed, ref, watch, nextTick, onMounted} from 'vue'
 import {copyInstallText} from '../pluginInstall'
 import {ElMessage} from 'element-plus'
 import {useWorkspace} from '../stores/workspace'
@@ -9,6 +9,7 @@ import {fmtDate, types, type Row} from '../domain'
 import {agentScopeNames} from '../agentCredentialScopes'
 import {clients, type Client, clientSummary, gapLabel, phaseNames, subscriptionPrompt, useAutomationData} from '../automation'
 
+import {backgroundDevice,backgroundMode,executionRows} from './subscriptionState'
 import StageFilter from './StageFilter.vue'
 import CodexRelayPanel from './CodexRelayPanel.vue'
 import DeviceManager from './DeviceManager.vue'
@@ -33,14 +34,21 @@ const limit = ref(20)
 const taskList = ref<HTMLElement>()
 const guide = ref(false)
 const client = ref<Client>('codex')
-const props=defineProps<{preview?:string}>()
+const props=defineProps<{preview?:string;initialView?:'review'}>()
+watch(()=>props.initialView,tab=>{view.value=tab??'execute'},{immediate:true})
 const consent=ref(false)
 const generated=ref(false)
-const {value:localDevices,error:deviceError}=useAutomationData<{devices:Row[]}>(
-  ()=>guide.value?'/devices':'',()=>store.user?.id
+const writable = computed(()=>!!store.user && store.user.role!=='viewer')
+const readExecution=()=>writable.value&&(view.value==='execute'||guide.value)
+const {value:localDevices,error:deviceError,refresh:refreshDevices}=useAutomationData<{devices:Row[],requests:Row[]}>(
+  ()=>readExecution()?'/devices':'',()=>store.user?.id
 )
+const {value:relays,error:relayError,refresh:refreshRelays}=useAutomationData<Row[]>(
+  ()=>readExecution()?'/workbench/relays':'',()=>store.user?.id
+)
+const now=ref(Date.now())
 const runners=computed(()=>(localDevices.value?.devices||[]).filter(d=>
-  !d.revoked&&d.client===client.value&&d.capabilities.includes('execute')))
+  d.client===client.value&&backgroundDevice(d)))
 const previewTasks=computed(()=>allTasks.value.filter(task=>task.phase==='ready'||task.phase==='missing'))
 watch(()=>props.preview,value=>{
   if(typeof value==='string'&&Object.hasOwn(clients,value)){
@@ -52,13 +60,36 @@ watch([guide,client,data],()=>{consent.value=false;generated.value=false},{flush
 watch(consent,()=>{generated.value=false},{flush:'sync'})
 const prompt=computed(()=>consent.value&&generated.value&&guide.value&&writable.value?
   subscriptionPrompt(data.value?.subscription_url??null,client.value):'')
-const allTasks = computed(() => data.value?.tasks || [])
+const allTasks = computed(() => executionRows(data.value?.tasks||[],localDevices.value?.devices||[],
+  localDevices.value?.requests||[],Array.isArray(relays.value)?relays.value:[],now.value))
+// 仅在下一条记录到期时更新本页标记，不轮询服务。数据变化或卸载会撤销旧定时器。
+onMounted(()=>watch([allTasks,view,guide],([rows],_,cleanup)=>{
+  if(view.value!=='execute'&&!guide.value)return
+  let next=Infinity
+  for(const row of rows){
+    const dates=[row.lease_expires_at,row.relay?.expires_at,row.request?.expires_at]
+    for(const value of dates){
+      const expires=Date.parse(value)
+      if(expires>now.value&&expires<next)next=expires
+    }
+  }
+  if(!Number.isFinite(next))return
+  const timer=setTimeout(()=>{now.value=Date.now()},Math.min(2147483647,Math.max(0,next-Date.now())))
+  cleanup(()=>clearTimeout(timer))
+},{immediate:true}))
+const stageNames=computed<Record<string,string>>(()=>({...phaseNames, ready:t('待领取'),missing:t('待补充'),
+  queued:t('等待指定设备'),dispatchIssue:t('需重新指定'),relay:t('Codex 自动接力'),stale:t('需刷新'),paused:t('已暂停')}))
+const summary=computed(()=>clientSummary(allTasks.value))
+const unverified=computed(()=>deviceError.value||relayError.value)
+watch(view,tab=>{
+  if(tab==='execute')now.value=Date.now()
+})
 const tasks = computed(() => allTasks.value.filter(task=>!keyword.value.trim()||
   (task.number+' '+task.title).toLowerCase().includes(keyword.value.trim().toLowerCase())))
 const filters = computed(() => {
   const counts:Record<string, number> = {'': tasks.value.length}
   for (const task of tasks.value) counts[task.phase] = (counts[task.phase] || 0) + 1
-  return Object.entries({'':t('全部'), ...phaseNames}).filter(([key]) => key !== 'peer' || counts[key])
+  return Object.entries({'':t('全部'), ...stageNames.value}).filter(([key]) => !key || counts[key] || key===phase.value)
     .map(([key,label]) => ({key,label,count:counts[key] || 0}))
 })
 const filtered = computed(() => tasks.value.filter(t => !phase.value || t.phase === phase.value))
@@ -75,7 +106,6 @@ const projectList = ref<HTMLElement>()
 const projectEdit = ref<Row>()
 const settings = ref('')
 const saving = ref(false)
-const writable = computed(()=>!!store.user && store.user.role!=='viewer')
 const projects = computed(()=>new Map(data.value?.projects.map(p=>[p.id,p])))
 watch([path,()=>store.user?.id],()=>{
   keyword.value=''
@@ -86,7 +116,8 @@ watch([path,()=>store.user?.id],()=>{
 async function reload(){
   const scope=path.value, user=store.user?.id
   const top=taskList.value?.scrollTop, side=projectList.value?.scrollTop
-  await Promise.all([refresh(),otherRows.value?.refresh()])
+  now.value=Date.now()
+  await Promise.all([refresh(),refreshDevices(),refreshRelays(),otherRows.value?.refresh()])
   await nextTick()
   if(scope!==path.value || user!==store.user?.id)return
   if(taskList.value)taskList.value.scrollTop=top||0
@@ -151,14 +182,14 @@ async function copyPrompt() {
         :aria-pressed="view===item" @click="view=item">{{item==='execute'?t('我执行'):item==='created'?t('我创建'):t('我验收')}}</button>
       </div>
       <div class="actions">
-        <button type="button" @click="devices={}">{{t('我的设备')}}</button>
+        <button v-if="writable" type="button" @click="devices={}">{{t('我的设备')}}</button>
         <button type="button" :disabled="loading"  @click="reload">{{ t('刷新') }}</button>
-        <button type="button" :aria-expanded="guide" @click="guide = !guide">{{ guide ? t('收起指引') : t('后台自动执行') }}</button>
-        <RouterLink class="install-link" to="/automation?install=codex">{{ t('订阅安装插件') }}</RouterLink>
+        <button v-if="writable" type="button" :aria-expanded="guide" @click="guide = !guide">{{ guide ? t('收起指引') : t('后台自动执行') }}</button>
+        <RouterLink v-if="writable" class="install-link" to="/automation?install=codex">{{ t('安装插件') }}</RouterLink>
       </div>
     </section>
-    <CodexRelayPanel/>
-    <section v-if="guide" class="box guide" tabindex="0" :aria-label="t('接入客户端指引')">
+    <CodexRelayPanel v-if="writable"/>
+    <section v-if="guide&&writable" class="box guide" tabindex="0" :aria-label="t('接入客户端指引')">
       <h3>{{ t('可选 · 配置本机自动执行') }}</h3>
       <div class="actions choices">
         <button v-for="(label, id) in clients" :key="id" type="button" :aria-pressed="client === id"
@@ -169,10 +200,10 @@ async function copyPrompt() {
         <p>{{t('本页不创建调度，也不领取任务。列表按当前筛选显示，实际扫描范围由本机项目映射和执行凭证决定。')}}</p>
         <p v-if="deviceError" role="alert">{{deviceError}}</p>
         <p v-else-if="localDevices&&!runners.length">{{t('此客户端尚无执行器记录。安装工作台插件不会自动启用执行器。')}}</p>
-        <p v-for="runner in runners" :key="runner.id">{{runner.name}} · {{runner.online?t('在线'):t('离线')}} · {{runner.paused?t('已暂停'):runner.enabled?t('具备执行能力'):t('未启用执行')}}</p>
+        <p v-for="runner in runners" :key="runner.id">{{runner.name}} · {{runner.online?t('在线'):t('离线')}} · {{backgroundMode(runner)}}</p>
         <div class="preview-list" v-if="previewTasks.length">
           <p v-for="row in previewTasks" :key="row.id">
-            <b>{{phaseNames[row.phase]}}</b>　{{row.number}} · {{row.title}} · {{row.project}}
+            <b>{{stageNames[row.phase]}}</b>　{{row.number}} · {{row.title}} · {{row.project}}
             <span v-if="row.gaps?.length" class="warning"> · {{row.gaps.map(gapLabel).join(' / ')}}</span>
           </p>
         </div>
@@ -195,6 +226,7 @@ async function copyPrompt() {
       <h3>{{t('3 · 由本人决定是否启用')}}</h3>
       <template v-if="writable&&data?.subscription_url">
         <label><input type="checkbox" v-model="consent">{{t('我选择在本机配置 {client} 执行器，已了解首次安装会注册调度并立即扫描。',{client:clients[client]})}}</label>
+        <p>{{t('执行可能消耗第三方额度，未上报费用不代表免费。')}}</p>
         <button type="button" :disabled="!consent" @click="generated=true">{{t('生成启用指引')}}</button>
         <p>{{t('生成和复制指引不会启动执行。请核对后再交给本机客户端运行。')}}</p>
       </template>
@@ -222,6 +254,7 @@ async function copyPrompt() {
     <section v-else-if="error" class="box" role="alert">{{ error }} <button type="button" @click="refresh">{{ t('重试') }}</button></section>
     <div v-else-if="data" class="columns">
       <section class="tasks box">
+        <p v-if="unverified" role="alert" class="warning">{{t('未能核对设备指定或接力状态，请刷新后查看。')}}</p>
         <StageFilter v-model="phase" :filters="filters"/>
         <div ref="taskList" class="task-list" role="region" tabindex="0" :aria-label="t('订阅任务列表')">
         <p v-if="!filtered.length" class="empty">
@@ -232,19 +265,27 @@ async function copyPrompt() {
         <article v-for="task in filtered.slice(0, limit)" :key="task.id">
           <div class="headline">
             <button type="button" class="link title" @click="showTask(task.id)">{{ task.title }}</button>
-            <strong :class="task.phase">{{ phaseNames[task.phase] }}</strong>
+            <strong :class="task.phase">{{ stageNames[task.phase] }}</strong>
           </div>
           <p>{{ task.number }} · {{ task.project }}{{ task.customer ? ' / ' + task.customer : '' }} · {{ types[task.type] }} · {{ task.due_date ? t('{date} 截止',{date:task.due_date}) : t('未设期限') }}</p>
           <p v-if="task.status==='paused'" class="warning">{{t('已暂停')}} · {{task.pause_reason||t('未填写')}}</p>
           <p v-if="task.blocked_reason" class="warning">{{ t('受阻原因') }}　{{ task.blocked_reason }}</p>
-          <div v-if="task.gaps.length" class="actions gaps">
+          <p v-if="task.request" :class="{warning:task.phase==='dispatchIssue'}">
+            {{task.deviceName||t('指定执行设备')}} · {{task.phase==='queued'?t('设备尚未领取'):task.timedOut?t('请求超时'):t('指定未生效')}}
+            · {{task.phase==='queued'?fmtDate(task.request.expires_at)+' '+t('到期'):t('可重新指定设备，或取消指定后恢复自动领取。')}}
+          </p>
+          <p v-if="task.relay">{{task.relayLabel}} · {{fmtDate(task.relay.expires_at)}} {{t('到期')}}</p>
+          <p v-else-if="task.phase==='stale'" class="warning">{{t('上次记录已到期，请刷新确认最新进展。')}}</p>
+          <div v-else-if="task.gaps?.length" class="actions gaps">
             <button v-for="item in task.remedies || task.gaps.map((label:string)=>({action:'detail',label}))"
-              :key="item.action" type="button" @click="repair(item.action,task)">{{ gapLabel(item.label) }}</button>
+              :key="item.action+item.label" type="button" @click="repair(item.action,task)">{{ gapLabel(item.label) }}</button>
           </div>
           <p v-else-if="task.phase === 'ready'">{{ t('已授权，等待客户端核查并领取。') }}</p>
+          <p v-else-if="task.phase === 'claimed'">{{t('已领取，等待首次进展。')}}</p>
+          <p v-else-if="task.phase === 'running'">{{t('最近回报 ')}}{{fmtDate(task.last_report?.created_at)}} · {{task.progress}}%</p>
           <p v-else-if="task.phase === 'review'">{{ t('已送验，等待人工验收。') }}</p>
           <p v-if="task.return_reason" class="evidence"><b>{{ t('退回原因') }}</b>　{{ task.return_reason }}</p>
-          <p v-if="task.lease_expires_at">{{ t('本人已领取 · 租约截止') }} {{ fmtDate(task.lease_expires_at) }}</p>
+          <p v-if="task.lease_expires_at&&task.phase!=='stale'">{{ t('领取有效期至') }} {{ fmtDate(task.lease_expires_at) }}</p>
           <details v-if="task.last_report || task.delivery" :key="task.id + task.last_report?.created_at">
             <summary>{{ t('执行记录') }}{{ task.last_report ? t(' · 最近回报 ') + fmtDate(task.last_report.created_at) : '' }}{{ task.delivery ? t(' · 交付 v') + task.delivery.version : '' }}</summary>
             <p v-if="task.last_report">{{ task.last_report.action === 'submit' ? t('客户端已送验') : t('客户端回报') }}　{{ task.last_report.note }}</p>
@@ -262,8 +303,9 @@ async function copyPrompt() {
             <button class="link" type="button" @click="showTask(task.id)">{{ t('任务操作') }}</button>
             <button v-if="task.allowed_actions?.includes('progress')" class="link" type="button" @click="showTask(task.id,'progress')">{{t('更新进展')}}</button>
             <button v-if="task.allowed_actions?.includes('submit')" class="link" type="button" @click="showTask(task.id,'submit')">{{t('提交验收')}}</button>
-            <button v-if="writable&&task.phase==='ready'&&task.confirmed" class="link" type="button" @click="devices={target:task}">{{t('指定执行设备')}}</button>
-            <button v-if="writable && task.confirmed" class="link" type="button" @click="showTask(task.id,'set_ai_execution')">{{ t('本人已确认 · 管理 AI 授权') }}</button>
+            <button v-if="writable&&task.request" class="link" type="button" @click="devices={target:task}">{{t('管理指定设备')}}</button>
+            <button v-if="writable&&task.phase==='ready'&&task.confirmed&&!unverified&&localDevices&&relays" class="link" type="button" @click="devices={target:task}">{{t('指定执行设备')}}</button>
+            <button v-if="writable && task.confirmed && task.allowed_actions?.includes('set_ai_execution')" class="link" type="button" @click="showTask(task.id,'set_ai_execution')">{{ t('本人已确认 · 管理 AI 授权') }}</button>
             <button v-if="task.can_edit" class="link" type="button" @click="showTask(task.id,'edit')">{{ t('编辑任务') }}</button>
           </div>
         </article>
@@ -273,9 +315,9 @@ async function copyPrompt() {
       <aside>
         <section class="box">
           <h3>{{ t('客户端动态') }}</h3>
-          <strong v-if="newest" class="summary">{{ clientSummary(allTasks) }}</strong>
+          <strong v-if="allTasks.some(row=>['running','claimed'].includes(row.phase))" class="summary">{{ summary }}</strong>
           <p>{{ newest ? t('最近回报 ') + fmtDate(newest) : t('暂无客户端回报') }}</p>
-          <p>{{ t('AI 授权仅对本人有效，交付由人验收。') }}</p>
+          <p>{{ t('设备在线只说明最近有连接。领取后有进展回报才显示执行中。') }}</p>
         </section>
         <section class="box scope">
           <h3>{{ t('我的项目授权') }}</h3>
@@ -290,7 +332,7 @@ async function copyPrompt() {
             <b>{{ project.name }}{{ project.paused ? t(' · 已暂停') : '' }}</b>
             <p>{{ project.repository ? t('仓库已登记') : t('未配置仓库') }} · {{ project.workspace ? t('目录已登记') : t('未登记目录') }}</p>
             <div class="actions" v-if="writable">
-              <button v-if="!project.repository" type="button" class="link" @click="repair('repository',{project_id:project.id})">{{ t('维护 Git 地址') }}</button>
+              <button v-if="!project.repository&&project.can_manage" type="button" class="link" @click="repair('repository',{project_id:project.id})">{{ t('维护 Git 地址') }}</button>
               <button v-if="!project.workspace" type="button" class="link" @click="repair('workspace',{project_id:project.id,customer_id:store.customerId})">{{ t('新增本人目录') }}</button>
               <button v-if="!project.credentials.length" type="button" class="link" @click="repair('credential',{project_id:project.id})">{{ t('创建 Agent 凭证') }}</button>
             </div>
@@ -330,40 +372,40 @@ async function copyPrompt() {
 </template>
 
 <style scoped>
-.automation{font-size:13px;line-height:1.6;color:#263e36;overflow-wrap:anywhere;background:white;min-width:0}
+.automation{font-size:14px;line-height:1.6;color:#1d302c;overflow-wrap:anywhere;background:white;min-width:0}
 .automation,aside{display:grid;gap:0;align-content:start}
 .box{padding:10px 16px;min-width:0}
 .intro,.actions,.headline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.views input{padding:7px 10px;border:1px solid #ccdcd4;border-radius:3px;max-width:100%}
-.views{flex:none;padding:12px 16px 0}.views small{font-size:12px;color:#60756d}
-.intro{border-bottom:1px solid #dce6e1}
+.views input{padding:7px 10px;border:1px solid #ccdcd4;border-radius:6px;max-width:100%}
+.views{flex:none;padding:12px 16px 0}.views small{font-size:13px;color:#667772}
+.intro{border-bottom:1px solid #dfe7e4}
 .tabs{gap:20px}
 .tabs button{padding:5px 0;border:0;border-radius:0;color:#415e52;border-bottom:2px solid transparent}
-.tabs button[aria-pressed=true]{border-color:#176955;background:white;font-weight:600;color:#176955}
-aside{border-left:1px solid #dce6e1}
-.scope{border-top:1px solid #dce6e1}
+.tabs button[aria-pressed=true]{border-color:#166553;background:white;font-weight:600;color:#166553}
+aside{border-left:1px solid #dfe7e4}
+.scope{border-top:1px solid #dfe7e4}
 .intro,.headline{justify-content:space-between}
 h2,h3,p{margin:0}h2{font-size:18px}h3{font-size:15px}
-p{margin-top:4px;font-size:12px;color:#60756d}
-button{cursor:pointer;background:white;color:#176955;font:inherit;border-radius:3px;padding:5px 11px;border:1px solid #ccdcd4}
+p{margin-top:4px;font-size:13px;color:#667772}
+button{cursor:pointer;background:white;color:#166553;font:inherit;border-radius:6px;padding:5px 11px;border:1px solid #ccdcd4}
 button:hover,button[aria-pressed=true]{background:#e3f2ec;border-color:#bddbce}
-button.primary{color:white;background:#176955;border-color:#176955}button:disabled{opacity:.6;cursor:wait}
-a,summary{color:#176955;text-decoration:none;cursor:pointer}a:hover,summary:hover{text-decoration:underline}
-.automation .install-link{background:#176955;color:#fff;border-radius:3px;padding:6px 12px;font-weight:600}
-.choices,.guide details{margin:12px 0}.guide summary{cursor:pointer;font-weight:600}.guide{overflow-wrap:anywhere;border-bottom:1px solid #dce6e1}.guide ol{padding-left:20px}.guide li{margin:4px 0}.guide a{margin:0 6px}.prompt,.evidence{background:#f5f8f7;padding:10px;border-radius:3px;white-space:pre-wrap;margin:8px 0;user-select:text}
+button.primary{color:white;background:#166553;border-color:#166553}button:disabled{opacity:.6;cursor:wait}
+a,summary{color:#166553;text-decoration:none;cursor:pointer}a:hover,summary:hover{text-decoration:underline}
+.automation .install-link{background:#166553;color:#fff;border-radius:6px;padding:6px 12px;font-weight:600}
+.choices,.guide details{margin:12px 0}.guide summary{cursor:pointer;font-weight:600}.guide{overflow-wrap:anywhere;border-bottom:1px solid #dfe7e4}.guide ol{padding-left:20px}.guide li{margin:4px 0}.guide a{margin:0 6px}.prompt,.evidence{background:#f5f8f7;padding:10px;border-radius:6px;white-space:pre-wrap;margin:8px 0;user-select:text}
 .columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(252px,28%);align-items:start;gap:8px}
 .empty{padding:32px 4px;text-align:center;border-top:1px solid #e3ece8}
 article,.project{border-top:1px solid #e3ece8;padding:13px 0}
 article:last-child,.project:last-child{padding-bottom:0}
-.headline{flex-wrap:nowrap;align-items:baseline}.automation .link{background:none;border:0;padding:0;text-align:left;overflow-wrap:anywhere}
-.link:hover{text-decoration:underline}.gaps,.task-actions{margin-top:9px}.gaps button{color:#80511f;border:0;border-right:1px solid #deded7;border-radius:0;background:none;padding:0 9px 0 0;font-size:12px}.gaps button:last-child{border:0}.gaps button:hover{text-decoration:underline}.task-actions{font-size:12px;gap:16px}
+.headline{align-items:baseline}.headline .title{flex:1 1 170px;min-width:0}.automation .link{background:none;border:0;padding:0;text-align:left;overflow-wrap:anywhere}
+.link:hover{text-decoration:underline}.gaps,.task-actions{margin-top:9px}.gaps button{color:#80511f;border:0;border-right:1px solid #deded7;border-radius:0;background:none;padding:0 9px 0 0;font-size:13px}.gaps button:last-child{border:0}.gaps button:hover{text-decoration:underline}.task-actions{font-size:13px;gap:16px}
 .headline .title{font-size:14px;font-weight:600;color:#213c32}
-.headline strong{font-weight:500;border-radius:5px;padding:1px 8px;background:#e9f5ef;color:#176955;white-space:nowrap;font-size:12px}
-.headline .missing,.headline .blocked{background:#fff3df;color:#925212}
-.headline .review,.headline .peer{background:#edf3f8;color:#3d5a72}
-.warning{color:#95571a}.summary{display:block;margin:10px 0 4px;color:#176955;font-size:16px}
-details{font-size:12px;margin-top:6px}.scope .actions{margin:9px 0;font-size:12px;gap:10px}
-.preview{padding:10px 0;border-top:1px solid #dce6e1;border-bottom:1px solid #dce6e1;margin:10px 0}
+.headline strong{font-weight:500;border-radius:5px;padding:1px 8px;background:#e9f5ef;color:#166553;white-space:nowrap;font-size:13px}
+.headline .stale,.headline .dispatchIssue,.headline .paused,.headline .missing,.headline .blocked{background:#fff3df;color:#925212}
+.headline .queued,.headline .ready,.headline .review,.headline .peer{background:#edf3f8;color:#3d5a72}
+.warning{color:#95571a}.summary{display:block;margin:10px 0 4px;color:#166553;font-size:16px}
+details{font-size:13px;margin-top:6px}.scope .actions{margin:9px 0;font-size:13px;gap:10px}
+.preview{padding:10px 0;border-top:1px solid #dfe7e4;border-bottom:1px solid #dfe7e4;margin:10px 0}
 .preview-list{max-height:150px;overflow:auto;margin-top:6px}
 .guide h3{margin-top:12px}.guide label{display:block;margin:9px 0}
 .guide button:disabled{cursor:not-allowed}
@@ -371,6 +413,10 @@ details{font-size:12px;margin-top:6px}.scope .actions{margin:9px 0;font-size:12p
 @media(min-width:941px) and (min-height:610px){
  .automation{flex:1 1 0;min-height:0;display:flex;flex-direction:column}
  .intro,.scope h3,.scope>p,.scope .actions{flex:none}
+ .automation:has(.guide),.automation:has(.relay-panel .relay-toolbar){overflow:auto}
+ .automation:has(.guide) .columns,.automation:has(.relay-panel .relay-toolbar) .columns{min-height:290px}
+ .automation:has(.guide) .workbench-rows,.automation:has(.relay-panel .relay-toolbar) .workbench-rows{min-height:290px}
+ .automation :deep(.relay-panel.inline){max-height:45%;overflow:auto;flex:none}
  .guide{flex:none;max-height:55%;overflow:auto;overscroll-behavior:contain}
  .columns{flex:1 1 0;min-height:0;grid-template-rows:minmax(0,1fr);container:automation-lists / size}
  .tasks,aside{min-height:0;max-height:100%}
@@ -385,5 +431,5 @@ details{font-size:12px;margin-top:6px}.scope .actions{margin:9px 0;font-size:12p
  .scope{min-height:0;display:flex;flex-direction:column}
  .project-list{min-height:0;overflow:auto;overscroll-behavior:contain}
 }
-@media(max-width:940px){.columns{grid-template-columns:minmax(0,1fr)}.box{padding:12px}.intro{align-items:start}.views{padding:10px 12px 0}aside{border-left:0;border-top:1px solid #dce6e1}}
+@media(max-width:940px){.columns{grid-template-columns:minmax(0,1fr)}.box{padding:12px}.intro{align-items:start}.views{padding:10px 12px 0}aside{border-left:0;border-top:1px solid #dfe7e4}}
 </style>

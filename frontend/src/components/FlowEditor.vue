@@ -5,11 +5,30 @@ import {types,priorities,statuses} from '../domain'
 import FlowPreview06 from './FlowPreview06.vue'
 import {tr,useContent,type Context} from '../content06'
 
-const props=defineProps<{ctx:Context}>()
+const props=defineProps<{ctx:Context,initialTask?:string}>()
 const project_id=props.ctx.project_id
 const {busy,error,call,run}=useContent()
 const flows=ref<any[]>([]), tasks=ref<any[]>([]), root=ref(''), current=ref(''), name=ref('')
-const nodes=ref<any[]>([]), enabled=ref(true), plan=ref<any>(), dirty=ref(true)
+const nodes=ref<any[]>([]), enabled=ref(true), plan=ref<any>()
+const signature=computed(()=>JSON.stringify([name.value,enabled.value,nodes.value]))
+const baseline=ref(signature.value)
+const dirty=computed(()=>signature.value!==baseline.value)
+const unsaved=computed(()=>dirty.value||!current.value)
+const linkedStatus=ref('')
+const linkedTask=computed(()=>props.initialTask&&tasks.value.find(t=>t.id===props.initialTask))
+const unavailable=computed(()=>!!props.initialTask&&!root.value&&!linkedTask.value&&!busy.value&&!error.value)
+defineExpose({busy,dirty,refreshTasks})
+function canReplace(){
+  return !busy.value&&(!dirty.value||window.confirm(tr('替换当前流程会丢弃未保存的步骤和分工。继续？','Replace this workflow and discard unsaved steps and assignments?')))
+}
+function choose(event:Event){
+  const select=event.target as HTMLSelectElement
+  const id=select.value
+  select.value=current.value
+  if(!canReplace())return
+  current.value=id
+  open()
+}
 const modes=computed(()=>({human:tr('真人','Human'),ai:'AI',hybrid:tr('人机协作','Hybrid')}))
 const conditionFields=computed<Record<string,string>>(()=>({
   type:tr('任务类型','Task type'),priority:tr('优先级','Priority'),status:tr('状态','Status')
@@ -25,7 +44,9 @@ const gaps=computed<Record<string,string>>(()=>({
   inactive_task:tr('任务未就绪或项目暂停','Task or project unavailable'),permission:tr('缺少运行管理权','Management rights required')
 }))
 function node(mode='human',title='',after:string[]=[],review=false){
-  const id='n'+(Math.max(0,...nodes.value.map(n=>Number(n.id.slice(1))||0))+1)
+  let suffix=1
+  while(nodes.value.some(n=>n.id==='n'+suffix))suffix++
+  const id='n'+suffix
   nodes.value.push({id,title,role:title,after,review,mode,owner_id:'',queue:'',fallback_id:'',skills:[],inputs:'',
     output:review?tr('验收结论','Decision'):title,workspace:review?'':id,join:'all',unselected:null,condition:null,
     timeout_minutes:120,concurrency:1,on_failure:'manual',retry_limit:0})
@@ -35,7 +56,7 @@ function example(i:number){
   enabled.value=true
   nodes.value=[]
   name.value=i===3?'':examples.value[i]
-  if(i===3)return
+  if(i===3){baseline.value=signature.value;return}
   if(i===0){
     node('hybrid',tr('前端','Frontend'))
     node('hybrid',tr('后端','Backend'))
@@ -45,12 +66,16 @@ function example(i:number){
     node('hybrid',i===1?tr('核对解决方案','Check solution'):tr('撰写文档','Write document'),['n1'])
   }
   node('human',tr('人工验收','Final review'),[nodes.value.at(-1).id],true)
+  baseline.value=signature.value
 }
 function remove(id:string){
   nodes.value=nodes.value.filter(n=>n.id!==id)
-  for(const n of nodes.value)n.after=n.after.filter((k:string)=>k!==id)
+  for(const n of nodes.value){
+    n.after=n.after.filter((k:string)=>k!==id)
+    if(n.after.length<2){n.join='all';n.unselected=null}
+  }
 }
-watch([name,nodes,enabled],()=>{dirty.value=true;plan.value=null},{deep:true,flush:'sync'})
+watch([signature,current],()=>{plan.value=null},{flush:'sync'})
 watch(root,()=>{plan.value=null})
 function open(){
   const f=flows.value.find(x=>x.id===current.value)
@@ -58,7 +83,7 @@ function open(){
   name.value=f.name
   enabled.value=f.enabled
   nodes.value=JSON.parse(JSON.stringify(f.nodes))
-  dirty.value=false
+  baseline.value=signature.value
 }
 async function load(){
   flows.value=(await call('list_flows',{project_id})).items
@@ -66,23 +91,43 @@ async function load(){
   if(current.value) open()
   else if(props.ctx.manager) example(0)
 }
+async function readTasks(initial=false){
+  plan.value=null
+  const previous=root.value
+  tasks.value=[]
+  root.value=''
+  const rows=(await api('/execution')).items.filter((t:any)=>t.project_id===project_id)
+  tasks.value=rows.filter((t:any)=>['todo','in_progress'].includes(t.status))
+  linkedStatus.value=rows.find((t:any)=>t.id===props.initialTask)?.status??''
+  const id=previous||props.initialTask||(initial?tasks.value[0]?.id:'')
+  if(tasks.value.some((t:any)=>t.id===id))root.value=id
+}
+function refreshTasks(){return run(()=>readTasks())}
 onMounted(()=>run(async()=>{
   await load()
-  tasks.value=(await api('/execution')).items.filter((t:any)=>t.project_id===project_id&&['todo','in_progress'].includes(t.status))
-  root.value=tasks.value[0]?.id||''
+  await readTasks(true)
 }))
 function save(){
-  run(async()=>{
+  if(!props.ctx.manager)return
+  return run(async()=>{
     const result=await call('save_flow',{project_id,name:name.value,previous:current.value||null,
       enabled:enabled.value,nodes:nodes.value},true)
     current.value=result.id
+    baseline.value=signature.value
     await load()
   })
 }
+const executionLink=computed(()=>{
+  const row=plan.value
+  if(!props.ctx.manager||!row?.ready||unsaved.value||row.task_id!==root.value||row.template_version!==current.value||
+     row.project_id!==project_id||!Number.isInteger(row.task_version))return ''
+  return '/feature-05?'+new URLSearchParams({task:row.task_id,template_version:row.template_version,task_version:String(row.task_version)})
+})
 function preview(){
+  if(!root.value||!tasks.value.some(t=>t.id===root.value)||(!props.ctx.manager&&unsaved.value))return
   run(async()=>{
     plan.value=null
-    plan.value=dirty.value?await call('simulate_flow',{project_id,nodes:nodes.value,task_id:root.value}):await call('preview_flow',{project_id,template_version:current.value,task_id:root.value})
+    plan.value=unsaved.value?await call('simulate_flow',{project_id,nodes:nodes.value,task_id:root.value}):await call('preview_flow',{project_id,template_version:current.value,task_id:root.value})
   })
 }
 function drop(e:DragEvent){
@@ -100,25 +145,32 @@ function title(id:string){return nodes.value.find(n=>n.id===id)?.title||id}
 function skills(n:any,e:Event){n.skills=(e.target as HTMLInputElement).value.split(/[,，]/).map(x=>x.trim()).filter(Boolean)}
 </script>
 <template>
+  <p v-if="unavailable" role="alert">
+    {{linkedStatus==='accepted'?tr('此任务已验收，无法试排。请另选待开始或进行中的任务。','This task was accepted. Choose a task that is ready or in progress.'):tr('原任务不可见或不符合试排条件，请核对项目或另选任务。','This task is unavailable or ineligible. Check the project or select another task.')}}
+  </p>
+  <p v-else-if="linkedTask&&root===initialTask">{{tr('试排任务','Preview task')}} · {{linkedTask.number}} · {{linkedTask.title}}</p>
+  <small v-if="!ctx.manager&&current">{{tr('只读查看，可预览已保存的流程。','Read-only. You can preview saved workflows.')}}</small>
   <div class="row06">
-    <label>{{tr('已保存版本','Saved version')}}
-      <select v-model="current" :disabled="busy" @change="open"><option value="">—</option>
+    <label>{{tr('选择已有流程','Saved workflow')}}
+      <select :value="current" :disabled="busy" @change="choose"><option value="">—</option>
         <option v-for="f in flows" :key="f.id" :value="f.id">{{f.name}} v{{f.version}} {{f.enabled?'':tr('已停用','Inactive')}}</option>
       </select>
     </label>
-    <template v-if="ctx.manager"><button v-for="(label,i) in examples" :key="i" :disabled="busy" @click="example(i)">+ {{label}}</button></template>
+    <template v-if="ctx.manager"><button v-for="(label,i) in examples" :key="i" :disabled="busy" @click="canReplace()&&example(i)">+ {{label}}</button></template>
   </div>
   <p v-if="!ctx.manager&&!current">{{tr('尚无已保存模板，请联系项目经理。','Ask a project manager to save a template.')}}</p>
   <fieldset v-else :disabled="busy||!ctx.manager" @dragover.prevent @drop.prevent="drop">
-    <legend>{{tr('岗位与交付条件','Roles and delivery conditions')}}</legend>
+    <legend>{{tr('谁负责哪一步','Steps and owners')}}</legend>
     <div class="row06">
       <input v-model="name" :placeholder="tr('模板名称','Template name')">
-      <label><input v-model="enabled" type="checkbox">{{tr('允许新实例','Allow new instances')}}</label>
+      <label><input v-model="enabled" type="checkbox">{{tr('允许在新任务中使用','Available for new tasks')}}</label>
       <button v-for="(label,m) in modes" :key="m" draggable="true" @dragstart="$event.dataTransfer?.setData('text/plain',m)" @click="node(m)">+ {{label}}</button>
     </div>
-    <p>{{tr('拖入或点击添加岗位。所有分支须汇入唯一人工验收节点。保存不会授权或派发。','Drag or click to add roles. All paths must end in one human review. Saving grants no rights and dispatches no work.')}}</p>
-    <details v-for="n in nodes" :key="n.id">
-      <summary>{{n.after.map(title).join(n.join==='all'?' + ':' / ')||tr('开始','Start')}} → <b>{{n.id}} · {{n.title}}</b> · {{who(n.owner_id||n.fallback_id)}}</summary>
+    <p>{{tr('展开步骤设置负责人和交付内容。最后一步须由一位同事验收。保存流程不会派单。','Expand a step to set its owner and output. End with one human review. Saving does not assign tasks.')}}</p>
+    <details v-for="(n,index) in nodes" :key="n.id">
+      <summary>{{index+1}}. <b>{{n.title||tr('新步骤','New step')}}</b> · {{who(n.owner_id||n.fallback_id)==='—'?tr('未选负责人','No owner'):who(n.owner_id||n.fallback_id)}}
+        <small v-if="n.after.length"> · {{tr('先完成','After')}} {{n.after.map(title).join(n.join==='all'?' + ':' / ')}}</small>
+      </summary>
       <div class="grid06">
         <label>{{tr('步骤','Step')}}<input v-model="n.title"></label>
         <label v-if="n.mode!=='human'">{{tr('虚拟员工显示名','Virtual employee name')}}<input v-model="n.display_name" maxlength="48" :placeholder="n.role"></label>
@@ -157,26 +209,28 @@ function skills(n:any,e:Event){n.skills=(e.target as HTMLInputElement).value.spl
         <button @click="remove(n.id)">{{tr('删除节点','Remove step')}}</button>
       </div>
     </details>
-    <button v-if="ctx.manager" class="primary06" :disabled="!dirty||!nodes.length||!name" @click="save">{{tr('保存新版本','Save revision')}}</button>
+    <button v-if="ctx.manager" class="primary06" :disabled="!unsaved||!nodes.length||!name" @click="save">{{tr('保存新版本','Save revision')}}</button>
   </fieldset>
   <div class="row06">
-    <select v-model="root" :disabled="busy" :aria-label="tr('根任务','Root task')"><option value="">—</option><option v-for="t in tasks" :key="t.id" :value="t.id">{{t.number}} · {{t.title}}</option></select>
-    <button :disabled="busy||!nodes.length||!root" @click="preview">{{tr('只读预演','Preview only')}}</button>
-    <small v-if="!root">{{tr('需有待执行或执行中的根任务','An open root task is required')}}</small>
+    <span>{{tr('选择任务试排','Preview with')}}</span>
+    <select v-model="root" :disabled="busy" :aria-label="tr('用哪项任务试排','Example task')"><option value="">—</option><option v-for="t in tasks" :key="t.id" :value="t.id">{{t.number}} · {{t.title}}</option></select>
+    <button :disabled="busy||!nodes.length||!root" @click="preview">{{tr('预览分工','Preview assignments')}}</button>
+    <small v-if="!root&&!initialTask&&!tasks.length&&!busy&&!error">{{tr('先发布一项任务，才能用它试排流程。','Publish a task before previewing this workflow.')}}</small>
   </div>
   <p v-if="error" role="alert">{{error}}</p>
   <article v-if="plan" aria-live="polite">
-    <strong>{{plan.ready&&dirty?tr('未保存，可保存新版本','Unsaved. Save a revision.'):plan.ready?tr('可提交运行确认','Ready for confirmation'):tr('请先处理缺口','Resolve gaps first')}}</strong>
+    <strong>{{plan.ready&&unsaved?tr('未保存，可保存新版本','Unsaved. Save a revision.'):plan.ready?tr('可提交运行确认','Ready for confirmation'):tr('以下步骤需要调整','Check these steps')}}</strong>
     <p v-for="g in plan.gaps" :key="g">{{g.includes(':')?title(g.split(':')[0])+' · ':''}}{{gaps[g.split(':').at(-1)]||g}}</p>
           <p v-for="n in plan.skipped" :key="'skip-'+n.id">{{tr('条件分支未选中，不创建任务','Unselected branch, no task created')}} · {{n.title}} <span v-if="n.condition">({{conditionFields[n.condition.field]}} = {{conditionOptions[n.condition.field][n.condition.value]||n.condition.value}})</span></p>
     <FlowPreview06 :plan="plan"/>
     <ol><li v-for="(stage,i) in plan.stages" :key="i">{{stage.map(title).join(' + ')}}</li></ol>
     <p v-for="n in plan.nodes" :key="n.id">{{destination(n.id)}} · {{tr('候选','Candidates')}} {{plan.candidates[n.id].map(who).join(', ')||'—'}} · {{n.output}} → {{plan.next[n.id].map(destination).join(', ')||tr('结束','End')}}</p>
-    <p v-if="!dirty">{{tr('版本标识','Version ID')}} {{plan.template_version}}</p>
-    <a v-if="plan.ready&&!dirty" href="/feature-05">{{tr('到「执行进度」核对并确认','Review and confirm in Execution')}}</a>
+    <p v-if="!unsaved">{{tr('版本标识','Version ID')}} {{plan.template_version}}</p>
+    <a v-if="executionLink" :href="executionLink">{{tr('到「执行进度」核对并确认','Review and confirm in Execution')}}</a>
   </article>
 </template>
 <style scoped>
-details{border-left:3px solid #45877b;margin:10px 0;padding:8px 12px;background:var(--el-fill-color-light,#f5faf9)}
+details{border-top:1px solid #dfe7e4;padding:4px 0}
+details:last-of-type{margin-bottom:8px;border-bottom:1px solid #dfe7e4}
 summary{cursor:pointer;padding:6px 0}
 </style>

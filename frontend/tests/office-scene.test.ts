@@ -181,3 +181,103 @@ it('抽屉冻结状态、上报和步骤按界面语言切换，用户内容保�
   expect(await render()).toContain('交接冻结，等待停机')
  }finally{locale.value=saved}
 })
+
+import {roomFrame,tripFrame} from '../src/officeMotion'
+import {seats} from '../src/officeArt'
+
+// 选中框包含完整两行工牌。预留发髻、耳机、手臂摆动、鞋尖和文件的边界。
+function checkWalk(frame:ReturnType<typeof roomFrame>){
+ const {x,y,paperX,paperY}=frame
+ if(![x,y,paperX,paperY].every(Number.isFinite))throw new Error('invalid motion frame')
+ for(const [cx,cy] of seats){
+  const overlap=(left:number,top:number,right:number,bottom:number)=>
+    left<cx+115&&right>cx-115&&top<cy+118&&bottom>cy+58
+  if(overlap(x-32,y-92,x+32,y+3)||overlap(paperX-17,paperY-15,paperX+17,paperY+13)){
+    throw new Error(JSON.stringify({frame,cx,cy}))
+  }
+ }
+ if(x<32||x>1048||paperX<17||paperX>1063)throw new Error('outside room: '+JSON.stringify(frame))
+}
+it('所有桌间、公共收件位和跨房间路线在移动、送达、回座时始终不遮挡固定工牌',()=>{
+ for(const [i,start] of seats.entries()){
+  for(const [j,end] of [...seats,[968,410]].entries()){
+   for(let frame=0;frame<=440;frame++){
+    if(i!==j)checkWalk(roomFrame(start,end,frame/440))
+    if(j<5)checkWalk(tripFrame(seats,i,j+5,frame/440))
+   }
+   if(i!==j){
+    expect(roomFrame(start,end,.5)).toMatchObject({walking:false,hand:true})
+    expect(roomFrame(start,end,1).paperX).toBeCloseTo(end[0]-34)
+   }
+  }
+ }
+})
+it('两人同时送达下排时各用一侧过道，工牌保持位置且显示在小人之后的绘制层',async()=>{
+ const desks=seats.map((_,i)=>({...idle,id:String(i)}))
+ const transfers=[{...event,from_id:'0',to_id:'4'},{...event,id:'2',from_id:'1',to_id:'2'}]
+ const q=deliveryQueue()
+ q.sync(desks,transfers)
+ const group=q.takeFree([])
+ expect(group).toHaveLength(2)
+ for(const time of [.18,.24,.43,.5,.63,.77,.9]){
+  const frames=group.map(t=>tripFrame(seats,Number(t.from_id),Number(t.to_id),time))
+  frames.forEach(checkWalk)
+  expect(frames[0].x).not.toEqual(frames[1].x)
+ }
+ const html=await renderToString(createSSRApp(OfficeScene,{desks,selected:'1',handoffs:transfers}))
+ expect(html).toContain('class="of-badges"')
+ expect(html.split('class="of-badges"')[1]).toContain('translate(540 164)')
+ expect(html).not.toContain('translate(0 -211)')
+})
+
+
+it('离线演示沿用相同的座位和过道，递交前后均不碰工牌',()=>{
+ const source=officeDemo('zh-CN')
+ const script=source.slice(source.indexOf('function route('),source.indexOf('const duration='))
+ const frame=new Function('seats','i','j','t',script+';return position(route(i,j),t)')
+ for(const [i,from] of seats.entries())for(const [j,to] of seats.entries()){
+  if(i===j)continue
+  for(const time of [0,.05,.11,.18,.21,.27,.33,.39,.43]){
+   const [x,y]=frame(seats,i,j,time/.43)
+   const actual=roomFrame(from,to,time)
+   expect(x).toBeCloseTo(actual.x)
+   expect(y-actual.y).toBeGreaterThanOrEqual(-1e-8)
+   expect(y-actual.y).toBeLessThanOrEqual(9.00001)
+  }
+ }
+})
+
+it('缺少工具时桌前和选中横条不显示占位符或多余分隔，保留工牌与并行数，不绘制空位',async()=>{
+ const render=(desk:OfficeDesk)=>renderToString(createSSRApp(OfficeScene,{desks:[desk],selected:desk.id,handoffs:[]}))
+ const plain=await render({...idle,current:task})
+ expect(plain).toContain('林悦')
+ expect(plain).toContain('DF-1024')
+ expect(plain).not.toContain('空位')
+ expect(plain).not.toContain('—')
+ expect(plain).not.toMatch(/ · (?:<|")/)
+ const parallel=await render({...idle,current:task,parallel:[task]})
+ expect(parallel).toContain('+1 并行')
+ expect(parallel).not.toContain(' · +1')
+ const human=await render({...idle,current:{...task,mode:'human'},parallel:[task]})
+ expect(human).toContain('Web')
+ expect(human).toContain(' · +1 并行')
+ expect(human).toContain('等待 0 项 · Web')
+})
+
+it('工作汇总按工位计数，焦点横条和排队按任务计数',async()=>{
+ const desks=[{...idle,waiting:[task,{...task,id:'t2'}]}, {...other,queue:[task]}]
+ const render=()=>renderToString(createSSRApp(OfficeScene,{desks,selected:idle.id,handoffs:[]}))
+ const previous=locale.value
+ try{
+  locale.value='zh-CN'
+  const zh=await render()
+  expect(zh).toContain('等待或异常 1 工位')
+  expect(zh).toContain('等待 2 项')
+  expect(zh).toContain('排队 1 项')
+  locale.value='en-US'
+  const en=await render()
+  expect(en).toContain('Waiting or unavailable 1 desk')
+  expect(en).toContain('Waiting 2 tasks')
+  expect(en).toContain('Queued 1 task')
+ }finally{locale.value=previous}
+})

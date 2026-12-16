@@ -65,7 +65,7 @@ async function copyCommand(){
 </script>
 
 <template>
- <el-dialog v-if="admin" :model-value="true" :title="t('恢复备份')" width="min(680px,94vw)"
+ <el-dialog v-if="admin" :model-value="true" :title="t('隔离试恢复')" width="min(680px,94vw)"
   class="compact-editor-dialog backup-restore-dialog" align-center :close-on-click-modal="false" @close="emit('close')">
   <div class="restore-body">
    <dl class="selection">
@@ -87,10 +87,10 @@ async function copyCommand(){
      </dl>
     </div>
    </div>
-   <h3 class="offline">{{ t('正式恢复需管理员停服操作') }}</h3>
+   <h3 class="offline">{{ t('正式切换需管理员停服操作') }}</h3>
    <ol>
     <li>{{ t('停服并保留原数据卷。恢复到新的空目录，切勿覆盖当前数据。') }}</li>
-    <li>{{ t('按 README 安装依赖后，在源码根目录运行下方命令。请替换实际路径，Docker 部署按挂载路径调整，详见') }} <code>docs/deploy-105.md</code>。</li>
+    <li>{{ t('按 README 安装依赖后，在源码根目录运行下方命令。请替换实际路径，Docker 部署按挂载路径调整，详见') }} <code>docs/deploy-105.md</code></li>
     <li>{{ t('核对备份时间之后的写入、邮件和订阅记录，防止数据丢失或重复发信。确认后将应用切换到新目录再启动。') }}</li>
    </ol>
    <label for="restore-command">{{ t('离线恢复命令') }}</label>

@@ -838,7 +838,9 @@ def scheduler_tick():
     except Exception:
         logger.exception('Scheduler tick failed')
     try:
+        from task_center.material_policy import expire_due
         with SessionLocal() as db:
+            expire_due(db)
             retention.run_due(db)
     except Exception:
         logger.exception('Retention scheduler failed')

@@ -7,6 +7,7 @@ from sqlalchemy import select
 from task_center.core.errors import AppError
 from task_center.integrations.activity_store import Activity
 from task_center.integrations.reporting import SHANGHAI, in_period
+from task_center.integrations.task_history import stamp, task_at_cutoff
 from task_center.models import ARCHIVED_DELIVERY, Delivery, Project, ProjectMember, Task, TaskCollaborator, TaskEvent, WorkLog
 from task_center.services import TaskService, ai_execution_ready, recycled
 
@@ -71,9 +72,31 @@ def report(db, actor, project, cadence, day, team=False, credential=None):
 
     mine = set(db.scalars(select(TaskCollaborator.task_id).where(
         TaskCollaborator.user_id == actor.id, TaskCollaborator.task_id.in_(tasks.keys()))))
+    # 先按当前权限取交集，再恢复北京时间报告期末的状态和分工。
+    stop = datetime.combine(end, datetime.min.time(), SHANGHAI)
+    history, later = defaultdict(list), defaultdict(list)
+    events = db.scalars(select(TaskEvent).where(TaskEvent.task_id.in_(tasks.keys())))
+    for event in sorted(events, key=lambda event: (stamp(event.created_at), event.id)):
+        (history if stamp(event.created_at) < stop else later)[event.task_id].append(event)
+    tasks = {key:row for key, task in tasks.items()
+             if (row := task_at_cutoff(task, history[key], later[key], stop)) is not None}
+    for key in tasks:
+        if any(event.action == 'reassign' for event in later[key]):
+            # 改派也可能替换协作者。未冻结名单的老任务只认当时负责人或本人工作。
+            mine.discard(key)
+            for event in reversed(history[key]):
+                after = (event.details or {}).get('office_after') or {}
+                if 'executors' in after:
+                    if actor.id in after['executors']:
+                        mine.add(key)
+                    break
+                if event.action == 'reassign':
+                    break
     facts = defaultdict(list)
     for model in (Activity, Delivery, WorkLog, TaskEvent):
-        for row in db.scalars(select(model).where(model.task_id.in_(tasks.keys()))):
+        rows = ((event for key in tasks for event in history[key]) if model == TaskEvent else
+                db.scalars(select(model).where(model.task_id.in_(tasks.keys()))))
+        for row in rows:
             if model == Activity:
                 if row.project_id != project or not within(row.occurred_at):
                     continue
@@ -97,6 +120,7 @@ def report(db, actor, project, cadence, day, team=False, credential=None):
             facts[row.task_id].append(dict(id=row.id, **fact))
 
     items = []
+    as_of = min(end - timedelta(days=1), datetime.now(SHANGHAI).date()).isoformat()
     for task in tasks.values():
         evidence = sorted(facts[task.id], key=lambda x: (x['at'], x['id']))
         executor = task.assignee_id == actor.id or task.id in mine
@@ -109,11 +133,13 @@ def report(db, actor, project, cadence, day, team=False, credential=None):
         if not (evidence or accepted or planned):
             continue
         risk = 'paused' if task.status == 'paused' else 'blocked' if task.blocked_reason else (
-            'overdue' if task.due_date and task.due_date < min(end, datetime.now(SHANGHAI).date()).isoformat() and task.status != 'accepted' else None)
-        next_step = {'accepted':'done','pending_review':'review','paused':'resume'}.get(
+            'overdue' if task.status not in ('unknown','accepted') and task.due_date and task.due_date < as_of else None)
+        next_step = {'accepted':'done','pending_review':'review','paused':'resume','unknown':'verify'}.get(
             task.status, 'unblock' if risk == 'blocked' else 'continue')
-        items.append(dict(task_id=task.id, number=task.number, title=task.title, status=task.status,
-                          accepted_at=task.accepted_at if accepted else None, risk=risk, next_step=next_step,
+        items.append(dict(task_id=task.id, url='/tasks/'+task.id, number=task.number, title=task.title, status=task.status,
+                          accepted_at=task.accepted_at if accepted else None, progress=task.progress,
+                          blocked_reason=task.blocked_reason if risk=='blocked' and task.blocked_reason!='historical_blocked' else None,
+                          due_date=task.due_date, risk=risk, next_step=next_step,
                           missing=not evidence and not accepted, evidence=evidence))
     return dict(project_id=project, start=str(start), end_exclusive=str(end), cadence=cadence, team=team,
                 items=items, standup={key:[i['number'] for i in items if predicate(i)] for key,predicate in (

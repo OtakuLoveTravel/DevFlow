@@ -61,7 +61,10 @@ def test_private_capture_and_replay(web, mcp_db):
 
 def test_focus_carry_wait_and_version(web):
     ids = [capture(web,str(n)) for n in range(4)]
-    plan = web.get('plan').json()
+    response = web.get('plan')
+    assert response.headers['cache-control'] == 'no-store'
+    plan = response.json()
+    assert plan['active_count'] == 4 and plan['overloaded'] is True
     day = date.fromisoformat(plan['day'])
     tomorrow = (day+timedelta(days=1)).isoformat()
     assert len(web.get('plan',params={'day':tomorrow}).json()['notes']) == 4
@@ -88,6 +91,7 @@ def test_atomic_conversion_and_batch(web, mcp_db):
     task = dict(title='Shared', project_id='p1', owner_team_id='team1', type='bug', priority='urgent')
     body = dict(request_id='convert', note_id=note, version=1, tasks=[task])
     assert web.post('drafts',json={**body,'confirmed':False}).status_code == 422
+    assert web.post('drafts',json={**body,'confirmed':1}).status_code == 422
     body['confirmed'] = True
     r = web.post('drafts',json=body)
     assert r.is_success, r.text
@@ -117,6 +121,7 @@ def test_self_plugin_capture_replay_and_readonly(mcp_db):
     data = {'request_id':'capture','text':'my note'}
     with pytest.raises(AppError):
         dispatch(token(['workbench:read']),'capture_work',data)
+    assert dispatch(token(['workbench:read']),'get_started',{})['data']['state']=='read_only'
     key = token(['workbench:read','tasks:create'])
     first = dispatch(key,'capture_work',data)
     assert first == dispatch(key,'capture_work',data)
@@ -163,14 +168,16 @@ def test_plugin_suggestion_same_as_web_and_confirmed_draft(web,mcp_db):
     with mcp_db['factory']() as db:
         token = issue_credential(db,mcp_db['alice'],dict(user_id='alice',project_ids=['p1'],
             name='personal',scopes=['workbench:read','tasks:create']))['token']
-    args = dict(text='缺陷 导出错误，执行人成员甲，验收人管理员，下周一，验收标准：列顺序正确',project_id='p1')
+    args = dict(text='Bug 导出错误，执行人成员甲，验收人管理员，下周一，验收标准：列顺序正确',project_id='p1')
     suggestion = dispatch(token,'suggest_task_draft',args)['data']
     assert web.post('suggest',json=args).json()==suggestion
     assert suggestion['task']['assignee_id']=='alice' and suggestion['task']['acceptor_id']=='admin'
     create = dict(request_id='confirm',task=suggestion['task'])
     result = dispatch(token,'create_task',create)
     assert result['data']['status']=='draft' and result==dispatch(token,'create_task',create)
-    assert web.post('duplicates',json={'project_id':'p1','titles':[args['text']]}).json()[0]['id']==result['data']['id']
+    started = dispatch(token,'get_started',{})['data']
+    assert started['state']=='ready' and started['next_tool']=='get_workbench'
+    assert web.post('duplicates',json={'project_id':'p1','titles':[args['text'].upper()]}).json()[0]['id']==result['data']['id']
 
 
 def test_personal_task_settings_never_change_team_priority(web,mcp_db):
@@ -241,3 +248,11 @@ def test_quick_parse_word_boundaries():
     assert 'type' not in row and row['priority'] == 'normal'
     bug = parse('Bug: workflow HIGH', [], date(2026, 12, 1))
     assert bug['type'] == 'bug' and bug['priority'] == 'high'
+
+
+def test_quick_capture_english_name_boundaries():
+    from task_center.quick_capture import parse
+    members = [dict(name="Ann",id="a"),dict(name="Bob",id="b")]
+    row = parse("assignee: Anna, reviewer: bOB",members,date(2026,12,1))
+    assert "assignee_id" not in row
+    assert row["acceptor_id"] == "b"

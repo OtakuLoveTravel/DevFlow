@@ -9,13 +9,26 @@
 ```bash
 .venv/bin/python scripts/office_benchmark.py --snapshot-only --rounds 60
 npm --prefix frontend run build
-.venv/bin/python scripts/office_benchmark.py --chrome "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --rounds 6 --interval 6
-.venv/bin/python scripts/office_benchmark.py --chrome "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --rounds 2 --interval 30 --expiry
+.venv/bin/python scripts/office_benchmark.py --chrome "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --view floor --rounds 6 --interval 6
+.venv/bin/python scripts/office_benchmark.py --chrome "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --view scene --rounds 2 --interval 30 --expiry
 ```
 
 完整测试启动临时 127.0.0.1 随机端口，退出时关闭服务。结果写到命令输出的 `.agent-tmp/office-dev/load/<随机目录>/report.json`。每轮通过 MCP 公共分发器依次提交 30 条 `report_step_event` 公开步骤，五个页面按自身正常节奏轮询，脚本不触发刷新。以每条事件的服务端 `received_at` 为起点，以浏览器中可见会话摘要包含本次唯一标记后的下一次动画帧为终点。P95 使用升序排列后第 ceil(0.95 × N) 个样本。每轮 30 条是写入量，5 条是实际查看样本，不把同一批中其余未查看的会话计作前台显示。
 
-## 结果与边界
+## 默认分布图与动画工位新版复测
+
+2026-12-16，Chrome 159.0.8154.60，正式构建中的 `VirtualOffice-Bs1ZpWS-.js`。两组串行测量，各自使用全新浏览器配置和独立的合成数据库。五个隔离页面均先确认默认分布图有 10 个工位。`floor` 直接点分布图中的员工，`scene` 先点“查看动画与回放”，核对 10 个动画工位后再点员工。五人分别打开“会话与尝试”，通过任务下拉框选择 LOAD-00、03、06、09、12。
+
+预热、每轮新上报和停报后均检查抽屉处于前台，摘要和状态可见且中心点未被遮挡，下一帧再次确认。匹配完整任务和批次标记，避免取错会话。数据来自正常页面请求，脚本没有手动刷新、改写响应或直接切换内部状态。
+
+| 入口 | 上报量 | 同一会话上报间隔 P95 | 界面样本量 | 可见更新 P50 | 可见更新 P95 | 最大值 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 默认分布图 | 6 轮 180 条 | 6.189 秒 | 30 | 2.743 秒 | 5.257 秒 | 5.320 秒 |
+| 动画工位 | 2 轮 60 条 | 30.021 秒 | 10 | 4.127 秒 | 4.921 秒 | 4.921 秒 |
+
+动画工位停止上报后保留租约。5 个主管页面从最后接收到显示“信号未知”的 P50 为 91.225 秒、P95 为 91.646 秒。服务端复核 30 个会话全部转为未知。两组更新延迟 P95 均达到本机回环样本的 8 秒目标。该数值衡量事件被服务端接收后到前台显示的延迟，不含等待源端上报的时间，也不代表动画帧率。跨机器网络与真人 15 秒内辨认执行者、卡点、交付和下一位仍需试点验证。
+
+## 历史结果与边界
 
 - 快照单独计时从调用 `build_team_flow` 到返回，剔除一次暖机。60 次 P50 34.03 毫秒、P95 43.26 毫秒，最大 51.77 毫秒。独立内存 HTTP 测试中五个主管的 `/api/v1/team-flow` 均返回 10 个工位、30 个任务和 30 个运行中的会话。
 - Chrome 159.0.8154.60，正式前端构建，五个页面按请求结束后 5 秒轮询。状态变更压力样本共 6 轮、180 次上报，连续上报间隔的 150 个样本 P50 为 5.994 秒、P95 为 6.100 秒。30 次可见摘要变化 P50 为 2.743 秒、P95 为 **5.134 秒**，最大 5.150 秒。此本机回环样本达到 8 秒目标。后半程同机另有独立的失联试验，开发机并非独占。

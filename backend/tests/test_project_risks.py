@@ -77,3 +77,41 @@ def test_daily_plans_and_acceptances_are_independent(ctx):
     assert risks(db,admin,'project',DAY)['day_complete']==['t']
     before=risks(db,admin,'project',date(2026,12,15))
     assert before['day_planned']==['t'] and before['day_complete']==[]
+
+
+def test_delay_and_capacity_visibility(ctx):
+    db, admin, alice = ctx
+    task = db.get(Task,'t')
+    task.due_date = '2026-12-18'
+    task.blocked_reason = '供应方未答复'
+    task.blocked_until = '2026-12-19'
+    db.commit()
+    result = risks(db,admin,'project',DAY)
+    delay, = [r for r in result['items'] if r['rule']=='delay']
+    assert delay['basis'] == {'blocked_until':'2026-12-19','due_date':'2026-12-18'}
+    assert delay['source'] == 'blocked_until' and delay['owner']
+    assert result['workloads'][0]['missing'] == 1 and result['workloads'][0]['task_ids']==['t']
+    assert result['workloads'][0]['utilization'] is None
+    task.estimated_minutes = 1200
+    task.blocked_until = '2026-12-18'
+    db.commit()
+    assert risks(db,admin,'project',DAY)['workloads'][0]['utilization'] == 50
+    assert not [r for r in risks(db,alice,'project',DAY)['items'] if r['rule']=='delay']
+    assert risks(db,alice,'project',DAY)['workloads'][0]['utilization'] is None
+
+
+def test_blocked_clock_from_confirmed_transition(ctx):
+    db, admin, _=ctx
+    task = db.get(Task, 't')
+    task.blocked_reason='等待排查'
+    for hour, state in ((1,False),(2,True),(3,True)):
+        db.add(TaskEvent(task_id='t',actor_id='alice',action='progress',
+                         created_at=f'2026-12-10T0{hour}:00:00Z',details={'office_after':{'blocked':state}}))
+    db.commit()
+    risk=next(r for r in risks(db,admin,'project',DAY)['items'] if r['rule']=='blocked')
+    assert risk['at']=='2026-12-10T02:00:00Z'
+    task.blocked_reason=''
+    db.add(TaskEvent(task_id='t',actor_id='alice',action='progress',created_at='2026-12-10T04:00:00Z',
+                     details={'office_after':{'blocked':False}}))
+    db.commit()
+    assert risks(db,admin,'project',DAY)['metrics']['blocked_hours']['value']==2

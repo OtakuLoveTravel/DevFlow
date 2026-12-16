@@ -195,9 +195,23 @@ function office(target,codes){
 }
 function route(from,to){
  const [x,y]=seats[from],[a,b]=seats[to],side=a>x?1:-1
- const out=x+side*118,entry=a-side*116
- if(y===b)return [[x,y],[out,y],[a-side*78,b-34]]
- return [[x,y],[out,y],[out,306],[entry,306],[entry,b],[a-side*78,b-34]]
+ const gap=(x,d)=>x===171?331:x===909?749:540+d*160
+ const end=[a-side*78,b-(b===410?18:34)]
+ if(y===b&&Math.abs(x-a)<=450)return [[x,y],[x+side*118,y],end]
+ const out=y===164?gap(x,side):x+side*118,entry=b===164?gap(a,-side):a-side*116
+ const points=[[x,y]]
+ if(y===164)points.push([out,y])
+ points.push([out,390])
+ const d=entry>out?1:-1
+ for(const desk of d>0?[365,715]:[715,365]){
+  if((desk-out)*d>0&&(entry-desk)*d>0){
+   const lane=d>0?456:422
+   points.push([desk-d*Math.min(64,Math.abs(desk-out)),lane],[desk+d*Math.min(64,Math.abs(entry-desk)),lane])
+  }
+ }
+ points.push([entry,390])
+ if(b===164)points.push([entry,b])
+ return [...points,end]
 }
 function position(points,t){
  const d=points.slice(1).map(([x,y],j)=>Math.hypot(x-points[j][0],y-points[j][1]))

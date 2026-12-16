@@ -6,6 +6,15 @@ export type PluginClient = keyof typeof pluginNames
 export const knownClient = (value:unknown): value is PluginClient =>
   typeof value === 'string' && Object.hasOwn(pluginNames, value)
 
+// A device reports the version of its running bridge, which may predate an update.
+export function olderPluginReport(reported:unknown, available:string) {
+  const release=/^\d{1,8}\.\d{1,8}\.\d{1,8}$/
+  if(typeof reported!=='string'||!release.test(reported)||!release.test(available))return false
+  const actual=reported.split('.').map(Number), latest=available.split('.').map(Number)
+  for(let i=0;i<3;i++)if(actual[i]!==latest[i])return actual[i]<latest[i]
+  return false
+}
+
 export type Plugin = {
   publisher?:string; supported_os?:string[]; minimum_service_version?:string
   sidecar?:{url:string;name:string;version:string;sha256:string;signature:Plugin['signature']}

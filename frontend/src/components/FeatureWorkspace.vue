@@ -3,7 +3,7 @@ import {computed, ref, watch} from 'vue'
 import {locale, t} from '../i18n'
 import {copyInstallText} from '../pluginInstall'
 
-const props = withDefaults(defineProps<{page: 1 | 2 | 3 | 4 | 5 | 6; showGuide?:boolean}>(),{showGuide:true})
+const props = withDefaults(defineProps<{page: 1 | 2 | 3 | 4 | 5 | 6; showGuide?: boolean}>(),{showGuide:true})
 const guides = {
   1: {
     purpose: '连接客户端，管理设备和项目订阅。',
@@ -12,14 +12,14 @@ const guides = {
     prompt: '请通过 DevFlow 读取我的工作台，列出我能看到的待办。如果未连接，告诉我怎样配对。'
   },
   2: {
-    purpose: '记录私人事项，为今天选出最多三项重点。',
-    first: '在「私人速记」写下一件事，保存后点「加入重点」。需要团队协作时再转成草稿。',
+    purpose: '点星标，把今天最重要的三件事排在前面。',
+    first: '点「记一件事」保存私人速记。点星标加入重点，行末的「…」可以设提醒、延期或将速记转成草稿。',
     example: '例如，把“上午核对报价”放在第一位，不改变团队优先级。',
     prompt: '请查看我的 DevFlow 今日计划，按截止时间和阻塞情况建议三件优先事项，先不要修改计划。'
   },
   3: {
-    purpose: '处理待办、设置提醒，查看项目排期。',
-    first: '在「收件箱」选“待验收”，打开任务核对交付。需要定期提醒时，在「消息规则」先试算再启用。',
+    purpose: '查看新分配的任务、退回的修改和等你验收的交付。',
+    first: '在「待处理消息」打开需要你处理的任务。要定期收到提醒，点「提醒规则」，先看哪些任务会触发提醒。',
     example: '例如，先处理退回修改的任务，其他消息可稍后再看。',
     prompt: '请读我的 DevFlow 收件箱，按任务列出待验收和退回修改的事项，附上任务链接。'
   },
@@ -36,9 +36,9 @@ const guides = {
     prompt: '请通过 DevFlow 查询我正在执行的任务，列出最近上报的步骤和交接状态。信息不足时标注未知，不要启动或停止任务。'
   },
   6: {
-    purpose: '从材料提取任务，管理案例和流程模板。',
-    first: '选项目，在「提取行动项」里粘贴纪要，每行一件事。点「提取候选」，核对负责人后再存草稿。',
-    example: '例如，粘贴“周五前修复导出乱码”。解决后可在「案例与审核」整理经验，在「流程设计」编排复用步骤。',
+    purpose: '粘贴会议纪要或聊天记录，选出要跟进的事，核对后再存草稿。',
+    first: '选项目，粘贴会议纪要或聊天记录，每行一件事。点「整理待办」，勾选要保留的条目，核对后保存草稿。',
+    example: '例如，粘贴“周五前修复导出乱码”。先到「查解决办法」找以前的处理记录。多人配合时，可参考「分工示例」。',
     prompt: '请在 DevFlow 已授权的项目里查找“导出乱码”的知识案例，列出解决步骤和来源。若有多个项目，先问我查哪个。'
   }
 }
@@ -60,8 +60,9 @@ async function copy(){
 
 <template>
   <div class="feature-workspace">
-    <p v-if="showGuide!==false" class="purpose">{{t(guide.purpose)}}</p>
-    <details v-if="showGuide!==false" class="feature-intro">
+    <header v-if="showGuide!==false" class="page-guide">
+    <p class="purpose">{{t(guide.purpose)}}</p>
+    <details class="feature-intro">
       <summary>{{t('使用帮助与示例')}}</summary>
       <div class="guide-columns">
         <div class="web-guide">
@@ -79,6 +80,7 @@ async function copy(){
         </div>
       </div>
     </details>
+    </header>
     <slot/>
   </div>
 </template>
@@ -91,8 +93,10 @@ async function copy(){
   color:var(--ink);font-size:14px;line-height:1.5;
   padding:0 0 12px;container-type:inline-size
 }
-.purpose{margin:0;padding:6px 0 10px;color:var(--muted);font-size:13px}
-.feature-intro{position:relative;border-bottom:1px solid var(--line);margin-bottom:14px}
+.page-guide{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 16px;padding:0 0 6px;border-bottom:1px solid var(--line);margin:0 0 14px}
+.purpose{flex:1 1 330px;min-width:0;margin:0;padding:6px 0;color:var(--muted);font-size:13px}
+.feature-intro{max-width:100%;min-width:0}
+.feature-intro[open]{flex-basis:100%}
 .feature-intro summary{width:fit-content;color:var(--accent);cursor:pointer;font-size:13px;padding:6px 0}
 .guide-columns{display:grid;grid-template-columns:1fr 1fr;gap:22px;padding:6px 0 16px}
 .codex-guide{border-left:1px solid var(--line);padding-left:20px}
@@ -102,10 +106,6 @@ async function copy(){
 .guide-columns small{font-size:13px;color:var(--muted)}
 .guide-actions button{font:inherit;font-size:13px;cursor:pointer;padding:3px 9px;background:white;color:var(--accent);border:1px solid var(--line);border-radius:6px}
 .guide-actions button:hover{border-color:var(--accent)}
-@container (min-width:600px){
- .purpose{padding-right:175px}
- .feature-intro summary{position:absolute;right:0;bottom:100%;margin-bottom:4px}
-}
 @container (max-width:599px){
  .purpose{padding-bottom:0}
  .guide-columns{grid-template-columns:1fr;gap:12px}

@@ -1,19 +1,36 @@
 <script setup lang="ts">
 import {fmtDate} from '../domain'
-import {onMounted,ref,watch} from 'vue'
+import {computed,onMounted,ref,watch} from 'vue'
 import {useWorkspace} from '../stores/workspace'
 import {label as l,messageTerm,request,useAction} from '../feature03'
 import {query} from '../api/client'
-import {statusLabel,type Row} from '../domain'
+import {priorities,statusLabel,type Row} from '../domain'
 
 const store=useWorkspace(), {busy,error,run}=useAction()
 const defaults=()=>({title:'',project_id:store.projectId||store.projects[0]?.id||'',team_id:'',action:'remind',
- trigger:'daily',hour:9,weekday:0,status:'todo',timezone:'Asia/Shanghai',channel:'inbox'})
+ lead_days:0,priority:'',mine:false,trigger:'daily',hour:9,weekday:0,status:'todo',timezone:'Asia/Shanghai',channel:'inbox'})
 const form=ref(defaults()), editing=ref<Row>(), plan=ref<Row>(), rules=ref<Row[]>([]), channels=ref<string[]>([])
+const teams=computed(()=>{
+ const ids=store.projects.find(p=>p.id===form.value.project_id)?.team_ids
+ return store.teams.filter(t=>!Array.isArray(ids)||ids.includes(t.id))
+})
+const spec=computed(()=>{
+ const value=form.value
+ const draft=value.action==='draft'
+ return {title:value.title,project_id:value.project_id,action:value.action,trigger:value.trigger,
+   timezone:value.timezone,hour:value.hour,...(draft?{team_id:value.team_id}:{priority:value.priority,channel:value.channel,mine:value.mine}),
+   ...(value.trigger==='weekly'?{weekday:value.weekday}:{}),
+   ...(value.trigger==='status'?{status:value.status}:{}),
+   ...(value.trigger==='due'?{lead_days:value.lead_days}:{})}
+})
+function scheduled(at:string,zone:string){
+ // The server resolves the selected rule's local date and UTC offset.
+ return at.slice(0,16).replace('T',' ')+' · '+zone+' (UTC'+at.slice(-6)+')'
+}
 watch(form,()=>{plan.value=undefined},{deep:true,flush:'sync'})
 function edit(rule?:Row){
  editing.value=rule
- form.value=rule?{...rule.spec}:defaults()
+ form.value=rule?{...defaults(),...rule.spec}:defaults()
 }
 async function load(){
  rules.value=[]
@@ -21,11 +38,17 @@ async function load(){
  rules.value=data.items;channels.value=data.channels
 }
 function preview(){
- run(async()=>{plan.value=await request('/preview','POST',form.value)})
+ run(async()=>{
+  const submitted=spec.value
+  plan.value=undefined
+  const next=await request('/preview','POST',submitted)
+  if(spec.value===submitted)plan.value=next
+ })
 }
 function save(){
+ if(!plan.value||plan.value.paused)return
  run(async()=>{
-  await request('/rules'+query({ident:editing.value?.id,version:editing.value?.version}),'POST',form.value)
+  await request('/rules'+query({ident:editing.value?.id,version:editing.value?.version}), 'POST',spec.value)
   edit();await load()
  })
 }
@@ -40,21 +63,30 @@ onMounted(()=>run(load))
   <form @submit.prevent="preview">
    <fieldset class="controls" :disabled="busy">
     <label>{{l('标题','Title')}}<input v-model.trim="form.title" required maxlength="120"></label>
-    <label>{{l('项目','Project')}}<select v-model="form.project_id" :disabled="!!editing" required>
+    <label>{{l('项目','Project')}}<select v-model="form.project_id" @change="form.team_id=''" :disabled="!!editing" required>
      <option v-for="p in store.projects" :key="p.id" :value="p.id">{{p.name}}</option>
     </select></label>
-    <label>{{l('动作','Action')}}<select v-model="form.action" @change="form.trigger='daily';form.channel='inbox'">
+    <label>{{l('动作','Action')}}<select v-model="form.action" @change="form.trigger='daily';form.channel='inbox';form.mine=false;form.priority='';form.lead_days=0">
      <option value="remind">{{l('发送提醒','Remind')}}</option><option value="draft">{{l('生成普通草稿','Create draft')}}</option>
     </select></label>
     <label v-if="form.action==='draft'">{{l('主责团队','Team')}}<select v-model="form.team_id" required>
-     <option v-for="t in store.teams" :key="t.id" :value="t.id">{{t.name}}</option>
+     <option v-for="t in teams" :key="t.id" :value="t.id">{{t.name}}</option>
     </select></label>
-    <label>{{l('触发','Trigger')}}<select v-model="form.trigger">
+    <label>{{l('触发','Trigger')}}<select v-model="form.trigger" @change="form.lead_days=0">
      <option value="daily">{{l('每天','Daily')}}</option><option value="weekly">{{l('每周','Weekly')}}</option>
      <template v-if="form.action==='remind'">
       <option value="due">{{l('每天检查到期','Daily due check')}}</option>
       <option value="status">{{l('进入指定状态','Status entry')}}</option>
      </template>
+    </select></label>
+    <label v-if="form.trigger==='due'">{{l('提前天数（0 为当天）','Days ahead (0 for due date)')}}<input v-model.number="form.lead_days" type="number" min="0" max="30" required></label>
+    <label v-if="form.action==='remind'">{{l('优先级','Priority')}}<select v-model="form.priority">
+      <option value="">{{l('不限','Any')}}</option>
+      <option v-for="(name,id) in priorities" :key="id" :value="id">{{name}}</option>
+    </select></label>
+    <label v-if="form.action==='remind'">{{l('提醒范围','Scope')}}<select v-model="form.mine">
+      <option :value="false">{{l('全部可见任务','All visible tasks')}}</option>
+      <option :value="true">{{l('仅我执行或协作','Assigned to me or shared with me')}}</option>
     </select></label>
     <label v-if="form.trigger==='weekly'">{{l('星期','Weekday')}}<select v-model.number="form.weekday"><option v-for="(name,i) in l('周一 周二 周三 周四 周五 周六 周日','Monday Tuesday Wednesday Thursday Friday Saturday Sunday').split(' ')" :key="i" :value="i">{{name}}</option></select></label>
     <label v-if="form.trigger==='status'">{{l('状态','Status')}}<select v-model="form.status">
@@ -72,7 +104,7 @@ onMounted(()=>run(load))
   </form>
   <p v-if="error" role="alert">{{error}}</p>
   <article v-if="plan">
-   <b>{{fmtDate(plan.scheduled)}} UTC+8 · {{plan.paused?l('项目暂停','Project paused'):plan.draft?l('生成一份草稿','One draft'):l('命中','Matches')+' '+plan.matches.length}}</b>
+   <b>{{scheduled(plan.scheduled,form.timezone)}} · {{plan.paused?l('项目暂停','Project paused'):plan.draft?l('生成一份草稿','One draft'):l('命中','Matches')+' '+plan.matches.length}}</b>
    <p v-if="plan.due">{{l('今日触发时间已到，启用后可能立即运行。','May run immediately once enabled.')}}</p>
    <p v-if="form.channel!=='inbox'">{{l('企业群仅发送数量摘要，需在收件箱开启推送。','Enable digests in Inbox to share counts only.')}}</p>
    <p v-for="t in plan.matches" :key="t.id">{{t.number}} {{t.title}}</p>
@@ -90,7 +122,7 @@ onMounted(()=>run(load))
    </div>
    <details><summary>{{l('最近运行','Recent runs')}} ({{rule.runs.length}})</summary>
     <div v-for="r in rule.runs" :key="r.id" class="controls">
-     {{fmtDate(r.at)}} · {{messageTerm(r.status)}} · {{r.count}}
+     {{fmtDate(r.at)}} UTC+8 · {{messageTerm(r.status)}} · {{r.count}}
      <template v-if="['unknown','sending'].includes(r.status)">
       <button :disabled="busy" @click="change('/runs/'+r.id+'?received=true')">{{l('已核实收到','Verified received')}}</button>
       <button :disabled="busy" @click="change('/runs/'+r.id+'?received=false')">{{l('已核实未收到','Verified missing')}}</button>

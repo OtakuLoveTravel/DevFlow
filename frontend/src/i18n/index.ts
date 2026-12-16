@@ -15,11 +15,15 @@ export function chooseLocale(saved:string|null, languages:readonly string[]):Loc
  return 'zh-CN'
 }
 
+export function desktopLocale(ua:string):Locale|undefined {
+ return ua.match(/\bDevFlowDesktop\/1 DevFlowLocale\/(zh-CN|en-US)(?:\s|$)/)?.[1] as Locale|undefined
+}
+
 function initialLocale():Locale {
  if(typeof window==='undefined')return 'zh-CN'
  let saved=null
  try{saved=localStorage.getItem(key)}catch{/* 隐私模式仍可按浏览器语言显示 */}
- return chooseLocale(saved,navigator.languages?.length?navigator.languages:[navigator.language])
+ return chooseLocale(saved??desktopLocale(navigator.userAgent||'')??null,navigator.languages?.length?navigator.languages:[navigator.language])
 }
 export const locale=ref<Locale>(initialLocale())
 export function setLocale(value:Locale){

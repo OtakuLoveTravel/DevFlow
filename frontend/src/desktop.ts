@@ -11,11 +11,23 @@ export function syncDesktopLanguage(language:Locale){
  port?.postMessage(language)
 }
 
-export function desktopConfirmation(input:string,origin:string){
- const raw=input.trim()
- if(!raw.startsWith(origin+'/automation?')||raw.length>origin.length+96)return
- const value=raw.slice(origin.length)
- if(/^\/automation\?(?:intent=[a-f0-9]{64}|device=[A-Za-z0-9_-]{32})$/.test(value))return value
+// Navigation from outside Vue (native sidebar, window close) needs only a dirty bit.
+// Never send user input, account information or executable commands to the host.
+const unsaved=new Set<symbol>()
+export function syncDesktopDraft(editor:symbol,dirty:boolean){
+ if(!desktop||typeof window==='undefined')return
+ const previous=unsaved.size>0
+ if(dirty)unsaved.add(editor)
+ else unsaved.delete(editor)
+ if(previous===(unsaved.size>0))return
+ type DraftPort={postMessage:(value:'draft:edited'|'draft:clean')=>void}
+ const host=window as Window & {webkit?:{messageHandlers?:{devFlowDraft?:DraftPort}},chrome?:{webview?:DraftPort}}
+ const port=host.webkit?.messageHandlers?.devFlowDraft??host.chrome?.webview
+ port?.postMessage(unsaved.size?'draft:edited':'draft:clean')
+}
+
+export function relayReviewEndpoint(id:string){
+ return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)?'/workbench/relays/'+id+'/review':''
 }
 
 export const activeRelayStates=['authorized','running','frozen','ready','launching']
@@ -37,7 +49,10 @@ export function relayPrompt(number:string){
  return t('用 DevFlow 无人值守接力处理任务 {number}。先核对本机项目、分支和工作区，发起一次授权。确认后自动领取、执行，在交接点新建一个同项目的 Codex 会话接力，复核后送验。不要推送、部署或自动验收。',{number})
 }
 
-export function relayLabel(state:string){
+export function relayLabel(state:string,status?:string){
+ if(state==='pending')return t('等你确认')
+ if(state==='submitted'&&status==='accepted')return t('已验收')
+ if(state==='submitted'&&status==='pending_review')return t('待验收')
  const states:Record<string,string>={
   authorized:t('等待自动领取'),running:t('执行中'),frozen:t('等待停机'),ready:t('等待接力'),
   launching:t('等待后继会话领取'),submitted:t('已送验'),released:t('已释放'),expired:t('已过期'),

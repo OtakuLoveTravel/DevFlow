@@ -1,3 +1,4 @@
+import type {Row} from './domain'
 import {ref} from 'vue'
 import {locale} from './i18n'
 import {api} from './api/client'
@@ -48,4 +49,24 @@ const terms:Record<string,[string,string]>={
 }
 export function messageTerm(code:string){
  return Object.hasOwn(terms,code) ? label(...terms[code]) : code
+}
+
+
+// The backend returns the newest notice first. Keep its date even when another notice
+// has a more useful task action, and retain every ID for independent read/snooze state.
+const order = ['review','returned','failed','blocked','assigned','authorization','due','stale','unknown','reminder','following']
+const rank = (kind:string) => order.includes(kind) ? order.indexOf(kind) : order.length
+export function groupNotices(items:Row[]){
+ const groups=new Map<string,Row[]>()
+ for(const item of items){
+  const key=item.task_id?'task:'+item.task_id:'message:'+item.id
+  const messages=groups.get(key)
+  if(messages)messages.push(item)
+  else groups.set(key,[item])
+ }
+ return Array.from(groups,([key,messages])=>{
+  const reasons=[...new Set<string>(messages.map(m=>m.kind))].sort((a,b)=>rank(a)-rank(b))
+  const primary=messages.find(m=>m.kind===reasons[0])||messages[0]
+  return {key,messages,reasons,primary,latest:messages[0],unread:messages.some(m=>!m.read)}
+ })
 }

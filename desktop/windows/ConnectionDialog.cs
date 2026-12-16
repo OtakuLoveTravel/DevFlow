@@ -14,6 +14,7 @@ internal sealed class ConnectionDialog : Form
 
     internal ConnectionDialog(Uri? current, bool english)
     {
+        SuspendLayout();
         English = english;
         AutoScaleDimensions = new(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -39,6 +40,7 @@ internal sealed class ConnectionDialog : Form
         connect.TabIndex = 1;
         cancel.TabIndex = 2;
         language.TabIndex = 3;
+        language.Visible = current is null;
         AcceptButton = connect;
         CancelButton = cancel;
         Controls.AddRange([title, label, input, help, language, connect, cancel]);
@@ -59,6 +61,7 @@ internal sealed class ConnectionDialog : Form
             input.Focus();
         };
         UpdateLabels();
+        ResumeLayout(true);
     }
 
     private void UpdateLabels()

@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Column, ForeignKey, String, UniqueConstraint, select
 from sqlalchemy.dialects.sqlite import insert
 
+from task_center import desktop_releases
 from task_center.core.database import Base, get_db
 from task_center.core.errors import AppError
 from task_center.core.security import get_principal
@@ -72,7 +73,13 @@ def owned(actor):
 @router.get('')
 def overview(response: Response, actor=Depends(get_principal), db=Depends(get_db)):
     response.headers['Cache-Control'] = 'no-store'
-    return dict(options=list(eligible(db, actor)), subscriptions=[public(s) for s in db.scalars(owned(actor))])
+    return dict(options=list(eligible(db, actor)), subscriptions=[public(s) for s in db.scalars(owned(actor))],
+                desktop_releases=desktop_releases.releases())
+
+
+@router.get('/desktop/{filename}')
+def desktop_download(filename: str, actor=Depends(get_principal)):
+    return desktop_releases.download(filename)
 
 
 @router.post('')
@@ -166,12 +173,19 @@ def acknowledge(event_id: str, context=Depends(consumer)):
 
 MCP_SCHEMAS = {'get_integration_capabilities': {
     'type': 'object', 'properties': {}, 'additionalProperties': False}}
-MCP_DESCRIPTIONS = {'get_integration_capabilities': '读取当前凭证可见工具、接口版本和网页回退路径。'}
+MCP_DESCRIPTIONS = {'get_integration_capabilities': '读取当前授权工具、可用插件版本、本人连接状态、限制和帮助反馈入口。'}
 MCP_SCOPES = {'get_integration_capabilities': 'tasks:read'}
 MCP_WRITES = set()
 
 
 def execute(db, credential, actor, name, a):
     from task_center.entrypoints.mcp.service import TOOL_SCOPE, tool_visible
+    from task_center.plugin_support import capabilities
     return dict(version=1, tools=sorted(n for n in TOOL_SCOPE if tool_visible(n, credential)),
-                web='/automation', events=independent(credential))
+                web='/automation', events=independent(credential), **capabilities(db, credential, actor))
+
+
+@router.get('/help', include_in_schema=False)
+def plugin_help(request: Request):
+    from task_center.plugin_support import guide
+    return guide(request)

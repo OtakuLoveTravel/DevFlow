@@ -3,6 +3,7 @@ import {locale,t} from './i18n'
 import {desktop,syncDesktopLanguage} from './desktop'
 import DevFlowMark from './components/DevFlowMark.vue'
 import LanguageSwitch from './components/LanguageSwitch.vue'
+import MobileInstall from './components/MobileInstall.vue'
 import {computed,defineAsyncComponent,onMounted,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
@@ -33,6 +34,8 @@ const OrganizationPanel=defineAsyncComponent(()=>import('./components/Organizati
 const AssistantPanel=defineAsyncComponent(()=>import('./components/AssistantPanel.vue'))
 const store=useWorkspace(),route=useRoute(),router=useRouter()
 watch(locale,syncDesktopLanguage,{immediate:true})
+const QuickCaptureHost=defineAsyncComponent(()=>import('./components/QuickCaptureHost.vue'))
+const quickHost=ref<InstanceType<typeof QuickCaptureHost>>()
 const DesktopHome=defineAsyncComponent(()=>import('./components/DesktopHome.vue'))
 const DesktopRelay=defineAsyncComponent(()=>import('./components/DesktopRelay.vue'))
 const {assistantOpen,assistantVisited,openAssistant,closeAssistant}=useAssistantLauncher(()=>store.user,()=>route.path,path=>router.replace(path))
@@ -55,6 +58,12 @@ const groups=computed(()=>[
   {path:'/branches',label:t('Git 分支'),icon:Share,restricted:true},
   {path:'/settings',label:t('系统设置'),icon:Setting}]}])
 const viewer=computed(()=>store.user?.role==='viewer')
+// A normal sign-in starts members on their day. An explicit deep link, a
+// management view, or a visit to the overview after sign-in remains intentional.
+watch(()=>store.ready&&!store.user?.must_change_password&&store.user?.id,id=>{
+ if(!id||desktop||viewer.value||isManager(store.user!)||route.fullPath!=='/')return
+ void router.replace('/feature-02')
+},{flush:'post'})
 const visibleGroups=computed(()=>groups.value.map(group=>({...group,items:group.items.filter(item=>
  viewer.value?item.path!=='/automation':!('restricted' in item)||isManager(store.user!)
 )})))
@@ -65,11 +74,14 @@ const current=computed(()=>nav.value.find(n=>n.path===section.value.parent))
 const intent=computed(()=>route.path==='/automation' && 'intent' in route.query ? (typeof route.query.intent==='string'?route.query.intent:'') : null)
 const device=computed(()=>route.path==='/automation' && 'device' in route.query ? (typeof route.query.device==='string'?route.query.device:'') : null)
 const install=computed(()=>route.path==='/automation' && 'install' in route.query ? (typeof route.query.install==='string'?route.query.install:'') : null)
-const relayPage=computed(()=>desktop && route.path==='/automation' && route.query.relay==='1' &&
+const relayPage=computed(()=>route.path==='/automation' && route.query.relay==='1' &&
  intent.value===null&&device.value===null&&install.value===null)
+const relayReview=computed(()=>relayPage.value&&typeof route.query.review==='string'?route.query.review:'')
 const pageName=computed(()=>{
+ if(relayPage.value)return relayReview.value?t('核对任务操作'):t('自动接力')
+ if(install.value!==null)return t('安装插件')
  if(desktop){
-  if(relayPage.value)return t('自动接力')
+  if(activePath.value==='/feature-01')return t('连接插件')
   if(intent.value!==null)return t('核对任务操作')
   if(device.value!==null)return t('设备配对')
   if(activePath.value==='/')return t('个人工作台')
@@ -84,6 +96,10 @@ async function login(){logging.value=true;try{await store.login(loginForm.value.
 async function logout(){try{await store.logout();loginForm.value={identifier:'',password:''};menu.value=false;await router.replace('/')}catch(e){ElMessage.error((e as Error).message)}}
 async function newTask(){if(activePath.value!='/tasks')await router.push('/tasks');createKey.value++}
 const passwordForm=ref({current:'',next:'',confirm:''}),changingPassword=ref(false)
+watch(()=>store.user?.id,()=>{
+ passwordForm.value={current:'',next:'',confirm:''}
+ loginForm.value.password=''
+},{flush:'sync'})
 async function changePassword(){if(!passwordForm.value.next||passwordForm.value.next!==passwordForm.value.confirm){ElMessage.warning(t('请输入一致的新密码'));return}changingPassword.value=true;try{await store.changePassword(passwordForm.value.current,passwordForm.value.next);passwordForm.value={current:'',next:'',confirm:''};ElMessage.success(t('密码已修改'))}catch(e){ElMessage.error((e as Error).message)}finally{changingPassword.value=false}}
 watch(()=>store.projectId,()=>{if(store.projectId&&store.customerId&&!store.projectCustomers.some(r=>r.project_id===store.projectId&&r.customer_id===store.customerId))store.customerId=''})
 onMounted(()=>store.restore())
@@ -121,6 +137,7 @@ onMounted(()=>store.restore())
       <el-icon><component :is="item.icon"/></el-icon><span>{{item.label}}</span>
      </RouterLink>
     </template>
+    <MobileInstall/>
    </nav>
    <div class="sidebar-bottom"><div class="profile">
     <div class="avatar" aria-hidden="true">{{store.user.name?.slice(0,1)}}</div><div><b>{{store.user.name}}</b><span v-if="workspaceRole!==store.user.name">{{workspaceRole}}</span></div>
@@ -134,7 +151,7 @@ onMounted(()=>store.restore())
      <b>{{pageName}}</b>
      <span v-if="!desktop" class="date-text">{{dateText}}</span>
     </div>
-    <div v-if="controls&&!relayPage&&(!desktop||activePath!=='/')" class="page-controls" :aria-label="t('工作区筛选与操作')">
+    <div v-if="controls&&!relayPage&&(!desktop||activePath!=='/'||store.projectId||store.customerId||store.teamId)" class="page-controls" :aria-label="t('工作区筛选与操作')">
      <div class="heading-actions">
       <el-select v-model="store.projectId" :aria-label="t('筛选项目')" filterable clearable :placeholder="t('全部项目')">
        <el-option v-for="p in store.projectOptions" :key="p.id" :label="p.name" :value="p.id"/>
@@ -153,7 +170,8 @@ onMounted(()=>store.restore())
      <button v-if="!viewer" class="assistant-trigger" :aria-label="t('打开智能助手')" :aria-expanded="assistantOpen" aria-controls="intelligent-assistant" @click="openAssistant">
       <el-icon><ChatDotRound/></el-icon><span>{{t('智能助手')}}</span>
      </button>
-     <el-button v-if="!relayPage&&intent===null && device===null && install===null && canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine','/automation'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">{{t('新建任务')}}</el-button>
+     <el-button v-if="desktop&&activePath==='/'&&!viewer&&canCreateTasks(store.user,store.projects)" type="primary" :icon="Plus" aria-keyshortcuts="Alt+N" :title="t('快速建单')+' (Alt+N)'" @click="quickHost?.open()">{{t('快速建单')}}</el-button>
+     <el-button v-else-if="!relayPage&&intent===null && device===null && install===null && canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine','/automation'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">{{t('新建任务')}}</el-button>
     </div>
    </header>
    <section class="page-content" :class="{'task-workspace':['/tasks','/mine'].includes(activePath)}">
@@ -161,8 +179,16 @@ onMounted(()=>store.restore())
      <RouterLink v-for="[url,zh,en] in section.links" :key="url" :to="url" :aria-current="activePath===url?'page':undefined">{{locale==='en-US'?en:zh}}</RouterLink>
     </nav>
     <div class="page-body" :class="{'page-body--list':['/tasks','/mine','/customers','/branches','/deployments','/organization','/settings','/documents'].includes(activePath)}">
-    <DesktopHome v-if="desktop&&activePath==='/'" :key="store.user.id"/>
+    <DesktopHome v-if="desktop&&activePath==='/'" :key="JSON.stringify([store.user.id,store.projectId,store.customerId,store.teamId])"/>
     <Dashboard v-else-if="activePath==='/'"/>
+    <section v-else-if="viewer && activePath==='/automation'" class="viewer-notice">
+     <p>{{locale==='en-US'?'This is a read-only account. Connecting an agent or authorizing a handoff requires a member account.':'当前账号为只读。连接智能体、授权任务接力需要使用成员账号。'}}</p>
+     <RouterLink to="/feature-05">{{locale==='en-US'?'Check execution progress':'查看执行进度'}}</RouterLink>
+    </section>
+    <section v-else-if="viewer && activePath==='/feature-06'" class="viewer-notice">
+     <p>{{locale==='en-US'?'A read-only account cannot turn notes into drafts. You can still browse tasks in this project.':'只读账号无法从材料批量建单。你可以查看项目已有的任务。'}}</p>
+     <RouterLink to="/tasks">{{locale==='en-US'?'View tasks':'查看任务列表'}}</RouterLink>
+    </section>
     <Feature01 v-else-if="current && activePath==='/feature-01'" :key="store.user.id"/>
     <Feature02 v-else-if="current && activePath==='/feature-02'" :key="store.user.id"/>
     <Feature03 v-else-if="current && activePath==='/feature-03'" :key="store.user.id+route.fullPath"/>
@@ -179,13 +205,15 @@ onMounted(()=>store.restore())
     <IntentConfirmation v-else-if="current && intent!==null" :key="store.user.id+':'+intent" :intent="intent"/>
     <PluginPairing v-else-if="current && device!==null" :key="store.user.id+':'+device" :device="device"/>
     <PluginInstall v-else-if="current && install!==null" :key="store.user.id+':'+install" :client="install"/>
+    <IntentConfirmation v-else-if="current&&relayPage&&relayReview" :key="store.user.id+':relay:'+relayReview" :intent="relayReview" relay-review/>
     <DesktopRelay v-else-if="current&&relayPage" :key="store.user.id"/>
-    <AutomationPanel v-else-if="current&&activePath==='/automation'" :preview="typeof route.query.preview==='string'?route.query.preview:undefined"/>
+    <AutomationPanel v-else-if="current&&activePath==='/automation'" :key="store.user.id" :initial-view="route.query.view==='review'?'review':undefined" :preview="typeof route.query.preview==='string'?route.query.preview:undefined"/>
     <SettingsPanel v-else-if="activePath==='/settings'" :initial-tab="String(route.query.tab||'')"/>
     <el-empty v-else :description="t('当前账号无权查看此页面')"><RouterLink to="/" class="text-link">{{t('返回工作总览')}}</RouterLink></el-empty>
     </div>
    </section>
   </main>
+  <QuickCaptureHost v-if="!viewer&&canCreateTasks(store.user,store.projects)" ref="quickHost" :key="store.user.id"/>
   <el-dialog v-if="!viewer" v-model="assistantOpen" :title="t('智能助手')" width="min(1100px,96vw)" align-center class="assistant-floating assistant-dialog" :destroy-on-close="false" :close-on-click-modal="false" :close-on-press-escape="true" @close="closeAssistant">
    <template #header="{titleId,titleClass}">
     <span :id="titleId" :class="titleClass">{{t('智能助手')}}</span>
@@ -196,7 +224,10 @@ onMounted(()=>store.restore())
 </template>
 <style>
 .workspace-links{display:flex;flex:none;flex-wrap:wrap;gap:0 20px;border-bottom:1px solid #dce8e2}
-.workspace-links a,.batch-link{color:#48645a;font-size:14px;text-decoration:none}
+.workspace-links a,.viewer-notice{max-width:42em;padding:12px 0;line-height:1.6;overflow-wrap:anywhere}
+.viewer-notice p{margin:0 0 8px}
+.viewer-notice a{color:var(--accent)}
+.batch-link{color:#48645a;font-size:14px;text-decoration:none}
 .workspace-links a{padding:6px 0 10px;border-bottom:2px solid transparent}
 .workspace-links a[aria-current],.workspace-links a:hover,.batch-link{color:var(--accent);border-color:currentColor;font-weight:600}
 .batch-link{margin-left:14px;font-size:13px}
@@ -206,6 +237,8 @@ onMounted(()=>store.restore())
 .app-shell.desktop-shell .main .page-content{padding:16px 15px 20px 22px}
 .app-shell.desktop-shell .main .breadcrumb b{font-size:18px;letter-spacing:0;color:#1d302c}
 .app-shell.desktop-shell .main .topbar-right{gap:8px}
+.app-shell.desktop-shell .main .page-body:not(.page-body--list){padding-right:18px}
+.app-shell.desktop-shell .main .page-content:not(.task-workspace){padding-right:4px}
 @media (max-width:850px){
  .app-shell.desktop-shell .main .topbar{padding:9px 14px}
  .app-shell.desktop-shell .main .page-content{padding:12px 7px 16px 14px}

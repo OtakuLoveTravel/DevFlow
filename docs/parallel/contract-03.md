@@ -11,7 +11,7 @@
 
 ## 操作与回退
 
-1. 收件箱按本人身份、任务角色、状态和任务版本重算。新分派被依赖或流程汇合阻止时只提示阻塞。已读和延后一小时只更新本人消息。打开时重新核对，失效返回 409。已关注任务可在执行期间继续显示。设置页免打扰以北京时间整点计，起止相同表示全天不免打扰，夜间可跨日。仅延迟外部摘要，收件箱继续可读。
+1. 消息与待办按本人身份、任务角色、状态和任务版本重算。网页同一任务只列一行，标题下归并原因。「更多」在行内展开每条消息的来源、时间、处理和单条已读、稍后或恢复操作。展开不修改状态。新分派被依赖或流程汇合阻止时只提示阻塞。已读和延后一小时只更新本人消息。打开时重新核对，失效返回 409。已关注任务可在执行期间继续显示。设置页免打扰以北京时间整点计，起止相同表示全天不免打扰，夜间可跨日。仅延迟外部摘要，收件箱继续可读。
 2. 规则试算不写库。支持每日或每周生成未发布普通草稿、每日到期检查、状态进入检查和周期摘要。时区使用 IANA 名称，周一为 0，按本地时区整点后首次调度执行。状态规则首次检查当前匹配任务，此后按新增状态事件筛选。暂停项目跳过，权限失效停止规则，不追补过去日期。任务类型固定 development，不确认 AI、派发、领取或记录工时。
 3. 发送前落库 sending，超时或响应不明记 unknown，不自动重发。运行记录可人工核对，发送中超过五分钟才能确认。可停单条规则、静音单个渠道或关闭全部企业摘要。现有邮件投递记录只读，原渠道继续核实。关闭事件轮询后仍能手动刷新。
 4. 排期与动态可切换看板、截止日历、甘特视图。冲突按同一项目内主执行人的闭区间重叠计算，无开始日期按截止日当日计。选择可管理且有截止日期的任务，确认平移天数及理由。最多 100 项，遇到失权、版本变化、活动租约或非法日期整批回滚。详情沿用原任务页。
@@ -20,13 +20,15 @@
 
 | 接口 | 输入和行为 |
 | --- | --- |
-| GET /notifications | cursor、filter、limit，返回 items、total、next_cursor。支持 all、unread、later 和消息类别。列表变更后 409 重取 |
+| GET /notifications | cursor、filter、limit，可选 group_tasks。返回 items、total、summary、next_cursor。支持 all、unread、later 和消息类别。列表变更后 409 重取 |
 | POST /notifications | id 和 action，支持 open、read、later、restore |
 | GET 或 PUT /preferences | push、quiet_start、quiet_end、following、muted，按成员保存 |
 | POST /preview、GET 或 POST /rules | 试算、列表和保存。修改传 ident 和 version。启停使用 POST /rules/{id} 并传 version、enabled |
 | POST /runs/{id} | received 为人工核对结果，无重发副作用 |
 | GET 或 POST /schedule | 按 project_id 读看板，写入 versions、days、reason 和 project_id |
 | GET /events | run_id 为项目 ID。初次返回 snapshot、as_of、visible_ids、next_cursor。续拉传 cursor、limit，返回 items、has_more。每页 1～200 条 |
+
+网页传 `group_tasks=true`，limit 表示任务组数。服务先按当前用户的可见范围与分类筛选，再以任务 ID 归组。无任务 ID 的消息按消息 ID 各自占一组。items 仍为逐条消息，组内条数不限于 limit。同名任务互不合并，同一任务不会跨页。total 统计消息数，summary.tasks 为去重任务数，summary.unread 为未读消息数。未传参数及 MCP 继续逐条分页。两种模式的游标互不通用。
 
 MCP `get_notifications` 需要 workbench:read。点击前传 notification_id 重读，过期后重新拉取。返回的 url 为 Web 相对路径。`get_schedule_conflicts` 需要 project_id，可传 start、end 两个 ISO 日期。`list_flow_events` 与 Web 事件接口参数一致。后两者均需 tasks:manage 和 tasks:read。所有工具对凭证项目和任务类型重新取交集。
 

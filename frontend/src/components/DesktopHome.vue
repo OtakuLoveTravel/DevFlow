@@ -1,45 +1,72 @@
 <script setup lang="ts">
 import {computed,onMounted,onUnmounted,ref} from 'vue'
-import {api} from '../api/client'
+import {api,query} from '../api/client'
 import {fmtDate,statusLabel,type Row} from '../domain'
 import {locale,t} from '../i18n'
 import {useWorkspace} from '../stores/workspace'
 import {copyInstallText} from '../pluginInstall'
 import {relayPrompt,relayLabel,relayNext} from '../desktop'
-import {Refresh,ArrowRight,OfficeBuilding,Bell,Document,Calendar,CopyDocument} from '@element-plus/icons-vue'
+import {Refresh,ArrowRight,CopyDocument} from '@element-plus/icons-vue'
 
 const store=useWorkspace()
 const work=ref<Row>(),review=ref<Row>(),relays=ref<Row[]>([]),error=ref(''),busy=ref(false)
 const message=ref('')
-const reviewMode=ref(false)
+const reviewMode=ref(false),relayFailed=ref(false),workFailed=ref(false),reviewFailed=ref(false)
+let initialized=false
+const deliveryPath=(row:Row)=>row.delivery_id?{path:detailPath(row.id),query:{delivery:row.delivery_id}}:detailPath(row.id)
 const shown=computed(()=>reviewMode.value?review.value:work.value)
 const moment=computed(()=>new Intl.DateTimeFormat(locale.value,{month:'short',day:'numeric',weekday:'long',timeZone:'Asia/Shanghai'}).format(new Date(work.value?.as_of||Date.now())))
 const detailPath=(id:string)=>'/tasks/'+encodeURIComponent(id)
-const shortcuts=computed(()=>[
- {to:'/office',title:t('虚拟办公室'),text:t('看工位、排队和任务回放'),icon:OfficeBuilding},
- {to:'/feature-02',title:t('今日计划'),text:t('挑选今天要做的三件事'),icon:Calendar},
- {to:'/feature-03',title:t('收件箱与规则'),text:t('查看待处理和退回提醒'),icon:Bell},
- {to:'/feature-06',title:t('材料与知识'),text:t('把纪要拆成待办草稿'),icon:Document},
-])
 let request:AbortController|undefined
 const writable=computed(()=>store.user?.role!=='viewer')
+const plan=ref<Row>(),planFailed=ref(false)
+const scoped=computed(()=>!!(store.projectId||store.customerId||store.teamId))
+const priorities=computed(()=>{
+ if(!plan.value||scoped.value)return []
+ const groups=['notes','running','review','waiting']
+ const rows=new Map(groups.flatMap(key=>plan.value![key]||[]).map((row:Row)=>[row.id,row]))
+ return (plan.value.focus as string[]).slice(0,3).map(id=>rows.get(id)).filter((row):row is Row=>!!row)
+})
+// 个人接力接口返回所有项目，不含客户和团队。细分范围只展示页面中可核对的任务。
+const pageOnly=computed(()=>!!(store.customerId||store.teamId))
+const recent=computed(()=>{
+ const listed=new Set([...(work.value?.items||[]),...(review.value?.items||[])].map(row=>row.id))
+ return relays.value.filter(row=>(!store.projectId||row.project_id===store.projectId)&&
+   (!pageOnly.value||listed.has(row.task_id))).slice(0,5)
+})
+const eligible=computed(()=>work.value?.items?.some((row:Row)=>row.codex_prompt_available&&!row.relay&&relayPrompt(row.number)))
 async function refresh(){
- if(document.hidden||busy.value)return
+ if((document.hidden&&work.value)||busy.value)return
  busy.value=true
  request=new AbortController()
  const {signal}=request
  try{
-  const [current,waiting,list]=await Promise.all([
-   api('/workbench?view=execute&limit=10','GET',undefined,{signal}),
-   api('/workbench?view=review&limit=10','GET',undefined,{signal}),
-   writable.value?api('/workbench/relays','GET',undefined,{signal}):[]
+  const scope={project_id:store.projectId,customer_id:store.customerId,team_id:store.teamId,limit:10}
+  // 接力、今日计划与两份任务清单独立读取。账号失效仍按原逻辑清空整个工作台。
+  function optional(failure:unknown){
+   if([401,428].includes((failure as Row)?.status))throw failure
+   return null
+  }
+  const [current,waiting,list,today]=await Promise.all([
+   api('/workbench'+query({view:'execute',...scope}),'GET',undefined,{signal}).catch(optional),
+   api('/workbench'+query({view:'review',phase:'review',...scope}),'GET',undefined,{signal}).catch(optional),
+   writable.value?api('/workbench/relays?include_pending=true','GET',undefined,{signal}).catch(optional):[],
+   writable.value&&!scoped.value?api('/today/plan','GET',undefined,{signal}).catch(optional):undefined
   ])
   if(!signal.aborted){
-   work.value=current;review.value=waiting;relays.value=list;error.value=''
+   work.value=current??undefined;review.value=waiting??undefined;relays.value=list??[];error.value=''
+   workFailed.value=!current;reviewFailed.value=!waiting;relayFailed.value=!list
+   if(!initialized&&(current||waiting)){
+    reviewMode.value=!current?.items?.length&&!!waiting?.items?.length
+    initialized=true
+   }
+   plan.value=today?.user_id===store.user?.id?today:undefined
+   planFailed.value=writable.value&&!scoped.value&&!plan.value
   }
  }catch(e){
   if(!signal.aborted){
-   work.value=undefined;review.value=undefined;relays.value=[];error.value=(e as Error).message
+   work.value=undefined;review.value=undefined;relays.value=[];plan.value=undefined;error.value=(e as Error).message
+   workFailed.value=reviewFailed.value=relayFailed.value=planFailed.value=false
   }
  }finally{busy.value=false}
 }
@@ -63,16 +90,23 @@ async function copy(row:Row){
  <section class="desktop-home">
   <div class="desk-tools">
    <strong>{{moment}}</strong>
-   <nav :aria-label="t('日常工具')">
-    <RouterLink v-for="s in shortcuts" :key="s.to" :to="s.to" :title="s.text">
-     <el-icon><component :is="s.icon"/></el-icon>{{s.title}}
-    </RouterLink>
-   </nav>
+   <RouterLink v-if="writable" to="/feature-02?note=1">{{t('记一件事')}}</RouterLink>
+   <RouterLink v-if="writable&&plan&&!plan.purpose" to="/feature-02?guide=1">{{t('首次使用')}}</RouterLink>
+   <span v-if="store.projectId||store.customerId||store.teamId">{{t('仅显示筛选范围内的任务')}}</span>
    <button class="refresh" :disabled="busy" :aria-label="t('刷新工作台')" @click="refresh">
-    <el-icon :class="{'is-loading':busy}"><Refresh/></el-icon>{{t('刷新')}}
+    <el-icon :class="{'is-loading':busy&&!work}"><Refresh/></el-icon>{{t('刷新')}}
    </button>
   </div>
   <p v-if="error" role="alert">{{error}}</p>
+  <p v-else-if="planFailed" role="status">{{t('暂时无法读取今日重点，其他任务仍可查看。')}}</p>
+  <section v-if="priorities.length" class="priorities">
+   <RouterLink to="/feature-02?tab=focus">{{t('今日重点')}}</RouterLink>
+   <ol>
+    <li v-for="row in priorities" :key="row.id">
+     <RouterLink :to="row.number?detailPath(row.id):'/feature-02?tab=focus'">{{row.title||row.text}}</RouterLink>
+    </li>
+   </ol>
+  </section>
   <div class="home-grid">
    <section>
     <header>
@@ -80,9 +114,10 @@ async function copy(row:Row){
       <button :aria-pressed="!reviewMode" @click="reviewMode=false">{{t('我执行')}} <span>{{work?.counts.all??'–'}}</span></button>
       <button :aria-pressed="reviewMode" @click="reviewMode=true">{{t('待我验收')}} <span>{{review?.counts.review??'–'}}</span></button>
      </div>
-     <RouterLink :to="reviewMode?'/automation':'/mine'">{{t('查看全部')}} <el-icon><ArrowRight/></el-icon></RouterLink>
+     <RouterLink v-if="!reviewMode||writable" :to="reviewMode?'/automation?view=review':'/mine'">{{t('查看全部')}} <el-icon><ArrowRight/></el-icon></RouterLink>
     </header>
     <div v-if="message" role="status" class="notice">{{message}} <button @click="message=''">{{t('关闭')}}</button></div>
+    <p v-if="reviewMode?reviewFailed:workFailed" role="alert">{{reviewMode?t('暂时无法读取待验收任务，请刷新重试。'):t('暂时无法读取执行任务，请刷新重试。')}}</p>
     <p v-if="shown&&!shown.items.length" class="empty">{{reviewMode?t('当前没有待验收的任务'):t('暂无待执行任务')}}</p>
     <div v-if="shown?.items?.length" class="tasks">
      <div class="task head" aria-hidden="true"><span>{{t('任务')}}</span><span>{{t('状态')}}</span><span>{{t('截止日期')}}</span><span>{{t('操作')}}</span></div>
@@ -97,8 +132,9 @@ async function copy(row:Row){
       </div>
       <time>{{row.due_date||'—'}}</time>
       <div class="actions">
-       <RouterLink v-if="reviewMode" :to="detailPath(row.id)">{{t('查看交付')}}</RouterLink>
-       <RouterLink v-else :to="'/office?task='+row.id">{{t('步骤回放')}}</RouterLink>
+       <RouterLink v-if="reviewMode" :to="deliveryPath(row)">{{row.delivery_id?t('查看交付'):t('查看任务')}}</RouterLink>
+       <RouterLink v-else-if="row.status==='todo'&&!row.relay" :to="detailPath(row.id)">{{t('查看任务')}}</RouterLink>
+       <RouterLink v-else :to="'/office?task='+row.id">{{t('查看进度')}}</RouterLink>
        <button v-if="writable&&!reviewMode&&row.codex_prompt_available&&!row.relay&&relayPrompt(row.number)"
         :title="t('复制接力提示词')" :aria-label="t('复制接力提示词')+' '+row.number" @click="copy(row)">
          <el-icon><CopyDocument/></el-icon>{{t('复制接力提示词')}}
@@ -109,14 +145,19 @@ async function copy(row:Row){
    </section>
    <aside v-if="writable">
     <header>
-     <h2>{{t('最近接力')}}</h2>
+     <h2>{{pageOnly?t('本页任务的接力'):t('最近接力')}}</h2>
      <RouterLink to="/automation?relay=1">{{t('自动接力')}} <el-icon><ArrowRight/></el-icon></RouterLink>
     </header>
-    <p v-if="!relays.length&&!busy" class="empty">{{t('在待办中复制接力提示词，粘贴到 Codex 开始。')}}</p>
-    <article v-for="r in relays.slice(0,5)" :key="r.relay_id" class="recent">
-     <small>{{r.number}} · {{relayLabel(r.state)}}</small>
+    <p v-if="relayFailed" role="alert">{{t('暂时无法读取接力记录，请刷新重试。')}}</p>
+    <p v-else-if="!recent.length&&!!work&&!error" class="empty">
+     {{eligible?t('在待办中复制接力提示词，粘贴到 Codex 开始。'):t('暂无接力记录')}}
+     <RouterLink v-if="!eligible" to="/automation?relay=1">{{t('如何开始接力')}}</RouterLink>
+    </p>
+    <article v-for="r in recent" :key="r.relay_id" class="recent">
+     <small>{{r.number}} · {{relayLabel(r.state,r.task_status)}}</small>
      <RouterLink :to="'/office?task='+r.task_id" class="subject">{{r.title}}</RouterLink>
-     <span>{{relayNext(r.state,r.task_status)}}</span>
+     <RouterLink v-if="r.state==='pending'" :to="{path:'/automation',query:{relay:'1',review:r.relay_id}}">{{t('查看并确认')}}</RouterLink>
+     <span v-else-if="r.task_status!=='accepted'">{{relayNext(r.state,r.task_status)}}</span>
     </article>
    </aside>
   </div>
@@ -126,10 +167,16 @@ async function copy(row:Row){
 .desktop-home{width:100%;color:#1d302c;container-type:inline-size;line-height:1.55;font-size:14px;overflow-wrap:anywhere}
 button{font:inherit;padding:0;border:0;background:transparent;cursor:pointer;color:inherit}
 .desk-tools,nav,header,.tabs,.notice{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
-.desk-tools{padding:1px 0 20px;gap:14px 22px;justify-content:space-between}
+.desk-tools{padding:1px 0 14px;gap:8px 18px}
+.desk-tools .refresh{margin-left:auto}
+.desk-tools a,.priorities>a{font-size:13px;color:var(--accent)}
+.priorities{display:flex;gap:6px 16px;align-items:baseline;flex-wrap:wrap;padding:0 0 14px}
+.priorities ol{margin:0;padding-left:22px;flex:1 1 230px;min-width:0}
+.priorities li{padding:3px 0}
+.priorities li a{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:inherit}
+.priorities li a:hover,.priorities li a:focus-visible{white-space:normal;text-decoration:underline}
 strong{font-size:18px;font-weight:600}
-nav{margin-right:auto;font-size:13px;gap:8px 18px}
-nav a,header a,.actions a,.actions button,.refresh{display:inline-flex;align-items:center;gap:5px}
+header a,.actions a,.actions button,.refresh{display:inline-flex;align-items:center;gap:5px}
 nav a{color:#4c625a}
 .el-icon{font-size:15px}
 button.refresh{height:32px;padding:0 10px;border:1px solid #d4dfd9;border-radius:6px;font-size:13px;color:#3b574d}
@@ -157,6 +204,6 @@ h2{font-size:15px;margin:0;font-weight:600}
 .notice{padding:10px;color:#166553;justify-content:space-between;font-size:13px}
 [role=alert]{color:#a54123}
 .empty{font-size:13px;color:#667772;padding:24px 0;margin:0}
-@container (max-width:900px){.home-grid{grid-template-columns:1fr;gap:20px}.desk-tools{padding-bottom:12px}nav{order:3;width:100%}}
+@container (max-width:900px){.home-grid{grid-template-columns:1fr;gap:20px}.desk-tools{padding-bottom:12px}}
 @container (max-width:590px){.task{grid-template-columns:1fr 88px;align-items:start}.task.head{display:none}.actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:14px}}
 </style>

@@ -4,7 +4,7 @@ import AppKit
 
 enum Screen: String, CaseIterable, Identifiable {
     case home = "/", mine = "/mine", office = "/office", today = "/feature-02"
-    case inbox = "/feature-03", activity = "/feature-04", handoff = "/feature-05", materials = "/feature-06"
+    case inbox = "/feature-03", activity = "/reports?tab=activity", handoff = "/feature-05", materials = "/feature-06"
     case devices = "/feature-01", relay = "/automation?relay=1"
     var id: String { rawValue }
     func label(_ english: Bool) -> String {
@@ -13,11 +13,11 @@ enum Screen: String, CaseIterable, Identifiable {
         case .mine: return english ? "My tasks" : "我的任务"
         case .office: return english ? "Virtual office" : "虚拟办公室"
         case .today: return english ? "Today" : "今日计划"
-        case .inbox: return english ? "Inbox" : "收件箱"
-        case .activity: return english ? "Activity & risks" : "开发活动与风险"
-        case .handoff: return english ? "Execution & handoff" : "执行与交接"
-        case .materials: return english ? "Materials" : "材料与知识"
-        case .devices: return english ? "Connect plugins" : "连接插件"
+        case .inbox: return english ? "Notifications" : "任务通知"
+        case .activity: return english ? "Reports" : "报告中心"
+        case .handoff: return english ? "Execution" : "执行进度"
+        case .materials: return english ? "Batch drafts" : "批量建单"
+        case .devices: return english ? "Connect plugin" : "连接插件"
         case .relay: return english ? "Auto handoff" : "自动接力"
         }
     }
@@ -56,23 +56,78 @@ enum Destination {
     }
 }
 
+// SwiftUI owns the window delegate. Preserve its behavior while a page is being edited.
+private final class DraftWindowDelegate:NSObject,NSWindowDelegate {
+    weak var original: NSWindowDelegate?
+    weak var owner: Workspace?
+    func windowShouldClose(_ sender:NSWindow)->Bool {
+        guard owner?.allowDiscard() != false else {return false}
+        return original?.windowShouldClose?(sender) ?? true
+    }
+    override func responds(to selector: Selector!)->Bool {
+        super.responds(to:selector) || original?.responds(to:selector) == true
+    }
+    override func forwardingTarget(for selector:Selector!)->Any? { original }
+}
+
+final class DesktopDelegate:NSObject,NSApplicationDelegate {
+    weak var workspace:Workspace?
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        workspace?.allowDiscard() == false ? .terminateCancel : .terminateNow
+    }
+}
+
 @MainActor
 final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
     let origin: URL
     let web: WKWebView
     @Published var page: Screen? = .home
-    @Published var english = (UserDefaults.standard.string(forKey:"DevFlowLocale")
-        ?? Locale.preferredLanguages.first ?? "zh-CN").hasPrefix("en")
+    private static var preferredEnglish: Bool {
+        (UserDefaults.standard.string(forKey:"DevFlowLocale")
+            ?? Locale.preferredLanguages.first ?? "zh-CN").hasPrefix("en")
+    }
+    @Published var english = Workspace.preferredEnglish
     @Published var failure = false
     @Published var loading = false
     private var route = Screen.home.rawValue
     private var observation: NSKeyValueObservation?
+    private var unsaved=false
+    private let closeGuard=DraftWindowDelegate()
 
-    // The web content may request a display language only. No command or path bridge.
+    private func setEdited(_ edited:Bool) {
+        unsaved=edited
+        guard let window=web.window else {return}
+        window.isDocumentEdited=edited
+        if edited && window.delegate !== closeGuard {
+            closeGuard.original=window.delegate
+            closeGuard.owner=self
+            window.delegate=closeGuard
+        } else if !edited && window.delegate === closeGuard {
+            window.delegate=closeGuard.original
+        }
+    }
+
+    func allowDiscard()->Bool {
+        guard unsaved else {return true}
+        guard web.window?.attachedSheet == nil else {return false}
+        let alert=NSAlert()
+        alert.messageText=english ? "Discard unsaved changes?" : "要放弃未保存的修改吗？"
+        alert.informativeText=english ? "Choose Keep editing to return to your work." : "选择「继续编辑」可以回到刚才的内容。"
+        alert.addButton(withTitle:english ? "Keep editing" : "继续编辑")
+        alert.addButton(withTitle:english ? "Discard" : "放弃修改")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    // The page reports only language and whether it has edits. No command or path bridge.
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "devFlowLocale", message.webView === web, message.frameInfo.isMainFrame,
+        guard message.webView === web, message.frameInfo.isMainFrame,
               let url=message.frameInfo.request.url, Destination.matches(url,origin),
-              let language=message.body as? String, ["zh-CN","en-US"].contains(language) else {return}
+              let language=message.body as? String else {return}
+        if message.name == "devFlowDraft" {
+            if language=="draft:edited" || language=="draft:clean" {setEdited(language=="draft:edited")}
+            return
+        }
+        guard message.name=="devFlowLocale", ["zh-CN","en-US"].contains(language) else {return}
         english = language == "en-US"
         UserDefaults.standard.set(language,forKey:"DevFlowLocale")
     }
@@ -81,19 +136,23 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
         let base = Bundle.main.object(forInfoDictionaryKey:"DevFlowOrigin") as! String
         origin = URL(string:base)!
         let configuration = WKWebViewConfiguration()
-        configuration.applicationNameForUserAgent = "DevFlowDesktop/1"
+        configuration.applicationNameForUserAgent = "DevFlowDesktop/1 DevFlowLocale/" + (Self.preferredEnglish ? "en-US" : "zh-CN")
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         web = WKWebView(frame:.zero,configuration:configuration)
         super.init()
         web.configuration.userContentController.add(self,name:"devFlowLocale")
+        web.configuration.userContentController.add(self,name:"devFlowDraft")
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
         observation = web.observe(\.url, options:[.new]) { [weak self] view,_ in
             Task { @MainActor in
                 guard let self, let url = view.url, Destination.matches(url,self.origin) else {return}
-                let dest = Screen.allCases.first(where: {$0.rawValue.split(separator:"?").first.map(String.init) == url.path})
-                self.page = dest == .relay && url.query != "relay=1" ? nil : dest
+                let dest: Screen? = url.path == "/feature-04" ? .activity : Screen.allCases.first(where: {$0.rawValue.split(separator:"?").first.map(String.init) == url.path})
+                let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems ?? []
+                let relay = query.filter { $0.name == "relay" }.map { $0.value } == ["1"]
+                    && !query.contains { ["device", "install", "intent"].contains($0.name) }
+                self.page = dest == .relay && !relay ? nil : dest
             }
         }
         open(route)
@@ -118,6 +177,13 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
             url.absoluteString.hasPrefix("blob:" + origin.absoluteString + "/")) {
             decisionHandler(.download)
         } else if Destination.matches(url,origin) {
+            if action.targetFrame?.isMainFrame == true && !allowDiscard() {
+                loading=false
+                if let current=view.url { route=current.absoluteString }
+                decisionHandler(.cancel)
+                objectWillChange.send()
+                return
+            }
             if action.targetFrame == nil { view.load(action.request); decisionHandler(.cancel) }
             else { decisionHandler(.allow) }
         } else { decisionHandler(.cancel) }
@@ -141,6 +207,21 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
             completionHandler(result == .OK ? panel.url : nil)
         }
     }
+    // WKWebView otherwise treats window.confirm as cancelled without asking.
+    func webView(_ view:WKWebView, runJavaScriptConfirmPanelWithMessage message:String,
+                 initiatedByFrame frame:WKFrameInfo, completionHandler:@escaping (Bool)->Void) {
+        guard view === web, frame.isMainFrame, let url=frame.request.url,
+              Destination.matches(url,origin), let window=view.window, window.attachedSheet == nil
+        else { completionHandler(false);return }
+        let alert=NSAlert()
+        alert.messageText="DevFlow · " + (origin.host ?? "")
+        alert.informativeText=message
+        alert.addButton(withTitle:english ? "Cancel" : "取消")
+        alert.addButton(withTitle:english ? "Confirm" : "确认")
+        alert.beginSheetModal(for:window) { response in
+            completionHandler(response == .alertSecondButtonReturn)
+        }
+    }
     func webView(_ view:WKWebView, runOpenPanelWith parameters:WKOpenPanelParameters,
                  initiatedByFrame frame:WKFrameInfo, completionHandler:@escaping ([URL]?)->Void) {
         guard frame.isMainFrame, let url=frame.request.url, Destination.matches(url,origin) else {completionHandler(nil);return}
@@ -149,6 +230,7 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
         panel.canChooseDirectories=false
         panel.begin { result in completionHandler(result == .OK ? panel.urls : nil) }
     }
+    func webView(_ view:WKWebView,didCommit navigation:WKNavigation!) { setEdited(false) }
     func webView(_ view:WKWebView,didFinish navigation:WKNavigation!) { loading=false;failure=false }
     func webView(_ view:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
         if (error as NSError).code != NSURLErrorCancelled { loading=false; failure=true }
@@ -156,7 +238,7 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKUIDel
     func webView(_ view:WKWebView,didFail navigation:WKNavigation!,withError error:Error) {
         webView(view,didFailProvisionalNavigation:navigation,withError:error)
     }
-    func webViewWebContentProcessDidTerminate(_ webView:WKWebView) { failure=true;loading=false }
+    func webViewWebContentProcessDidTerminate(_ webView:WKWebView) { setEdited(false);failure=true;loading=false }
 }
 
 struct Content: NSViewRepresentable {
@@ -180,7 +262,7 @@ struct Desktop: View {
             List(selection:Binding<Screen?>(get:{model.page},set:{ if let page=$0 {model.open(page.rawValue)} })) {
                 group(model.english ? "Work" : "我的工作",[.home,.mine,.office])
                 group(model.english ? "Tools" : "日常工具",[.today,.inbox,.activity,.handoff,.materials])
-                group("Codex",[.devices,.relay])
+                group(model.english ? "Plugins" : "插件",[.devices,.relay])
             }
             .listStyle(.sidebar).navigationSplitViewColumnWidth(min:184,ideal:model.english ? 225 : 202,max:292)
             .safeAreaInset(edge:.bottom) {
@@ -218,9 +300,10 @@ struct Desktop: View {
 }
 
 @main struct DevFlowApp:App {
+    @NSApplicationDelegateAdaptor(DesktopDelegate.self) var appDelegate
     @StateObject private var model = Workspace()
     var body: some Scene {
-        Window("DevFlow",id:"main") { Desktop(model:model) }
+        Window("DevFlow",id:"main") { Desktop(model:model).onAppear{appDelegate.workspace=model} }
             .defaultSize(width:1260,height:820)
             .commands {
                 CommandMenu(model.english ? "Workspace" : "工作台"){

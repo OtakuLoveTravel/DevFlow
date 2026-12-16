@@ -16,7 +16,7 @@ url=urlsplit(origin)
 if not re.fullmatch(r'(?:http://(?:127\.0\.0\.1|localhost)|https://[a-zA-Z0-9.-]+)(?::[0-9]+)?',origin) or url.port==0:
     raise SystemExit('请使用 HTTPS 服务地址，或本机 http://127.0.0.1:端口，不带路径')
 settings=dict(CFBundleDisplayName='DevFlow',CFBundleName='DevFlow',CFBundleIdentifier='org.devflow.workspace.mac',
-    CFBundleVersion='3',CFBundleShortVersionString='1.1.1',CFBundleLocalizations=['zh-Hans','en'],CFBundleExecutable='DevFlow',
+    CFBundleVersion='7',CFBundleShortVersionString='1.1.4',CFBundleLocalizations=['zh-Hans','en'],CFBundleExecutable='DevFlow',
     CFBundlePackageType='APPL',CFBundleIconFile='DevFlow.icns',LSMinimumSystemVersion='13.0',
     NSPrincipalClass='NSApplication',NSHighResolutionCapable=True,DevFlowOrigin=origin,
     NSAppTransportSecurity={'NSAllowsLocalNetworking':True},
@@ -35,4 +35,10 @@ if [[ -e "$target" ]]; then
     mv "$target" "$stage/previous.app"
 fi
 mv "$app" "$target"
-printf '%s\n' "$target"
+version="$(plutil -extract CFBundleShortVersionString raw "$target/Contents/Info.plist")"
+archive="DevFlow-macOS-$(uname -m)-$version.zip"
+ditto -c -k --sequesterRsrc --keepParent "$target" "$stage/$archive"
+(cd "$stage" && shasum -a 256 "$archive" > SHA256SUMS.txt)
+mv "$stage/$archive" "$PWD/dist/$archive"
+mv "$stage/SHA256SUMS.txt" "$PWD/dist/SHA256SUMS.txt"
+printf '%s\n' "$target" "$PWD/dist/$archive"

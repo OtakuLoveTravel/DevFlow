@@ -61,6 +61,10 @@ const coordination=computed(()=>[
   {label:tr('缺少负责人'),rows:missingOwners.value},
   {label:tr('未设期限'),rows:noDeadline.value},
 ].filter(g=>g.rows.length&&!queue.value.groups.some(f=>f.label===g.label||(f.label===tr('待认领')&&g.label===tr('待派发')))))
+const management=computed(()=>['organization','project','owned','team'].includes(view.value))
+const needsCoordination=computed(()=>management.value?queue.value.rows.filter(t=>isOpen(t)&&(
+  t.blocked_reason||t.returned_for_changes||t.status==='pending_review'||isOverdue(t,day.value)||
+  !t.owner_ids?.length||!t.due_date||(t.status==='todo'&&!t.assignee_id))):[])
 const needsReview=computed(()=>viewTasks(props.tasks,'review',scope.value).filter(t=>t.status==='pending_review').length)
 const userNames=computed(()=>new Map(store.users.map(user=>[user.id,user.name])))
 function person(t:Row){return t.assignee_name||userNames.value.get(t.assignee_id)||tr('待认领')}
@@ -80,7 +84,7 @@ const currentFilter=computed(()=>due.value?due.value.slice(5)+tr(' 到期'):filt
 const filtered=computed(()=>{
   const group=queue.value.groups.find(g=>g.label===filter.value)||coordination.value.find(g=>g.label===filter.value)
   const term=keyword.value.trim().toLocaleLowerCase()
-  const subset=due.value?(deadlines.value.find(d=>d.date===due.value)?.rows||[]):filter.value?(group?.rows||[]):queue.value.rows
+  const subset=filter.value===tr('需要协调')?needsCoordination.value:due.value?(deadlines.value.find(d=>d.date===due.value)?.rows||[]):filter.value?(group?.rows||[]):queue.value.rows
   const matches=term?subset.filter(t=>[t.number,t.title,project(t),person(t),...(t.collaborator_ids||[]).map((id:string)=>userNames.value.get(id)),t.blocked_reason].some(x=>x?.toLocaleLowerCase().includes(term))):subset
   return orderTasks(matches,order.value)
 })
@@ -158,6 +162,7 @@ function rowStep(t:Row){
   const manager=['team','project','organization','owned'].includes(view.value)
   const can=(action:string)=>t.allowed_actions?.includes(action)
   const executor=t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)
+  if(manager&&filter.value===tr('需要协调')&&!t.owner_ids?.length&&can('set_owners')&&t.status!=='pending_review'&&t.assignee_id)return {label:tr('设负责人'),action:'set_owners'}
   if(manager&&filter.value===tr('缺少负责人')&&can('set_owners'))return {label:tr('设负责人'),action:'set_owners'}
   if(manager&&t.status==='todo'&&!t.assignee_id&&can('reassign'))return {label:tr('派发'),action:'reassign'}
   if(manager&&!executor&&step.action!=='accept'&&(isOverdue(t,day.value)||!t.due_date)&&can('reschedule'))return {label:tr('调整计划'),action:'reschedule'}
@@ -167,6 +172,7 @@ function rowStep(t:Row){
 async function handle(t:Row){
   if(busy.value)return
   const name=rowStep(t).action
+  if(name==='accept')return open(t,'deliveries')
   if(!['claim','start'].includes(name))return open(t,name)
   busy.value=t.id
   try{
@@ -219,6 +225,9 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
    </template>
   </div>
   <div class="focus-strip" role="group" :aria-label="tr('按重点筛选任务')">
+   <button v-if="needsCoordination.length||filter===tr('需要协调')" :aria-pressed="filter===tr('需要协调')" @click="pickGroup(tr('需要协调'))">
+    <span>{{tr('需要协调')}}</span><strong>{{needsCoordination.length}}</strong>
+   </button>
    <button v-for="g in queue.groups" :key="g.label" :class="g.tone" :aria-pressed="filter===g.label" @click="pickGroup(g.label)">
     <span>{{g.label}}</span>
     <strong :class="{zero:!g.rows.length}">{{g.rows.length}}</strong>
@@ -253,6 +262,7 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
         <PriorityBadge :priority="t.priority"/>
         <span>{{project(t)}}</span>
         <span v-if="t.assignee_id">{{person(t)}}</span>
+        <span v-if="filter===tr('需要协调')&&!t.owner_ids?.length">{{tr('缺少负责人')}}</span>
         <span v-if="reason(t)" :class="{warning:t.blocked_reason||t.returned_for_changes}" :title="reason(t)">{{reason(t)}}</span>
        </small>
       </span>
@@ -264,7 +274,8 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
       <StatusBadge v-else :status="t.status"/>
       <small :class="{late:isOverdue(t,day),today:t.due_date===day}" :title="t.due_date||tr('未设期限')">{{deadlineLabel(t,day)}}</small>
      </div>
-     <el-button :loading="busy===t.id" :disabled="!!busy||loading" text type="primary" class="next-step" @click="handle(t)">
+     <RouterLink v-if="management&&t.blocked_reason&&!rowStep(t).action" class="text-link next-step" :to="'/office?task='+encodeURIComponent(t.id)">{{tr('查看进度')}}</RouterLink>
+     <el-button v-else :loading="busy===t.id" :disabled="!!busy||loading" text type="primary" class="next-step" @click="handle(t)">
       {{rowStep(t).label}}
      </el-button>
     </article>
@@ -305,7 +316,7 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
       </button>
      </div>
     </section>
-    <section v-if="['organization','project','owned','team'].includes(view)&&coordination.length" class="board-card coordinate">
+    <section v-if="management&&coordination.length" class="board-card coordinate">
      <div class="card-title"><h3>{{ tr('需要协调') }}</h3></div>
      <div class="chips">
       <button v-for="g in coordination" :key="g.label" :aria-pressed="filter===g.label" @click="pickGroup(g.label)">{{g.label}} <b>{{g.rows.length}}</b></button>
@@ -436,10 +447,10 @@ progress::-moz-progress-bar{background:#43a187}
 .week .first span{font-weight:600;color:var(--main)}
 .week .hasItems em{background:#dff0e7;color:var(--main);font-weight:600}
 .week button[aria-pressed=true],.week button[aria-pressed=true] strong{background:var(--main);color:white}
-.delivery{display:grid;grid-template-columns:1fr 1fr;gap:16px;border-top:1px solid var(--line);padding:13px 17px}
-.delivery button{display:flex;align-items:baseline;gap:5px;justify-content:space-between;font-size:12px;color:var(--sub)}
+.delivery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;border-top:1px solid var(--line);padding:13px 12px}
+.delivery button{display:flex;flex-direction:column;align-items:flex-start;min-width:0;gap:4px;font-size:13px;line-height:1.4;color:var(--sub);overflow-wrap:normal;text-wrap:balance}
 .delivery button+button{padding-left:12px;border-left:1px solid var(--line)}
-.delivery b{color:var(--ink);font-size:17px}
+.delivery b{color:var(--ink);font-size:17px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .delivery button:hover b,.card-title button:hover,.more:hover{text-decoration:underline}
 .chips{gap:7px;flex-wrap:wrap;padding:0 16px 15px}
 .chips button{padding:6px 9px;font-size:12px;background:#f3f7f4;border-radius:6px;color:#425e52}
@@ -506,6 +517,7 @@ progress::-moz-progress-bar{background:#43a187}
  .board-tools :deep(.el-button){font-size:12px}
  .board-tools :deep(.analysis-trigger){padding:0 9px}
  .focus-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:5px;gap:0;padding-bottom:7px}
+ .focus-strip button:first-child:nth-last-child(5){grid-column:1/-1;justify-content:flex-start}
  .focus-strip button{padding:6px 2px;justify-content:center;gap:4px;font-size:12px;white-space:normal}
  :lang(en) .focus-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
  .focus-strip strong{font-size:14px}

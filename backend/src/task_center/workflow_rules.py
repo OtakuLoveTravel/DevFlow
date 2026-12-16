@@ -27,6 +27,9 @@ class RuleInput(BaseModel):
     action: Literal['draft', 'remind']
     trigger: Literal['daily', 'weekly', 'due', 'status'] = 'daily'
     status: Literal['todo', 'in_progress', 'pending_review'] = 'todo'
+    lead_days: int = Field(0, ge=0, le=30)
+    priority: Literal['','low','normal','high','urgent'] = ''
+    mine: bool = False
     weekday: int = Field(0, ge=0, le=6)
     hour: int = Field(9, ge=0, le=23)
     timezone: str = 'Asia/Shanghai'
@@ -38,6 +41,10 @@ class RuleInput(BaseModel):
             ZoneInfo(self.timezone)
         except (ValueError, ZoneInfoNotFoundError):
             raise ValueError('时区无效') from None
+        if self.trigger != 'due' and self.lead_days:
+            raise ValueError('提前提醒只适用于到期规则')
+        if self.action == 'draft' and (self.mine or self.priority):
+            raise ValueError('草稿不支持提醒条件')
         if self.action == 'draft' and (not self.team_id or self.trigger not in ('daily', 'weekly')
                                        or self.channel != 'inbox'):
             raise ValueError('仅支持周期生成普通草稿')
@@ -92,7 +99,11 @@ def preview(db, actor, spec, clock):
         for task in service.list_tasks({'project_id': spec.project_id}):
             if task['status'] not in ('todo', 'in_progress', 'pending_review'):
                 continue
-            if spec.trigger == 'due' and (not task['due_date'] or task['due_date'] > local.date().isoformat()):
+            if spec.mine and actor.id not in (task['assignee_id'], *task['collaborator_ids']):
+                continue
+            if spec.priority and task['priority'] != spec.priority:
+                continue
+            if spec.trigger == 'due' and (not task['due_date'] or task['due_date'] > (local.date()+timedelta(days=spec.lead_days)).isoformat()):
                 continue
             if spec.trigger == 'status' and task['status'] != spec.status:
                 continue

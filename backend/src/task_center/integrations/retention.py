@@ -7,8 +7,9 @@ import logging
 import shutil
 import sqlite3
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, inspect, select
 
+from task_center.content06 import Revision
 from task_center.core.errors import AppError
 from task_center.entrypoints.mcp.models import AgentCredential, AgentUpload
 from task_center.integrations import operations as ops
@@ -103,11 +104,18 @@ def snapshot_files(db, backup_id):
 
 
 def unlinked_files(db, cutoff):
-    candidates = {f.id: f for f in db.scalars(select(File).where(
+    query = select(File).where(
         File.ready.is_(True), File.task_id.is_(None), func.julianday(File.created_at) < func.julianday(cutoff),
         ~select(TaskFile.id).where(TaskFile.file_id == File.id).exists(),
         ~select(AgentUpload.file_id).where(AgentUpload.file_id == File.id).exists(),
-    ).order_by(File.id))}
+    )
+    # 0036 起，建单依据在材料批次里，不一定建立 TaskFile。只认系统记录的顶层
+    # file_id，不把原文、知识正文或反馈中碰巧出现的编号当成引用。
+    if inspect(db.connection()).has_table(Revision.__tablename__):
+        material_ids = select(func.json_extract(Revision.body, '$.file_id')).where(
+            Revision.kind == 'material', func.json_type(Revision.body, '$.file_id') == 'text')
+        query = query.where(File.id.not_in(material_ids))
+    candidates = {f.id: f for f in db.scalars(query.order_by(File.id))}
     # Snapshot/export authorization maps can reference files by JSON key as well as value.
     for column in (Task.fields, Delivery.file_ids, Message.file_ids, AssistantDraft.payload,
                    AssistantDraft.legacy_archive, DraftRevision.fields, AgentCredential.source_file_ids,

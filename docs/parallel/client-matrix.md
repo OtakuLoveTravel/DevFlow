@@ -1,6 +1,6 @@
 # DevFlow 多端 MCP 接入与回归
 
-[Codex 2.0.4 本机原生插件双会话接力验收记录](codex-native.md)
+当前复核见[设计逐项验收表](design-audit.md)、[桌面工作台](../desktop.md)、[订阅状态](verification-subscription-ui.md)、[插件 2.1.4](verification-18.md)和 [Codex 两次真实会话演练](codex-native.md)。以下旧版本与阶段记录按当时的范围保留。
 
 2026-12-16，基线 `3a79318` 加共享工作区改动。以下按[插件清单生成器](../../backend/src/task_center/agent_plugins.py)的 2.0.2 版本记录。四类宿主共五个包，发布通道与实机验收分开记录。
 

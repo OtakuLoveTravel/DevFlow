@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 import logging
 import os
 from typing import Annotated, Literal
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
@@ -55,8 +56,8 @@ Actor = Annotated[Principal, Depends(get_principal)]
 
 @router.get('/notifications')
 def notifications(db: DB, actor: Actor, cursor: str | None = None, filter: str = 'all',
-                  limit: int = Query(50, ge=1, le=200)):
-    return get_notifications(db, actor, cursor, filter, limit)
+                  limit: int = Query(50, ge=1, le=200), group_tasks: bool = False):
+    return get_notifications(db, actor, cursor, filter, limit, group_tasks=group_tasks)
 
 
 @router.get('/events')
@@ -192,16 +193,19 @@ def schedule(db, actor, project_id, task_types=None, start=None, end=None):
         for other in overlaps:
             pair = [other['number'], task['number']]
             conflicts.append(pair)
-            details.append(dict(numbers=pair, assignee_id=owner, assignee_name=task['assignee_name'],
+            details.append(dict(numbers=pair, task_ids=[other['id'], task['id']], assignee_id=owner, assignee_name=task['assignee_name'],
                                 start=max(task['start_date'] or task['due_date'], start or ''),
                                 end=min(other['due_date'], task['due_date'], end or '9999-12-31')))
         active[owner] = [*overlaps, task]
-    return dict(tasks=tasks, conflicts=conflicts, conflict_details=details, url='/feature-03?project=' + project_id)
+    window = {k:v for k,v in [('project',project_id),('start',start),('end',end)] if v}
+    summary = dict(tasks=len(tasks), affected_tasks=len({tid for pair in details for tid in pair['task_ids']}),
+                   owners=len({pair['assignee_id'] for pair in details}), overlaps=len(details))
+    return dict(tasks=tasks, conflicts=conflicts, conflict_details=details, summary=summary, url='/feature-03?' + urlencode(window))
 
 
 @router.get('/schedule')
-def board(db: DB, actor: Actor, project_id: str):
-    return schedule(db, actor, project_id)
+def board(db: DB, actor: Actor, project_id: str, start: str | None=None, end: str | None=None):
+    return schedule(db, actor, project_id, start=start, end=end)
 
 
 class Shift(BaseModel):

@@ -1,0 +1,36 @@
+DevFlow · Windows 员工工作台
+
+1. 解压压缩包，双击 DevFlow.exe。本程序自带 .NET 运行库，请保留同目录文件。
+2. 填写管理员提供的 DevFlow HTTPS 服务根地址，例如 https://devflow.example.com。
+   仅当服务就在这台 Windows 电脑上运行时，才使用 http://127.0.0.1:端口。
+   其他电脑的本机地址只能在它自己那台电脑上使用。
+3. 用自己的 DevFlow 账号登录。在页面右上角切换中文和英文。
+4. 打开「今日计划」查看待办。点击星标选择重点，点击任务标题查看详情。
+   每行右侧的「…」可以设提醒或延期。稍后要做的事点「记一件事」。
+5. 「虚拟办公室」可以查看工位、排队和交接，点击工位查看进度。
+   「连接插件」提供智能体接入说明，Codex 需另行安装并在本机配对。
+   「自动接力」显示本人的授权和执行过程，交付后仍由验收人审核。
+6. 左下角的「更换服务」可切换到其他团队，账号数据按服务地址隔离。
+   切换前请保存编辑中的内容。共用电脑使用后请先退出账号。
+
+此包仅含客户端，需要已运行的新版本 DevFlow 服务和 Microsoft Edge WebView2 Runtime。
+如缺少 WebView2，请从微软官网下载与系统架构匹配的 Evergreen Runtime。
+https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section
+
+本包为未作 Authenticode 签名的内部试用版。请从可信渠道取得并核对 SHA-256。
+遇到组织的应用管控，联系管理员获取获批的签名版本。
+
+DevFlow for Windows
+
+Extract the archive, then open DevFlow.exe. Enter the HTTPS origin supplied by your
+administrator. Use a loopback address only if the server runs on this PC. Sign in
+with your own account. The language switch is in the top bar.
+Use Today to review open tasks, star up to three priorities, or select … to defer
+an item or set a reminder. Select a title to see details. Virtual office shows
+queues and handoffs. Connecting Codex requires separate installation and pairing.
+Save changes before switching servers. Sign out on shared devices.
+
+This client includes .NET. It requires a current DevFlow server and Microsoft Edge
+WebView2 Runtime. The link above leads to the official Evergreen installer.
+This internal build has no Authenticode signature. Verify its SHA-256 checksum
+and follow your organization's software policy.

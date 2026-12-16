@@ -4,19 +4,22 @@ import {expect,it,vi} from 'vitest'
 import {locale} from '../src/i18n'
 import Feature01 from '../src/components/Feature01.vue'
 
-vi.mock('../src/stores/workspace',()=>({useWorkspace:()=>({user:{name:'Demo',id:'alice'}})}))
+const user=vi.hoisted(()=>({name:'Demo',id:'alice',role:'member'}))
+vi.mock('../src/stores/workspace',()=>({useWorkspace:()=>({user})}))
 vi.mock('../src/automation',()=>({
   useAutomationData:(path:()=>string)=>({
     value:shallowRef(path()==='/devices'
       ? {devices:[{id:'test',name:'Cursor Demo',version:'2.0.2',online:true,last_seen_at:'2026-12-13T16:01:02Z',capabilities:['workbench','execute']}]}
       : {options:[{name:'Test key',credential_id:'a',project:'Demo',project_id:'p'}],
-         subscriptions:[{id:'example',credential_id:'a',project_id:'p'}]}),
+         subscriptions:[{id:'example',credential_id:'a',project_id:'p'}],
+         desktop_releases:[{arch:'x64',filename:'DevFlow-Windows-x64-1.1.1.zip',size:12000000,version:'1.1.1',sha256:'a'.repeat(64)}]}),
     error:shallowRef('')
   })
 }))
 
 it.each(['zh-CN','en-US'] as const)('接入状态、订阅地址与五个安装入口 %s',async language=>{
   locale.value=language
+  user.role='member'
   const app=createSSRApp(Feature01)
   app.component('RouterLink',defineComponent({
     props:{to:{type:[String,Object] as PropType<string|{query:{install:string}}>,required:true}},
@@ -28,8 +31,28 @@ it.each(['zh-CN','en-US'] as const)('接入状态、订阅地址与五个安装�
   expect(html).toContain(language==='zh-CN'?'断开设备':'Disconnect')
   expect(html).toContain(language==='zh-CN'?'取消订阅':'Unsubscribe')
   expect(html).toContain('Test key / Demo')
+  expect(html).toContain('href="/api/v1/integrations/help?lang='+language+'"')
+  expect(html).toContain(language==='zh-CN'?'帮助与反馈':'Help and feedback')
   expect(html).toContain('2026-12-14 00:01:02')
   expect(html).toContain(language==='zh-CN'?'最近上报版本':'Last reported version')
   expect(html).toContain(language==='zh-CN'?'工作台查询 / 任务执行':'Workbench / Task execution')
   expect(html).toContain('/api/v1/integrations/example/events/{event_id}/ack')
+  expect(html).toContain(language==='zh-CN'?'下载 Windows 版':'Download for Windows')
+  expect(html).not.toContain('DevFlow-Windows-x64-1.1.1.zip')
+})
+
+
+it.each(['zh-CN','en-US'] as const)('只读模式不提供安装及管理凭证入口 %s',async language=>{
+  locale.value=language
+  user.role='viewer'
+  try {
+    const app=createSSRApp(Feature01)
+    app.component('RouterLink',defineComponent({setup:()=>()=>h('a',{href:'/automation'})}))
+    const html=await renderToString(app)
+    expect(html).not.toContain('href="/automation"')
+    expect(html).not.toContain('href="/api/v1/integrations/help')
+    expect(html).not.toContain(language==='zh-CN'?'管理凭证与授权':'Manage credentials and approvals')
+    expect(html).not.toContain(language==='zh-CN'?'选择你用的软件':'Select your app')
+    expect(html).toContain(language==='zh-CN'?'我的设备':'My devices')
+  }finally{user.role='member'}
 })

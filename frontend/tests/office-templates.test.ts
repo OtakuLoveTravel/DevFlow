@@ -49,7 +49,9 @@ it('无参数双语预览，预演不请求、不持久化、不授权', async (
       locale.value = language
       const html = await renderToString(createSSRApp(OfficeTemplates))
       for (const template of officeTemplates) expect(html).toContain(template.name[language])
-      expect(html).toContain(language === 'zh-CN' ? '不授权' : 'no permissions')
+      expect(html).toContain(language === 'zh-CN' ? '个人清单只保存为自己的速记' : 'Personal lists')
+      expect(html).toContain('<table')
+      expect(html).not.toContain('待指定责任人')
       expect(html).toContain(officeTemplates[0].steps[0].name[language])
       expect(html).toContain('v1')
     }

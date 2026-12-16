@@ -9,12 +9,13 @@
     <ApplicationIcon>DevFlow.ico</ApplicationIcon>
     <RootNamespace>DevFlow</RootNamespace>
     <AssemblyName>DevFlow</AssemblyName>
-    <Version>1.1.1</Version>
+    <Version>1.1.4</Version>
     <Product>DevFlow</Product>
     <Company>DevFlow</Company>
     <Description>DevFlow · 个人工作台</Description>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -29,4 +30,9 @@
     <Compile Remove="tests/**/*.cs" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
   </ItemGroup>
+  <Target Name="UseWinFormsWebViewOnly" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 </Project>

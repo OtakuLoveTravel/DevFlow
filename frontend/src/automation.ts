@@ -53,23 +53,26 @@ export function subscriptionPrompt(url:string|null, client:Client='codex') {
 export function useAutomationData<T>(path:()=>string, identity:()=>string|undefined) {
   const value = shallowRef<T|null>(null), loading = ref(false), error = ref('')
   let controller:AbortController|undefined
-  async function refresh() {
+  async function load(keepVisible:boolean) {
     controller?.abort()
     const request = controller = new AbortController()
-    value.value = null
+    const ready=!!identity()&&!!path()
+    if (!keepVisible||!ready) value.value = null
     error.value = ''
-    loading.value = !!identity() && !!path()
-    if (!loading.value) return
+    loading.value = ready&&value.value===null
+    if (!ready) return
     try {
       const response = await api(path(), 'GET', undefined, {signal:request.signal})
       if (!request.signal.aborted) value.value = response
     } catch (e) {
-      if (!request.signal.aborted) error.value = (e as Error).message
+      if (!request.signal.aborted) {value.value=null;error.value = (e as Error).message}
     } finally {
-      if (!request.signal.aborted) loading.value = false
+      if (!request.signal.aborted){loading.value=false;controller=undefined}
     }
   }
+  const refresh=()=>load(false)
+  const revalidate=()=>controller?undefined:load(true)
   watch([path, identity], refresh, {immediate:true})
   onScopeDispose(() => controller?.abort())
-  return {value, loading, error, refresh}
+  return {value, loading, error, refresh, revalidate}
 }

@@ -19,6 +19,9 @@ const sections = {
 export function workspaceSection(path:string, board:boolean, viewer:boolean) {
   if(path==='/feature-03' && board) return {parent:'/timeline',links:[]}
   if(viewer && path==='/feature-01') return {parent:path,links:[]}
+  if(viewer && (path==='/tasks'||path==='/feature-05'||path==='/feature-06')){
+    return {parent:'/tasks',links:sections['/tasks'].filter(([url])=>url!=='/feature-06')}
+  }
   for(const [parent,links] of Object.entries(sections)){
     if(links.some(([url])=>url===path)) return {parent,links}
   }

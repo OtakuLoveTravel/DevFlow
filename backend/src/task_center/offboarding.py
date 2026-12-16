@@ -1,13 +1,14 @@
 """仅供组织管理员通过 Web 确认的离职清单。"""
 import hashlib
 import json
+from collections import Counter
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Column, ForeignKey, JSON, String, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from task_center import identity, organization, handoff
+from task_center import identity, organization, handoff, codex_relay
 from task_center.feature01 import Subscription
 from task_center.records03 import Rule
 from task_center.core.database import Base, get_db
@@ -21,7 +22,7 @@ from task_center.models import (AuditEvent, Delivery, Project, ProjectMember, Ta
                                 TaskOwner, Team, TeamMember, User, WebSession, now)
 from task_center.oauth_models import OAuthGrant
 from task_center.services import TaskService, recycled
-from task_center.workbench_models import TaskIntent
+from task_center.workbench_models import CodexRelay, TaskIntent
 
 router = APIRouter(prefix='/api/v1/offboarding', tags=['离职与接替'])
 
@@ -58,7 +59,10 @@ def _resources(db, user):
     keys = select(AgentCredential.id).where(or_(AgentCredential.user_id == uid, AgentCredential.created_by == uid))
     device_ids = select(Device.id).where(Device.credential_id.in_(keys))
     def rows(model, where):
-        return list(db.scalars(select(model).where(where).order_by(model.id)))
+        return list(db.scalars(select(model).where(where).order_by(*model.__table__.primary_key.columns)))
+
+    def linked(model):
+        return or_(model.user_id == uid, model.credential_id.in_(keys))
 
     accounts = rows(MailAccount, MailAccount.owner_id == uid)
     mail = (user.email or '').lower()
@@ -70,12 +74,15 @@ def _resources(db, user):
     if mail:
         matches.append(func.lower(Notification.recipient) == mail)
     return {
+        'oauth': rows(OAuthGrant, linked(OAuthGrant)),
+        'intents': rows(TaskIntent, linked(TaskIntent) & TaskIntent.consumed_at.is_(None)),
+        'relays': rows(CodexRelay, linked(CodexRelay) & CodexRelay.state.in_((*codex_relay.LIVE, 'pending'))),
         'sources': rows(Source, (Source.owner == uid) & Source.enabled),
         'sessions': rows(WebSession, WebSession.user_id == uid),
         'delegated': rows(AgentCredential, (AgentCredential.user_id != uid) &
                           (AgentCredential.created_by == uid) & AgentCredential.active),
         'credentials': rows(AgentCredential, (AgentCredential.user_id == uid) & AgentCredential.active),
-        'devices': rows(Device, Device.credential_id.in_(keys) & Device.enabled),
+        'devices': rows(Device, Device.credential_id.in_(keys) & or_(Device.enabled, ~Device.paused)),
         'leases': rows(TaskLease, TaskLease.active & or_(TaskLease.assignee_id == uid, TaskLease.credential_id.in_(keys))),
         'dispatches': rows(RunRequest, or_(RunRequest.user_id == uid, RunRequest.device_id.in_(device_ids)) & RunRequest.status.in_(['pending', 'failed'])),
         'accounts': [m for m in accounts if m.status != 'disabled'],
@@ -122,10 +129,49 @@ def _items(db, actor, uid):
             if reviewer and reviewer in executors:
                 continue
             recipients.append(person)
-        yield dict(id=task.id, number=task.number, status=task.status, version=task.version,
+        yield dict(id=task.id, number=task.number, title=task.title, status=task.status, version=task.version,
                    roles=sorted(_changes(task, uid, '', owners, helpers)),
                    delivery_version=db.scalar(select(func.max(Delivery.version)).where(Delivery.task_id == task.id)),
                    candidates=recipients)
+
+
+def _impact(resources, tasks):
+    """Preview references apply only within this confirmation, never expose stored identifiers."""
+    numbers = {t['id']: t['number'] for t in tasks}
+    grants = resources['credentials'] + resources['delegated']
+    grant_refs = {key.id: i for i, key in enumerate(grants, 1)}
+    devices = {d.id: i for i, d in enumerate(resources['devices'], 1)}
+    senders = {a.id: i for i, a in enumerate(resources['accounts'], 1)}
+    mail = Counter((n.status, senders.get(n.account_id), numbers.get(n.task_id))
+                   for n in resources['notifications'])
+
+    def device_mode(d):
+        if not d.enabled:
+            return 'disabled'
+        if d.paused:
+            return 'paused'
+        return d.mode if d.mode in ('automatic', 'directed', 'interactive') else 'unknown'
+
+    # Device names, build strings and mail content can contain local paths or personal data.
+    # Use a closed vocabulary and link only to tasks that already passed the transfer check.
+    return dict(
+        credentials=[dict(project_count=len(k.project_ids or []), delegated=i >= len(resources['credentials']),
+                          expires_at=k.expires_at) for i, k in enumerate(grants)],
+        devices=[dict(client=d.client if d.client in ('codex', 'claude', 'cursor', 'codebuddy') else 'other',
+                      mode=device_mode(d), credential=grant_refs.get(d.credential_id)) for d in resources['devices']],
+        leases=[dict(task_number=numbers.get(l.task_id), credential=grant_refs.get(l.credential_id),
+                     expires_at=l.expires_at) for l in resources['leases']],
+        dispatches=[dict(task_number=numbers.get(r.task_id), status=r.status, device=devices.get(r.device_id),
+                         expires_at=r.expires_at) for r in resources['dispatches']],
+        relays=[dict(task_number=numbers.get(r.task_id), device=devices.get(r.device_id),
+                     status=r.state, expires_at=r.expires_at) for r in resources['relays']],
+        accounts=[dict(verified=bool(a.verified_at)) for a in resources['accounts']],
+        subscriptions=[dict(cadence=s.cadence if s.cadence in ('daily', 'weekly', 'monthly') else 'other',
+                            team=s.report_type == 'team', recipients=len(s.recipients or []))
+                       for s in resources['subscriptions']],
+        notifications=[dict(status=status, sender=sender, task_number=number, count=count)
+                       for (status, sender, number), count in mail.items()],
+    )
 
 
 def _plan(db, actor, user, resources):
@@ -146,10 +192,14 @@ def _plan(db, actor, user, resources):
                 counts={key:len(rows) for key, rows in resources.items()},
                 projects=[dict(id=p.id, name=p.name, role=next(
                     (m.role for m in resources['projects'] if m.project_id == p.id), None)) for p in projects],
-                tasks=tasks, blockers=blockers,
+                tasks=tasks, blockers=blockers, impact=_impact(resources, tasks),
                 in_flight=sum(n.status == 'sending' for n in resources['notifications']))
     # Bind the confirmation to actual resources, not just counts. Never expose hashes or mail addresses.
-    fingerprint = {key:[row.id for row in rows] for key, rows in resources.items()}
+    fingerprint = {key:[row.__mapper__.primary_key_from_instance(row) for row in rows]
+                   for key, rows in resources.items()}
+    fingerprint['device_states'] = [(d.enabled, d.paused, d.mode) for d in resources['devices']]
+    fingerprint['relay_states'] = [(r.state, r.version, r.lease_id, r.handoff_id, r.expires_at)
+                                    for r in resources['relays']]
     grants = [(key.id,key.scopes,key.project_ids,key.task_types,key.expires_at) for key in resources['credentials'] + resources['delegated']]
     schedule = [(s.id,s.owner_id,s.recipients,s.subject_user_ids) for s in resources['subscriptions']]
     rules = [(r.id,r.version) for r in resources['rules']]
@@ -176,6 +226,9 @@ def _revoke(db, user, resources):
     db.query(OAuthGrant).filter(or_(OAuthGrant.user_id == uid, OAuthGrant.credential_id.in_(keys))).delete(synchronize_session=False)
     db.query(TaskIntent).filter(or_(TaskIntent.user_id == uid, TaskIntent.credential_id.in_(keys))).delete(synchronize_session=False)
     db.query(IdempotencyRecord).filter(IdempotencyRecord.credential_id.in_(keys)).delete(synchronize_session=False)
+    # Administrator action is recorded under the administrator, not the departing member.
+    for relay in resources['relays']:
+        relay.state = 'revoked'
     for lease in resources['leases']:
         lease.active = False
     for device in resources['devices']:
@@ -241,7 +294,7 @@ def confirm_offboarding(db, actor, user_id, request_id, preview_version, replace
         replacements[t['id']] not in t['candidates'] for t in tasks
     ):
         raise AppError('VALIDATION_ERROR', '请先移交主管职责并选择有效接替人')
-    steps = ['access', *[t['id'] for t in tasks], 'memberships']
+    steps = ['access', *[t['id'] for t in tasks], 'memberships', 'verify']
     result = dict(status='complete', completed=[], pending=[], in_flight=plan['in_flight'])
     try:
         with db.begin_nested():
@@ -256,6 +309,11 @@ def confirm_offboarding(db, actor, user_id, request_id, preview_version, replace
                 for membership in resources[key]:
                     organization.remove_member(db, actor, db.get(model, getattr(membership,column)), user_id)
         result['completed'].append('memberships')
+        with db.begin_nested():
+            db.expire_all()
+            if user.active or any(_resources(db, user).values()) or any(_items(db, actor, user_id)):
+                raise AppError('OFFBOARDING_INCOMPLETE', '复查发现未处理的授权或任务，请重新预览', 409)
+        result['completed'].append('verify')
     except (AppError, SQLAlchemyError) as exc:
         result.update(status='retry', pending=steps[len(result['completed']):],
                       error=exc.code if isinstance(exc, AppError) else 'DATABASE_ERROR')

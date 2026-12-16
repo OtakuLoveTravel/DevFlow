@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import {computed,onMounted,onUnmounted,ref,shallowRef,watch} from 'vue'
+import {computed,nextTick,onMounted,onUnmounted,ref,shallowRef,watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {api,query} from '../api/client'
 import {locale,t} from '../i18n'
 import {statusLabel} from '../domain'
 import {useWorkspace} from '../stores/workspace'
-import {focusRunningSession,historicalDesks,newHandoffs,type OfficeSnapshot,type OfficeHandoff} from '../office'
+import {decisionSince,type OfficeDesk,type OfficeNode,officeControlActions,focusRunningSession,historicalDesks,newHandoffs,type OfficeSnapshot,type OfficeHandoff} from '../office'
+import OfficeDecisions from './OfficeDecisions.vue'
 import OfficeDirectory from './OfficeDirectory.vue'
 import DeskActivity from './DeskActivity.vue'
 import {officeDemo} from '../officeDemo'
@@ -31,35 +32,99 @@ try{settings.value=preferences(localStorage.getItem(preferenceKey))}catch{/* Sto
 watch(settings,value=>{
  try{localStorage.setItem(preferenceKey,JSON.stringify(value))}catch{/* Keep in memory */}
 },{deep:true})
-const view=ref('floor'),drawer=ref(false),tab=ref('工作队列')
+const view=ref('floor'),drawer=ref(false),tab=ref('工作队列'),showDisplay=ref(false)
 const focused=ref(''),lastSync=ref('')
+const sceneRoot=ref<HTMLElement>()
+const requested=computed(()=>{
+ const route=router?.currentRoute?.value
+ if(route?.path!=='/office'||!('task' in route.query))return undefined
+ return typeof route.query.task==='string'?route.query.task:''
+})
+const linkedNode=computed(()=>focused.value?snapshot.value?.nodes.find(n=>n.id===focused.value):undefined)
+const missing=ref(false)
+const linkedDesk=computed<OfficeDesk|undefined>(()=>{
+ const node=linkedNode.value
+ if(!node)return
+ // 已完成的任务不在在办队列中，按已授权的节点关联人定位。待认领不能归给发起人。
+ const ids=node.needs_claim?[]:node.status==='pending_review'?[node.acceptor_id]:
+   ['accepted','cancelled'].includes(node.status)?[node.assignee_id,node.deliveries.at(-1)?.from_id,node.acceptor_id]:[node.assignee_id]
+ for(const id of ids){
+  const desk=all.value.find(d=>d.id===id)
+  if(desk)return desk
+ }
+ return {id:node.needs_claim?'@inbox':'@history',name:node.needs_claim?t('公共收件位')+' · '+t('待认领'):tr('任务记录','Task history'),
+   current:null,queue:[],waiting:[],complete:false}
+})
+let routePending=true
+function showRequested(){
+ if(!routePending)return
+ routePending=false
+ const id=requested.value
+ if(id===undefined||screen.value||!snapshot.value)return
+ if(!id||!snapshot.value.nodes.some(n=>n.id===id)){missing.value=true;return}
+ clearFilters()
+ view.value='scene'
+ focused.value=id
+ selected.value=linkedDesk.value?.id??''
+ tab.value='步骤回放'
+ drawer.value=true
+ void nextTick(()=>{
+  if(focused.value===id&&drawer.value&&!screen.value)
+   sceneRoot.value?.querySelector<HTMLElement>('.of-seat[aria-pressed="true"]')?.scrollIntoView({block:'nearest'})
+ })
+}
 function inspect(id:string){
  if(screen.value||point.value>=0)return
  if(!desks.value.some(d=>d.id===id))clearFilters()
  if(id!==selected.value)focused.value=''
  selected.value=id;tab.value='工作队列';drawer.value=true
 }
-const decisions=computed(()=>{
- const data=snapshot.value
- if(!data)return []
- const ids=new Set(data.decisions)
- return data.nodes.filter(n=>ids.has(n.id)).sort((a,b)=>
-  Number(b.blocked)-Number(a.blocked)||b.next_actions.length-a.next_actions.length||a.updated_at.localeCompare(b.updated_at))
-})
 function seek(offset:number){
  const at=point.value<0?timeline.value.length-1:point.value
  replayId.value=timeline.value[at+offset]?.id??''
 }
 
-const timeline=computed(()=>(snapshot.value?.nodes??[]).flatMap(n=>n.steps.map(s=>({...s,node:n})))
+const timeline=computed(()=>(linkedNode.value?[linkedNode.value]:snapshot.value?.nodes??[]).flatMap(n=>n.steps.map(s=>({...s,node:n})))
  .sort((a,b)=>a.at.localeCompare(b.at)||a.id.localeCompare(b.id)))
 const point=computed(()=>timeline.value.findIndex(s=>s.id===replayId.value))
 const event=computed(()=>timeline.value[point.value<0?timeline.value.length-1:point.value])
-const all=computed(()=>(point.value>=0&&snapshot.value?historicalDesks(snapshot.value,replayId.value):snapshot.value?.desks??[]).map(focusRunningSession))
+const all=computed(()=>(point.value>=0&&snapshot.value?historicalDesks(snapshot.value,replayId.value):snapshot.value?.desks??[]).map(d=>{
+ const active=d.parallel?.find(item=>item.id===focused.value)
+ if(!active||!d.current)return focusRunningSession(d)
+ // 直达并行任务只切换本地显示焦点，不调整排队顺序。
+ return {...d,current:active,parallel:[d.current,...d.parallel??[]].filter(item=>item.id!==active.id)}
+}))
 const roster=computed(()=>all.value.filter(d=>d.profile?.active!==false||d.current||d.queue.length||d.waiting.length))
 const departments=computed(()=>teamList(roster.value))
 function clearFilters(){
  department.value='';role.value='';filter.value='';mode.value='all'
+}
+// 不把任务最后更新时间、设备心跳或断联时间当成当前等待的开始时间。
+const waitingMinutes=computed(()=>{
+ const minutes=new Map<string,number>()
+ const data=snapshot.value
+ if(!data)return minutes
+ const cutoff=point.value>=0?timeline.value[point.value]:undefined
+ const end=Date.parse(cutoff?.at??data.as_of)
+ const nodes=new Map(data.nodes.map(n=>[n.id,n]))
+ for(const desk of all.value)for(const item of desk.waiting){
+  const node=nodes.get(item.id)
+  if(!node||minutes.has(item.id))continue
+  const at:OfficeNode=cutoff?{...node,status:item.status,transfer:item.transfer,needs_claim:!!item.needs_claim,
+    blocked:item.blocked||item.status==='paused',sessions:[],steps:node.steps.filter(s=>s.at<cutoff.at||(s.at===cutoff.at&&s.id<=cutoff.id))}:node
+  if(!at.blocked&&!at.transfer&&!at.needs_claim&&at.status!=='pending_review')continue
+  const since=decisionSince(at)
+  if(!since)continue
+  const duration=end-Date.parse(since)
+  if(duration>=0)minutes.set(item.id,duration/60000)
+ }
+ return minutes
+})
+function waitLabel(id:string){
+ const value=waitingMinutes.value.get(id)
+ if(value===undefined)return tr('等待起点未记录','Wait start not recorded')
+ const minutes=Math.floor(value)
+ return minutes<1?tr('等待不足 1 分钟','Waiting < 1 min'):tr('已等待 '+minutes+' 分钟','Waiting '+minutes+' min')
 }
 const desks=computed(()=>(view.value==='scene'&&!screen.value?all.value:roster.value).filter(d=>{
  if(!inDepartment(d,department.value))return false
@@ -72,17 +137,28 @@ const desks=computed(()=>(view.value==='scene'&&!screen.value?all.value:roster.v
  return mode.value==='all'||mode.value==='blocked'&&d.waiting.some(i=>i.blocked)||
   mode.value==='review'&&items.some(i=>i?.role==='review')||mode.value==='working'&&d.current||
   mode.value==='lost'&&items.some(i=>i?.sessions?.some(s=>s.current&&s.state==='unknown'))||
-  mode.value==='waiting'&&d.waiting.some(i=>Date.now()-Date.parse(i.updated_at)>3600000)
+  mode.value==='waiting'&&d.waiting.some(i=>(waitingMinutes.value.get(i.id)??0)>60)
 }))
 const visible=computed(()=>screen.value?all.value.map((d,i)=>({
  ...d,queue:d.queue.map(i=>({...i,number:''})),waiting:d.waiting.map(i=>({...i,number:''})),name:t('工位')+' '+(i+1),current:d.current?{...d.current,title:'',position:null,number:t('进行中')}:null
 })):all.value)
 const memberView=computed(()=>view.value==='floor'||screen.value||view.value==='members'||view.value==='scene')
-watch([view,screen,project],()=>{clearFilters();drawer.value=false})
+watch([view,screen,project],()=>{clearFilters();showDisplay.value=false;drawer.value=false;missing.value=false},{flush:'sync'})
+watch(drawer,open=>{if(!open)focused.value=''},{flush:'sync'})
+watch(requested,()=>{
+ if(router.currentRoute.value.path!=='/office')return
+ drawer.value=false;focused.value='';selected.value='';missing.value=false;replayId.value=''
+ routePending=requested.value!==undefined
+ if(requested.value!==undefined&&project.value){project.value='';return}
+ if(requested.value!==undefined){clear();void refresh()}
+})
 watch(snapshot,data=>{
  if(!data)return
  if(department.value&&department.value!=='@other'&&!departments.value.some(([id])=>id===department.value))department.value=''
- if(drawer.value&&!desks.value.some(d=>d.id===selected.value))drawer.value=false
+ if(drawer.value&&focused.value){
+  if(!linkedNode.value){drawer.value=false;selected.value='';missing.value=true}
+  else selected.value=linkedDesk.value?.id??''
+ }else if(drawer.value&&!desks.value.some(d=>d.id===selected.value))drawer.value=false
 })
 const counts=computed(()=>({
  running:desks.value.filter(d=>d.current).length,
@@ -91,6 +167,7 @@ const counts=computed(()=>({
 }))
 const mine=computed(()=>all.value.find(d=>d.id===store.user?.id)??null)
 const chosen=computed(()=>{
+ if(drawer.value&&focused.value)return linkedDesk.value
  const match=desks.value.find(d=>d.id===selected.value)
  if(drawer.value)return match
  return match??desks.value.find(d=>d.id===mine.value?.id)??desks.value[0]
@@ -98,7 +175,7 @@ const chosen=computed(()=>{
 const names=computed(()=>new Map<string,string>([['@inbox',t('公共收件位')],...all.value.map(d=>[d.id,d.name] as const)]))
 const recent=computed(()=>snapshot.value?.handoffs.slice().reverse()??[])
 const history=computed(()=>recent.value.filter(e=>e.to_id===chosen.value?.id||e.from_id===chosen.value?.id))
-const actions:Record<string,string>={session_signal:'会话上报',claim:'认领',set_owners:'负责人',publish:'分派',reassign:'改派',start:'开始',submit:'提交验收',reject:'退回',accept:'验收通过',return_accepted:'验收后退回',progress:'更新进度',pause:'暂停',resume:'继续',cancel:'终止',record_test:'登记测试',authorize_relay:'授权自动接力',claim_codex_relay:'自动领取',reserve_codex_successor:'申请启动后继会话',revoke_relay:'撤销接力',save_handoff:'保存交接',confirm_handoff_stop:'确认停机',receive_handoff:'接力领取',release:'上线'}
+const actions:Record<string,string>={...officeControlActions,session_signal:'会话上报',claim:'认领',set_owners:'负责人',publish:'分派',reassign:'改派',start:'开始',submit:'提交验收',reject:'退回',accept:'验收通过',return_accepted:'验收后退回',progress:'更新进度',pause:'暂停',resume:'继续',cancel:'终止',record_test:'登记测试',authorize_relay:'授权自动接力',claim_codex_relay:'自动领取',reserve_codex_successor:'申请启动后继会话',revoke_relay:'撤销接力',save_handoff:'保存交接',confirm_handoff_stop:'确认停机',receive_handoff:'接力领取',release:'上线'}
 const handover=computed(()=>event.value?snapshot.value?.handoffs.find(h=>h.step_id===event.value?.id):undefined)
 const livePhase=computed(()=>{
  const task=event.value?.node
@@ -134,7 +211,17 @@ const executionLabels:Record<string,string>={
  inactive:'租约已结束',invalid:'租约已失效',revoked:'凭证已失效'
 }
 const clock=(value:string)=>new Date(value).toLocaleString(locale.value,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'Asia/Shanghai'})
-const open=(id:string)=>router.push('/tasks/'+encodeURIComponent(id))
+function openRecord(record:OfficeHandoff){
+ const match=snapshot.value?.nodes.find(n=>n.id===record.task_id)
+ if(!match)return
+ const version=record.version
+ const delivery=version?match.deliveries.find(d=>d.version===version):undefined
+ return open(record.task_id,delivery?.id)
+}
+function open(id:string,delivery?:string){
+ if(!snapshot.value?.nodes.some(n=>n.id===id))return
+ return router.push({path:'/tasks/'+encodeURIComponent(id),query:delivery?{delivery}:undefined})
+}
 const sections=computed(()=>[
  {label:t('当前在做'),items:chosen.value?.current?[chosen.value.current,...(chosen.value.parallel??[])]:[]},
  {label:t('排队中'),items:chosen.value?.queue??[]},
@@ -169,20 +256,10 @@ async function refresh(){
    return
   }
   events.value=point.value>=0?[]:newHandoffs(snapshot.value?.handoffs??null,data.handoffs,snapshot.value?.as_of)
-  if(!snapshot.value&&!screen.value){
-   const task=data.nodes.find(n=>n.id===router.currentRoute.value.query.task)
-   if(task){
-    focused.value=task.id
-    selected.value=(task.status==='pending_review'?task.acceptor_id:task.assignee_id)??task.steps.at(-1)?.actor_id??''
-    filter.value=task.number
-    if(data.desks.some(d=>d.id===selected.value)){
-     inspect(selected.value)
-     tab.value='步骤回放'
-    }
-   }
-  }
+  const first=!snapshot.value
   lastSync.value=data.as_of
   snapshot.value=data
+  if(first)showRequested()
   error.value=''
  }catch{
   if(controller!==request)return
@@ -205,7 +282,7 @@ function reset(){
 }
 watch(project,reset)
 function visibilityChanged(){
- if(document.hidden){stop();clear()}
+ if(document.hidden){routePending=routePending||!!focused.value;stop();clear()}
  else void refresh()
 }
 onMounted(()=>{
@@ -219,12 +296,17 @@ onUnmounted(()=>{
 </script>
 
 <template>
- <div class="office" :class="{wall:screen}">
+ <div ref="sceneRoot" class="office" :class="{wall:screen}">
   <header>
    <select v-if="!screen" v-model="project" :aria-label="t('筛选项目')">
     <option value="">{{ t('全部项目') }}</option>
     <option v-for="p in store.projectOptions" :key="p.id" :value="p.id">{{p.name}}</option>
    </select>
+   <template v-if="!screen&&snapshot&&view==='floor'">
+    <button class="office-action" @click="view='scene'">{{tr('查看动画与回放','Animation and replay')}}</button>
+    <button :aria-expanded="showDisplay" aria-controls="office-display" @click="showDisplay=!showDisplay">{{tr('布局与外观','Layout and appearance')}}</button>
+   </template>
+   <button v-if="!screen&&view==='scene'" class="office-action" @click="view='floor';replayId=''">{{tr('返回团队总览','Team overview')}}</button>
    <span class="sync" v-if="snapshot">{{t('可见工位 {count}',{count:desks.length})}}　{{t('同步于 {time}',{time:clock(snapshot.as_of)})}}</span>
    <button type="button" :disabled="loading" @click="refresh">{{loading&&!snapshot?t('加载中'):t('刷新')}}</button>
   </header>
@@ -232,6 +314,7 @@ onUnmounted(()=>{
   <p v-if="error"  role="alert">{{t(error)}} <span v-if="lastSync">{{t('同步于 {time}',{time:clock(lastSync)})}}</span></p>
   <button v-if="screen&&!snapshot" @click="screen=false">{{t('退出大屏')}}</button>
   <template v-if="snapshot">
+   <p v-if="missing&&!screen" role="alert">{{tr('所选任务不可用或不在当前可见范围内。','The selected task is unavailable or outside your access.')}}</p>
    <header class="filters">
     <select v-if="!screen" v-model="view" :aria-label="t('展示方式')" @change="replayId=''">
      <option value="floor">{{tr('团队总览','Team overview')}}</option>
@@ -259,26 +342,27 @@ onUnmounted(()=>{
      <option value="blocked">{{t('阻塞')}}</option>
      <option value="review">{{t('待验收')}}</option>
      <option value="lost">{{t('信号未知')}}</option>
-     <option value="waiting">{{t('等待项超过一小时未更新')}}</option>
+     <option value="waiting">{{tr('已等待超过一小时','Waiting over one hour')}}</option>
     </select>
     <small v-if="!screen&&view==='members'">{{t('工作工位')}} {{counts.running}} · {{t('排队项')}} {{counts.queue}} · {{t('等待项')}} {{counts.waiting}}</small>
+    <button v-if="!screen&&memberView&&(department||role||filter||mode!=='all')&&desks.length" @click="clearFilters">{{t('清除筛选')}}</button>
     <button class="wall-toggle" @click="screen=!screen;filter='';demo=false;replayId=''">{{screen?t('退出大屏'):t('脱敏大屏')}}</button>
    </header>
-   <header v-if="!screen&&view==='floor'" class="display">
+   <header v-if="!screen&&view==='floor'" v-show="showDisplay" id="office-display" class="display">
     <label>{{tr('布局','Layout')}} <select v-model="settings.layout">
      <option value="map">{{tr('办公分布图','Floor plan')}}</option><option value="auto">{{tr('自动列表','Auto list')}}</option><option value="teams">{{tr('部门分区','Departments')}}</option>
      <option value="grid">{{tr('工位网格','Desk grid')}}</option><option value="compact">{{tr('紧凑总览','Compact')}}</option>
     </select></label>
-    <label>{{tr('员工','People')}} <select v-model="settings.portrait">
+    <label>{{tr('人物样式','Avatars')}} <select v-model="settings.portrait">
      <option value="studio">{{tr('插画','Illustration')}}</option><option value="pixel">{{tr('像素','Pixel')}}</option><option value="initial">{{tr('姓名首字','Initials')}}</option>
     </select></label>
-    <label>{{tr('工位','Desks')}} <select v-model="settings.theme">
+    <label>{{tr('工位配色','Desk colours')}} <select v-model="settings.theme">
      <option value="mint">{{tr('薄荷','Mint')}}</option><option value="oak">{{tr('暖木','Oak')}}</option><option value="night">{{tr('深蓝','Midnight')}}</option>
     </select></label>
-    <button v-if="department||role||filter||mode!=='all'" @click="clearFilters">{{t('清除筛选')}}</button>
-    <button class="wall-toggle" @click="view='scene'">{{tr('查看动画与回放','Animation and replay')}}</button>
    </header>
    <div class="empty" v-if="memberView&&!desks.length&&all.length">{{t('没有符合条件的工位')}} <button @click="clearFilters">{{t('清除筛选')}}</button></div>
+   <OfficeDecisions v-if="!screen&&point<0" :snapshot="snapshot" @task="open"
+    @execution="id=>router.push({path:'/feature-05',query:{task:id}})"/>
    <OfficeFloor v-if="view==='floor'||(screen&&view!=='scene')" :desks="desks" :department="department" :settings="settings" :masked="screen" @select="inspect"/>
    <OfficeDirectory v-else-if="!screen&&view!=='scene'" :snapshot="snapshot" :desks="desks" :projects="store.projectOptions.map(p=>({id:p.id,name:p.name}))" :lanes="view==='projects'" :positions="view==='positions'" @select="inspect" @open="open"/>
    <OfficeScene v-else :key="String(screen)" :desks="visible"
@@ -287,7 +371,7 @@ onUnmounted(()=>{
     :inbox-count="point<0?snapshot.unassigned?.length:undefined" :handoffs="screen?[]:events"  :authorized="snapshot.handoffs" :selected="chosen?.id??''" :replay="!screen&&point>=0?handover:undefined" :history-mode="point>=0" :masked="screen" @select="inspect">
     <div class="of-summary" v-if="!screen&&event">
      <div><small>{{t(point<0?'最新进展':'历史')}}</small>
-      <strong>{{event.node.number}} {{handover?.version?'v'+handover.version:''}} · {{livePhase||[names.get(event.actor_id),t(actions[event.action]??event.action)].join(' ')}} · {{event.node.title}}</strong>
+      <strong>{{event.node.number}} {{event.delivery_version?'v'+event.delivery_version:handover?.version?'v'+handover.version:''}} · {{livePhase||[names.get(event.actor_id),t(actions[event.action]??event.action)].join(' ')}} · {{event.node.title}}</strong>
      </div>
      <div><small>{{t('下一步 · 接手人')}}</small><strong>{{nextStep}}</strong></div>
      <nav>
@@ -303,22 +387,9 @@ onUnmounted(()=>{
    </OfficeScene>
    <small v-if="view==='scene'">{{t('摸鱼中仅表示任务队列为空，不用于考勤。')}}</small>
    <template v-if="!screen&&point<0">
-   <details v-if="snapshot.decisions.length">
-    <summary>{{t('待协调与验收')}} ({{snapshot.decisions.length}})</summary>
-    <button class="item" v-for="n in decisions" :key="n.id" @click="open(n.id)">
-     {{n.number}} · {{n.title}} <small>{{n.needs_claim?t('待认领'):n.blocked?t('阻塞'):t('待验收')}} · {{clock(n.updated_at)}} · {{t('下游任务')}} {{n.next_actions.length}} · {{names.get((n.status==='pending_review'?n.acceptor_id:n.assignee_id)??'')||t('待认领')}}</small>
-    </button>
-    <button @click="router.push('/feature-05')">{{t('执行与交接')}}</button>
-   </details>
-   <details v-if="snapshot.unassigned?.length" open>
-    <summary>{{t('待认领')}} ({{snapshot.unassigned.length}})</summary>
-    <button v-for="item in snapshot.unassigned" class="item" :key="item.id" @click="open(item.id)">
-     {{item.number}}　{{item.title}} {{item.blocked?t('阻塞'):''}}
-    </button>
-   </details>
    <el-drawer v-if="chosen&&drawer" v-model="drawer" size="min(620px,96vw)" :title="chosen.name">
     <header class="tabs">
-     <button v-for="key in ['工作队列','步骤回放','会话与尝试','交付版本','交接记录']" :key="key" :aria-pressed="tab===key" @click="tab=key">{{t(key)}}</button>
+     <button v-for="key in focused?['步骤回放','会话与尝试','交付版本']:['工作队列','步骤回放','会话与尝试','交付版本','交接记录']" :key="key" :aria-pressed="tab===key" @click="tab=key">{{t(key)}}</button>
     </header>
     <template v-if="tab==='工作队列'">
      <p class="empty" v-if="!sections.some(g=>g.items.length)">{{t('无可见在办')}}</p>
@@ -328,6 +399,7 @@ onUnmounted(()=>{
        <span>{{item.number}} · {{item.title}}</span>
        <small>{{item.transfer?t(item.transfer==='ready'?'已停机，等待接力':'交接冻结，等待停机'):item.needs_claim?t('待认领'):item.blocked?t('阻塞'):item.role==='review'?t('待验收'):statusLabel(item.status)}}
         <span v-if="item.execution && executionLabels[item.execution.state]"> · {{t(executionLabels[item.execution.state])}}</span>
+        <template v-if="group.items===chosen.waiting"> · {{waitLabel(item.id)}}</template>
         · {{clock(item.updated_at)}}
        </small>
       </button>
@@ -335,17 +407,17 @@ onUnmounted(()=>{
     </template>
     <template v-else-if="tab==='交接记录'">
      <p v-if="!history.length">{{t('暂无可见交接记录')}}</p>
-     <button class="item" v-for="h in history" :key="h.id" @click="open(h.task_id)">
-      {{h.number}} {{h.version?'v'+h.version:''}} · {{names.get(h.from_id)}} → {{h.recorded===false?t('历史接收人未知'):names.get(h.to_id)}} · {{clock(h.at)}}
+     <button class="item" v-for="h in history" :key="h.id" @click="openRecord(h)">
+      {{h.number}} {{t(actions[h.kind??'submit']??h.kind??'')}} {{h.version?'v'+h.version:''}} · {{names.get(h.from_id)}} → {{h.recorded===false?t('历史接收人未知'):names.get(h.to_id)}} · {{clock(h.at)}}
      </button>
     </template>
-    <DeskActivity v-else :snapshot="snapshot" :desk="chosen" :initial="focused" :tab="tab" @open="open"/>
+    <DeskActivity v-else :snapshot="snapshot" :desk="chosen" :initial="focused" :linked="!!focused" :tab="tab" @open="open"/>
    </el-drawer>
    <details v-if="recent.length">
     <summary>{{t('交接记录')}} ({{recent.length}})</summary>
     <div class="recent">
-     <button class="item" v-for="e in recent" :key="e.id" @click="open(e.task_id)">
-      <span>{{e.number}} {{e.version?"v"+e.version:t(actions[e.kind??'']??e.kind??'')}} · {{names.get(e.from_id)}} → {{e.recorded===false?t('历史接收人未知'):names.get(e.to_id)}}</span>
+     <button class="item" v-for="e in recent" :key="e.id" @click="openRecord(e)">
+      <span>{{e.number}} {{t(actions[e.kind??'submit']??e.kind??'')}} {{e.version?'v'+e.version:''}} · {{names.get(e.from_id)}} → {{e.recorded===false?t('历史接收人未知'):names.get(e.to_id)}}</span>
       <small>{{clock(e.at)}}</small>
      </button>
     </div>
@@ -367,6 +439,9 @@ onUnmounted(()=>{
 header,.item,.of-summary nav{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 header span,small,.of-summary nav,.empty{font-size:13px;color:#667772}
 .display label{font-size:13px;color:#526e65}
+.display{gap:8px 20px;padding:4px 0}
+header .office-action,header button[aria-expanded=true]{color:#116552;font-weight:600}
+header button[aria-expanded=true]{border-color:#6fa397}
 header input{flex:1 1 185px;min-width:0}
 header select{max-width:min(240px,100%);text-overflow:ellipsis}
 .sync,.wall-toggle{margin-inline-start:auto}
@@ -391,7 +466,7 @@ h4{margin:16px 0 4px;font-size:13px;color:#667772}
 .item+.item{border-top:1px solid #dfe7e4}
 .item span{min-width:0}
 .demo{width:fit-content}
-.recent{max-height:320px;overflow:auto}
+.recent{min-width:0}
 summary{font-weight:600}details[open] summary{margin-bottom:8px}
 .empty{margin:0;padding:16px 0;text-align:center}
 [role=alert]{margin:0;color:#994522}

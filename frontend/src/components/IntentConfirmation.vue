@@ -4,14 +4,17 @@ import {ElMessage} from 'element-plus'
 import {api,download,query} from '../api/client'
 import {fmtDate,nameOf,type Row} from '../domain'
 import {t} from '../i18n'
+import {relayReviewEndpoint} from '../desktop'
 import {useAutomationData} from '../automation'
 import {useWorkspace} from '../stores/workspace'
 import DeliveryEvidence from './DeliveryEvidence.vue'
 import FilePreview from './FilePreview.vue'
 
-const props=defineProps<{intent:string}>()
+const props=defineProps<{intent:string;relayReview?:boolean}>()
 const store=useWorkspace()
-const path=computed(()=>/^[A-Za-z0-9_-]{1,160}$/.test(props.intent)?'/workbench/intents/'+props.intent:'')
+const path=computed(()=>props.relayReview
+  ? relayReviewEndpoint(props.intent)
+  : (/^[A-Za-z0-9_-]{1,160}$/.test(props.intent)?'/workbench/intents/'+props.intent:''))
 const {value:item,error,loading}=useAutomationData<Row>(()=>path.value,()=>store.user?.id)
 const {value:files}=useAutomationData<Row[]>(()=>item.value?.delivery?.file_ids?.length?
   '/files'+query({task_id:item.value.task_id}):'',()=>store.user?.id)
@@ -25,7 +28,7 @@ const needsInstructions=computed(()=>action.value==='authorize'||(automatic.valu
 const minutes=ref(30),handoffs=ref(1)
 const review=computed(()=>['accept','reject','return_accepted'].includes(action.value))
 const noDelivery=computed(()=>review.value&&item.value?.delivery_id===null&&item.value?.delivery===null)
-const valid=computed(()=>path.value&&item.value?.id===props.intent&&item.value?.task_id&&item.value.task?.id===item.value.task_id&&
+const valid=computed(()=>path.value&&(!props.relayReview||automatic.value&&item.value?.relay?.relay_id===props.intent)&&item.value?.id===props.intent&&item.value?.task_id&&item.value.task?.id===item.value.task_id&&
   item.value?.task?.version===item.value?.expected_version&&Object.hasOwn(labels.value,action.value)&&
   (!automatic.value||item.value.relay?.state==='pending'&&item.value.relay.task_id===item.value.task_id&&
     item.value.relay.project_id===item.value.task.project_id&&item.value.relay.version===item.value.expected_version)&&
@@ -54,7 +57,8 @@ async function saveFile(file:Row){
 </script>
 <template>
 <section class="plugin-panel">
-  <RouterLink to="/automation">{{t('返回智能订阅')}}</RouterLink>
+  <RouterLink v-if="props.relayReview" to="/automation?relay=1">{{t('返回自动接力')}}</RouterLink>
+  <RouterLink v-else to="/automation">{{t('返回智能订阅')}}</RouterLink>
   <p v-if="loading" role="status">{{t('正在核对任务版本…')}}</p>
   <p v-else-if="error||!valid||!item" role="alert">{{ error || t('操作链接无效，请回到客户端重新发起。') }}</p>
   <template v-else>

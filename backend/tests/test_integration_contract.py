@@ -34,6 +34,38 @@ def browser(mcp_db):
         yield client
 
 
+def test_desktop_distribution_uses_only_verified_packages(browser, tmp_path, monkeypatch):
+    from hashlib import sha256
+    from zipfile import ZipFile
+
+    name = 'DevFlow-Windows-x64-1.1.1.zip'
+    path = tmp_path / name
+    with ZipFile(path, 'w') as archive:
+        archive.writestr(path.stem + '/DevFlow.exe', b'demo package fixture')
+    data = path.read_bytes()
+    digest = sha256(data).hexdigest()
+    url = BASE + '/desktop/' + name
+    manifest = tmp_path / 'SHA256SUMS.txt'
+    manifest.write_text(f'{digest}  {name}\n{digest}  ../unlisted.zip\n', encoding='ascii')
+    monkeypatch.delenv('TASK_CENTER_DESKTOP_RELEASES', raising=False)
+    assert browser.get(url).status_code == 401
+    login(browser)
+    assert browser.get(BASE).json()['desktop_releases'] == []
+    assert browser.get(url).status_code == 404
+    monkeypatch.setenv('TASK_CENTER_DESKTOP_RELEASES', str(tmp_path))
+    assert browser.get(BASE).json()['desktop_releases'] == [dict(
+        arch='x64', filename=name, size=len(data), version='1.1.1', sha256=digest)]
+    res = browser.get(url)
+    assert res.content == data and res.headers['content-type'] == 'application/zip'
+    assert res.headers['content-disposition'] == f'attachment; filename="{name}"'
+    assert browser.get(BASE + '/desktop/SHA256SUMS.txt').status_code == 404
+    path.write_bytes(data + b'modified')
+    assert not browser.get(BASE).json()['desktop_releases']
+    assert browser.get(url).status_code == 404
+    manifest.write_bytes(b'\xff')
+    assert not browser.get(BASE).json()['desktop_releases']
+
+
 def test_pull_and_replay(browser, mcp_db):
     config = dict(credential_id=mcp_db['credential_id'], project_id='p1')
     headers = login(browser)
@@ -189,3 +221,40 @@ def test_manifest_and_credential_isolation(browser, mcp_db):
         db.get(AgentCredential, mcp_db['credential_id']).active = False
         db.commit()
     assert browser.get(url, headers=auth).status_code == 401
+
+
+def test_support_matches_plugin_release_and_keeps_device_private(browser, mcp_db):
+    from task_center.agent_plugins import VERSION
+    from task_center.devices import Device
+    with mcp_db['factory']() as db:
+        db.add(Device(id='device', credential_id=mcp_db['credential_id'], key_hash='private-token',
+                      client='cursor', version='private-version', name='private-device',
+                      capabilities=['workbench'], mode='interactive', enabled=False, last_seen_at='2026'))
+        db.commit()
+    data = dispatch(mcp_db['token'], 'get_integration_capabilities', {})['data']
+    assert data['plugin_version'] == VERSION
+    assert data['connection']['client'] == 'cursor' and data['connection']['reported_version'] is None
+    assert 'private-' not in str(data) and 'operations' not in data
+    assert data['feedback'] == data['help']+'#feedback'
+    for lang, heading in [('zh-CN','反馈问题'), ('en-US','Report a problem')]:
+        page = browser.get(data['help'], headers={'Accept-Language':lang})
+        assert page.status_code == 200 and page.headers['content-type'].startswith('text/html')
+        assert heading in page.text and VERSION in page.text and 'id="feedback"' in page.text
+        assert 'href="/feature-01"' in page.text
+        assert heading in browser.get(data['help']+'?lang='+lang).text
+        assert '<script' not in page.text and '<form' not in page.text
+
+
+def test_admin_gets_browser_links_only_with_personally_issued_management_scope(mcp_db):
+    from task_center.entrypoints.mcp.service import issue_credential
+    for scopes in [['tasks:read'], ['tasks:read', 'tasks:manage']]:
+        with mcp_db['factory']() as db:
+            token = issue_credential(db, mcp_db['admin'], dict(name='test', user_id='admin',
+                                     project_ids=['p1'], scopes=scopes))['token']
+        data = dispatch(token, 'get_integration_capabilities', {})['data']
+        if 'tasks:manage' in scopes:
+            assert data['operations'] == dict(web='/settings?tab=operations', organization='/organization',
+                                              browser_confirmation_required=True)
+        else:
+            assert 'operations' not in data
+        assert not any(name.startswith(('backup', 'restore', 'offboard')) for name in data['tools'])

@@ -48,11 +48,16 @@ def guard_write(db, lease):
     guard_transition(db, task, 'progress', None)
 
 
-def get_handoff(db, task, actor):
-    row = db.scalar(select(Handoff).where(Handoff.task_id == task.id, Handoff.user_id == actor.id)
-                    .order_by(Handoff.created_at.desc()).limit(1))
-    if not row:
+def get_handoff(db, task, actor, *, with_history=False):
+    records = select(Handoff).where(Handoff.task_id == task.id, Handoff.user_id == actor.id).order_by(
+        Handoff.created_at.desc(), Handoff.id.desc())
+    rows = list(db.scalars(records if with_history else records.limit(1)))
+    if not rows:
         return dict(snapshot=None, blockers=[])
+    def snapshot(item):
+        return dict(handoff_id=item.id, version=item.version, state=item.state,
+                    evidence=item.evidence, created_at=item.created_at)
+    row = rows[0]
     blockers = []
     if row.version != task.version:
         blockers.append('version_changed')
@@ -62,8 +67,10 @@ def get_handoff(db, task, actor):
         blockers.append('aborted')
     if row.state == 'received':
         blockers.append('already_received')
-    return dict(snapshot=dict(handoff_id=row.id, version=row.version, state=row.state,
-                              evidence=row.evidence, created_at=row.created_at), blockers=blockers)
+    result = dict(snapshot=snapshot(row), blockers=blockers)
+    if with_history:
+        result['history'] = [snapshot(item) for item in rows[1:]]
+    return result
 
 
 def save_handoff(db, task, lease, evidence):

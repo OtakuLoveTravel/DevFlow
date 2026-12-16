@@ -7,10 +7,14 @@ const fs = require('node:fs')
 const {base_url:base} = require('./platform.json')
 const {credential} = require('./pairing.cjs')
 const {uploadTool,interactive,canUpload,uploader} = require('./upload.cjs')
+const english = /^en(?:-|$)/i.test(vscode.env.language || '')
+const ui = (zh,en) => english ? en : zh
 const workTools = new Set(['get_task','update_progress','review_delivery','submit_result','renew_claim','release_claim'])
 const template = fs.readFileSync(path.join(__dirname,'workbench.html'),'utf8')
 const allowed = new Set(['get_workbench','get_task_form_options','list_projects','list_task_events',
-  'create_task','draft_tasks','create_task_intent','list_devices','request_run','cancel_run'])
+  'create_task','draft_tasks','create_task_intent','list_devices','request_run','cancel_run',
+  'get_today_plan','get_notifications','get_handoff','get_execution_status','extract_material',
+  'get_daily_report','get_integration_capabilities'])
 
 async function rpc(method,params,signal,key) {
   if (signal.aborted || !key || key !== credential()) throw Error('unavailable')
@@ -32,7 +36,8 @@ function page(tools,work) {
   const nonce = randomBytes(20).toString('hex')
   const policy = "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+
     "'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none';"
-  const config = {base,work,create:tools.has('create_task'),projects:tools.has('list_projects'),
+  const config = {base,work,sidebarTools:true,tools:[...tools],locale:english?'en-US':'zh-CN',
+    create:tools.has('create_task')&&tools.has('get_task_form_options'),projects:tools.has('list_projects'),
     dispatch:tools.has('request_run') && tools.has('list_devices')}
   // The app expects an MCP Apps iframe. Replace only the transport with a private VS Code API.
   const source = template.replace('__DEVFLOW_HOST__', JSON.stringify(config))
@@ -50,7 +55,8 @@ function page(tools,work) {
 
 function fallback() {
   return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'">'+
-    '<h3>工作台尚未连接</h3><p>请先在本机完成 CodeBuddy IDE 插件授权，确认平台在线并允许读取工作台，再点击侧栏顶部的刷新按钮。</p>'
+    ui('<h3>工作台尚未连接</h3><p>请在 CodeBuddy IDE 中刷新工具列表并询问“我的任务”。如提示连接，请调用 connect_devflow 核对设备码和项目。检查网络和读取权限后，点击侧栏顶部刷新。</p>',
+       '<h3>Workbench unavailable</h3><p>Refresh tools in CodeBuddy IDE and ask for your tasks. If prompted, call connect_devflow and verify the device code and projects. Check your connection and read access, then refresh this sidebar.</p>')
 }
 
 function activate(context) {
@@ -88,10 +94,12 @@ function activate(context) {
             ready = false
             return send({id,result:{protocolVersion:'2026-01-26',
               hostInfo:{name:'DevFlow CodeBuddy',version:context.extension.packageJSON.version},
-              hostCapabilities:{serverTools:{},openLinks:{}},hostContext:{displayMode:'inline'}}})
+              hostCapabilities:{serverTools:{},openLinks:{}},hostContext:{displayMode:'inline',locale:english?'en-US':'zh-CN'}}})
           }
           if (method==='tools/call' && tools.has(params?.name)) {
             const args = params.arguments || {}
+            if (params.name==='create_task_intent' && args.action==='authorize_relay')
+              return send({id,error:{code:-32601,message:ui('此操作未开放。','This operation is unavailable.')}})
             if (typeof args!=='object' || Array.isArray(args) || JSON.stringify(args).length>262144)
               throw Error('invalid')
             const result = params.name===uploadTool.name ? await files.upload(args,key,call) : await call(params.name,args)
@@ -99,7 +107,9 @@ function activate(context) {
           }
           if (method==='ui/open-link' && typeof params?.url==='string') {
             const url = params.url
-            if (url===base+'/automation' ||
+            const support = base+'/api/v1/integrations/help?lang='
+            if (url===base+'/automation' || url===base+'/feature-01' ||
+                ['zh-CN','en-US','zh-CN#feedback','en-US#feedback'].some(value=>url===support+value) ||
                 (url.startsWith(base+'/office?task=') &&
                  /^[A-Za-z0-9_-]{1,128}$/.test(url.slice((base+'/office?task=').length))) ||
                 (url.startsWith(base+'/automation?intent=') &&
@@ -108,10 +118,10 @@ function activate(context) {
               return send({id,result:{isError:!ok}})
             }
           }
-          send({id,error:{code:-32601,message:'此操作未开放。'}})
+          send({id,error:{code:-32601,message:ui('此操作未开放。','This operation is unavailable.')}})
         } catch {
           if (method==='ui/notifications/initialized' && !signal.aborted) web.html=fallback()
-          else send({id,error:{code:-32000,message:'请求失败，请核对连接和权限后刷新。'}})
+          else send({id,error:{code:-32000,message:ui('请求失败，请核对连接和权限后刷新。','Request failed. Check connection and permissions, then refresh.')}})
         }
       })
       signal.addEventListener('abort',()=>handler.dispose(),{once:true})

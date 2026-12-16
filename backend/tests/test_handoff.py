@@ -82,6 +82,15 @@ def test_atomic_transfer_and_old_writer_denied(mcp_db, active):
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(receive, [client(mcp_db), client(mcp_db)]))
     assert sum(bool(value) for value in results) == 1 and active['lease_id'] not in results
+    from fastapi import Response
+    from task_center.feature05 import details
+    with mcp_db['factory']() as db:
+        page = details(active['task_id'],Response(),db,mcp_db['admin'])
+        assert page['handoff'] is None
+        assert [(r['action'], r['by']) for r in page['progress']['transfers']] == [
+            ('save_handoff','alice'), ('receive_handoff','alice')]
+        assert 'commit' not in str(page['progress'])
+
     with pytest.raises(AppError):
         call(token, 'renew_claim', task_id=active['task_id'], lease_id=active['lease_id'], lease_version=1)
 
@@ -103,6 +112,12 @@ def test_session_binding_replay_timeout_and_reconnect(mcp_db, active):
     with mcp_db['factory']() as db:
         event = db.scalars(select(StepEvent)).one()
         assert public_session_status(db, [ident], mcp_db['admin'])[ident][0]['state'] == 'running'
+        from fastapi import Response
+        from task_center.feature05 import details
+        page = details(ident,Response(),db,mcp_db['admin'])
+        step = page['status']['sessions'][0]
+        assert step['sequence']==1 and step['by']=='alice'
+        assert active['lease_id'] not in str(page['progress'])
         event.occurred_at = timestamp(-91)
         db.commit()
         assert public_session_status(db, [ident], mcp_db['alice'])[ident][0]['state'] == 'unknown'
@@ -392,3 +407,42 @@ def test_office_replay_keeps_public_transitions_not_heartbeat_duplicates(mcp_db,
         assert [s['signal']['state'] for s in signals] == ['running', 'stopped']
         assert all(s['after']['status']=='in_progress' for s in signals)
         assert active['lease_id'] not in str(signals)
+
+
+def test_browser_history_is_private_and_does_not_change_tool_result(mcp_db,active):
+    from task_center.execution_records import Handoff
+    from task_center.feature05 import context
+    with mcp_db['factory']() as db:
+        task = db.get(Task,active['task_id'])
+        for i,user in enumerate(('alice','admin','alice')):
+            db.add(Handoff(task_id=task.id,user_id=user,version=task.version,
+                           state='received',lease_id='old-lease-'+str(i),
+                           evidence={'goal':'snapshot-'+str(i)},created_at=timestamp(-90+i)))
+        db.commit()
+        result=context(db,mcp_db['alice'],task)['handoff']
+        assert result['snapshot']['evidence']['goal']=='snapshot-2'
+        assert [h['evidence']['goal'] for h in result['history']]==['snapshot-0']
+        assert 'old-lease' not in str(result)
+        assert context(db,mcp_db['admin'],task)['handoff'] is None
+    assert 'history' not in read_tool(mcp_db['token'],'get_handoff',task_id=active['task_id'])
+
+
+def test_web_progress_names_follow_public_delivery_and_review(mcp_db):
+    from fastapi import Response
+    from task_center.feature05 import details
+    from task_center.services import TaskService
+    task = published_task(mcp_db)
+    with mcp_db['factory']() as db:
+        for who, action in [('alice','start'),('alice','submit'),('admin','accept')]:
+            task = TaskService(db,mcp_db[who]).action(task['id'],action,dict(
+                expected_version=task['version'],summary='交付公开结果',test_evidence='验证通过'))
+        for who in ('alice','admin'):
+            page = details(task['id'],Response(),db,mcp_db[who])
+            progress = page['progress']
+            assert progress['names']['alice'] and progress['names']['admin']
+            assert progress['delivery']['summary']=='交付公开结果'
+            assert progress['delivery']['author']=='alice'
+            assert progress['delivery']['review']['by']=='admin'
+            assert progress['delivery']['review']['result']=='accept'
+            assert 'test_evidence' not in progress['delivery']
+        assert 'progress' not in read_tool(mcp_db['token'],'get_execution_status',task_id=task['id'])

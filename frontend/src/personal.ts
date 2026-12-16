@@ -8,8 +8,14 @@ export function entryState(purpose:string,count:number,projects:number,viewer:bo
   return purpose || (count?'existing':'new')
 }
 
+export function draftPreset(purpose:string|undefined,types:Row[]){
+  const kind=purpose==='development'?'development':purpose==='delivery'?'ticket':''
+  return types.some(t=>t.id===kind)?kind:''
+}
+
 export function projectMatch(projects:Row[],text:string,fallback='') {
-  const matches=projects.filter(p=>text.includes(p.name))
+  const normalized=text.toLowerCase()
+  const matches=projects.filter(p=>p.name && normalized.includes(p.name.toLowerCase()))
   return matches.length===1 ? matches[0].id : matches.length ? '' : fallback
 }
 
@@ -20,6 +26,7 @@ export function shiftDay(day:string,delta:number) {
 }
 
 export function moveFocus(ids:string[],id:string,index:number) {
+  if(!ids.includes(id)||index<0||index>=ids.length)return ids
   const result=ids.filter(i=>i!==id)
   result.splice(index,0,id)
   return result
@@ -42,9 +49,10 @@ async function sessionKey(secret:string) {
   const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('personal-note/'+secret))
   return crypto.subtle.importKey('raw',hash,'AES-GCM',false,['encrypt','decrypt'])
 }
-export async function saveLocal(storage:StorageLike,secret:string,value:string) {
+export async function saveLocal(storage:StorageLike,secret:string,value:string,isCurrent=()=>true) {
   const iv=crypto.getRandomValues(new Uint8Array(12))
   const bytes=await crypto.subtle.encrypt({name:'AES-GCM',iv},await sessionKey(secret),new TextEncoder().encode(value))
+  if(!isCurrent())return
   storage.setItem(draftKey,JSON.stringify([[...iv],[...new Uint8Array(bytes)]]))
 }
 export async function restoreLocal(storage:StorageLike,secret:string) {
@@ -59,14 +67,17 @@ export async function restoreLocal(storage:StorageLike,secret:string) {
 export function recognize(host:Row,lang:string,append:(value:string)=>void,fail:()=>void) {
   try {
     const Engine=host.SpeechRecognition||host.webkitSpeechRecognition
-    if(!Engine)return fail()
+    if(!Engine){fail();return undefined}
     const mic=new Engine()
-    if(!('processLocally' in mic))return fail()
+    if(!('processLocally' in mic)){fail();return undefined}
     mic.processLocally=true
     mic.lang=lang
-    mic.onresult=(e:Row)=>append(e.results[0][0].transcript)
-    mic.onerror=fail
+    if(mic.processLocally!==true){fail();return undefined}
+    let active=true
+    mic.onresult=(e:Row)=>{if(active)append(e.results[0][0].transcript)}
+    mic.onerror=()=>{if(active)fail();active=false}
+    mic.onend=()=>{active=false}
     mic.start()
-    return mic
+    return {abort(){if(active){active=false;mic.abort?.()}}}
   } catch { fail() }
 }

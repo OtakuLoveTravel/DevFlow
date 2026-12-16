@@ -105,32 +105,60 @@ async def measure(args, app, cookies, folder):
     import uvicorn
     from playwright.async_api import async_playwright
 
-    async def page_for(cookie):
+    async def page_for(index, cookie):
         context = await browser.new_context(locale='zh-CN', viewport={'width':1440,'height':1000})
+        await context.route('**/*', lambda route: route.continue_() if route.request.url.startswith(url+'/') else route.abort())
         await context.add_cookies([dict(cookie, url=url)])
         page = await context.new_page()
         page.set_default_timeout(15000)
         await page.goto(url + '/office')
-        await page.locator('.of-seat').nth(9).wait_for()
-        await page.locator('.activity article p').first.wait_for()
-        await page.locator('.activity article p').first.scroll_into_view_if_needed()
+        stations = page.locator('.floor.map button.station')
+        await stations.nth(9).wait_for()
+        if await stations.count() != 10:
+            raise RuntimeError('Expected ten desks in the default floor plan')
+        if args.view == 'scene':
+            await page.get_by_role('button', name='查看动画与回放', exact=True).click()
+            seats = page.locator('button.of-seat')
+            await seats.nth(9).wait_for()
+            if await seats.count() != 10:
+                raise RuntimeError('Expected ten animated desks')
+            seat = page.locator(f'button.of-seat[data-id="u{index}"]')
+        else:
+            seat = stations.filter(has=page.get_by_text(f'员工{index}', exact=True))
+        await seat.click()
+        drawer = page.get_by_role('dialog', name=f'员工{index}', exact=True)
+        await drawer.get_by_role('button', name='会话与尝试', exact=True).click()
+        await drawer.locator('.activity select').select_option(f't{index*3}')
+        summary = drawer.locator('.activity article p').first
+        await summary.wait_for()
+        await summary.scroll_into_view_if_needed()
         if await page.evaluate('document.hidden'):
             raise RuntimeError('Foreground browser context required')
         return page
 
-    async def observe(page, n):
-        return await page.evaluate("""n => new Promise((resolve,reject)=>{
-          const deadline=Date.now()+15000
+    async def observe(page, index, n, expiry=False):
+        # Check the selected task and painted text in the open drawer. Never refresh the page here.
+        return await page.evaluate("""([marker,expiry]) => new Promise((resolve,reject)=>{
+          const deadline=Date.now()+(expiry?110000:15000)
+          function shown(element){
+            if(!element||document.hidden||!element.checkVisibility({opacityProperty:true,visibilityProperty:true}))return false
+            const box=element.getBoundingClientRect()
+            return box.width>0&&box.height>0&&element.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2))
+          }
+          function visible(){
+            const article=document.querySelector('.el-drawer .activity article')
+            const summary=article?.querySelector('p')
+            const status=article?.querySelector('.session span')
+            return shown(summary)&&summary.innerText.trim()===marker&&shown(status)&&
+              status.innerText.includes(expiry?'信号未知':'运行中')
+          }
           function read(){
-            const element=document.querySelector('.activity article p')
-            const text=element?.textContent
-            if(element?.getClientRects().length && text?.startsWith('批次'+n+'任务')){
-              requestAnimationFrame(()=>resolve([text,Date.now()]))
-            }else if(Date.now()>deadline)reject(new Error('Missing rendered event'))
+            if(Date.now()>deadline)reject(new Error('Missing visible event: '+marker))
+            else if(visible())requestAnimationFrame(()=>visible()?resolve([marker,Date.now()]):read())
             else requestAnimationFrame(read)
           }
           requestAnimationFrame(read)
-        })""", n)
+        })""", [f'批次{n}任务{index*3}已上报',expiry])
 
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -147,7 +175,9 @@ async def measure(args, app, cookies, folder):
             async with async_playwright() as playwright:
                 browser = await playwright.chromium.launch(headless=True, executable_path=args.chrome,
                     args=['--disable-background-networking','--disable-extensions'])
-                pages = await asyncio.gather(*(page_for(cookie) for cookie in cookies))
+                pages = await asyncio.gather(*(page_for(i,cookie) for i,cookie in enumerate(cookies)))
+                await asyncio.gather(*(observe(page,i,0) for i,page in enumerate(pages)))
+                print('five visible session summaries:',args.view, flush=True)
                 samples, intervals, periods = [], [], []
                 last = None
                 begin = perf_counter()
@@ -157,23 +187,17 @@ async def measure(args, app, cookies, folder):
                     if last:
                         intervals.extend(new-old for new,old in zip(accepted.values(),last.values(), strict=True))
                     last = accepted
-                    results = await asyncio.gather(*(observe(page,n) for page in pages))
+                    results = await asyncio.gather(*(observe(page,i,n) for i,page in enumerate(pages)))
                     assert len({marker for marker,_ in results}) == 5
                     samples.extend(at-accepted[marker] for marker,at in results)
                     periods.append(await asyncio.to_thread(snapshot))
                     print('round', n, [round(x) for x in samples[-5:]], flush=True)
-                report = dict(browser=browser.version, rounds=args.rounds, members=10, sessions=30, managers=5,
+                report = dict(view=args.view, browser=browser.version, rounds=args.rounds, members=10, sessions=30, managers=5,
                               end_to_end=metrics(samples), direct_snapshot=metrics(periods), source=metrics(intervals),
                               observations=samples)
                 if args.expiry:
-                    async def expired(page):
-                        marker = await page.locator('.activity article p').first.inner_text()
-                        await page.wait_for_function('''() => {
-                          const article=document.querySelector('.activity article')
-                          return article && article.innerText.includes('信号未知')
-                        }''',timeout=110000)
-                        return (await page.evaluate('Date.now()'))-last[marker]
-                    report['expiry'] = metrics(await asyncio.gather(*(expired(page) for page in pages)))
+                    results = await asyncio.gather(*(observe(page,i,args.rounds,True) for i,page in enumerate(pages)))
+                    report['expiry'] = metrics([at-last[marker] for marker,at in results])
                     await asyncio.to_thread(snapshot,'unknown')
                 (folder/'report.json').write_text(json.dumps(report, indent=2))
                 print({k:v for k,v in report.items() if k!='observations'})
@@ -185,6 +209,7 @@ async def measure(args, app, cookies, folder):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--view',choices=['floor','scene'],default='scene',help='Default floor plan or animated desks')
     parser.add_argument('--rounds',type=int,default=6)
     parser.add_argument('--interval',type=float,default=6)
     parser.add_argument('--chrome',help='Chrome executable, otherwise Playwright Chromium')

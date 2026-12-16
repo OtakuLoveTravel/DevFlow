@@ -5,12 +5,12 @@ const path = require('node:path')
 const readline = require('node:readline')
 const {randomUUID} = require('node:crypto')
 const {client, base_url:base} = require('./platform.json')
-const {setup, credential, enroll} = require('./pairing.cjs')
+const {setup, credential, enroll, ui} = require('./pairing.cjs')
 const {uploadTool,interactive,canUpload,uploader} = require('./upload.cjs')
 const instructions = fs.readFileSync(path.join(__dirname,'instructions.md'),'utf8')
 const supported = ['2025-11-25','2025-06-18','2025-03-26','2024-11-05']
 const capabilities = {tools:{listChanged:true},resources:{listChanged:true}}
-const version = '2.1.1'
+const version = '2.1.4'
 const output = data => console.log(JSON.stringify({jsonrpc:'2.0', ...data}))
 const safeError = error => /^DEVFLOW_[A-Z_0-9]+$/.test(error?.message)
   ? error.message : 'DEVFLOW_CHECK_CONFIG_OR_NETWORK'
@@ -47,8 +47,9 @@ function connectReply(msg, pending, status) {
   const complete = modern ? {resultType:'complete'} : {}
   const listing = modern ? {...complete,ttlMs:0,cacheScope:'private'} : {}
   const message = pending
-    ? '请本人打开 ' + pending.url + ' 核对设备码 ' + pending.code + ' 并选择授权项目。完成后重新查询我的任务。'
-    : status || '等待浏览器授权。若未弹出，请调用 connect_devflow 获取授权地址与核对码。'
+    ? ui('请本人打开 ' + pending.url + ' 核对设备码 ' + pending.code + ' 并选择授权项目。完成后重新查询我的任务。',
+      'Open ' + pending.url + ', verify device code ' + pending.code + ' and select projects. Then ask for your tasks again.')
+    : status || ui('等待浏览器授权。若未弹出，请调用 connect_devflow 获取授权地址与核对码。','Waiting for browser approval. Call connect_devflow for the link and device code if no browser opens.')
   switch (msg.method) {
     case 'initialize':
       return {capabilities, instructions:message, serverInfo:{name:'DevFlow',version},
@@ -56,7 +57,7 @@ function connectReply(msg, pending, status) {
     case 'server/discover':
       return {...listing,capabilities, instructions:message,supportedVersions:['2026-07-28']}
     case 'tools/list':
-      return {...listing,tools:[{name:'connect_devflow', description:'连接 DevFlow。请本人在浏览器核对设备码并选择权限。不要读取凭证。',
+      return {...listing,tools:[{name:'connect_devflow', description:ui('连接 DevFlow。请本人在浏览器核对设备码并选择权限。不要读取凭证。','Connect to DevFlow. Verify the code and choose access in the browser. Never read credentials.'),
         inputSchema:{type:'object',properties:{},additionalProperties:false}}]}
     case 'resources/list': return {...listing,resources:[]}
     case 'resources/templates/list': return {...listing,resourceTemplates:[]}
@@ -82,7 +83,15 @@ async function serve() {
     status = ''
     pairing = enroll({signal:controller.signal,renew:Boolean(failedKey),onPrompt:info=>{prompt=info}})
       .then(()=>{failedKey=undefined;changed()})
-      .catch(error=>{status=safeError(error)+'。请重新调用 connect_devflow 连接。'})
+      .catch(error=>{
+        const code=safeError(error)
+        const hint=code==='DEVFLOW_PAIRING_DENIED'
+          ? ui('未同意授权。','Approval declined.')
+          : code==='DEVFLOW_PAIRING_EXPIRED'
+            ? ui('设备码已过期。','Device code expired.')
+            : ui('请检查服务地址和网络。','Check the server address and network.')
+        status=code+' · '+hint+ui('如需重试，请调用 connect_devflow。',' Call connect_devflow to retry.')
+      })
       .finally(()=>{prompt=undefined;pairing=undefined})
   }
   function expired(key) {
@@ -91,7 +100,7 @@ async function serve() {
     uploadKey = undefined
     failedKey = key
     stopHeartbeat()
-    status = '连接已失效。请调用 connect_devflow 重新授权。'
+    status = ui('连接已失效。请调用 connect_devflow 重新授权。','Connection expired. Call connect_devflow to reconnect.')
     changed()
   }
   function startHeartbeat(key, tools, modern) {
@@ -129,7 +138,7 @@ async function serve() {
         const connect = msg.method==='tools/call' && msg.params?.name==='connect_devflow'
         if (key && key !== failedKey) {
           if (connect) {
-            output({id:msg.id,result:{resultType:'complete',isError:false,content:[{type:'text',text:'凭证已保存。请刷新工具列表，再打开我的任务。'}]}})
+            output({id:msg.id,result:{resultType:'complete',isError:false,content:[{type:'text',text:ui('凭证已保存。请刷新工具列表，再打开我的任务。','Connection saved. Refresh the tool list and ask for your tasks again.')}]}})
             changed()
             continue
           }

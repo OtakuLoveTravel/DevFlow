@@ -14,6 +14,7 @@ def main():
     # operator's configured live volume or the selected restore target for this.
     with TemporaryDirectory(prefix="devflow-restore-") as scratch:
         os.environ["TASK_CENTER_DATA_DIR"] = scratch
+        os.environ["PYTHON_DOTENV_DISABLED"] = "1"
         os.environ.pop("TASK_CENTER_DATABASE_URL", None)
         from task_center.core.errors import AppError
         from task_center.integrations.operations import restore_backup

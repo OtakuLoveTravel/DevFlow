@@ -3,15 +3,17 @@ import {computed,ref,onScopeDispose} from 'vue'
 import {ElMessageBox,ElMessage} from 'element-plus'
 import {api} from '../api/client'
 import {useWorkspace} from '../stores/workspace'
-import {t} from '../i18n'
+import {locale,t} from '../i18n'
 import {fmtDate,type Row} from '../domain'
+import {backgroundMode} from './subscriptionState'
 import {useAutomationData} from '../automation'
 
 const props=defineProps<{target?:Row;tasks:Row[]}>()
 const emit=defineEmits<{close:[];changed:[]}>()
 const store=useWorkspace()
-const {value:data,error,loading,refresh}=useAutomationData<{devices:Row[];requests:Row[]}>(()=>'/devices',()=>store.user?.id)
-const {value:task,error:taskError}=useAutomationData<Row>(()=>props.target?'/tasks/'+props.target.id:'',()=>store.user?.id)
+const access=computed(()=>store.user?.role==='viewer'?undefined:store.user?.id)
+const {value:data,error,loading,refresh}=useAutomationData<{devices:Row[];requests:Row[]}>(()=>'/devices',()=>access.value)
+const {value:task,error:taskError}=useAutomationData<Row>(()=>props.target?'/tasks/'+props.target.id:'',()=>access.value)
 const active=computed(()=>data.value?.requests?.filter(r=>['pending','expired','failed'].includes(r.status)&&(!props.target||r.task_id===props.target.id))||[])
 const busy=ref(false)
 const failure=ref('')
@@ -24,7 +26,7 @@ const status=computed<Record<string,string>>(()=>({
 }))
 const names=computed(()=>new Map((data.value?.devices||[]).map(device=>[device.id,device.name])))
 const titles=computed(()=>new Map(props.tasks.map(row=>[row.id,row.title])))
-const canSend=computed(()=>task.value&&task.value.id===props.target?.id&&Number.isInteger(task.value.version)&&
+const canSend=computed(()=>!!access.value&&task.value&&task.value.id===props.target?.id&&Number.isInteger(task.value.version)&&
   task.value.ai_execution_confirmed&&!task.value.blocked_reason&&['todo','in_progress'].includes(task.value.status)&&
   !active.value.some(r=>r.status==='pending'))
 function available(device:Row){
@@ -39,7 +41,8 @@ function requestId(device:Row){
 let disposed=false
 onScopeDispose(()=>{disposed=true})
 async function operate(row:Row,action:string){
-  if(busy.value||!Object.hasOwn(labels.value,action)||disposed)return
+  const owner=access.value
+  if(!owner||busy.value||!Object.hasOwn(labels.value,action)||disposed)return
   if(row.can_work&&['automatic','directed','send'].includes(action))return
   if(action==='send'&&(!canSend.value||!available(row)))return
   busy.value=true
@@ -55,7 +58,7 @@ async function operate(row:Row,action:string){
         {type:'warning',confirmButtonText:labels.value[action],cancelButtonText:t('取消')})}
       catch{return}
     }
-    if(disposed)return
+    if(disposed||access.value!==owner)return
     if(action==='send'){
       await api('/tasks/'+task.value!.id+'/request-run','POST',{
         device_id:row.id,expected_version:task.value!.version,request_id:requestId(row)
@@ -63,7 +66,7 @@ async function operate(row:Row,action:string){
       ids.clear()
     }else if(action==='cancel')await api('/run-requests/'+row.id+'/cancel','POST',{})
     else await api('/devices/'+row.id+'/'+action,'POST',{})
-    if(disposed)return
+    if(disposed||access.value!==owner)return
     ElMessage.success(action==='send'?t('请求已提交，等待设备预检与领取。'):t('已更新'))
     emit('changed')
     await refresh()
@@ -75,7 +78,8 @@ async function operate(row:Row,action:string){
 <template>
 <el-dialog :model-value="true" append-to-body width="min(740px,95vw)" :close-on-click-modal="false"
   :close-on-press-escape="!busy" :show-close="!busy" :title="target?t('指定执行设备'):t('我的设备')" @close="emit('close')">
-  <section class="devices">
+  <p v-if="!access">{{locale==='en-US'?'This account cannot manage devices.':'当前账号无法管理设备。'}}</p>
+  <section v-else class="devices">
     <b v-if="target">{{target.number}} · {{target.title}}</b>
     <p>{{t('在线状态取自最近心跳。设备预检通过后才会领取。')}}</p>
     <button type="button" :disabled="busy||loading" @click="refresh">{{t('刷新')}}</button>
@@ -97,7 +101,7 @@ async function operate(row:Row,action:string){
           <button v-if="!target" type="button" :disabled="busy" @click="operate(device,device.paused?'resume':'pause')">{{device.paused?t('恢复对话处理'):t('暂停对话处理')}}</button>
         </template>
         <template v-else-if="device.capabilities.includes('execute')">
-          <p>{{device.paused?t('已暂停'):device.mode==='directed'?t('仅接收指定任务'):t('自动领取')}}</p>
+          <p>{{backgroundMode(device)}}</p>
           <button v-if="target" type="button" :disabled="busy||!available(device)||!canSend" @click="operate(device,'send')">{{labels.send}}</button>
           <template v-else>
             <button type="button" :disabled="busy" @click="operate(device,device.paused?'resume':'pause')">{{device.paused?labels.resume:labels.pause}}</button>

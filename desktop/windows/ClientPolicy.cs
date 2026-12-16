@@ -18,11 +18,11 @@ internal static class ClientPolicy
         new("/mine", "我的任务", "My tasks", "\uE8FD"),
         new("/office", "虚拟办公室", "Virtual office", "\uE902"),
         new("/feature-02", "今日计划", "Today", "\uE787"),
-        new("/feature-03", "收件箱", "Inbox", "\uE715"),
-        new("/feature-04", "开发活动与风险", "Activity & risks", "\uE9D2"),
-        new("/feature-05", "执行与交接", "Execution & handoff", "\uE8AB"),
-        new("/feature-06", "材料与知识", "Materials", "\uE8A5"),
-        new("/feature-01", "连接插件", "Connect plugins", "\uE74C"),
+        new("/feature-03", "任务通知", "Notifications", "\uE715"),
+        new("/reports?tab=activity", "报告中心", "Reports", "\uE9D2"),
+        new("/feature-05", "执行进度", "Execution", "\uE8AB"),
+        new("/feature-06", "批量建单", "Batch drafts", "\uE8A5"),
+        new("/feature-01", "连接插件", "Connect plugin", "\uE74C"),
         new("/automation?relay=1", "自动接力", "Auto handoff", "\uE768")
     ];
 
@@ -51,17 +51,50 @@ internal static class ClientPolicy
         Uri.TryCreate(address, UriKind.Absolute, out var url) && url.UserInfo.Length == 0 &&
         server.Scheme == url.Scheme && server.IdnHost == url.IdnHost && server.Port == url.Port;
 
+    // Empty frames and the bundled srcdoc demo must not become top-level destinations.
+    internal static bool AllowsFrame(Uri server, string? address) =>
+        address is "about:blank" or "about:srcdoc" || Matches(server, address);
+
+    internal static bool AllowsDownload(Uri server, string? address) =>
+        Matches(server, address) ||
+        (address?.StartsWith("blob:", StringComparison.Ordinal) == true &&
+         Matches(server, address[5..]));
+
+    internal static string DesktopAgent(bool english) =>
+        " DevFlowDesktop/1 DevFlowLocale/" + (english ? "en-US" : "zh-CN");
+
+    internal static int Shortcut(int digit) => digit switch
+    {
+        0 => 9,
+        >= 1 and <= 9 => digit - 1,
+        _ => -1
+    };
+
     internal static int Index(Uri server, string? address)
     {
         if (!Matches(server, address)) return -1;
         var uri = new Uri(address!);
         var path = uri.AbsolutePath;
-        return Array.FindIndex(Pages, item => item.Path == path ||
-            (path == "/automation" && uri.Query == "?relay=1" && item.Path == path + uri.Query));
+        if (path is "/reports" or "/feature-04") path = "/reports?tab=activity";
+        if (path == "/automation")
+        {
+            var args = uri.Query.TrimStart('?').Split('&');
+            if (args.Count(arg => arg.StartsWith("relay=", StringComparison.Ordinal)) == 1 &&
+                args.Contains("relay=1") && !args.Any(arg => arg.Split('=')[0] is "install" or "intent" or "device"))
+                path += "?relay=1";
+        }
+        return Array.FindIndex(Pages, item => item.Path == path);
     }
 
     internal static string ProfileKey(Uri origin) => Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes(origin.GetLeftPart(UriPartial.Authority))))[..32];
 
     internal static bool IsLocale(string? value) => value is "zh-CN" or "en-US";
+
+    internal static bool? DraftState(string? value) => value switch
+    {
+        "draft:edited" => true,
+        "draft:clean" => false,
+        _ => null
+    };
 }

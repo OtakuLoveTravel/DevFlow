@@ -41,6 +41,7 @@ def test_lifecycle_and_mcp(mcp_db):
         assert not get_notifications(db, user, filter="assigned")['items']
         review = dispatch(token, 'get_notifications', {'filter':'review'})['data']
         assert review['total'] == 1
+        assert review['items'][0]['url'].endswith('?delivery=' + review['items'][0]['delivery_id'])
         args = dict(notification_id=review['items'][0]['id'])
         assert dispatch(token, 'get_notifications', args)['data']['items'][0]['version'] == pending['version']
         TaskService(db, admin).action(task['id'], 'reject', dict(expected_version=pending['version'], reason='redo'))
@@ -143,3 +144,118 @@ def test_summary_across_pages_excludes_snoozed(mcp_db):
         assert get_notifications(db, user, filter='assigned')['summary']['unread'] == 1
         mark(db, user, first, 'later')
         assert get_notifications(db, user, filter='assigned')['summary']['tasks'] == 1
+
+
+def test_unknown_delivery_merged_across_mail_and_channel(mcp_db):
+    from task_center.integrations.records import Notification
+    from task_center.records03 import Rule, RuleRun
+    task = published_task(mcp_db)
+    with mcp_db['factory']() as db:
+        user = mcp_db['alice']
+        db.add(Notification(task_id=task['id'], dedupe_key='example', recipient_user_id=user.id,
+                            recipient='synthetic', subject='secret', body='secret', status='uncertain'))
+        db.add(Rule(id='test-rule', owner=user.id, spec={'project_id':'p1'}))
+        db.add(RuleRun(rule_id='test-rule', slot='day', tasks={task['id']:task['version']}, status='unknown'))
+        db.commit()
+        item, = get_notifications(db, user, filter='unknown')['items']
+        assert item['sources'] == ['mail', 'channel']
+        mark(db, user, item['id'], 'read')
+        db.add(Notification(task_id=task['id'], dedupe_key='new-mail', recipient_user_id=user.id,
+                            recipient='synthetic', subject='secret', body='secret', status='uncertain'))
+        db.commit()
+        updated, = get_notifications(db, user, filter='unknown')['items']
+        assert not updated['read'] and updated['id'] != item['id']
+        assert 'secret' not in str(updated)
+
+
+def test_task_grouped_pagination_keeps_business_actions_independent(mcp_db):
+    from task_center.models import Task
+    for title in ('one', 'two'):
+        published_task(mcp_db, title=title)
+    with mcp_db['factory']() as db:
+        for task in db.query(Task):
+            task.start_date, task.due_date = '2020-02-01', '2020-02-03'
+        db.commit()
+        user = mcp_db['alice']
+        first = get_notifications(db, user, limit=1, group_tasks=True)
+        assert first['summary']['tasks'] == 2 and first['total'] == 4
+        assert {m['kind'] for m in first['items']} == {'assigned', 'due'}
+        same, other = first['items']
+        assert same['task_id'] == other['task_id']
+        second = get_notifications(db, user, cursor=first['next_cursor'], limit=1, group_tasks=True)
+        assert len(second['items']) == 2 and not second['next_cursor']
+        assert same['task_id'] not in {m['task_id'] for m in second['items']}
+        with pytest.raises(AppError):
+            get_notifications(db, user, cursor=first['next_cursor'], limit=1)
+        assert mark(db, user, same['id'], 'open')['id'] == same['id']
+        assert get_notifications(db, user)['summary']['unread'] == 4
+        mark(db, user, same['id'], 'read')
+        assert get_notifications(db, user)['summary']['unread'] == 3
+        mark(db, user, same['id'], 'later')
+        assert get_notifications(db, user, group_tasks=True)['summary']['tasks'] == 2
+        assert [m['id'] for m in get_notifications(db, user, filter='later')['items']] == [same['id']]
+
+
+def test_ungrouped_messages_cannot_collide_with_task_ids(mcp_db, monkeypatch):
+    from task_center import inbox
+    rows = [dict(id=ident, task_id=tid, kind='reminder', read=False, later=False)
+            for ident, tid in [('a',None), ('b','a'), ('c',''), ('d','a')]]
+    monkeypatch.setattr(inbox, '_items', lambda *args: rows)
+    first = get_notifications(None, mcp_db['alice'], group_tasks=True, limit=2)
+    assert [r['id'] for r in first['items']] == ['a','b','d']
+    assert first['summary']['tasks'] == 1 and first['total'] == 4
+
+
+def test_review_opens_only_current_delivery_and_expires_after_accept(mcp_db):
+    from task_center.services import TaskService
+    task = published_task(mcp_db)
+    with mcp_db['factory']() as db:
+        alice, admin = mcp_db['alice'], mcp_db['admin']
+        worker, reviewer = TaskService(db, alice), TaskService(db, admin)
+        key = task['id']
+        active = worker.action(key, 'start', {'expected_version':task['version']})
+        first = worker.action(key, 'submit', {'expected_version':active['version'], 'summary':'draft output'})
+        old, = get_notifications(db, admin, filter='review')['items']
+        assert old['delivery_version'] == 1
+        from task_center.core.security import Principal
+        outsider = Principal('bob','member','Other project')
+        assert not get_notifications(db, outsider, filter='review')['items']
+        with pytest.raises(AppError) as denied:
+            mark(db, outsider, old['id'], 'open')
+        assert denied.value.code == 'STALE_NOTIFICATION'
+        db.rollback()
+        returned = reviewer.action(key, 'reject', {'expected_version':first['version'], 'reason':'redo'})
+        pending = worker.action(key, 'submit', {'expected_version':returned['version'], 'summary':'revised output'})
+        with pytest.raises(AppError) as exc:
+            mark(db, admin, old['id'], 'open')
+        assert exc.value.code == 'STALE_NOTIFICATION'
+        db.rollback()
+        current, = get_notifications(db, admin, filter='review')['items']
+        row = mark(db, admin, current['id'], 'open')
+        latest = reviewer.list_deliveries(key)[0]
+        assert row['delivery_id'] == latest['id'] != old['delivery_id']
+        assert row['delivery_version'] == 2 and row['version'] == pending['version']
+        assert row['url'] == f"/tasks/{key}?delivery={latest['id']}"
+        assert not row['read']
+        reviewer.action(key, 'accept', {'expected_version':pending['version'], 'delivery_id':row['delivery_id']})
+        assert not get_notifications(db, admin, filter='review')['items']
+        with pytest.raises(AppError) as exc:
+            mark(db, admin, current['id'], 'open')
+        assert exc.value.code == 'STALE_NOTIFICATION'
+
+
+def test_review_without_actual_delivery_keeps_task_link(mcp_db):
+    from task_center.models import ARCHIVED_DELIVERY, Delivery, Task
+    key = published_task(mcp_db)['id']
+    with mcp_db['factory']() as db:
+        task = db.get(Task, key)
+        task.status = 'pending_review'
+        task.source_status = '待验收'
+        db.commit()
+        for archived in (False,True):
+            if archived:
+                db.add(Delivery(task_id=key, version=1, summary=ARCHIVED_DELIVERY, created_by='alice'))
+                db.commit()
+            row, = get_notifications(db, mcp_db['admin'], filter='review')['items']
+            assert row['url'] == '/tasks/' + key
+            assert 'delivery_id' not in row and 'delivery_version' not in row

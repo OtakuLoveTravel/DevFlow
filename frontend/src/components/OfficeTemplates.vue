@@ -1,74 +1,59 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { locale } from '../i18n'
-import { officeTemplates, previewTemplate, roleNames, type TemplateRole } from '../officeTemplates'
-
-const index = ref(0)
-const covered = ref<TemplateRole[]>([])
-watch(index, () => { covered.value = [] })
-const scene = computed(() => officeTemplates[index.value])
-const plan = computed(() => previewTemplate(scene.value, covered.value))
-const names = computed(() => new Map(scene.value.steps.map(s => [s.id, s.name[locale.value]])))
-const copy = computed(() => locale.value === 'en-US' ? {
-  title: 'Scenario templates', note: 'Preview only. No data saved, no tasks dispatched and no permissions granted.',
-  roles: 'Select roles to simulate assigned owners', missing: 'Owners needed', complete: 'All roles covered in this simulation',
-  stage: 'Stage', after: 'Requires', parallel: 'Can run in parallel'
-} : {
-  title: '场景模板', note: '仅预演，不保存、不派发、不授权。',
-  roles: '勾选岗位，模拟已有责任人', missing: '待指定责任人', complete: '模拟中所有岗位均已有责任人',
-  stage: '阶段', after: '前置步骤', parallel: '可并行'
-})
+import {computed,ref,watch} from 'vue'
+import {locale} from '../i18n'
+import {tr,type Item} from '../content06'
+import {officeTemplates,roleNames,type TemplateRole} from '../officeTemplates'
+defineProps<{members?:Item[],canApply?:boolean}>()
+defineEmits<{apply:[id:string]}>()
+const index=ref(0)
+const owners=ref<Partial<Record<TemplateRole,string>>>({})
+watch(index,()=>owners.value={})
+const scene=computed(()=>officeTemplates[index.value])
+const roles=computed(()=>[...new Set(scene.value.steps.map(s=>s.role))].filter(r=>r!=='self'))
+const order=(id:string)=>scene.value.steps.findIndex(s=>s.id===id)+1
 </script>
-
 <template>
-  <section class="templates" :aria-label="copy.title">
-    <header>
-      <label>
-        <strong>{{ copy.title }}</strong>
-        <select v-model="index">
-          <option v-for="(item, i) in officeTemplates" :key="item.id" :value="i">{{ item.name[locale] }}</option>
-        </select>
-      </label>
-      <b>v{{ plan.version }}</b>
-    </header>
-    <p>{{ copy.note }}</p>
-    <fieldset>
-      <legend>{{ copy.roles }}</legend>
-      <label v-for="role in plan.roles" :key="role">
-        <input type="checkbox" v-model="covered" :value="role">
-        {{ roleNames[role][locale] }}
-      </label>
-    </fieldset>
-    <p role="status">
-      <template v-if="plan.missing.length">
-        {{ copy.missing }} · {{ plan.missing.map(role => roleNames[role][locale]).join(locale === 'zh-CN' ? '、' : ', ') }}
-      </template>
-      <template v-else>{{ copy.complete }}</template>
-    </p>
-    <div v-for="(stage, i) in plan.stages" :key="i" class="stage">
-      <strong>{{ copy.stage }} {{ i + 1 }}</strong>
-      <small v-if="stage.length > 1"> · {{ copy.parallel }}</small>
-      <ul>
-        <li v-for="step in stage" :key="step.id">
-          <strong>{{ step.name[locale] }}</strong>
-          <span>{{ roleNames[step.role][locale] }}</span>
-          <small v-if="step.after.length">{{ copy.after }} · {{ step.after.map(id => names.get(id)).join(' + ') }}</small>
-        </li>
-      </ul>
-    </div>
-  </section>
+ <section class="templates">
+  <div class="row06">
+   <label>{{tr('工作示例','Example')}}
+    <select v-model="index">
+     <option v-for="(item,i) in officeTemplates" :key="item.id" :value="i">{{item.name[locale]}}</option>
+    </select>
+   </label>
+   <small>v{{scene.version}}</small>
+   <button v-if="canApply" class="primary06" @click="$emit('apply',scene.id)">{{tr('把步骤加入待办清单','Add steps to notes')}}</button>
+  </div>
+  <table>
+   <thead><tr><th>#</th><th>{{tr('要做什么','Work')}}</th><th v-if="roles.length">{{tr('谁来做','Role')}}</th><th>{{tr('先完成哪步','After step')}}</th></tr></thead>
+   <tbody><tr v-for="(step,i) in scene.steps" :key="step.id">
+    <td>{{i+1}}</td><td>{{step.name[locale]}}</td>
+    <td v-if="roles.length">{{members?.find(m=>m.id===owners[step.role])?.name||roleNames[step.role][locale]}}</td>
+    <td>{{step.after.map(order).join(', ')||'—'}}</td>
+   </tr></tbody>
+  </table>
+  <p v-if="!roles.length">{{tr('个人清单只保存为自己的速记。','Personal lists are saved as private notes only.')}}</p>
+  <details v-else-if="members?.length">
+   <summary>{{tr('试排人选','Try assigning people')}}</summary>
+   <p>{{tr('选择同事后，表格会显示分工。仅供预览，不派单、不授权。','Choose teammates to preview responsibilities. No assignments and no permissions are granted.')}}</p>
+   <div class="grid06">
+    <label v-for="r in roles" :key="r">{{roleNames[r][locale]}}
+     <select v-model="owners[r]">
+      <option :value="undefined">{{tr('暂不指定','Unassigned')}}</option>
+      <option v-for="m in members" :key="m.id" :value="m.id">{{m.name}}</option>
+     </select>
+    </label>
+   </div>
+  </details>
+ </section>
 </template>
-
 <style scoped>
-.templates { min-width: 0; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
-header, label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-select { max-width: 100%; padding: 6px 10px; border: 1px solid var(--el-border-color, #ccd5df); border-radius: 6px; color: inherit; background: var(--el-bg-color, white); font: inherit; }
-b, span { color: #166553; }
-fieldset { margin: 0; min-width: 0; border: 1px solid var(--el-border-color, #ccd5df); border-radius: 6px; }
-fieldset label { display: inline-flex; margin-right: 12px; cursor: pointer; }
-p { margin: 10px 0; }
-.stage { padding: 4px 0 8px; }
-ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 8px; padding: 0; margin: 5px 0 0; list-style: none; }
-li { display: grid; gap: 3px; padding: 10px 12px; background: var(--el-fill-color-light, #f4f7fb); border-radius: 6px; }
-small { font-size: 13px; color:#667772; }
+.templates{min-width:0;font-size:14px;line-height:1.55;overflow-wrap:anywhere;color:#1d302c}
+label,.row06{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+select{max-width:100%;padding:6px 10px;border:1px solid #dfe7e4;border-radius:6px;background:white;color:inherit;font:inherit}
+table{width:100%;border-collapse:collapse;margin:14px 0;text-align:left}
+td,th{padding:9px 8px;border-bottom:1px solid #dfe7e4}
+th{font-weight:500;background:#f7faf9}
+th,small,p{color:#667772;font-size:13px}
+summary{color:#166553;cursor:pointer;width:fit-content}
+.row06 button{margin-left:auto}
 </style>

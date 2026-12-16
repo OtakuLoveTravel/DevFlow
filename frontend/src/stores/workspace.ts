@@ -1,4 +1,5 @@
 import {locale,setLocale,type Locale} from '../i18n'
+import {draftKey} from '../personal'
 import { defineStore } from 'pinia'
 import { api, setCsrfToken } from '../api/client'
 import type { Row } from '../domain'
@@ -126,6 +127,7 @@ export const useWorkspace=defineStore('workspace',{
   },
   async logout(){
     await api('/auth/logout','POST')
+    try { sessionStorage.removeItem(draftKey) } catch { /* 存储被禁用时仍需正常退出 */ }
     this.clearSession()
     this.ready=true
   }

@@ -98,7 +98,8 @@ onMounted(inspect)
         <label><input type="checkbox" v-model="canCreate">{{ t('同时允许创建任务草稿（可选）') }}</label>
         <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canDispatch">{{ t('允许派发到已授权设备（可选）。仍需本人确认任务 AI 授权，并启用本机执行订阅。') }}</label>
         <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canWork">{{ t('允许在此对话处理任务（可选）') }}</label>
-        <p v-if="canWork">{{ t('仅限本人已授权 AI 执行的任务。每次开始前须在网页确认，插件获得该任务 15 分钟租约，可在对话中读取任务文件、上传产出、回报进度、送验、续期或释放。不会开启后台调度。') }}</p>
+        <p v-if="canWork&&grant.client==='codex'">{{t('只处理你已允许 AI 执行的任务。普通任务每次开始前确认。自动接力另按单项任务授权一次，期间可领取、读写任务文件、上报进度和送验。不会开启后台调度。')}}</p>
+        <p v-else-if="canWork">{{ t('仅限本人已授权 AI 执行的任务。每次开始前须在网页确认，插件获得该任务 15 分钟租约，可在对话中读取任务文件、上传产出、回报进度、送验、续期或释放。不会开启后台调度。') }}</p>
         <label v-if="http" role="alert"><input type="checkbox" v-model="trustHttp">{{ t('我信任当前内网站点 {site}，了解 HTTP 明文传输可能泄露凭证和任务内容。',{site}) }}</label>
         <label><input type="checkbox" v-model="confirmed">{{ t('已核对设备与核对码，确认是我发起的连接。') }}</label>
       </fieldset>

@@ -1,0 +1,16 @@
+{
+  "催办": "Send reminder",
+  "请求补材料": "Materials requested",
+  "请求停止": "Stop requested",
+  "请求人工接管": "Takeover requested",
+  "已确认停机": "Shutdown confirmed",
+  "请求重试": "Retry requested",
+  "批准重试": "Retry approved",
+  "人工复核恢复": "Resumed after review",
+  "退回前置成果": "Returned upstream work",
+  "人工恢复交接": "Handoff restored",
+  "终止交接": "Handoff cancelled",
+  "待复核交付": "Delivery needs review",
+  "未齐备": "Outstanding",
+  "已齐备": "Received"
+}

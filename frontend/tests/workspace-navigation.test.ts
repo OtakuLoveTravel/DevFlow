@@ -12,5 +12,10 @@ it.each([
 })
 it('计划看板和只读设备入口不混入通知或可写订阅',()=>{
  expect(workspaceSection('/feature-03',true,false)).toEqual({parent:'/timeline',links:[]})
+ for(const url of ['/tasks','/feature-05','/feature-06']){
+  const section=workspaceSection(url,false,true)
+  expect(section.parent).toBe('/tasks')
+  expect(section.links.map(link=>link[0])).toEqual(['/tasks','/feature-05'])
+ }
  expect(workspaceSection('/feature-01',false,true)).toEqual({parent:'/feature-01',links:[]})
 })

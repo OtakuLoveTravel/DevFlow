@@ -7,7 +7,7 @@ import {api,query} from '../api/client'
 import {useWorkspace} from '../stores/workspace'
 import {type Row,isOverdue,nameOf,taskStatusSummary,weeklyTaskTrend,periodComparison,selectMetricTasks,businessDate,statisticalTasks} from '../domain'
 import RoleWorkbench from './RoleWorkbench.vue'
-import {scopeFor} from '../workbench'
+import {scopeFor,reviews} from '../workbench'
 import MetricDetails from './MetricDetails.vue'
 import TaskClosureStats from './TaskClosureStats.vue'
 import QuickFilters from './QuickFilters.vue'
@@ -19,8 +19,9 @@ const viewer=computed(()=>store.user?.role==='viewer')
 const overviewScope=ref('all')
 const authorizedTasks=computed(()=>statisticalTasks(tasks.value,store.projects))
 const overviewClosure=computed(()=>taskClosure(authorizedTasks.value,store.user?.id,asOf.value))
-const overviewOptions=computed(()=>[{value:'all',label:tr('全部'),count:authorizedTasks.value.length},{value:'execution',label:tr('我执行'),count:authorizedTasks.value.filter(t=>t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)).length},{value:'acceptance',label:tr('待我验收'),count:overviewClosure.value.rows.pending_acceptance!.length},{value:'overdue',label:tr('逾期未闭环'),count:overviewClosure.value.rows.overdue_open!.length}])
-const businessTasks=computed(()=>overviewScope.value==='acceptance'?overviewClosure.value.rows.pending_acceptance!:overviewScope.value==='overdue'?overviewClosure.value.rows.overdue_open!:overviewScope.value==='execution'?authorizedTasks.value.filter(t=>t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)):authorizedTasks.value)
+const myReviews=computed(()=>overviewClosure.value.rows.pending_acceptance!.filter(row=>reviews(row,store.user?.id)))
+const overviewOptions=computed(()=>[{value:'all',label:tr('全部'),count:authorizedTasks.value.length},{value:'execution',label:tr('我执行'),count:authorizedTasks.value.filter(t=>t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)).length},{value:'acceptance',label:tr('待我验收'),count:myReviews.value.length},{value:'overdue',label:tr('逾期未闭环'),count:overviewClosure.value.rows.overdue_open!.length}])
+const businessTasks=computed(()=>overviewScope.value==='acceptance'?myReviews.value:overviewScope.value==='overdue'?overviewClosure.value.rows.overdue_open!:overviewScope.value==='execution'?authorizedTasks.value.filter(t=>t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)):authorizedTasks.value)
 // 首页沿用顶部条件。组织页一次读取当前账户可见任务，由工作台按所选管理视角过滤。
 const taskQuery=computed(()=>props.organization?'':query({customer_id:store.customerId,project_id:store.projectId}))
 const actorScope=computed(()=>{

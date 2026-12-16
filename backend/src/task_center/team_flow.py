@@ -12,6 +12,9 @@ from task_center.services import TaskService
 _RELAY_DECISIONS = ('authorize_relay', 'revoke_relay')
 _RELAY_ACTIONS = (*_RELAY_DECISIONS, 'claim_codex_relay', 'reserve_codex_successor',
                   'save_handoff', 'confirm_handoff_stop', 'receive_handoff')
+_CONTROL_ACTIONS = ('execution_remind','execution_materials','execution_stop','execution_takeover',
+                    'execution_stopped','execution_retry','flow_retry','flow_reset','flow_return',
+                    'recover','abort_handoff')
 _PRIORITY = {'urgent': 0, 'high': 1, 'normal': 2, 'low': 3}
 
 
@@ -25,24 +28,40 @@ def _timestamp(value):
     return (stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)).astimezone(UTC).isoformat()
 
 
+def _public_roles(value):
+    # 旧版导入可能未保存完整分工，不能把缺失的执行人或验收人当作空队列。
+    if not isinstance(value, dict) or not all(isinstance(value.get(k), list) for k in ('executors','reviewers')):
+        return None
+    return {key:value[key] for key in ('status','priority','blocked','dependency_blocked','needs_claim',
+            'due_date','created_at','paused_review','executors','reviewers') if key in value}
+
+
 def _history(db, tasks):
     steps = defaultdict(list)
     recipients = {}
     submission_ids = {}
+    delivery_steps = defaultdict(list)
+    delivery_routes = {}
     events = []
     for row in db.scalars(select(TaskEvent).where(
         TaskEvent.task_id.in_(tasks),
         TaskEvent.action.in_(('publish','claim','set_owners','reassign','start','progress','pause','resume','submit',
-                              'reject','return_accepted','accept','cancel','record_test','release', *_RELAY_ACTIONS))
+                              'reject','return_accepted','accept','cancel','record_test','release', *_RELAY_ACTIONS, *_CONTROL_ACTIONS))
     ).order_by(TaskEvent.created_at, TaskEvent.id)):
         details = row.details or {}
         relay = row.action in _RELAY_ACTIONS
         previous = steps[row.task_id][-1].get('after') if steps[row.task_id] else None
         steps[row.task_id].append(dict(id=row.id, action=row.action, actor_id=row.actor_id,
-                                       after=previous if relay else details.get('office_after'),
+                                       after=previous if relay or row.action in _CONTROL_ACTIONS else _public_roles(details.get('office_after')),
                                        source='agent' if (relay and row.action not in _RELAY_DECISIONS)
-                                       or details.get('agent_id') else 'member',
+                                       or details.get('agent_id') or details.get('source') == 'executor' else 'member',
                                        at=_timestamp(row.created_at)))
+        if row.action in ('submit','accept','reject','return_accepted') and details.get('delivery_id'):
+            # 只关联同一授权任务的未归档版本，不复制交付正文或退回意见。
+            key = (row.task_id, details['delivery_id'])
+            delivery_steps[key].append(steps[row.task_id][-1])
+            if row.action in ('reject','return_accepted'):
+                delivery_routes[row.id] = key
         receiver = details.get('receiver_id')
         # 仅新事件明确记录未分派时送公共收件位，不能用今天的负责人反推。
         if (row.action in ('publish', 'reassign') and 'receiver_id' in details
@@ -50,8 +69,8 @@ def _history(db, tasks):
             receiver = '@inbox'
         if row.action == 'submit':
             if 'receiver_id' in details:
-                recipients[details.get('delivery_id')] = receiver
-                submission_ids[details.get('delivery_id')] = row.id
+                recipients[row.task_id,details.get('delivery_id')] = receiver
+                submission_ids[row.task_id,details.get('delivery_id')] = row.id
         elif receiver and row.actor_id != receiver and row.action in ('publish','reassign','reject','return_accepted'):
             events.append(dict(id='step-'+row.id, step_id=row.id, kind=row.action, from_id=row.actor_id, to_id=receiver,
                                task_id=row.task_id, number=tasks[row.task_id]['number'], at=_timestamp(row.created_at)))
@@ -64,13 +83,24 @@ def _history(db, tasks):
     ).order_by(Delivery.created_at, Delivery.version, Delivery.id)
     for event_id, task_id, sender, created_at, version in db.execute(deliveries):
         task = tasks[task_id]
-        receiver = recipients.get(event_id, task['acceptor_id'])
+        receiver = recipients.get((task_id,event_id), task['acceptor_id'])
+        decisions = []
+        for step in delivery_steps[task_id,event_id]:
+            step['delivery_version'] = version
+            if step['action'] != 'submit':
+                decisions.append({field:step[field] for field in ('action','actor_id','at')})
         versions[task_id].append(dict(id=event_id, version=version, from_id=sender,
-                                      at=_timestamp(created_at), recorded=event_id in recipients))
+                                      at=_timestamp(created_at), recorded=(task_id,event_id) in recipients,
+                                      decisions=decisions))
         if receiver and receiver != sender:
-            events.append(dict(id=event_id, kind='submit', step_id=submission_ids.get(event_id),
-                               recorded=event_id in recipients, from_id=sender, to_id=receiver, version=version,
+            events.append(dict(id=event_id, kind='submit', step_id=submission_ids.get((task_id,event_id)),
+                               recorded=(task_id,event_id) in recipients, from_id=sender, to_id=receiver, version=version,
                                task_id=task_id, number=task['number'], at=_timestamp(created_at)))
+    version_index = {(key,d['id']):d['version'] for key,entries in versions.items() for d in entries}
+    for route in events:
+        version = version_index.get(delivery_routes.get(route.get('step_id')))
+        if version is not None:
+            route['version'] = version
     return sorted(events, key=lambda e:e["at"]), steps, versions
 
 
@@ -117,13 +147,17 @@ def _session_steps(db, sessions, steps):
 def _bindings(db, tasks, sessions):
     from task_center.execution_records import StepEvent, FlowNode, FlowRun
     from task_center.devices import Device
-    from task_center.orchestration import ready
+    from task_center.orchestration import dependency_states
 
+    states = {}
     positions = {}
     bindings = (select(FlowNode, FlowRun).join(FlowRun, FlowRun.task_id == FlowNode.root_id)
                 .where(FlowNode.task_id.in_(tasks)))
     for binding, run in db.execute(bindings):
         spec = next(item for item in run.snapshot['nodes'] if item['id'] == binding.node_id)
+        if run.task_id not in states:
+            states[run.task_id] = dependency_states(db,run, review_pending=True)
+        state = states[run.task_id][binding.node_id]
         positions[binding.task_id] = dict(
             job=dict(root_id=run.task_id, node_id=binding.node_id,
                      name=(spec.get('display_name') or spec['role']) if spec['mode'] != 'human' else spec['role'],
@@ -131,7 +165,9 @@ def _bindings(db, tasks, sessions):
             position=spec['role'] if run.task_id in tasks else None,
             mode=spec['mode'] if run.task_id in tasks else None,
             upstream=[run.children[k] for k in spec['after'] if run.children[k] in tasks],
-            ready=ready(db, run, spec))
+            missing=[run.children[k] for k in state['missing'] if run.children[k] in tasks],
+            received=[run.children[k] for k in state['received'] if run.children[k] in tasks],
+            needs_review=state['needs_review'], ready=state['ready'])
     indexed = {s['cursor']:s for group in sessions.values() for s in group}
     owners = {}
     if indexed:
@@ -213,15 +249,25 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
                     assignee_id=task['assignee_id'], acceptor_id=task['acceptor_id'],
                     updated_at=_timestamp(task['updated_at']), blocked=blocked and active,
                     needs_claim=needs_claim, steps=steps[key], sessions=sessions.get(key, []),
+                    needs_review=binding.get('needs_review', False),
+                    received=binding.get('received', [dep for dep in deps if dep in accepted and dep in tasks]),
+                    missing=binding.get('missing', [dep for dep in deps if dep not in accepted and dep in tasks]),
                     deliveries=versions[key], next_actions=[])
         nodes.append(node)
-        if not active:
-            continue
-        if blocked or needs_claim or status == 'pending_review':
+        signal_unknown = status == 'in_progress' and any(
+            s['current'] and s['state'] == 'unknown' for s in node['sessions'])
+        if not actor.agent_id:
+            permitted = set(task.get('allowed_actions', []))
+            node['can_coordinate'] = bool(permitted.intersection({'reassign','resume','pause','return_accepted'}))
+        if node['needs_review'] or (active and (blocked or needs_claim or signal_unknown or status == 'pending_review' or key in transfers)):
             decisions.append(key)
+        if not active and not node['needs_review']:
+            continue
+        if node['needs_review']:
+            node['blocked'] = blocked = True
         roles = dict.fromkeys([task['assignee_id'], *task['collaborator_ids']], 'execute')
         paused_review = status == 'paused' and (task['fields'] or {}).get('_paused_from') == 'pending_review'
-        if status == 'pending_review' or paused_review:
+        if status == 'pending_review' or paused_review or node['needs_review']:
             # 建单人可能同时属于负责人和执行人。显式验收人优先，其他负责人不能覆盖执行工位。
             for owner in task['owner_ids']:
                 roles.setdefault(owner, 'review')

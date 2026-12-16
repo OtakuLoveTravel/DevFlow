@@ -4,19 +4,26 @@ import type {OfficeSnapshot,OfficeDesk} from '../office'
 import {locale} from '../i18n'
 import {statusLabel} from '../domain'
 const props=defineProps<{snapshot:OfficeSnapshot,desks:OfficeDesk[],projects:{id:string,name:string}[],lanes:boolean,positions?:boolean}>()
-defineEmits<{select:[id:string],open:[id:string]}>()
+const emit=defineEmits<{select:[id:string],open:[id:string,delivery?:string]}>()
+function openItem(item:{id:string,deliveryId?:string}){
+ if(item.deliveryId)emit('open',item.id,item.deliveryId)
+ else emit('open',item.id)
+}
 const en=computed(()=>locale.value==='en-US')
 const expanded=ref('')
 const day=(stamp:string)=>new Date(Date.parse(stamp)+28800000).toISOString().slice(0,10)
 const rows=computed(()=>props.desks.map(d=>{
  const active=[...(d.current?[d.current]:[]),...d.parallel??[]]
  const items=[...active,...d.queue,...d.waiting]
- const sent=props.snapshot.nodes.flatMap(n=>n.deliveries.filter(v=>v.from_id===d.id&&day(v.at)===day(props.snapshot.as_of)).map(v=>({...n,updated_at:v.at,number:n.number+' v'+v.version})))
+ const sent=props.snapshot.nodes.flatMap(n=>n.deliveries.filter(v=>v.from_id===d.id&&day(v.at)===day(props.snapshot.as_of)).map(v=>({...n,deliveryId:v.id,updated_at:v.at,number:n.number+' v'+v.version})))
  const groups=[active,d.queue,d.waiting.filter(i=>i.role==='review'),items.filter(i=>i.blocked),
   items.filter(i=>i.sessions?.some(s=>s.current&&s.state==='unknown')),sent]
  const latest=[...items,...sent].map(i=>i.updated_at).sort().pop()
  return {d,groups,latest,score:groups[3].length+groups[4].length}
 }).sort((a,b)=>b.score-a.score))
+function responsible(n:OfficeSnapshot['nodes'][number]) {
+ return n.job?.review&&n.job.root_id===n.id?n.acceptor_id:n.assignee_id
+}
 const jobs=computed(()=>{
  const byRoot=new Map<string,OfficeSnapshot['nodes']>()
  const nodes=new Map(props.snapshot.nodes.map(n=>[n.id,n]))
@@ -27,8 +34,8 @@ const jobs=computed(()=>{
   byRoot.get(root)!.push(n)
  }
  return [...byRoot].map(([id,list])=>({
-  root:nodes.get(id)!,list,passed:list.filter(n=>n.status==='accepted').length,
-  people:new Set(list.flatMap(n=>n.assignee_id?[n.assignee_id]:[])).size,
+  root:nodes.get(id)!,list,passed:list.filter(n=>n.status==='accepted'&&!n.needs_review).length,
+  people:new Set(list.map(responsible).filter(Boolean)).size,
   agents:list.filter(n=>n.mode==='ai'||n.mode==='hybrid').length
  }))
 })
@@ -55,8 +62,8 @@ const date=(stamp:string)=>new Date(stamp).toLocaleString(locale.value,{timeZone
     <div class="lane">
      <button v-for="n in flow.list" :key="n.id" @click="$emit('open',n.id)">
       <b>{{n.job?.name}}</b> · {{n.mode==='ai'?'AI':n.mode==='human'?(en?'Human':'真人'):(en?'Hybrid':'人机协作')}}<br>
-      {{n.position}} · {{names.get(n.assignee_id??'')||'—'}}<br>
-      {{n.number}} · {{statusLabel(n.status)}} · {{en?'Limit':'并发上限'}} {{n.job?.concurrency}}
+      {{n.position}} · {{names.get(responsible(n)??'')||'—'}}<br>
+      {{n.number}} · {{n.needs_review?(en?'Delivery needs review':'待复核交付'):statusLabel(n.status)}} · {{en?'Limit':'并发上限'}} {{n.job?.concurrency}}
       <strong v-if="n.job?.review">{{en?'Manual gate':'人工关口'}}</strong>
      </button>
     </div>
@@ -69,7 +76,7 @@ const date=(stamp:string)=>new Date(stamp).toLocaleString(locale.value,{timeZone
     <div class="lane">
      <button v-for="n in lane.nodes" :key="n.id" @click="$emit('open',n.id)">
       <b>{{n.number}}</b> · {{n.title}}<br>
-      {{statusLabel(n.status)}} · {{names.get((n.status==='pending_review'?n.acceptor_id:n.assignee_id)??'')||'—'}}
+      {{n.needs_review?(en?'Delivery needs review':'待复核交付'):statusLabel(n.status)}} · {{names.get((n.status==='pending_review'?n.acceptor_id:n.assignee_id)??'')||'—'}}
      </button>
     </div>
    </section>
@@ -87,7 +94,7 @@ const date=(stamp:string)=>new Date(stamp).toLocaleString(locale.value,{timeZone
     </tr>
     <template v-for="(group,i) in r.groups" :key="i">
      <tr v-if="expanded===r.d.id+'/'+i"><td colspan="8">
-      <button v-for="item in group" :key="item.number" @click="$emit('open',item.id)">{{item.number}} · {{item.title}} · {{date(item.updated_at)}}</button>
+      <button v-for="item in group" :key="item.number" @click="openItem(item)">{{item.number}} · {{item.title}} · {{date(item.updated_at)}}</button>
      </td></tr>
     </template>
    </tbody>

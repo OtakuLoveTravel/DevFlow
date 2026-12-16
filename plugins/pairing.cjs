@@ -8,6 +8,9 @@ const { spawn } = require('node:child_process')
 const { createHash, randomUUID } = require('node:crypto')
 const { setTimeout: wait } = require('node:timers/promises')
 const { client, base_url: base } = require('./platform.json')
+// Local client UI language only. No environment values are sent to the platform.
+const language = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale
+const ui = (zh,en) => /^en(?:[-_.]|$)/i.test(language) ? en : zh
 const home = path.join(os.homedir(), '.devflow')
 const root = path.join(home, 'plugins')
 const scope = client + '-' + createHash('sha256').update(base).digest('hex').slice(0, 20)
@@ -98,7 +101,7 @@ function openPage(url) {
   const [program, ...args] = process.platform === 'darwin' ? ['/usr/bin/open', url]
     : process.platform === 'win32' ? ['rundll32.exe', 'url.dll,FileProtocolHandler', url] : ['xdg-open', url]
   const child = spawn(program, args, {stdio:'ignore', detached:true, windowsHide:true})
-  child.on('error', () => console.error('请在浏览器中打开上方 DevFlow 授权页。'))
+  child.on('error', () => console.error(ui('请在浏览器中打开上方 DevFlow 授权页。','Open the DevFlow approval page above in your browser.')))
   child.unref()
 }
 
@@ -132,7 +135,8 @@ function save(token) {
 }
 
 function announce(info, callback) {
-  console.error('请在 10 分钟内打开 ' + info.url + ' ，核对设备码 ' + info.code + '，仅授权本人所选项目。')
+  console.error(ui('请在 10 分钟内打开 ' + info.url + ' ，核对设备码 ' + info.code + '，仅授权本人所选项目。',
+    'Within 10 minutes, open ' + info.url + ', verify device code ' + info.code + ' and choose the projects to authorize.'))
   callback?.(info)
 }
 
@@ -204,7 +208,7 @@ async function enroll({onPrompt, signal, open = openPage, renew = false} = {}) {
       if (result.status === 'expired') break
       if (result.status !== 'connected' || !result.token) throw Error('DEVFLOW_PAIRING_RETRY')
       save(result.token)
-      console.error('DevFlow 已完成授权。可在客户端查询我的任务。')
+      console.error(ui('DevFlow 已完成授权。可在客户端查询我的任务。','DevFlow connected. Ask the client to show your tasks.'))
       return
     }
     throw Error('DEVFLOW_PAIRING_EXPIRED')
@@ -214,4 +218,4 @@ async function enroll({onPrompt, signal, open = openPage, renew = false} = {}) {
   }
 }
 
-module.exports = { credential, setup, enroll }
+module.exports = { credential, setup, enroll, ui }

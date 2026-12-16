@@ -72,3 +72,23 @@ it('回放交接期间工位等待，领取后恢复工作',()=>{
  expect(historicalDesks(snap,'1')[0].waiting[0].transfer).toBe('ready')
  expect(historicalDesks(snap,'2')[0].current?.id).toBe('t')
 })
+
+it('回放按当时的优先级和到期日排队，阻塞、待认领和暂停验收不计入队列',()=>{
+ const after={status:'todo',executors:['a'],reviewers:['b'],blocked:false,priority:'normal'}
+ const nodes=[{due_date:'2026-12-31'},{due_date:'2026-12-17'},{priority:'urgent'},
+    {dependency_blocked:true},{needs_claim:true},{status:'paused',paused_review:true}].map((state,i)=>({
+   id:String(i),steps:[{id:String(i),at:String(i),after:{...after,...state}}]
+ }))
+ const desks=historicalDesks({desks:[{id:'a'},{id:'b'}],nodes} as unknown as OfficeSnapshot,'5')
+ expect(desks[0].queue.map(t=>t.id)).toEqual(['2','1','0'])
+ expect(desks[0].waiting.map(t=>t.id)).toEqual(['3','4','5'])
+ expect(desks[1].waiting[0].role).toBe('review')
+})
+it('辅助会话等待不会覆盖并行中的主会话，换尝试后旧信号失效',()=>{
+ const after={status:'in_progress',executors:['a'],reviewers:[],blocked:false,priority:'normal'}
+ const steps=['running','waiting','waiting'].map((state,i)=>({id:String(i),at:String(i),after,actor_id:'a',
+   signal:{state,session_alias:i===1?'B':'A',attempt_id:i===2?'new':'old',step_id:'audit'}}))
+ const snap={desks:[{id:'a'}],nodes:[{id:'t',steps}]} as unknown as OfficeSnapshot
+ expect(historicalDesks(snap,'1')[0].current?.sessions).toHaveLength(2)
+ expect(historicalDesks(snap,'2')[0].waiting[0].sessions).toHaveLength(1)
+})

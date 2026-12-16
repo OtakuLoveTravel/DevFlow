@@ -1,0 +1,20 @@
+{
+  "上次退回原因": "Previous return reason",
+  "这里没有交付记录，请打开任务核对详情。": "No delivery is shown here. Open the task to check the details.",
+  "查看说明和验证证据": "View summary and test evidence",
+  "执行可能消耗第三方额度，未上报费用不代表免费。": "Execution may use third-party credits. Charges can apply even if no cost is reported.",
+  "待领取": "Awaiting claim",
+  "待补充": "Needs setup",
+  "等待指定设备": "Awaiting device",
+  "需重新指定": "Reassign device",
+  "需刷新": "Refresh needed",
+  "未能核对设备指定或接力状态，请刷新后查看。": "Device assignment or relay status could not be verified. Refresh to check again.",
+  "设备尚未领取": "Device has not claimed this task",
+  "指定未生效": "Assignment unsuccessful",
+  "可重新指定设备，或取消指定后恢复自动领取。": "Choose a device again or cancel the assignment to allow automatic pickup.",
+  "上次记录已到期，请刷新确认最新进展。": "The last update has expired. Refresh to check progress.",
+  "已领取，等待首次进展。": "Claimed. Waiting for the first progress report.",
+  "领取有效期至": "Claim valid until",
+  "管理指定设备": "Manage assignment",
+  "设备在线只说明最近有连接。领取后有进展回报才显示执行中。": "Online means recently connected. Running requires a progress report after pickup."
+}

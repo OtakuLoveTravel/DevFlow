@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from task_center import restore_isolation
 from task_center.core.database import get_db
 from task_center.core.errors import AppError
 from task_center.core.security import get_principal
@@ -102,26 +103,6 @@ def _digest(conn):
     return result
 
 
-def _quarantine(conn):
-    # The restored database is offline. Never run a mail worker or claim tasks during validation.
-    statements = {
-        'task_intents': 'DELETE FROM task_intents WHERE consumed_at IS NULL',
-        'mcp_oauth_grants': 'DELETE FROM mcp_oauth_grants',
-        'agent_credentials': 'UPDATE agent_credentials SET active=0 WHERE active=1',
-        'task_leases': 'UPDATE task_leases SET active=0 WHERE active=1',
-        'agent_devices': 'UPDATE agent_devices SET enabled=0, paused=1 WHERE enabled=1',
-        'agent_run_requests': "UPDATE agent_run_requests SET status='cancelled' WHERE status IN ('pending','failed')",
-        'message_rules': 'UPDATE message_rules SET enabled=0 WHERE enabled=1',
-        'activity_sources': 'UPDATE activity_sources SET enabled=0 WHERE enabled=1',
-        'report_subscriptions': 'UPDATE report_subscriptions SET enabled=0 WHERE enabled=1',
-        'mail_accounts': "UPDATE mail_accounts SET status='disabled' WHERE status!='disabled'",
-        'notification_outbox': "UPDATE notification_outbox SET status='cancelled' WHERE status NOT IN ('sent','cancelled')",
-        'settings': "DELETE FROM settings WHERE key='recovery_points_v1'",
-    }
-    tables = {name for name, in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    return {table: conn.execute(sql).rowcount for table, sql in statements.items() if table in tables}
-
-
 def restore(source, target, upgrade=False, expected_hash=None):
     """Publish a new quarantined volume only after the whole drill passes."""
     source, target = Path(source).absolute(), Path(target).absolute()
@@ -143,7 +124,11 @@ def restore(source, target, upgrade=False, expected_hash=None):
         if upgrade:
             command.upgrade(config(database), 'head')
         with closing(sqlite3.connect(database)) as conn, conn:
-            result['quarantined'] = _quarantine(conn)
+            if upgrade:
+                # A migration may introduce new tables or enabled defaults.
+                for table, count in restore_isolation.isolate_copy(conn).items():
+                    counts = result['quarantined']
+                    counts[table] = counts.get(table, 0) + count
             ops._integrity(conn)
             result['business'] = _digest(conn)
             if expected != result['business']:

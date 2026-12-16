@@ -14,6 +14,19 @@ export function planTabs(plan:Row){
  return groups.filter(group=>group.rows.length||['open','done'].includes(group.key))
 }
 
+// 首次进入与切换日期时优先看本人选定的重点。主动切换页签后，刷新保留选择。
+export function defaultPlanTab(plan:Row):PlanTab{
+ if(plan.focus?.length&&planRows(plan,'focus').length)return 'focus'
+ if(plan.notes.length||plan.running.length)return 'open'
+ if(plan.review.length)return 'review'
+ return plan.waiting.length?'waiting':'open'
+}
+
+// 送验的执行人也能看到 pending_review。只有服务端的 review 清单表示轮到本人验收。
+export function myReviews(plan:Row){
+ return new Set<string>(plan.review.map((row:Row)=>row.id))
+}
+
 // Keep the server's ordering for equal deadlines. Pinning doesn't change a team's priorities.
 export function planRows(plan:Row,tab:PlanTab){
  const groups=planTabs(plan)
@@ -28,13 +41,13 @@ export function planRows(plan:Row,tab:PlanTab){
  return [...rows].sort((a,b)=>((positions.get(a.id)??3)-(positions.get(b.id)??3))||date(a).localeCompare(date(b)))
 }
 
-export function planDate(row:Row,tab:PlanTab,today:string){
+export function planDate(row:Row,tab:PlanTab,today:string,selected=today){
  if(tab==='done')return {text:'',late:false}
  const deferred=tab==='later'
  const key=deferred?row.day:row.due_date
  if(!key)return {text:'',late:false}
  const late=!deferred&&key<today
- const label=key===today?tr('今天','Today'):key===shiftDay(today,1)?tr('明天','Tomorrow'):
+ const label=selected===today&&key===today?tr('今天','Today'):selected===today&&key===shiftDay(today,1)?tr('明天','Tomorrow'):
    new Intl.DateTimeFormat(locale.value,{timeZone:'UTC',month:'short',day:'numeric',
      year:key.slice(0,4)===today.slice(0,4)?undefined:'numeric'}).format(new Date(key+'T00:00:00Z'))
  const prefix=late?tr('逾期 ','Overdue '):deferred?tr('延至 ','Until '):''

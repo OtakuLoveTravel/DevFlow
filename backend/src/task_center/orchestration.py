@@ -107,10 +107,17 @@ def instantiate(db, actor, root, version):
     return advance(db, actor, root)
 
 
-def dependency_states(db, run):
+def dependency_states(db, run, *, review_pending=False):
     """上游退回后，其下游旧验收不能越过新版成果。"""
     accepted, states = {}, {}
-    tasks = {key: db.get(Task, ident) for key, ident in run.children.items()}
+    rows = {task.id:task for task in db.scalars(select(Task).where(Task.id.in_(run.children.values())))}
+    tasks = {key:rows[ident] for key,ident in run.children.items()}
+    pending = [task.id for task in rows.values() if task.status=='pending_review'] if review_pending else []
+    submitted = {}
+    if pending:
+        from sqlalchemy import func
+        submitted = dict(db.execute(select(Delivery.task_id,func.max(Delivery.created_at))
+                         .where(Delivery.task_id.in_(pending)).group_by(Delivery.task_id)).all())
     for item in ordered(run.snapshot['nodes']):
         keys = item['after']
         if item.get('join') == 'any' and keys:
@@ -122,9 +129,13 @@ def dependency_states(db, run):
         accepted[item['id']] = (ok and not recycled(task) and task.status == 'accepted'
                                 and all(not tasks[k].accepted_at or (task.accepted_at or '') >= tasks[k].accepted_at
                                         for k in keys if accepted[k]))
+        stale = task.status == 'accepted' and not accepted[item['id']]
+        if review_pending and task.status == 'pending_review':
+            stale = (not ok or not submitted.get(task.id) or any(
+                (tasks[key].accepted_at or '') > submitted[task.id] for key in keys))
         states[item['id']] = dict(
             ready=ok, valid=accepted[item['id']],
-            needs_review=task.status == 'accepted' and not accepted[item['id']],
+            needs_review=stale,
             received=[k for k in keys if accepted[k]],
             missing=[k for k in keys if not accepted[k] and not (
                 item.get('join') == 'any' and tasks[k].status == 'cancelled')])
@@ -182,16 +193,12 @@ def summary(db, actor, root):
         return None
     service = TaskService(db, actor)
     rows = []
-    states = dependency_states(db, run)
+    states = dependency_states(db, run, review_pending=True)
     for n in run.snapshot['nodes']:
         task = service._load(run.children[n['id']])
         require(task.project_id == root.project_id and not recycled(task), 'FLOW_FORBIDDEN')
         delivery = db.scalar(select(Delivery).where(Delivery.task_id == task.id).order_by(Delivery.version.desc()))
         state = states[n['id']]
-        if task.status == 'pending_review':
-            state['needs_review'] = (not state['ready'] or not delivery or any(
-                (db.get(Task, run.children[key]).accepted_at or '') > delivery.created_at
-                for key in n['after']))
         rows.append(dict(id=task.id, number=task.number, title=task.title, status=task.status,
                          version=task.version, **state, join=n.get('join', 'all'), policy=execution_policy(db, task), blocked=bool(task.blocked_reason),
                          delivery_version=delivery.version if delivery else None, after=n['after'],
@@ -366,7 +373,7 @@ def intervene(db, actor, task, action, target, reason, checked, policy):
     return dict(state=event, attempt=policy['attempt'])
 
 
-def suggest_flow(db, actor, root, request_id, language):
+def suggest_flow(db, actor, root, request_id, language, *, reasons=None):
     """按项目内可用人员的技能和在办数量给出可编辑方案，验收人固定为根任务验收人。"""
     from sqlalchemy import func
     from task_center.flow_templates import SaveFlow, members
@@ -397,6 +404,9 @@ def suggest_flow(db, actor, root, request_id, language):
             return (not matches, load.get(user.id, 0), user.id != root.assignee_id, user.id)
         review = key == 'review'
         owner = root.acceptor_id if review else min(candidates, key=rank).id
+        if reasons is not None:
+            reasons[key] = dict(basis='reviewer' if review else 'skill' if not rank(people[owner])[0] else 'load',
+                                assigned=load.get(owner, 0))
         load[owner] = load.get(owner, 0) + 1
         nodes.append(dict(id=key, title=title, role=title, output=title, owner_id=owner,
                           mode='human' if review else 'hybrid', after=after, review=review,

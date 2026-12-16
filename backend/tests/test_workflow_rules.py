@@ -123,3 +123,32 @@ def test_digest_transports(monkeypatch, channel, host):
         return httpx.Response(200, json={'code':0} if channel == 'feishu' else {'errcode':0})
     monkeypatch.setattr(httpx.HTTPTransport, 'handle_request', simulate)
     assert send_summary(channel, 2)
+
+
+def test_due_rule_priorities_and_days_match_preview(mcp_db):
+    from task_center.workflow_rules import preview
+    from test_mcp import published_task
+    target = published_task(mcp_db, title='Important', priority='high')
+    published_task(mcp_db,title='Normal',priority='normal')
+    published_task(mcp_db,title='Later',priority='high',due_date='2027-01-01')
+    clock = datetime(2026,12,29,1,tzinfo=UTC)
+    with mcp_db['factory']() as db:
+        user = mcp_db['alice']
+        spec = RuleInput(project_id='p1',title='due',action='remind',trigger='due',lead_days=2,priority='high',mine=True)
+        assert [row['id'] for row in preview(db,user,spec,clock)['matches']] == [target['id']]
+        rule = save_rule(db,user,spec)
+        assert run_rule(db,rule.id,clock).tasks == {target['id']:target['version']}
+        assert run_rule(db,rule.id,clock) is None
+        assert not preview(db,mcp_db['admin'],spec,clock)['matches']
+
+
+def test_schedule_summary_links_match_selected_window(mcp_db):
+    from task_center.feature03 import schedule
+    from test_mcp import published_task
+    for title in ('one','two','three'):
+        published_task(mcp_db,title=title)
+    with mcp_db['factory']() as db:
+        result = schedule(db,mcp_db['admin'],'p1',start='2026-12-31',end='2026-12-31')
+        assert result['summary'] == dict(tasks=3,affected_tasks=3,owners=1,overlaps=3)
+        assert 'start=2026-12-31' in result['url']
+        assert all(len(d['task_ids'])==2 for d in result['conflict_details'])

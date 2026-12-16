@@ -39,6 +39,12 @@ const counts=computed(()=>{
   props.desks.reduce((n,d)=>n+d.queue.length,0),states.filter(s=>['waiting','review','unknown'].includes(s)).length,
   states.filter(s=>s==='idle').length]
 })
+function quantity(label:string,n:number,tasks=false){
+ const unit=en.value?(tasks?'task':'desk')+(n===1?'':'s'):tasks?'项':'工位'
+ return label+' '+n+' '+unit
+}
+const totals=computed(()=>(en.value?['Working','Delivering','Queued','Waiting or unavailable','On break']:['在做','交接','排队','等待或异常','摸鱼'])
+ .map((name,i)=>quantity(name,counts.value[i],i===2)))
 function compact(text:string,max:number){
  const chars=Array.from(text)
  let width=0
@@ -55,7 +61,7 @@ const badges=computed(()=>props.desks.map(desk=>{
  const receiving=active.value.some(t=>t.event.to_id===desk.id&&t.hand)
  const task=desk.current??desk.waiting.find(i=>i.transfer)??desk.waiting.find(i=>i.role==='review')??desk.queue[0]??desk.waiting[0]
  const client=task?.sessions?.find(s=>s.current)?.client
- const tool=props.masked?'DevFlow':task?.role==='review'?(en.value?'Reviewer':'验收人'):client?clients[client]??'Agent':task?.mode==='human'?'Web':task?.mode==='ai'?'AI':task?.mode==='hybrid'?(en.value?'Hybrid':'人机协作'):'—'
+ const tool=props.masked?'DevFlow':task?.role==='review'?(en.value?'Reviewer':'验收人'):client?clients[client]??'Agent':task?.mode==='human'?'Web':task?.mode==='ai'?'AI':task?.mode==='hybrid'?(en.value?'Hybrid':'人机协作'):''
  const transfer=task?.transfer
  const idle=state==='idle'&&!trip&&!receiving
  const on=!transfer&&state==='typing'&&!trip&&!receiving
@@ -69,7 +75,7 @@ const badges=computed(()=>props.desks.map(desk=>{
    task?task.number+' '+(transfer?task.title:step||task.title):idle?(en.value?'No tasks':'暂无任务'):(en.value?'No visible work':'无可见在办')
  const name=props.masked||task?.role==='review'||!task?.position?desk.name:desk.name+' · '+task.position
  const count=labels.value.queue+' '+desk.queue.length
- const hint=[name,status,title===status?'':title,count,labels.value.waiting+' '+desk.waiting.length,tool].filter(Boolean).join(' · ')
+ const hint=[name,status,title===status?'':title,quantity(labels.value.queue,desk.queue.length,true),quantity(labels.value.waiting,desk.waiting.length,true),tool].filter(Boolean).join(' · ')
  return {desk,state,trip,idle,on,warn,status,title,name,count,hint,tool,
   ink:warn?'#9b441e':on?'#00635a':idle?'#64497a':'#195a75',
   fill:warn?'#fff0ce':on?'#c2f6de':idle?'#f4e8ff':'#d5edf6'}
@@ -140,7 +146,7 @@ onUnmounted(()=>{
 <template>
  <section class="of-scene" :class="{'of-paused':paused}">
   <div class="of-tools">
-   <strong v-if="desks.length">{{(en?['Working','Delivering','Queued','Waiting or unavailable','On break']:['在做','交接','排队','等待或异常','摸鱼']).map((s,i)=>s+' '+counts[i]).join('　')}}</strong>
+   <strong v-if="desks.length"><span v-for="(item,i) in totals" :key="i">{{item}}</span></strong>
    <span v-else>{{labels.empty}}</span>
    <template v-if="!reduced&&desks.length">
     <button type="button" @click="paused=!paused">{{paused?labels.play:labels.pause}}</button>
@@ -170,19 +176,10 @@ onUnmounted(()=>{
        <g v-if="b&&!b.trip" :class="{typing:b.on}" v-html="seatArt[i].sitting"/>
        <g v-html="b?.on?seatArt[i].lit:seatArt[i].table"/>
        <template v-if="b">
-        <text y="50" fill="#fff6de" font-size="13">{{compact(b.tool,9)}}<tspan v-if="b.desk.parallel?.length"> · +{{b.desk.parallel.length}} {{en?'active':'并行'}}</tspan></text>
+        <text v-if="b.tool||b.desk.parallel?.length" y="50" fill="#fff6de" font-size="13">{{compact(b.tool,9)}}<tspan v-if="b.desk.parallel?.length">{{b.tool?' · ':''}}+{{b.desk.parallel.length}} {{en?'active':'并行'}}</tspan></text>
         <g v-if="!b.trip" :class="{typing:b.on}" fill="#ffd1a5">
          <ellipse class="arm a0" cx="-25" cy="-7" rx="7" ry="5"/>
          <ellipse class="arm a1" cx="3" cy="-7" rx="7" ry="5"/>
-        </g>
-        <g :transform="y===164&&active.some(t=>t.room===room-1&&Math.abs(t.x-x)<157&&t.y>214&&t.y<375)?'translate(0 -211)':undefined">
-        <rect v-if="b.desk.id===selected" x="-115" y="58" width="230" height="60" fill="#245866" rx="12"/>
-        <rect x="-112" y="61" width="224" height="54" :fill="b.fill" rx="10"/>
-        <text x="-59" y="82" fill="#1b3443" font-size="14">{{compact(b.name,6.6)}}</text>
-        <text x="15" y="82" :fill="b.ink" :font-size="en?10:13">{{compact(b.status,en?5.8:4)}}</text>
-        <rect x="52" y="65" width="54" height="22" :fill="b.desk.queue.length?'#23556a':'#ffffffaa'" rx="7"/>
-        <text x="79" y="81" :font-size="en?10:13" :fill="b.desk.queue.length?'white':b.ink">{{compact(b.count,en?5:4)}}</text>
-        <text class="of-task" y="104" font-size="15" :fill="b.ink">{{compact(b.title,14)}}</text>
         </g>
         <g v-if="!masked&&acceptedBy===b.desk.id" transform="translate(-59 -62)">
          <rect x="-40" y="-14" width="80" height="26" rx="13" fill="#00635a"/>
@@ -206,6 +203,19 @@ onUnmounted(()=>{
        <text v-if="t.progress>.57" y="10" font-size="13" fill="#315653">✓</text>
       </g>
      </g>
+     <g class="of-badges">
+      <g v-for="(b,i) in badges.slice((room-1)*5,room*5)" :key="b.desk.id"
+       :opacity="matches&&!matches.includes(b.desk.id) ? .32 : 1"
+       :transform="'translate('+seats[i][0]+' '+seats[i][1]+')'">
+        <rect v-if="b.desk.id===selected" x="-115" y="58" width="230" height="60" fill="#245866" rx="12"/>
+        <rect x="-112" y="61" width="224" height="54" :fill="b.fill" rx="10"/>
+        <text x="-59" y="82" fill="#1b3443" font-size="14">{{compact(b.name,6.6)}}</text>
+        <text x="15" y="82" :fill="b.ink" :font-size="en?10:13">{{compact(b.status,en?5.8:4)}}</text>
+        <rect x="52" y="65" width="54" height="22" :fill="b.desk.queue.length?'#23556a':'#ffffffaa'" rx="7"/>
+        <text x="79" y="81" :font-size="en?10:13" :fill="b.desk.queue.length?'white':b.ink">{{compact(b.count,en?5:4)}}</text>
+        <text class="of-task" y="104" font-size="15" :fill="b.ink">{{compact(b.title,14)}}</text>
+      </g>
+     </g>
     </svg>
     <button v-for="(b,i) in badges.slice((room-1)*5,room*5)" :key="b.desk.id"
      type="button" class="of-seat" :data-id="masked?undefined:b.desk.id" :data-state="b.state" :disabled="masked||historyMode" :title="b.hint"
@@ -222,7 +232,9 @@ onUnmounted(()=>{
 <style scoped>
 .of-scene{border-color:#dfe7e4;border-radius:6px;color:#1d302c;font:inherit}
 .of-tools{padding:8px 12px;line-height:1.5;color:#667772;font-size:13px}
-.of-tools strong{font-weight:500;color:#1d302c;flex:1 1 300px}
+.of-tools strong{font-weight:500;color:#1d302c;flex:1 1 300px;display:flex;flex-wrap:wrap;gap:2px 14px}
+.of-tools strong span{white-space:nowrap}
+@media(max-width:560px){.of-tools strong{font-size:12px;gap:2px 10px}}
 .of-tools button{border-radius:6px;border-color:#dfe7e4;color:#166553;padding:4px 10px}
 .of-banner{font-size:13px;line-height:1.5;padding:6px 12px;text-align:left;font-weight:500;background:#166553;color:white}
 .of-scroll{overscroll-behavior-inline:contain}

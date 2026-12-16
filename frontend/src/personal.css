@@ -5,7 +5,11 @@
 .personal-plan .paper { padding:12px 0; border-top:1px solid var(--line); margin-block:8px; }
 .personal-plan .bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 .personal-plan :where(h2,h3,strong) { flex:1 1 200px; }
-.personal-plan fieldset { border:0; margin:0; padding:0; }
+.personal-plan fieldset { border:0; margin:0; padding:0;min-inline-size:0; }
+.personal-plan .paper,.personal-plan .paper>label,.personal-plan .day-row form fieldset{grid-template-columns:minmax(0,1fr)}
+.personal-plan .paper textarea{display:block;width:100%;min-height:84px;resize:vertical;line-height:1.6}
+.personal-plan .paper textarea:focus{border-color:#166553;outline:2px solid #166553;outline-offset:-2px}
+.personal-plan>[role=alert],.personal-plan>[role=status]{margin:0 0 12px;max-width:100%;line-height:1.6}
 .personal-plan article { border-top:1px solid var(--el-border-color-lighter); padding-block:12px; }
 .personal-plan :where(input,select,textarea,button):not(.el-input__inner,.el-button) { box-sizing:border-box; padding:5px 10px; border:1px solid var(--el-border-color); font:inherit; color:inherit; background:var(--el-bg-color); border-radius:6px; max-width:100%; min-width:0; min-height:32px; }
 .personal-plan :where(button,summary) { cursor:pointer; }
@@ -47,6 +51,7 @@
 .personal-plan .carry{margin:8px 0}
 .personal-plan .carry button{flex-shrink:0}
 .personal-plan .carry small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.personal-plan .load-warning{margin-left:auto;padding:6px 0;white-space:nowrap}
 .personal-plan .plan-tabs{gap:22px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .feature-workspace .daily-tools.personal-plan .plan-tabs button.bare[aria-pressed]{
  border-radius:0;border-bottom:2px solid transparent;padding:9px 0;gap:6px;white-space:nowrap
@@ -73,8 +78,8 @@
  text-decoration:underline;color:var(--accent);background:none
 }
 .feature-workspace .daily-tools.personal-plan .complete .day-item .subject{color:var(--muted)}
-.feature-workspace .daily-tools.personal-plan .day-item button.bare.priority{color:#8b9c97;font-size:18px}
-.feature-workspace .daily-tools.personal-plan .day-item button.bare.priority.picked{color:#ac7004;font-size:21px}
+.feature-workspace .daily-tools.personal-plan .day-item button.bare.plan-star{color:#8b9c97;font-size:18px}
+.feature-workspace .daily-tools.personal-plan .day-item button.bare.plan-star.picked{color:#ac7004;font-size:21px}
 .feature-workspace .daily-tools.personal-plan .day-item button.item-more{color:#657872;font-size:17px}
 .feature-workspace .daily-tools.personal-plan .day-item small{font-size:12px;color:#687a74;line-height:1.5}
 .personal-plan .day-item time{flex-shrink:0;color:#5d6c67;font-size:13px;font-variant-numeric:tabular-nums}

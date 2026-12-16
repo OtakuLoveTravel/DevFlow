@@ -1,0 +1,6 @@
+{
+  "本页任务的接力": "Relays for listed tasks",
+  "暂时无法读取待验收任务，请刷新重试。": "Could not load tasks for review. Refresh to retry.",
+  "暂时无法读取执行任务，请刷新重试。": "Could not load your tasks. Refresh to retry.",
+  "暂时无法读取接力记录，请刷新重试。": "Could not load relay history. Refresh to retry."
+}

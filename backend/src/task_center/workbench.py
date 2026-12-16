@@ -409,6 +409,14 @@ def _validate(db, intent, actor):
         raise AppError('VERSION_CONFLICT','任务已更新，请刷新后重新操作',409)
     if intent.action == 'authorize_relay':
         codex_relay.validate_target(db,key,actor,task)
+        # 创建票据时尚未写入接力记录。后续查看与消费必须仍绑定原任务、设备和凭证。
+        relay = codex_relay.by_intent(db,intent)
+        if relay:
+            codex_relay.require(relay.user_id == actor.id and relay.credential_id == key.id
+                                and relay.task_id == task.id and relay.project_id == task.project_id
+                                and relay.version == intent.expected_version and relay.expires_at == intent.expires_at
+                                and codex_relay.state(db,relay) == 'pending')
+            codex_relay.check_device(db,key,relay.device_id)
         if 'set_ai_execution' not in row['allowed_actions']:
             raise AppError('FORBIDDEN','本人不能授权该任务',403)
     elif intent.action in ('start_here','resume_here'):
@@ -480,9 +488,28 @@ def create_intent(db, credential, actor, args, token):
     return dict(id=ident,url=url,task_id=intent.task_id,action=intent.action,expires_at=intent.expires_at,**extra)
 
 
+def _browser_intent(db, actor, ident, *, by_relay):
+    if actor.agent_id:
+        raise AppError('FORBIDDEN','仅限本人网页登录确认',403)
+    if not by_relay:
+        return db.get(TaskIntent,_hash(ident))
+    return db.scalar(select(TaskIntent).join(CodexRelay,CodexRelay.intent_digest==TaskIntent.digest)
+                     .where(CodexRelay.id==ident, CodexRelay.user_id==actor.id,
+                            TaskIntent.user_id==actor.id, TaskIntent.action=='authorize_relay'))
+
+
 @router.get('/intents/{ident}')
 def read_intent(ident: str, actor=Depends(get_principal),db=Depends(get_db)):
-    intent = db.get(TaskIntent,_hash(ident))
+    return _read_intent(db,actor,ident,by_relay=False)
+
+
+@router.get('/relays/{relay_id}/review')
+def review_relay(relay_id: str, actor=Depends(get_principal),db=Depends(get_db)):
+    return _read_intent(db,actor,relay_id,by_relay=True)
+
+
+def _read_intent(db,actor,ident,*,by_relay):
+    intent = _browser_intent(db,actor,ident,by_relay=by_relay)
     task, delivery = _validate(db,intent,actor)
     relay = None
     if intent.action == 'resume_here':
@@ -510,9 +537,18 @@ class Decision(BaseModel):
 
 @router.post('/intents/{ident}/confirm')
 def confirm(ident: str, data: Decision, actor=Depends(get_principal),db=Depends(get_db)):
+    return _confirm_intent(db,actor,ident,data,by_relay=False)
+
+
+@router.post('/relays/{relay_id}/review/confirm')
+def confirm_relay(relay_id: str, data: Decision, actor=Depends(get_principal),db=Depends(get_db)):
+    return _confirm_intent(db,actor,relay_id,data,by_relay=True)
+
+
+def _confirm_intent(db,actor,ident,data,*,by_relay):
     service = TaskService(db,actor)
     service.write_lock()
-    intent = db.get(TaskIntent,_hash(ident))
+    intent = _browser_intent(db,actor,ident,by_relay=by_relay)
     _validate(db,intent,actor)
     payload = dict(expected_version=intent.expected_version)
     action = intent.action
@@ -559,9 +595,25 @@ def confirm(ident: str, data: Decision, actor=Depends(get_principal),db=Depends(
 
 
 @router.get('/relays')
-def relays(actor=Depends(get_principal),db=Depends(get_db)):
+def relays(actor=Depends(get_principal),db=Depends(get_db),include_pending: bool=False):
     service = TaskService(db,actor)
     items,history = [],[]
+    if include_pending:
+        if actor.agent_id:
+            raise AppError('FORBIDDEN','仅限本人网页登录确认',403)
+        pending = select(CodexRelay,TaskIntent).join(TaskIntent,TaskIntent.digest==CodexRelay.intent_digest).where(
+            CodexRelay.user_id==actor.id, CodexRelay.state=='pending', CodexRelay.expires_at>now(),
+            TaskIntent.user_id==actor.id, TaskIntent.action=='authorize_relay',
+            TaskIntent.consumed_at.is_(None), TaskIntent.expires_at>now()).order_by(CodexRelay.created_at.desc())
+        for relay,intent in db.execute(pending):
+            try:
+                task,_ = _validate(db,intent,actor)
+            except AppError:
+                # 项目、版本、设备及执行条件可能在发起后改变，失效请求不进入待确认列表。
+                continue
+            items.append(dict(codex_relay.public(db,relay),number=task['number'],title=task['title'],
+                              device_name=db.get(devices.Device,relay.device_id).name,
+                              created_at=relay.created_at,acceptor_id=task['acceptor_id']))
     for row,task in db.execute(select(CodexRelay,Task).join(Task,Task.id==CodexRelay.task_id).where(
             CodexRelay.user_id==actor.id, CodexRelay.state!='pending',
             CodexRelay.project_id==Task.project_id).order_by(CodexRelay.created_at.desc())):

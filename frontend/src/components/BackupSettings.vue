@@ -28,6 +28,14 @@ type Drill={backup_id:string;business:Record<string,{count:number;sha256:string}
 const recovery=shallowRef<Recovery|null>(null),drill=shallowRef<Drill|null>(null)
 const keep=ref(3)
 const en=computed(()=>locale.value==='en-US')
+const isolatedItems:Record<string,[string,string]>={
+ agent_credentials:['插件凭证','Plugin credentials'],agent_devices:['设备','Devices'],task_leases:['执行租约','Leases'],
+ agent_run_requests:['派单','Dispatches'],codex_relays:['Codex 接力授权','Codex relay grants'],
+ task_intents:['待确认操作','Pending confirmations'],mcp_oauth_grants:['OAuth 授权','OAuth grants'],
+ message_rules:['消息规则','Message rules'],activity_sources:['开发活动来源','Activity sources'],
+ report_subscriptions:['报告订阅','Report subscriptions'],mail_accounts:['发信账号','Mail accounts'],
+ notification_outbox:['发件队列','Outbox']
+}
 async function checkRecovery(action:'check'|'create'|'preview',id=''){
  if(!admin.value||locked.value)return
  checking.value=true
@@ -180,10 +188,10 @@ onMounted(refresh)
     </dd></div>
     <div><dt>{{ t('导入原件') }}</dt><dd>{{latest.imports??'—'}} {{ t('份') }}</dd></div>
    </dl>
-   <el-button type="primary" plain :disabled="locked" @click="selectedId=latest.id">{{ t('恢复备份') }}</el-button>
+   <el-button type="primary" plain :disabled="locked" @click="selectedId=latest.id">{{ t('隔离试恢复') }}</el-button>
   </article>
   <div v-else class="empty-backup" role="status">{{busy==='load'?t('正在加载最新备份…'):busy==='create'?t('正在创建备份…'):t('暂无应用备份。点击「创建在线备份」保存数据库、附件和导入原件。')}}</div>
-  <p v-if="latest">{{ t('点「恢复」可校验并试恢复到隔离目录。正式恢复需要管理员停服操作。') }}</p>
+  <p v-if="latest">{{ t('校验和试恢复只在隔离目录进行，不会替换当前数据。正式切换需管理员另行停服操作。') }}</p>
   <section class="recovery-panel">
    <h3>{{en?'Recovery points and upgrade checks':'恢复点与升级自检'}}</h3>
    <p>{{en?'Separate from the latest backup. Copy the entire point to private storage and keep its manifest hash separately.':'恢复点独立于最新备份。请将 recovery/编号 整个目录另存到私有存储，并单独保管清单摘要。'}}</p>
@@ -197,11 +205,17 @@ onMounted(refresh)
     <el-button :disabled="locked||!keep||!recovery.space_ready" @click="checkRecovery('create')">{{en?'Create and keep latest '+keep:'创建并保留最近 '+keep+' 份'}}</el-button>
     <article v-for="point in recovery.points" :key="point.id">
      <strong>{{fmtDate(point.created_at)}} · {{bytes(point.bytes)}}</strong>
-     <el-button :disabled="locked" @click="checkRecovery('preview',point.id)">{{en?'Verify isolated copy':'隔离试恢复'}}</el-button>
+     <el-button :disabled="locked" @click="checkRecovery('preview',point.id)">{{t('隔离试恢复')}}</el-button>
      <code>{{point.id}}</code><code>SHA-256 · {{point.manifest_sha256}}</code>
      <div v-if="drill?.backup_id===point.id" role="status">
       <p>{{en?'Counts and hashes match. The isolated copy was removed.':'数量与摘要一致，隔离副本已清理。'}}</p>
       <code v-for="(data,name) in drill.business" :key="name">{{name}} · {{data.count}} · {{data.sha256}}</code>
+      <details v-if="drill.quarantined">
+       <summary>{{en?'Records disabled or removed in the isolated copy':'查看隔离副本中停用或清除的记录数量'}}</summary>
+       <ul><template v-for="(label,key) in isolatedItems" :key="key">
+        <li v-if="key in drill.quarantined">{{label[en?1:0]}} · {{drill.quarantined[key]}}</li>
+       </template></ul>
+      </details>
       <p>{{en?'Before cutover, recheck mail, schedules, devices, leases and plugin credentials.':'正式切换前请复核邮件、计划任务、设备、租约和插件凭证。'}}</p>
      </div>
     </article>

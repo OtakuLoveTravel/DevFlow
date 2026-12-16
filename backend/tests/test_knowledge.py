@@ -123,3 +123,24 @@ def test_accepted_delivery_prefill_and_retraction(mcp_db):
         db.delete(db.get(TaskReview,'r'))
         db.flush()
         assert not invoke(db,mcp_db['alice'],'search_knowledge',dict(project_id='p1'))['items']
+
+
+def test_stale_case_can_be_rebuilt_without_leaking_previous_text(mcp_db):
+    with mcp_db['factory']() as db:
+        task = Task(id='t',project_id='p1',owner_team_id='team1',title='导出数据乱码',number='N',
+                    created_by='alice',status='accepted',fields={'actual':'编码异常','cause':'旧规则'})
+        db.add(task)
+        db.flush()
+        def call(name,**data):
+            return invoke(db,mcp_db['alice'],name,dict(project_id='p1',**data))
+        assert call('search_similar_tasks',query='导出乱码')['items'][0]['number']=='N'
+        saved = call('save_knowledge_draft',request_id='one',source_id='t',source_version=1,
+                     symptom='旧现象',cause='旧原因',solution='旧方案',verification='旧验证',caution='备份',applies='v1')
+        task.version=2
+        db.flush()
+        assert not call('knowledge_inbox')['items']
+        prepared = call('prepare_knowledge',source_id='t',source_version=2)
+        assert prepared['previous']==saved['id'] and '旧方案' not in str(prepared)
+        assert prepared['symptom']=='编码异常'
+        prepared.update(solution='新方案',verification='验证',caution='备份',applies='v2')
+        assert call('save_knowledge_draft',request_id='two',source_id='t',source_version=2,**prepared)['version']==2

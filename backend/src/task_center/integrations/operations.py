@@ -330,14 +330,15 @@ def restore_backup(backup_dir, target_dir):
             if "export_jobs" in tables:
                 connection.execute("UPDATE export_jobs SET status='pending',storage_key='',locked_until=NULL,"
                                    "error='' WHERE status IN ('complete','running')")
-            # Do not resurrect retired browser sessions or single-use codes. There
-            # are no older backup directories in this newly restored volume.
-            for table in ("backup_manifests", "web_sessions", "email_verifications"):
-                if table in tables:
-                    connection.execute(f"DELETE FROM {table}")
+            if "backup_manifests" in tables:
+                connection.execute("DELETE FROM backup_manifests")
+            # Apply the same rules even when called from the legacy offline CLI.
+            from task_center.restore_isolation import isolate_copy
+            quarantined = isolate_copy(connection)
+            _integrity(connection)
         os.replace(stage, target)
     return {"restored": True, "files": len(manifest["files"]), "import_sources": len(sources),
-            "backup_id": manifest["id"]}
+            "backup_id": manifest["id"], "quarantined": quarantined}
 
 
 def _selected(db, root, backup_id):

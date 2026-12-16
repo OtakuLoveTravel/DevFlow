@@ -131,3 +131,26 @@ describe('总览用同一份任务处理到期和最近动态',()=>{
   app.unmount()
  })
 })
+
+it('主管按本人管理范围汇总协调，不重复计算逾期且受阻的任务，查看交付不直接发起验收',async()=>{
+ const {mount,store}=setup()
+ store.projectId='';store.customerId=''
+ const normal={...task('a'),id:'normal',owner_ids:['person'],due_date:'2026-12-20'}
+ const review={...normal,id:'review',acceptor_id:'manager',status:'pending_review',allowed_actions:['accept','reject']}
+ const tasks=[normal,{...normal,id:'blocked',blocked_reason:'等待测试',due_date:'2026-12-10'},review,
+  {...review,id:'readonly',allowed_actions:[]},{...normal,id:'outside',project_id:'outside',blocked_reason:'other'}]
+ const {state,app}=mount(RoleWorkbench,{organization:false,tasks,asOf,loading:false})
+ expect(state.view).toBe('project')
+ expect(state.needsReview).toBe(1)
+ expect(ids(state.needsCoordination).sort()).toEqual(['blocked','readonly','review'])
+ state.pickGroup('需要协调')
+ expect(ids(state.filtered).sort()).toEqual(['blocked','readonly','review'])
+ state.view='review'
+ await flush()
+ expect(ids(state.filtered)).toEqual(['review'])
+ await state.handle(review)
+ expect(state.selected).toBe('review')
+ expect(state.action).toBe('deliveries')
+ expect(fetch).not.toHaveBeenCalled()
+ app.unmount()
+})

@@ -7,7 +7,7 @@ from task_center.core.security import principal_for_user
 from task_center.models import User, WebSession, Task, Delivery, ProjectMember
 from task_center.devices import Device, RunRequest
 from task_center.entrypoints.mcp.models import AgentCredential, TaskLease
-from task_center.integrations.records import ReportSubscription, Notification
+from task_center.integrations.records import ReportSubscription, Notification, MailAccount
 from test_extended import ext_ctx, ext_draft
 
 
@@ -37,6 +37,39 @@ def setup_job(ctx):
                 Notification(id='mail', dedupe_key='key', recipient='a@test', subject='subject', body='body', status='pending')])
     db.commit()
     return db, principal_for_user(admin), tid
+
+
+def test_admin_can_match_revocations_to_tasks_without_private_device_or_mail_data(ext_ctx):
+    db, actor, tid = setup_job(ext_ctx)
+    device = db.get(Device, 'device')
+    device.name = '/Users/alice/private-computer'
+    device.version = 'sensitive-build'
+    db.add(MailAccount(id='mail-id-private', owner_id='alice', email='a@test',
+                       encrypted_secret='never-show', name='sender-private'))
+    db.flush()
+    item = db.get(Notification, 'mail')
+    item.task_id, item.account_id = tid, 'mail-id-private'
+    db.get(ReportSubscription, 'sub').subject_user_ids = ['alice']
+    db.commit()
+    plan = flow.preview_offboarding(db, actor, 'alice')
+    number = db.get(Task, tid).number
+    detail = plan['impact']
+    assert detail['devices'] == [{'client': 'codex', 'mode': 'automatic', 'credential': 1}]
+    assert detail['credentials'][0]['project_count'] == 1
+    assert detail['leases'][0]['task_number'] == detail['dispatches'][0]['task_number'] == number
+    assert detail['leases'][0]['credential'] == detail['dispatches'][0]['device'] == 1
+    assert detail['subscriptions'][0]['recipients'] == 1
+    assert detail['notifications'] == [dict(status='pending', sender=1, task_number=number, count=1)]
+    for secret in ('a@test', 'sensitive', 'private', 'never-show', 'subject', 'body', 'secret', '/Users'):
+        assert secret not in str(detail)
+    device.last_seen_at = '2027'
+    db.commit()
+    assert flow.preview_offboarding(db, actor, 'alice')['preview_version'] == plan['preview_version']
+    db.get(RunRequest, 'r').status = 'failed'
+    db.commit()
+    with pytest.raises(AppError) as err:
+        flow.confirm_offboarding(db, actor, 'alice', 'recheck', plan['preview_version'], {tid: 'bob'})
+    assert err.value.status == 409
 
 
 def test_inactive_account_independent_token_and_replay(ext_ctx):
@@ -258,3 +291,49 @@ def test_activity_sources_are_revoked_only_for_departing_owner(ext_ctx):
     assert result['status'] == 'complete'
     assert not db.get(Source, 'alice').enabled
     assert db.get(Source, 'bob').enabled
+
+
+def test_relay_scope_review_revoke_and_recheck(ext_ctx):
+    from task_center.workbench_models import CodexRelay, TaskIntent
+    from task_center.oauth_models import OAuthGrant
+    db, actor, tid = setup_job(ext_ctx)
+    device = db.get(Device, 'device')
+    device.enabled, device.mode = False, 'interactive'
+    for state in ['pending', 'authorized', 'running', 'submitted']:
+        db.add(CodexRelay(id=state, intent_digest=state, task_id=tid, user_id='alice', project_id='project',
+                          credential_id='c', device_id='device', version=1, branch='test', revision='test',
+                          sessions=['private-session'], state=state, created_at='2026', expires_at='2099'))
+    db.add(TaskIntent(digest='pending', request_hash='secret-request', parameters_hash='hash',
+                      credential_id='c', user_id='alice', task_id=tid, action='authorize_relay',
+                      expected_version=1, expires_at='2099'))
+    db.add(OAuthGrant(code_hash='secret-code', client_id='test', redirect_uri='test', resource='test',
+                      challenge='test', user_id='alice', session_hash='hash', scopes=[], projects=[], expires_at='2099'))
+    db.commit()
+    plan = flow.preview_offboarding(db, actor, 'alice')
+    assert plan['counts']['devices'] == 1
+    assert plan['counts']['relays'] == 3 and plan['counts']['intents'] == plan['counts']['oauth'] == 1
+    assert 'private-session' not in str(plan) and 'secret-' not in str(plan)
+    db.get(CodexRelay, 'authorized').state = 'launching'
+    db.commit()
+    with pytest.raises(AppError, match='清单'):
+        flow.confirm_offboarding(db, actor, 'alice', 'relay', plan['preview_version'], {tid:'bob'})
+    plan = flow.preview_offboarding(db, actor, 'alice')
+    result = flow.confirm_offboarding(db, actor, 'alice', 'relay', plan['preview_version'], {tid:'bob'})
+    assert result['status'] == 'complete' and result['completed'][-1] == 'verify'
+    assert not any(flow.preview_offboarding(db, actor, 'alice')['counts'].values())
+    assert db.get(Device, 'device').paused
+    assert db.get(CodexRelay, 'submitted').state == 'submitted'
+    assert db.get(CodexRelay, 'authorized').state == 'revoked'
+
+
+def test_residual_access_never_reports_complete(ext_ctx, monkeypatch):
+    db, actor, tid = setup_job(ext_ctx)
+    revoke = flow._revoke
+    def residual(*args):
+        revoke(*args)
+        db.get(Device, 'device').enabled = True
+    monkeypatch.setattr(flow, '_revoke', residual)
+    plan = flow.preview_offboarding(db, actor, 'alice')
+    result = flow.confirm_offboarding(db, actor, 'alice', 'partial', plan['preview_version'], {tid:'bob'})
+    assert result['status'] == 'retry' and result['pending'] == ['verify']
+    assert not db.get(AgentCredential, 'c').active

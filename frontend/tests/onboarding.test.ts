@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest'
-import {entryState, projectMatch, shiftDay, saveLocal, restoreLocal, recognize, moveFocus, safeIntent} from '../src/personal'
+import {draftPreset,entryState, projectMatch, shiftDay, saveLocal, restoreLocal, recognize, moveFocus, safeIntent} from '../src/personal'
 
 describe('个人工作台',()=>{
  it('首次、跳过、老用户及无权限、空项目',()=>{
@@ -46,4 +46,49 @@ it('只启用本地识别，设备拒绝后走文本回退',()=>{
   recognize({SpeechRecognition},'zh-CN',append,fail)
   expect(fail).toHaveBeenCalledOnce()
   expect(append).not.toHaveBeenCalled()
+})
+
+it('切换登录后旧的加密保存不可覆盖当前会话的草稿',async()=>{
+  const store=new Map<string,string>()
+  const storage={getItem:(k:string)=>store.get(k)??null,setItem:(k:string,v:string)=>store.set(k,v)}
+  await saveLocal(storage,'next','new')
+  let current=true
+  const pending=saveLocal(storage,'old','stale',()=>current)
+  current=false
+  await pending
+  expect(await restoreLocal(storage,'next')).toBe('new')
+})
+
+it('收起后丢弃迟到的语音结果和取消错误',()=>{
+  const append=vi.fn(),fail=vi.fn(),abort=vi.fn()
+  let engine:any
+  class SpeechRecognition {
+    processLocally=false
+    start(){engine=this}
+    abort=abort
+  }
+  const recorder=recognize({SpeechRecognition},'zh-CN',append,fail)
+  expect(engine.processLocally).toBe(true)
+  engine.onresult({results:[[{transcript:'initial'}]]})
+  recorder?.abort()
+  recorder?.abort()
+  engine.onresult({results:[[{transcript:'late'}]]})
+  engine.onerror()
+  expect(append).toHaveBeenCalledExactlyOnceWith('initial')
+  expect(abort).toHaveBeenCalledOnce()
+  expect(fail).not.toHaveBeenCalled()
+})
+
+it('跨日拖放丢弃失效项，项目名称匹配忽略大小写',()=>{
+  expect(moveFocus(['a','b'],'stale',1)).toEqual(['a','b'])
+  expect(moveFocus(['a','b'],'b',-1)).toEqual(['a','b'])
+  expect(projectMatch([{id:'one',name:'MyProject'}],'myproject issue')).toBe('one')
+})
+
+it('研发与实施视图只推荐项目允许的草稿类型',()=>{
+  const types=[{id:'development'},{id:'ticket'}]
+  expect(draftPreset('development',types)).toBe('development')
+  expect(draftPreset('delivery',types)).toBe('ticket')
+  expect(draftPreset('delivery',types.slice(0,1))).toBe('')
+  expect(draftPreset('personal',types)).toBe('')
 })

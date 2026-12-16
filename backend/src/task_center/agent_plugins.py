@@ -14,7 +14,7 @@ CLIENTS = {'codex.zip': 'codex', 'claude.mcpb': 'claude',
            'codebuddy-ide.zip': 'codebuddy-ide', 'codebuddy.zip': 'codebuddy', 'cursor.zip': 'cursor'}
 LABELS = {'codex': 'Codex', 'claude': 'Claude Desktop', 'codebuddy-ide': 'CodeBuddy IDE',
           'codebuddy': 'CodeBuddy Code CLI', 'cursor': 'Cursor（实验性本地 MCP）'}
-VERSION = '2.1.1'
+VERSION = '2.1.4'
 
 
 def plugin_origin(base_url: str) -> str:
@@ -38,6 +38,13 @@ def _package(client: str, base: str) -> dict[str, str]:
     instructions = _source('instructions.md').replace('@BASE@', base)
     if client == 'codex':
         instructions = _source('codex-relay.md').replace('@BASE@', base) + '\n' + instructions
+    else:
+        instructions += (
+            '\n本连接不支持 Codex 自动接力。仅按工具清单和单项授权操作。没有卡片时用文字回答并提供工作台链接。\n'
+            'Reply in the user’s language. Use get_workbench when available. On older connections, '
+            'use list_my_tasks only if offered. Without cards, summarize task number, title, status, due date '
+            f'and next step in text. [Open DevFlow]({base}/automation). '
+            'Never claim automatically or start successor sessions. Ask the user to confirm task actions in DevFlow.\n')
     files = {
         prefix + 'skills/devflow/references/delivery-review.md': (
             ROOT.parent/'skills/devflow-task-worker/references/delivery-review.md').read_text(encoding='utf-8'),
@@ -49,10 +56,12 @@ def _package(client: str, base: str) -> dict[str, str]:
     }
     manifest = dict(name='devflow', version=VERSION, description='查询、创建和处理 DevFlow 任务',
                     author={'name': 'DevFlow'})
+    if client != 'codex':
+        manifest['description'] += ' · View and manage your DevFlow tasks'
     if client == 'claude':
         files['manifest.json'] = {
             **manifest, 'manifest_version': '0.3', 'display_name': 'DevFlow',
-            'long_description': f'连接 {base}。首次启用会打开 DevFlow 授权页。核对设备码并选择项目，不需要输入密钥。',
+            'long_description': f'连接 {base}。首次启用会打开 DevFlow 授权页。核对设备码并选择项目，不需要输入密钥。 Verify the device code and choose projects in the browser. No key is needed.',
             'tools_generated': True,
             'server': {'type': 'node', 'entry_point': 'bridge.cjs', 'mcp_config': {
                 'command': 'node', 'args': ['${__dirname}/bridge.cjs']}},
@@ -111,6 +120,21 @@ def _package(client: str, base: str) -> dict[str, str]:
 首次打开时在浏览器核对本机发起的请求，选择允许访问的项目。只读为默认权限，创建草稿可选。凭证有效期 90 天。无需手工创建或粘贴密钥。
 
 连接后可询问「打开我的任务」，或访问 {base}/automation 。{relay_note}断开时在平台吊销对应凭证，并在宿主卸载插件。
+'''
+    if client != 'codex':
+        install_en = {
+            'claude': 'Open the .mcpb in Claude Desktop and confirm installation.',
+            'cursor': 'Experimental local MCP for Cursor. No background execution. Restart Cursor after installation.',
+            'codebuddy-ide': 'Restart CodeBuddy IDE after installation. The optional sidebar uses the same pairing.',
+            'codebuddy': 'Start CodeBuddy Code CLI in a new session. Use the text view if cards are unavailable.',
+        }
+        files['README.md'] += f'''
+## Getting started
+
+{install_en[client]} Verify the source at {base}. Use HTTPS outside trusted local networks.
+Open DevFlow in the client. If no browser opens, ask for connect_devflow. Check the device code, choose projects and confirm only the access you need. Never paste keys in chat.
+Ask "Show my tasks". If cards are unavailable, ask for a text summary or open {base}/automation.
+This connection cannot start automatic handoffs. To disconnect, revoke this device in DevFlow before removing the plugin.
 '''
     contents = {name: json.dumps(value, ensure_ascii=False, indent=2) if isinstance(value, dict) else value
                 for name, value in files.items()}

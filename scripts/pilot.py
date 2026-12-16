@@ -48,14 +48,14 @@ def main():
         parser.error('试用环境需 python-dotenv >= 1.2 以关闭 .env 加载')
     root = ROOT/'.agent-tmp/pilot'
     root.mkdir(parents=True, exist_ok=True)
-    folder = tempfile.mkdtemp(dir=root, prefix='trial-')
-    print('本机演示 http://127.0.0.1:18736/office · Ctrl+C 停止，下次启动使用全新数据', flush=True)
+    print('本机演示 · 以 Uvicorn 启动成功后显示的地址为准，打开 /office · Ctrl+C 停止并清理本次数据', flush=True)
     command = [sys.executable, '-m', 'uvicorn', 'task_center.main:app', '--host',
-               '127.0.0.1', '--port', '18736', '--no-access-log']
-    try:
-        return subprocess.call(command, cwd=ROOT, env=environment(folder))
-    except KeyboardInterrupt:
-        return 130
+               '127.0.0.1', '--port', '0', '--no-access-log']
+    with tempfile.TemporaryDirectory(dir=root, prefix='trial-') as folder:
+        try:
+            return subprocess.call(command, cwd=ROOT, env=environment(folder))
+        except KeyboardInterrupt:
+            return 130
 
 
 if __name__ == '__main__':

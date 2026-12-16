@@ -136,3 +136,45 @@ def test_conditional_instantiation_and_required_inputs(mcp_db):
         db.get(Task,ids['frontend']).status='accepted'
         db.commit()
     assert act(mcp_db,root,action='advance')['published']==[ids['test']]
+
+
+def test_controlled_conditions_and_inactive_candidates(mcp_db):
+    from task_center.models import User
+    with mcp_db['factory']() as db:
+        actor = mcp_db['admin']
+        db.add(Task(id='t',project_id='p1',owner_team_id='team1',title='demo',number='N',
+                    assignee_id='alice',created_by='admin',status='todo',acceptor_id='admin'))
+        db.get(User,'alice').active = False
+        db.flush()
+        a = dict(id='a',title='文件',role='整理',output='文档',owner_id='alice')
+        end = dict(id='end',title='验收',role='主管',owner_id='admin',output='结论',
+                   after=['a'],review=True)
+        def simulate(nodes):
+            return invoke(db,actor,'simulate_flow',dict(project_id='p1',task_id='t',nodes=nodes))
+        plan = simulate([a,end])
+        assert 'a:owner' in plan['gaps'] and 'alice' not in plan['candidates']['a']
+        for nodes in [[dict(a,condition=dict(field='priority',value='hgh')),end],
+                      [dict(end,after=[])]]:
+            with pytest.raises(AppError):
+                simulate(nodes)
+
+
+def test_mcp_finds_active_flow_version_and_prepares_only_authorized_sources(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch, issue_credential
+    with mcp_db['factory']() as db:
+        db.add(Task(id='src',project_id='p1',owner_team_id='team1',title='已验收',number='TT',
+                    created_by='alice',status='accepted',assignee_id='alice'))
+        db.flush()
+        a=dict(id='a',title='整理',role='助理',output='纪要',owner_id='alice')
+        end=dict(id='b',title='验收',role='主管',output='评语',owner_id='admin',review=True,after=['a'])
+        saved=invoke(db,mcp_db['admin'],'save_flow',dict(project_id='p1',request_id='new',nodes=[a,end],name='演示'))
+        token=issue_credential(db,mcp_db['admin'],dict(user_id='alice',name='plan',project_ids=['p1'],
+                                                       scopes=['tasks:manage','tasks:read']))['token']
+        db.commit()
+    assert dispatch(token,'list_flow_templates',dict(project_id='p1'))['data']['items']==[
+        dict(template_version=saved['id'],name='演示',version=1)]
+    assert dispatch(token,'prepare_knowledge',dict(project_id='p1',source_id='src',source_version=1))['data']['symptom']=='已验收'
+    with pytest.raises(AppError):
+        dispatch(token,'list_flow_templates',dict(project_id='p2'))
+    with pytest.raises(AppError):
+        dispatch(token,'prepare_knowledge',dict(project_id='p2',source_id='src',source_version=1))

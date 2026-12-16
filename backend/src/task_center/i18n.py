@@ -19,6 +19,17 @@ def negotiate(header: str) -> str:
 
 
 _MESSAGES = {
+    '图片过大，请裁剪后重试': 'The image is too large. Crop it and try again.',
+    '请使用 PNG 或 JPEG 截图': 'Use a PNG or JPEG screenshot.',
+    '录音文件为空或超过 10 MiB': 'The audio file is empty or exceeds 10 MiB.',
+    '需要 5 分钟以内的单声道 16 kHz、16 位 PCM WAV 文件': 'Choose a mono 16 kHz, 16-bit PCM WAV file of up to five minutes.',
+    '录音不完整，请重新选择原文件': 'The recording is incomplete. Select the original file again.',
+    '未启用本地识别，请手动补充文字': 'Local recognition is off. Enter the text manually.',
+    '未启用本地语音识别，请粘贴转写': 'Local speech recognition is off. Paste a transcript.',
+    '识别服务忙，请稍后重试': 'Recognition is busy. Try again in a moment.',
+    '识别内容过长，请分段处理': 'Too much text was detected. Process smaller sections.',
+    '本地识别失败，请检查文件格式或手动补充文字': 'Local recognition failed. Check the file format or enter the text manually.',
+    '此客户端版本暂未提供，请刷新列表': 'This desktop version is unavailable. Refresh the download list.',
     '请先登录': 'Please sign in.',
     '账号已禁用': 'Your account is disabled.',
     '账号或密码错误': 'Incorrect username or password.',

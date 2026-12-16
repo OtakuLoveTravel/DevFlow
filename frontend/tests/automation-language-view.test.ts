@@ -25,3 +25,38 @@ it('中英切换后工作台日期和按钮跟随语言，名称和退回原文�
   expect(toggle).toContain(english?'简体中文':'English')
  }
 })
+
+it('按任务状态区分送验、验收和退回，展开能阅读完整证据，保留原文',async()=>{
+ const summary='完整交付原文'.repeat(60)
+ const delivery={version:2,created_at:'2026-12-16T00:10:00Z',summary,test_evidence:'验证原文',
+  reviews:[{result:'accept',reviewer_id:'reviewer',created_at:'2026-12-16T00:30:00Z'}]}
+ const {useWorkspace}=await import('../src/stores/workspace')
+ for(const language of ['zh-CN','en-US'] as const){
+  locale.value=language
+  const {t}=await import('../src/i18n')
+  const pinia=createPinia()
+  useWorkspace(pinia).users=[{id:'reviewer',name:'Reviewer'}]
+  const original=await import('../src/automation')
+  const stub=vi.spyOn(original,'useAutomationData')
+  try{
+   for(const status of ['pending_review','accepted','in_progress']){
+    stub.mockReturnValue({value:{items:[{id:'t',status,title:'Test',type:'development',delivery,return_reason:'意见原文',
+      allowed_actions:status==='accepted'?['return_accepted']:[]}],counts:{},as_of:'2026-12-16T01:00:00Z'}} as any)
+    const html=await renderToString(createSSRApp(WorkbenchRows,{view:status==='in_progress'?'created':'review'}).use(pinia))
+    expect(html).toContain(summary)
+    expect(html).toContain('验证原文')
+    expect(html).toContain('意见原文')
+    if(status==='accepted'){
+     expect(html).toContain('Reviewer')
+     expect(html).toContain('2026-12-16 08:30:00')
+     expect(html).toContain(t('验收后退回'))
+     expect(html).not.toContain(t('已完成'))
+    }else{
+     expect(html).not.toContain('Reviewer')
+     expect(html).not.toContain(t('验收后退回'))
+    }
+    if(language==='en-US')expect(html.replaceAll(summary,'').replaceAll('验证原文','').replaceAll('意见原文','')).not.toMatch(/[一-龥]/)
+   }
+  }finally{stub.mockRestore()}
+ }
+})

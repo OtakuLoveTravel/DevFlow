@@ -1,6 +1,7 @@
 from datetime import datetime
 
 import pytest
+from sqlalchemy import select
 
 from task_center.core.errors import AppError
 from task_center.core.security import principal_for_user
@@ -210,3 +211,46 @@ def test_public_tray_requires_recorded_unassigned_route(ext_ctx):
     result = build_team_flow(db, principal_for_user(admin))
     assert [e['to_id'] for e in result['handoffs']] == ['@inbox']
     assert '@inbox' not in desks(result)
+
+
+def test_office_after_protects_hidden_dependency_and_freezes_queue(ext_ctx):
+    from task_center.services import TaskService
+    from task_center.models import TaskEvent
+    db, admin, *_ = ext_ctx
+    actor = principal_for_user(admin)
+    db.add_all([task('private-root', type='development'),task('dep', type='bug', due_date='2026-12-20')])
+    db.flush()
+    db.add(TaskDependency(task_id='dep',depends_on_id='private-root'))
+    db.flush()
+    service = TaskService(db,actor)
+    service._event(db.get(Task,'dep'),'publish')
+    db.commit()
+    stored = db.scalar(select(TaskEvent).where(TaskEvent.task_id=='dep')).details
+    assert 'private-root' not in str(stored)
+    # 兼容来源不明的旧快照时，仍不透传未授权的历史依赖或备注。
+    row = db.scalar(select(TaskEvent).where(TaskEvent.task_id=='dep'))
+    row.details = dict(stored,office_after=dict(stored['office_after'],dependency_ids=['private-root']))
+    db.commit()
+    data = build_team_flow(db, actor, task_types=['bug'])
+    state = data['nodes'][0]['steps'][0]['after']
+    assert state['dependency_blocked'] and state['due_date']=='2026-12-20'
+    assert 'private-root' not in str(data)
+
+
+def test_decisions_join_same_task_visible_version_only(ext_ctx):
+    from task_center.models import TaskEvent
+    db,admin,*_ = ext_ctx
+    db.add(task('doc','accepted',acceptor_id='bob'))
+    db.flush()
+    db.add_all([Delivery(id='v1', task_id='doc', version=1, created_by='alice'),
+                Delivery(id='v2', task_id='doc', version=2, created_by='alice'),
+                TaskEvent(task_id='doc', action='reject', actor_id='bob',
+                          details={'delivery_id':'v1', 'receiver_id':'alice', 'reason':'private note'}),
+                TaskEvent(task_id='doc', action='accept', actor_id='bob',details={'delivery_id':'v2'})])
+    db.commit()
+    result = build_team_flow(db,principal_for_user(admin))
+    node = result['nodes'][0]
+    assert [d['decisions'][0]['action'] for d in node['deliveries']]==['reject','accept']
+    assert next(e for e in result['handoffs'] if e['kind']=='reject')['version']==1
+    assert next(s for s in node['steps'] if s['action']=='accept')['delivery_version']==2
+    assert 'private note' not in str(result)

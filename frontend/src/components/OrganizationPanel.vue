@@ -15,6 +15,11 @@ import {sortedTableRows} from '../composables/tableSort'
 const store=useWorkspace(),tab=ref('users'),dialog=ref(''),saving=ref(false),form=reactive<Row>({}),editing=ref(''),availability=ref<Row[]>([]),relation=ref(''),related=ref<Row|null>(null)
 const readOnly=computed(()=>!store.user||store.user.role==='viewer')
 const admin=computed(()=>store.user?.role==='admin')
+const sections=computed(()=>[
+ ['overview',t('协作概览')],['users',t('成员档案')],...(admin.value?[['offboarding',t('权限与离职')]]:[]),
+ ['teams',t('团队')],['projects',t('项目与授权')],['templates',t('字段模板')],['milestones',t('里程碑')],['availability',t('可用性')]
+])
+watch(admin,allowed=>{if(!allowed&&tab.value==='offboarding')tab.value='users'})
 const originalEntity=ref<Row|null>(null)
 const senderInvalid=ref(false)
 const statusBusy=ref('')
@@ -220,7 +225,14 @@ async function inviteTeam(){
 }
 onMounted(refresh)
 </script>
-<template><div class="panel list-workspace organization-panel"><Offboarding v-if="tab==='users'&&admin" style="max-height:50%;overflow:auto;flex-shrink:0"/><el-tabs v-model="tab"><el-tab-pane :label="t('协作概览')" name="overview"/><el-tab-pane :label="t('成员档案')" name="users"/><el-tab-pane :label="t('团队')" name="teams"/><el-tab-pane :label="t('项目与授权')" name="projects"/><el-tab-pane :label="t('字段模板')" name="templates"/><el-tab-pane :label="t('里程碑')" name="milestones"/><el-tab-pane :label="t('可用性')" name="availability"/></el-tabs><div v-if="tab==='overview'" style="min-height:0;overflow:auto;flex:1"><Dashboard organization/></div><template v-else><div v-if="tab!=='customers'" class="section-toolbar" :class="{'project-toolbar':tab==='projects'}"><div><h3>{{titles[tab]}}
+<template><div class="panel list-workspace organization-panel">
+ <el-tabs class="org-tabs" v-model="tab">
+  <el-tab-pane v-for="[key,label] in sections" :key="key" :label="label" :name="key"/>
+ </el-tabs>
+ <select class="org-sections" v-model="tab" :aria-label="t('团队与项目')">
+  <option v-for="[key,label] in sections" :key="key" :value="key">{{label}}</option>
+ </select>
+ <div v-if="tab==='overview'" style="min-height:0;overflow:auto;flex:1"><Dashboard organization/></div><Offboarding v-else-if="tab==='offboarding'&&admin" :key="store.user?.id"/><template v-else><div v-if="tab!=='customers'" class="section-toolbar" :class="{'project-toolbar':tab==='projects'}"><div><h3>{{titles[tab]}}
  <button v-if="tab==='projects'" class="creation-sort" type="button" @click="toggleProjectSort"
   :aria-label="projectNewestFirst?t('创建时间降序，切换为升序'):t('创建时间升序，切换为降序')">
   {{ t('创建时间') }} <span aria-hidden="true">{{projectNewestFirst?'↓':'↑'}}</span>
@@ -317,6 +329,11 @@ onMounted(refresh)
 <el-dialog :model-value="!!resetSecret" :title="resetName+t(' · 临时密码')" width="540px" :close-on-click-modal="false" @close="resetSecret=''"><el-alert :title="t('临时密码仅在此显示一次，请妥善交付本人。首次登录必须修改。')" type="warning" :closable="false"/><el-input :model-value="resetSecret" readonly class="spaced-input"/></el-dialog></template>
 
 <style scoped>
+.org-sections{display:none}
+@media(max-width:760px){
+ .organization-panel>.org-tabs{display:none}
+ .org-sections{display:block;flex:none;margin:10px 0;padding:7px 10px;border:1px solid var(--el-border-color);border-radius:4px;background:#fff;color:inherit;font:inherit;max-width:100%}
+}
 .organization-panel>.section-toolbar{padding-inline:0;margin-bottom:6px}
 .organization-panel>.el-pagination{padding-inline:0;flex-wrap:wrap;row-gap:6px}
 @media(min-width:901px){.project-repository{grid-column:span 2}}

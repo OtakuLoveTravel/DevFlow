@@ -10,12 +10,12 @@
 <div class="actions"><a class="cta" href="#trial">搭建本机体验</a><a href="office-handoff.png">查看工位交接</a><a href="office-replay.png">查看回放</a></div>
 <video controls preload="none" playsinline poster="office-design-case.png" src="devflow-demo.webm" aria-label="90 秒合成数据演示"></video>
 <small>90 秒模拟演示 · 画面和记录均为合成数据 · <a href="demo-script.md">阅读分镜</a></small>
-<section class="grid" id="trial"><article><h2>01　启动试用</h2><p>管理员按<a href="../getting-started.md">安装指南</a>准备仓库依赖和前端构建。在仓库根目录执行 <code>.venv/bin/python scripts/pilot.py</code>。每次重启自动创建新试用库。</p><a href="pilot.md">账号、重置与管理员指引</a></article>
+<section class="grid" id="trial"><article><h2>01　启动试用</h2><p>管理员按<a href="../getting-started.md">安装指南</a>准备仓库依赖和前端构建。在仓库根目录执行 <code>.venv/bin/python scripts/pilot.py</code>。仅在本机运行，退出时清理本次试用库。</p><a href="pilot.md">账号、重置与管理员指引</a></article>
 <article><h2>02　创建第一单</h2><p>在今日计划记录私人速记。转为团队草稿前删去私人内容，确认项目、负责人、截止日和验收标准，保存后再发布。</p><a href="result-02.md">个人入门与手机使用</a></article>
-<article><h2>03　跟踪交付</h2><p>从收件箱进入任务，核对交付证据。切换虚拟办公室查看工位与等待项。未接入的会话无法上报进度。</p><a href="contract-03.md">收件箱和排期</a></article></section>
-<h2 id="plugins">插件 2.0.2 · 四类客户端</h2>
-<p>Codex、Claude Desktop、CodeBuddy IDE 与 CLI 可申请读取、草稿和受控执行权限。Cursor 仍在试验，仅支持查询及可选草稿。实际宿主兼容性需逐端核验。</p>
-<div class="actions"><a href="../agent-plugins.md">安装与配对</a><a href="client-matrix.md">版本能力和已知限制</a><a href="progress.md">实现与评审记录</a><a href="../devflow-product-design.md">路线图</a></div>
+<article><h2>03　跟踪交付</h2><p>从「消息与待办」进入任务，核对交付证据。切换虚拟办公室查看工位与等待项。未接入的会话无法上报进度。</p><a href="contract-03.md">收件箱和排期</a></article></section>
+<h2 id="plugins">插件 2.1.4 · 四类客户端</h2>
+<p>Codex、Claude Desktop、CodeBuddy IDE 与 CLI 可申请读取、草稿和受控执行权限。Cursor 仍在试验，仅支持查询及可选草稿。安装页显示可用版本和权限。旧版本验收结果不代表已在当前宿主复验。</p>
+<div class="actions"><a href="../agent-plugins.md">安装与配对</a><a href="client-matrix.md">历史版本验收与已知限制</a><a href="progress.md">实现与评审记录</a><a href="../devflow-product-design.md">路线图</a></div>
 <h2 id="help">帮助与反馈</h2>
 <details><summary>为什么工位显示状态未知？</summary><p>检查授权范围、会话信号和最后更新时间。状态未知无法推断个人是否在工作。工位展示仅用于协调任务。</p></details>
 <details><summary>如何保护团队隐私？</summary><p>仅使用合成数据试用，试用库勿接生产服务。最小化客户端权限，禁止录入私聊、密钥和客户资料。人员变更按<a href="offboarding.md">离职清单</a>复核。</p></details>

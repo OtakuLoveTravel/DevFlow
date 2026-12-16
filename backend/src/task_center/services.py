@@ -645,8 +645,15 @@ class TaskService:
             # 仅保存历史分工与状态，不复制工时内容、文件或会话原文。
             executors = list(self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id == task.id)))
             reviewers = list(self.db.scalars(select(TaskOwner.user_id).where(TaskOwner.task_id == task.id)))
+            # 任务事件也供受限成员读取。只冻结当时是否被前置阻塞，不存前置编号或标题。
+            unresolved = task.status == 'todo' and bool(self.db.scalar(
+                select(TaskDependency.id).join(Task, Task.id == TaskDependency.depends_on_id)
+                .where(TaskDependency.task_id == task.id, Task.status != 'accepted').limit(1)))
             payload['office_after'] = dict(
-                status=task.status, priority=task.priority, blocked=bool(task.blocked_reason),
+                status=task.status, priority=task.priority, progress=task.progress, blocked=bool(task.blocked_reason),
+                dependency_blocked=unresolved, due_date=task.due_date, created_at=task.created_at,
+                needs_claim=task.status == 'todo' and not task.assignee_id,
+                paused_review=task.status == 'paused' and (task.fields or {}).get('_paused_from') == 'pending_review',
                 executors=list(filter(None, [task.assignee_id, *executors])),
                 reviewers=list(filter(None, [task.acceptor_id, *reviewers])))
         if self.actor.agent_id:payload['agent_id']=self.actor.agent_id

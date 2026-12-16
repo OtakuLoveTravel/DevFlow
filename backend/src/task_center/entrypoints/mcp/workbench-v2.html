@@ -120,6 +120,7 @@ footer{justify-content:space-between;padding-top:7px}
 <nav id="filters" aria-label="按状态筛选"></nav>
 <div id="chart" aria-label="任务分布" hidden></div>
 <div id="notice" role="status" aria-live="polite"></div>
+<div class="quiet" id="fallback"></div>
 <main aria-label="任务列表"><p class="quiet">正在读取任务…</p></main>
 <footer><time id="time"></time><button id="more" hidden>下一页</button><a id="site" target="_blank" rel="noopener noreferrer">在平台打开</a></footer>
 <script>
@@ -127,9 +128,72 @@ footer{justify-content:space-between;padding-top:7px}
 const config=__DEVFLOW_HOST__
 const $=id=>document.getElementById(id)
 const list=document.querySelector('main')
-const names={ready:'可执行',missing:'缺条件',claimed:'已领取',running:'执行中',blocked:'受阻',review:'待验收',peer:'他人已领',all:'全部',draft:'草稿',todo:'待执行',in_progress:'执行中',pending_review:'待验收',accepted:'已验收',completed:'已验收',cancelled:'已取消',paused:'已暂停'}
-const kinds={ticket:'工单',bug:'缺陷',development:'开发任务',document:'文件任务',requirement:'需求'}
-const verbs={start_here:'在此对话处理',update_progress:'回报进度',submit_result:'送验',renew_claim:'续期',release_claim:'释放任务',publish:'发布',authorize:'授权执行',revoke:'撤销授权',accept:'验收通过',reject:'退回',return_accepted:'退回返工',create:'创建',start:'开始',progress:'进展',submit:'送验',pause:'暂停',resume:'恢复',reassign:'改派',release:'上线',record_test:'测试'}
+// Only localize built-in UI strings. Never rewrite titles, notes, evidence or project names.
+let english=false
+const ui=(zh,en)=>english?en:zh
+const advertised=name=>!Array.isArray(config.tools)||config.tools.includes(name)
+const staticLabels={
+  "我的任务 · DevFlow": "My tasks · DevFlow",
+  "工作台视图": "Workbench views",
+  "我执行": "Assigned to me",
+  "我创建": "Created by me",
+  "我验收": "I review",
+  "刷新": "Refresh",
+  "新增任务": "New task",
+  "工作助手": "Quick tools",
+  "工作助手详情": "Tool details",
+  "新建草稿": "New draft",
+  "项目": "Project",
+  "客户": "Customer",
+  "团队": "Team",
+  "类型": "Type",
+  "执行人": "Assignee",
+  "验收人": "Reviewer",
+  "截止日期": "Due date",
+  "任务标题，每行一条，最多 50 条": "Task titles, one per line, up to 50",
+  "完成要求": "Acceptance criteria",
+  "交付物": "Deliverable",
+  "核对草稿": "Review drafts",
+  "预览草稿": "Preview drafts",
+  "继续编辑": "Edit",
+  "取消": "Cancel",
+  "按项目筛选": "Filter by project",
+  "全部项目": "All projects",
+  "按客户筛选": "Filter by customer",
+  "全部客户": "All customers",
+  "标题或编号": "Title or number",
+  "搜索任务": "Search tasks",
+  "查询": "Search",
+  "重置": "Reset",
+  "按状态筛选": "Filter by status",
+  "任务分布": "Task distribution",
+  "任务列表": "Task list",
+  "正在读取任务…": "Loading tasks…",
+  "下一页": "Next",
+  "在平台打开": "Open DevFlow"
+}
+// Keep references to the original shell only. RPC results are always rendered verbatim.
+const shell=[]
+for(const el of document.querySelectorAll('title,header *,nav,form *,main,main p,footer *,#toolbox,#chart')){
+  for(const text of el.childNodes)if(text.nodeType===3&&Object.hasOwn(staticLabels,text.data))shell.push([text,text.data])
+  for(const key of ['aria-label','placeholder']){
+    const attr=el.getAttributeNode(key)
+    if(attr&&Object.hasOwn(staticLabels,attr.value))shell.push([attr,attr.value])
+  }
+}
+function localize(language){
+  english=/^en(?:[-_]|$)/i.test(language||'')
+  document.documentElement.lang=english?'en-US':'zh-CN'
+  for(const [target,label] of shell)target.nodeValue=ui(label,staticLabels[label])
+  $('site').replaceWith(Object.assign(link(ui('在平台打开','Open DevFlow'),config.base+'/automation'),{id:'site'}))
+  names=statusNames();kinds=taskKinds();verbs=actionNames()
+  shortcuts=quickTools();relayLabels=relayNames()
+}
+let names,kinds,verbs,shortcuts,relayLabels
+
+const statusNames=()=>({ready:ui('可执行','Ready'),missing:ui('缺条件','Needs setup'),claimed:ui('已领取','Claimed'),running:ui('执行中','Running'),blocked:ui('受阻','Blocked'),review:ui('待验收','Awaiting review'),peer:ui('他人已领','Claimed by another session'),all:ui('全部','All'),draft:ui('草稿','Draft'),todo:ui('待执行','To do'),in_progress:ui('执行中','Running'),pending_review:ui('待验收','Awaiting review'),accepted:ui('已验收','Accepted'),completed:ui('已验收','Accepted'),cancelled:ui('已取消','Cancelled'),paused:ui('已暂停','Paused')})
+const taskKinds=()=>({ticket:ui('工单','Ticket'),bug:ui('缺陷','Bug'),development:ui('开发任务','Development'),document:ui('文件任务','File task'),requirement:ui('需求','Requirement')})
+const actionNames=()=>({start_here:ui('在此对话处理','Start in this chat'),update_progress:ui('回报进度','Update progress'),submit_result:ui('送验','Submit for review'),renew_claim:ui('续期','Extend'),release_claim:ui('释放任务','Release task'),publish:ui('发布','Publish'),authorize:ui('授权执行','Authorize execution'),revoke:ui('撤销授权','Revoke access'),accept:ui('验收通过','Accept'),reject:ui('退回','Return'),return_accepted:ui('退回返工','Return for revision'),create:ui('创建','Create'),start:ui('开始','Start'),progress:ui('进展','Progress'),submit:ui('送验','Submit for review'),pause:ui('暂停','Pause'),resume:ui('恢复','Resume'),reassign:ui('改派','Reassign'),release:ui('上线','Release'),record_test:ui('测试','Test')})
 const pending=new Map(),attempts=new Map()
 let serial=0,cap={},canCall=false,items=[],query={view:'execute'},cursor=null,counts={},generation=0
 let projects=[],choicesVersion=0,preview=null,writing=false,initialized=false
@@ -173,10 +237,10 @@ function rpc(method,params){
   return new Promise((resolve,reject)=>{
     const id=++serial
     const timeout=params?.name==='upload_output'&&params.arguments?.final?180000:30000
-    const timer=setTimeout(()=>{pending.delete(id);reject(Error('响应超时，请刷新核对结果后重试。'))},timeout)
+    const timer=setTimeout(()=>{pending.delete(id);reject(Error(ui('响应超时，请刷新核对结果后重试。','Request timed out. Refresh to check the result before retrying.')))},timeout)
     pending.set(id,msg=>{
       clearTimeout(timer)
-      if(msg.error)reject(Error(msg.error.message||'宿主未完成请求'))
+      if(msg.error)reject(Error(msg.error.message||ui('宿主未完成请求','The host did not complete the request.')))
       else resolve(msg.result)
     })
     send({id,method,params})
@@ -184,7 +248,7 @@ function rpc(method,params){
 }
 function read(result){
   const body=result?.structuredContent
-  if(result?.isError||!body?.ok)throw Object.assign(Error(body?.message||'操作未完成，请核对权限后刷新。'),{code:body?.code})
+  if(result?.isError||!body?.ok)throw Object.assign(Error((!english||!/[一-鿿]/.test(body?.message))&&body?.message||ui('操作未完成，请核对权限后刷新。','Unable to complete the action. Check access and refresh.')),{code:body?.code})
   return body.data
 }
 async function call(name,args){return read(await rpc('tools/call',{name,arguments:args}))}
@@ -207,33 +271,32 @@ function link(text,url){
     e.preventDefault()
     try{
       if((await rpc('ui/open-link',{url}))?.isError)throw Error()
-    }catch{report('宿主未能打开链接，请复制链接地址到浏览器。',true)}
+    }catch{report(ui('宿主未能打开链接，请复制链接地址到浏览器。','Copy the link and open it in your browser.'),true)}
   }
   return a
 }
-$('site').replaceWith(Object.assign(link('在平台打开',config.base+'/automation'),{id:'site'}))
 function options(sel,rows,empty,auto=false){
   sel.replaceChildren(new Option(empty,''))
   for(const item of rows)sel.add(new Option(item.name,item.id))
   if(auto&&rows.length===1)sel.selectedIndex=1
 }
 // Only expose capabilities advertised by this credential. Opening a card is read-only.
-const shortcuts=[
-  ['get_today_plan','今日任务','今天先做哪三件事？含本人私有速记，请勿转发。'],
-  ['get_notifications','收件提醒','哪些任务等我验收，哪些需要协调？'],
-  ['get_handoff','交接状态','查看本机最近 20 张任务的接力回执，或查询我有权查看的交接记录。不会领取任务。'],
-  ['extract_material','材料提取','粘贴获准使用的纪要，提取行动项和依赖。不会创建任务。'],
-  ['get_daily_report','开发活动','按北京时间查看本人当天的活动证据，区分送验与验收。'],
-  ['get_integration_capabilities','集成状态','核对这个插件能帮你做哪些事。每张任务仍按当前授权执行。']
-]
-const relayLabels={authorized:'等待自动领取',running:'执行中',frozen:'等待停机',ready:'等待接力',launching:'等待后继会话领取',submitted:'已送验',released:'已释放',revoked:'已撤销',expired:'已过期',stale:'任务已变更'}
+const quickTools=()=>([
+  ['get_today_plan',ui('今日任务','Today'),ui('今天先做哪三件事？含本人私有速记，请勿转发。','Which three tasks should I start with? Includes private notes. Do not forward.')],
+  ['get_notifications',ui('收件提醒','Inbox'),ui('哪些任务等我验收，哪些需要协调？','Which tasks need my review or help?')],
+  ['get_handoff',ui('交接状态','Handoffs'),ui('按任务编号或标题查询有权查看的交接记录。不会领取任务。','Find handoffs by task number or title. This does not claim a task.')],
+  ['extract_material',ui('材料提取','From notes'),ui('粘贴获准使用的纪要，提取行动项和依赖。不会创建任务。','Paste approved notes to extract action items and dependencies. No tasks will be created.')],
+  ['get_daily_report',ui('开发活动','Activity'),ui('按北京时间查看本人当天的活动证据，区分送验与验收。','View my work for the day in Beijing time. Submissions and acceptances are separate.')],
+  ['get_integration_capabilities',ui('集成状态','Integration'),ui('仅显示本次连接的权限。任务仍需单独核对。','Access for this connection. Task permissions still apply.')]
+])
+const relayNames=()=>({authorized:ui('等待自动领取','Waiting for automatic claim'),running:ui('执行中','Running'),frozen:ui('等待停机','Waiting for shutdown'),ready:ui('等待接力','Ready for handoff'),launching:ui('等待后继会话领取','Waiting for next session'),submitted:ui('已送验','Submitted'),released:ui('已释放','Released'),revoked:ui('已撤销','Revoked'),expired:ui('已过期','Expired'),stale:ui('任务已变更','Task changed')})
 function relayNext(r){
   if(r.state==='submitted'){
-    if(r.task_status==='accepted')return '验收已通过，本次接力结束。'
-    if(r.task_status==='pending_review')return '等待验收人核对交付。'
-    return '任务状态已变化，原接力已结束。'
+    if(r.task_status==='accepted')return ui('验收已通过，本次接力结束。','Accepted. This handoff has ended.')
+    if(r.task_status==='pending_review')return ui('等待验收人核对交付。','Waiting for the reviewer.')
+    return ui('任务状态已变化，原接力已结束。','Task changed. This handoff has ended.')
   }
-  return ({authorized:'由发起会话自动领取。',running:'等待执行会话上报进度。',frozen:'等原会话确认停机和同步。',ready:'等原会话申请启动后继。',launching:'等后继核对工作区并领取，请勿重复启动。'})[r.state]||'本次接力已结束。'
+  return ({authorized:ui('由发起会话自动领取。','The first session will claim this task.'),running:ui('等待执行会话上报进度。','Waiting for a progress update.'),frozen:ui('等原会话确认停机和同步。','Waiting for the original session to stop and sync.'),ready:ui('等原会话申请启动后继。','Waiting for the original session to request a successor.'),launching:ui('等后继核对工作区并领取，请勿重复启动。','Waiting for workspace verification and claim. Do not start another session.')})[r.state]||ui('本次接力已结束。','This handoff has ended.')
 }
 let panelGeneration=0
 function closePanel(){
@@ -253,6 +316,49 @@ function enableShortcuts(tools){
   }
   menu.hidden=!menu.childElementCount
 }
+function drawConnection(out,data){
+  // Never use a returned URL as a navigation target. Old servers may omit support fields.
+  const tools=Array.isArray(data.tools)?data.tools:[]
+  const available=tools.filter(name=>name!=='device_heartbeat'&&config.tools.includes(name))
+  const can=name=>available.includes(name)
+  const draft=config.create&&config.projects&&['create_task','get_task_form_options','list_projects'].every(can)
+  const work=config.work&&['get_task','create_task_intent','submit_result','review_delivery'].every(can)
+  const dispatch=config.dispatch&&can('request_run')&&can('list_devices')
+  const device=data.connection
+  const clients={codex:'Codex',claude:'Claude Desktop',codebuddy:'CodeBuddy CLI','codebuddy-ide':'CodeBuddy IDE',cursor:'Cursor'}
+  const client=Object.hasOwn(clients,device?.client)?clients[device.client]:''
+  const version=v=>typeof v==='string'&&/^[0-9]{1,5}(?:[.][0-9]{1,5}){1,3}$/.test(v)?'v'+v:''
+  const text=(...parts)=>parts.filter(Boolean).join(' · ')
+  const mode=device?.paused?ui('设备已暂停','Device paused'):
+    work?ui('本人确认后可在对话中处理任务','Work in chat after your approval'):
+    can('claim_task')?ui('独立执行连接','Independent worker connection'):
+    ui('可查询，不能在对话中执行','You can look up tasks but cannot run them in chat.')
+  out.append(node('strong',text(client,mode)))
+  const features=[draft?ui('可建草稿','Drafts enabled'):ui('未开通建草稿','Draft creation unavailable')]
+  if(dispatch)features.push(ui('可派给本人设备','Dispatch to your own devices'))
+  if(work&&!device?.paused&&can('claim_codex_relay'))features.push(ui('可申请 Codex 单任务接力','Request a Codex handoff for one task'))
+  out.append(node('p',text(...features)))
+  if(device?.online===false&&!device?.paused)out.append(node('p',ui('近期未收到设备心跳，请刷新连接状态。','No recent device signal. Refresh the connection.'),'quiet'))
+  const release=version(data.plugin_version), reported=version(device?.reported_version)
+  const versions=text(release&&ui('可安装版本 ','Available package ')+release,
+                      reported&&ui('最近上报版本 ','Last reported ')+reported)
+  if(versions)out.append(node('p',versions,'quiet'))
+  out.append(node('p',ui('后台处理需要单独订阅并启动执行器。安装插件不会自动接单。','Background work needs a separate subscription and a running worker. Installing a plugin does not claim tasks.'),'quiet'))
+  const links=node('div',null,'row')
+  links.append(link(ui('管理连接','Manage connections'),config.base+'/feature-01'))
+  const help='/api/v1/integrations/help'
+  const url=config.base+help+'?lang='+(english?'en-US':'zh-CN')
+  if(data.help===help)links.append(link(ui('查看帮助','Help'),url))
+  if(data.feedback===help+'#feedback')links.append(link(ui('反馈问题','Feedback'),url+'#feedback'))
+  out.append(links)
+  if(available.length){
+    const details=node('details')
+    const api=Number.isSafeInteger(data.version)?ui('接口 v','API v')+data.version:''
+    details.append(node('summary',text(ui('技术详情','Technical details'),api)),
+                   node('p',available.join(english?', ':'、'),'quiet'))
+    out.append(details)
+  }
+}
 async function showPanel([tool,title,hint],trigger){
   closePanel()
   trigger.setAttribute('aria-pressed','true')
@@ -260,7 +366,7 @@ async function showPanel([tool,title,hint],trigger){
   const out=node('div',null,'results')
   out.setAttribute('role','status')
   box.hidden=false
-  header.append(node('h2',title),button('收起',closePanel))
+  header.append(node('h2',title),button(ui('收起','Close'),closePanel))
   box.append(header,node('p',hint,'quiet'),controls,out)
   const choice=node('select'),text=node('textarea'),date=node('input')
   const receipts=new Map()
@@ -271,10 +377,10 @@ async function showPanel([tool,title,hint],trigger){
   for(const el of [choice,text,date])el.oninput=reset
   const line=(...parts)=>out.append(node('p',parts.filter(Boolean).join(' · ')))
   function drawReceipt(r){
-    line('Codex 自动接力',relayLabels[r.state]||'待核对',r.session_count+' 个会话已领取','已交接 '+r.handoffs_completed+' 次')
-    line('当前任务',names[r.task_status]||'待核对',r.latest_delivery_version?'最新交付 v'+r.latest_delivery_version:'')
+    line(ui('Codex 自动接力','Codex auto handoff'),relayLabels[r.state]||ui('待核对','Check status'),r.session_count+ui(' 个会话已领取',' sessions claimed'),ui('已交接 ','Handoffs ')+r.handoffs_completed+ui(' 次',''))
+    line(ui('当前任务','Current task'),names[r.task_status]||ui('待核对','Check status'),r.latest_delivery_version?ui('最新交付 v','Latest delivery v')+r.latest_delivery_version:'')
     line(relayNext(r))
-    if(/^[A-Za-z0-9_-]{1,128}$/.test(r.task_id))out.append(link('在虚拟办公室回放',config.base+'/office?task='+r.task_id))
+    if(/^[A-Za-z0-9_-]{1,128}$/.test(r.task_id))out.append(link(ui('在虚拟办公室回放','Replay in virtual office'),config.base+'/office?task='+r.task_id))
   }
   const args=()=>{
     if(tool==='get_today_plan')return {limit:10}
@@ -287,100 +393,95 @@ async function showPanel([tool,title,hint],trigger){
   async function readCard(){
     reset()
     const ticket=panelGeneration
-    if(tool==='get_handoff'&&!choice.value)return line('请选择任务。')
+    if(tool==='get_handoff'&&!choice.value)return line(ui('请选择任务。','Select a task.'))
     const receipt=tool==='get_handoff'&&receipts.get(choice.value)
     if(receipt&&!['running','frozen','ready','launching','authorized'].includes(receipt.state)){
       return drawReceipt(receipt)
     }
-    if(tool==='extract_material'&&(!choice.value||!text.value.trim()))return line('请选择项目并填写纪要。')
-    if(tool==='get_daily_report'&&!date.value)return line('请选择日期。')
-    out.textContent='读取中…'
+    if(tool==='extract_material'&&(!choice.value||!text.value.trim()))return line(ui('请选择项目并填写纪要。','Select a project and enter notes.'))
+    if(tool==='get_daily_report'&&!date.value)return line(ui('请选择日期。','Select a date.'))
+    out.textContent=ui('读取中…','Loading…')
     try{
       const data=await call(tool,args())
       if(ticket!==panelGeneration)return
       out.replaceChildren()
       if(tool==='get_today_plan'){
-        const groups={running:'待办',waiting:'等待',review:'待验收',notes:'私人速记',done:'已完成',later:'稍后'}
+        const groups={running:ui('待办','To do'),waiting:ui('等待','Waiting'),review:ui('待验收','Awaiting review'),notes:ui('私人速记','Private notes'),done:ui('已完成','Done'),later:ui('稍后','Later')}
         for(const [key,label] of Object.entries(groups)){
           const rows=data[key]||[]
           if(!rows.length)continue
           out.append(node('h3',label+' · '+(data.counts?.[key]??rows.length)))
-          for(const r of rows)line(data.focus?.includes(r.id)?'★ 重点':'',r.number,r.title||r.text,r.due_date)
+          for(const r of rows)line(data.focus?.includes(r.id)?ui('★ 重点','★ Priority'):'',r.number,r.title||r.text,r.due_date)
         }
-        if(data.next_offset!=null)line('每组仅展示前 10 条。')
+        if(data.next_offset!=null)line(ui('每组仅展示前 10 条。','Showing the first 10 in each group.'))
       }else if(tool==='get_notifications'){
-        const labels={assigned:'待接手',review:'待验收',due:'临期',stale:'待更新',blocked:'受阻',failed:'失败',authorization:'待授权',returned:'退回',unknown:'待核实',following:'关注',reminder:'提醒'}
-        for(const n of data.items)line(n.read?'已读':'未读',labels[n.kind]||n.kind,n.number,n.title,timestamp(n.updated_at))
-        if(data.next_cursor)line('仅展示前 20 条，共 '+data.total+' 条。')
+        const labels={assigned:ui('待接手','New assignment'),review:ui('待验收','Awaiting review'),due:ui('临期','Due soon'),stale:ui('待更新','Needs update'),blocked:ui('受阻','Blocked'),failed:ui('失败','Failed'),authorization:ui('待授权','Needs approval'),returned:ui('退回','Return'),unknown:ui('待核实','Needs verification'),following:ui('关注','Following'),reminder:ui('提醒','Reminder')}
+        for(const n of data.items)line(n.read?ui('已读','Read'):ui('未读','Unread'),labels[n.kind]||n.kind,n.number,n.title,timestamp(n.updated_at))
+        if(data.next_cursor)line(ui('仅展示前 20 条，共 ','Showing the first 20 of ')+data.total+ui(' 条。','.'))
       }else if(tool==='get_handoff'){
         if(receipt)drawReceipt(receipt)
         if(config.tools.includes('get_execution_status')){
           try{
             const execution=await call('get_execution_status',args())
             if(ticket!==panelGeneration)return
-            const states={starting:'正在开始',running:'进行中',waiting:'等待中',stopping:'正在停止',stopped:'已停止',failed:'失败',succeeded:'步骤成功',unknown:'状态未知'}
-            for(const s of (execution.sessions||[]).slice(0,5))line(s.session_alias,s.step_id,states[s.state]||'状态未知',s.summary,timestamp(s.occurred_at))
-          }catch{if(ticket!==panelGeneration)return;line('当前无法读取会话步骤。')}
+            const states={starting:ui('正在开始','Starting'),running:ui('进行中','In progress'),waiting:ui('等待中','Waiting'),stopping:ui('正在停止','Stopping'),stopped:ui('已停止','Stopped'),failed:ui('失败','Failed'),succeeded:ui('步骤成功','Step succeeded'),unknown:ui('状态未知','Unknown status')}
+            for(const s of (execution.sessions||[]).slice(0,5))line(s.session_alias,s.step_id,states[s.state]||ui('状态未知','Unknown status'),s.summary,timestamp(s.occurred_at))
+          }catch{if(ticket!==panelGeneration)return;line(ui('当前无法读取会话步骤。','Session steps are unavailable.'))}
         }
         const h=data.snapshot
-        if(!h)return line('还没有保存交接单。')
-        const states={frozen:'已冻结',received:'已接收',aborted:'已终止',ready:'待接收',stopped:'已停止'}
-        const reasons={stop_and_sync_required:'需停止并同步',version_changed:'任务版本已变化',already_received:'已接收',aborted:'已终止'}
-        line(states[h.state]||h.state,'版本 '+h.version,timestamp(h.created_at))
+        if(!h)return line(ui('还没有保存交接单。','No handoff has been saved.'))
+        const states={frozen:ui('已冻结','Frozen'),received:ui('已接收','Received'),aborted:ui('已终止','Aborted'),ready:ui('待接收','Ready to receive'),stopped:ui('已停止','Stopped')}
+        const reasons={stop_and_sync_required:ui('需停止并同步','Stop and sync first'),version_changed:ui('任务版本已变化','Task version changed'),already_received:ui('已接收','Received'),aborted:ui('已终止','Aborted')}
+        line(states[h.state]||h.state,ui('版本 ','Version ')+h.version,timestamp(h.created_at))
         for(const reason of data.blockers)line(reasons[reason]||reason)
-        if(h.evidence?.remaining)line('未完成',h.evidence.remaining)
-        if(h.evidence?.next)line('下一步',h.evidence.next)
+        if(h.evidence?.remaining)line(ui('未完成','Remaining'),h.evidence.remaining)
+        if(h.evidence?.next)line(ui('下一步','Next step'),h.evidence.next)
       }else if(tool==='extract_material'){
-        for(const r of data.items)line('#'+r.line,r.title,r.after?.length?'依赖 '+r.after.join('、'):'',r.warnings?.includes('untrusted_instruction')?'可疑指令，请核对':'')
-        if(data.truncated)line('材料已截断，请分段提取。')
+        for(const r of data.items)line('#'+r.line,r.title,r.after?.length?ui('依赖 ','Depends on ')+r.after.join('、'):'',r.warnings?.includes('untrusted_instruction')?ui('可疑指令，请核对','Review suspicious instructions'):'')
+        if(data.truncated)line(ui('材料已截断，请分段提取。','Notes truncated. Split them into smaller sections.'))
       }else if(tool==='get_daily_report'){
         for(const p of data.projects)for(const t of p.items){
           const evidence=t.evidence.map(e=>verbs[e.kind]||e.kind)
-          if(t.accepted_at&&!evidence.includes('验收通过'))evidence.push('验收通过')
+          if(t.accepted_at&&!evidence.includes(ui('验收通过','Accept')))evidence.push(ui('验收通过','Accept'))
           if(evidence.length)line(t.number,t.title,evidence.join('、'))
         }
       }else{
-        const can=name=>data.tools.includes(name)
-        line('已连接',can('get_workbench')?'查看本人任务':'',can('create_task')?'创建草稿':'',can('submit_result')?'执行后送验':'')
-        line(can('claim_codex_relay')?'支持 Codex 单任务授权接力':'此连接未开通 Codex 自动接力',can('request_run')?'可请求设备派单':'未开通后台设备派单')
-        const details=node('details')
-        details.append(node('summary','接口 v'+data.version+' · 查看 '+data.tools.length+' 个工具'),node('p',data.tools.join('、'),'quiet'))
-        out.append(details)
+        drawConnection(out,data)
       }
-      if(!out.childElementCount)line('当前没有符合条件的记录。')
+      if(!out.childElementCount)line(ui('当前没有符合条件的记录。','No matching records.'))
     }catch{
-      if(ticket===panelGeneration)out.textContent='读取失败，请检查连接、任务授权和当前权限。'
+      if(ticket===panelGeneration)out.textContent=ui('读取失败，请检查连接、任务授权和当前权限。','Check the connection, task authorization and permissions.')
     }
   }
   if(tool==='get_notifications'){
-    choice.setAttribute('aria-label','提醒分类')
-    for(const [id,label] of [['all','全部提醒'],['unread','未读'],['later','稍后处理'],['review','待验收']])choice.add(new Option(label,id))
+    choice.setAttribute('aria-label',ui('提醒分类','Reminder category'))
+    for(const [id,label] of [['all',ui('全部提醒','All reminders')],['unread',ui('未读','Unread')],['later',ui('稍后处理','Later')],['review',ui('待验收','Awaiting review')]])choice.add(new Option(label,id))
     controls.append(choice)
   }
   if(tool==='get_daily_report'){
     date.type='date'
-    date.setAttribute('aria-label','活动日期')
+    date.setAttribute('aria-label',ui('活动日期','Activity date'))
     date.value=timestamp(new Date()).slice(0,10)
     controls.append(date)
   }
   if(tool==='extract_material'){
-    text.placeholder='例如：前端调整列表，后端增加筛选，测试回归'
-    text.setAttribute('aria-label','会议纪要')
+    text.placeholder=ui('例如：前端调整列表，后端增加筛选，测试回归','Example: Redesign the list, add server filters and run regression tests')
+    text.setAttribute('aria-label',ui('会议纪要','Meeting notes'))
     text.maxLength=50000
-    choice.setAttribute('aria-label','材料所属项目')
-    options(choice,projects,'选择项目',true)
+    choice.dataset.material='';choice.setAttribute('aria-label',ui('材料所属项目','Project for notes'))
+    options(choice,projects,ui('选择项目','Select project'),true)
     controls.append(choice,text)
   }
   if(tool==='get_handoff'){
-    choice.setAttribute('aria-label','交接任务')
+    choice.setAttribute('aria-label',ui('交接任务','Handoff task'))
     const find=node('input')
-    find.type='search';find.placeholder='按任务号或标题查交接';find.maxLength=200
-    find.setAttribute('aria-label','查找交接记录')
+    find.type='search';find.placeholder=ui('按任务号或标题查交接','Find handoffs by task number or title');find.maxLength=200
+    find.setAttribute('aria-label',ui('查找交接记录','Search handoffs'))
     find.oninput=()=>{reset();choice.replaceChildren();receipts.clear()}
     async function reloadHandoffs(){
       reset()
       const ticket=panelGeneration,previous=choice.value
-      out.textContent='正在核对本人执行任务…'
+      out.textContent=ui('正在核对本人执行任务…','Checking my tasks…')
       choice.disabled=true
       try{
         const q=find.value.trim()
@@ -394,21 +495,21 @@ async function showPanel([tool,title,hint],trigger){
         }
         for(const t of page.items)if(t.confirmed&&t.status!=='draft')eligible.set(t.id,{id:t.id,name:t.number+' · '+t.title})
         out.replaceChildren()
-        options(choice,[...eligible.values()],'选择任务')
-        if(!eligible.size)return line('未找到接力回执或有权查看的交接任务，请按任务号查询。')
+        options(choice,[...eligible.values()],ui('选择任务','Select task'))
+        if(!eligible.size)return line(ui('未找到接力回执或有权查看的交接任务，请按任务号查询。','No handoffs found. Search by task number.'))
         if(eligible.has(previous))choice.value=previous
         else choice.selectedIndex=1
         await readCard()
       }catch{
-        if(ticket===panelGeneration)out.textContent='无法核对本人执行任务，请检查连接和权限。'
+        if(ticket===panelGeneration)out.textContent=ui('无法核对本人执行任务，请检查连接和权限。','Unable to load tasks. Check your connection and permissions.')
       }finally{choice.disabled=false}
     }
     find.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)reloadHandoffs()}
     choice.onchange=readCard
-    controls.append(find,choice,button('重新读取',reloadHandoffs))
+    controls.append(find,choice,button(ui('重新读取','Refresh'),reloadHandoffs))
     return reloadHandoffs()
   }
-  controls.append(button(tool==='extract_material'?'提取行动项':'重新读取',readCard))
+  controls.append(button(tool==='extract_material'?ui('提取行动项','Extract actions'):ui('重新读取','Refresh'),readCard))
   if(tool!=='extract_material')await readCard()
 }
 function drawFilters(){
@@ -441,7 +542,7 @@ function uniqueId(){
   return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')
 }
 async function uploadFile(file,task_id,lease_id,progress){
-  if(!file.size)throw Error('不能上传空文件。')
+  if(!file.size)throw Error(ui('不能上传空文件。','Empty files cannot be uploaded.'))
   let saved=uploads.get(file)
   if(!saved||saved.lease!==lease_id){
     saved={id:uniqueId(),offset:0,lease:lease_id}
@@ -469,11 +570,11 @@ async function uploadFile(file,task_id,lease_id,progress){
       saved.file_id=result.file_id
       return saved.file_id
     }
-    if(result.received!==next||next>=file.size)throw Error('文件未能完整上传，请核对附件后重试。')
+    if(result.received!==next||next>=file.size)throw Error(ui('文件未能完整上传，请核对附件后重试。','Upload incomplete. Check attachments and retry.'))
     saved.offset=next
     progress.textContent=file.name+' · '+Math.floor(100*next/file.size)+'%'
   }
-  throw Error('未收到上传结果，请核对文件。')
+  throw Error(ui('未收到上传结果，请核对文件。','No upload response. Check the file.'))
 }
 const uploads=new WeakMap()
 function field(root,label,type='text',initial='',required=false){
@@ -489,9 +590,9 @@ function field(root,label,type='text',initial='',required=false){
 }
 async function currentTask(task,action){
   const row=await call('get_task',{task_id:task.id})
-  if(row.id!==task.id||row.version!==task.version)throw Error('任务已变化，请刷新后核对。')
+  if(row.id!==task.id||row.version!==task.version)throw Error(ui('任务已变化，请刷新后核对。','The task changed. Refresh and review it.'))
   if(!row.execution_lease?.owned_by_me||!row.execution_lease.lease_id||!row.allowed_actions?.includes(action))
-    throw Error('当前会话没有有效执行权限，请刷新后检查任务或重新申请。')
+    throw Error(ui('当前会话没有有效执行权限，请刷新后检查任务或重新申请。','No active execution permission. Refresh or request access again.'))
   return row
 }
 async function workForm(task,name,box){
@@ -501,45 +602,46 @@ async function workForm(task,name,box){
   const submitting=name==='submit_result'
   let collect
   if(name==='update_progress'){
-    const percent=field(fields,'进度（%）','number',task.progress??0,true)
+    const percent=field(fields,ui('进度（%）','Progress (%)'),'number',task.progress??0,true)
     percent.min='0';percent.max='100';percent.step='1'
-    const note=field(fields,'这次完成的工作','textarea')
-    const blocked=field(fields,'受阻原因，清空后解除','textarea',row.blocked_reason||'')
+    const note=field(fields,ui('这次完成的工作','Work completed'),'textarea')
+    const blocked=field(fields,ui('受阻原因，清空后解除','Blocker, clear to unblock'),'textarea',row.blocked_reason||'')
     collect=async()=>({progress:Number(percent.value),note:note.value.trim(),blocked_reason:blocked.value.trim()})
   }else if(submitting){
     if(row.quality_checklist?.length){
       const checks=node('details',null,'checks'),items=node('ol')
-      checks.append(node('summary','送验前核对 · '+row.quality_checklist.length+' 项'),items)
+      checks.append(node('summary',ui('送验前核对 · ','Review checklist · ')+row.quality_checklist.length+ui(' 项',' items')),items)
       for(const item of row.quality_checklist){
         const line=node('li',item.check)
         line.append(node('small',item.evidence));items.append(line)
       }
       fields.append(checks)
     }
-    const summary=field(fields,'交付说明','textarea','',true)
+    const summary=field(fields,ui('交付说明','Delivery summary'),'textarea','',true)
     summary.maxLength=20000
-    const evidence=field(fields,'验证过程、结果和未验证项','textarea')
-    const review=field(fields,'交付前做过哪些审校（选填）','textarea')
+    const evidence=field(fields,ui('验证过程、结果和未验证项','Tests, results and remaining checks'),'textarea')
+    const review=field(fields,ui('交付前做过哪些审校（选填）','Checks before delivery (optional)'),'textarea')
     review.maxLength=500
-    const links=field(fields,'交付链接，每行一个','textarea')
+    const links=field(fields,ui('交付链接，每行一个','Delivery links, one per line'),'textarea')
     const existing=[]
     for(const file of row.files||[]){
       if(file.kind!=='output')continue
-      const check=field(fields,'沿用 '+file.filename,'checkbox')
+      const check=field(fields,ui('沿用 ','Reuse ')+file.filename,'checkbox')
       existing.push([check,file.id])
       check.parentElement.className='reuse'
     }
-    const files=field(fields,'从本机选择交付物','file')
-    files.multiple=true
-    fields.append(node('small','请核对数字、引用和限制，删除无依据的评价。所选文件通过当前宿主传给 DevFlow，上传成功的附件会保留在任务里。'))
+    const canUpload=advertised('upload_output')||(advertised('prepare_upload')&&advertised('complete_upload'))
+    const files=canUpload?field(fields,ui('从本机选择交付物','Choose local files'),'file'):null
+    if(files)files.multiple=true
+    fields.append(node('small',canUpload?ui('请核对数字、引用和限制，删除无依据的评价。所选文件通过当前宿主传给 DevFlow，上传成功的附件会保留在任务里。','Check numbers, citations and limitations. Remove unsupported claims. The host sends selected files to DevFlow. Uploaded files stay attached to this task.'):ui('当前连接无法上传附件，请核对交付链接。','File upload unavailable. Check your delivery links.')))
     collect=async(lease,progress)=>{
-      if(!summary.value.trim())throw Error('请填写本次交付的内容。')
+      if(!summary.value.trim())throw Error(ui('请填写本次交付的内容。','Enter a delivery summary.'))
       const urls=links.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)
       if(urls.some(u=>{try{return !['https:','http:'].includes(new URL(u).protocol)}catch{return true}}))
-        throw Error('请检查交付链接，只支持 HTTP 或 HTTPS。')
+        throw Error(ui('请检查交付链接，只支持 HTTP 或 HTTPS。','Use only HTTP or HTTPS delivery links.'))
       const file_ids=existing.filter(([c])=>c.checked).map(([,id])=>id)
-      for(const file of files.files){
-        progress.textContent='正在上传 '+file.name
+      for(const file of files?.files||[]){
+        progress.textContent=ui('正在上传 ','Uploading ')+file.name
         file_ids.push(await uploadFile(file,task.id,lease.lease_id,progress))
       }
       return {summary:summary.value.trim(),test_evidence:evidence.value.trim(),
@@ -547,13 +649,13 @@ async function workForm(task,name,box){
         links:urls.map(url=>({url})),file_ids:[...new Set(file_ids)]}
     }
   }else{
-    fields.append(node('p',name==='renew_claim'?'将当前处理时间续至 15 分钟后。':'释放后当前会话将停止回报，任务仍保留在执行中。'))
+    fields.append(node('p',name==='renew_claim'?ui('将当前处理时间续至 15 分钟后。','Extend this session for 15 minutes.'):ui('释放后当前会话将停止回报，任务仍保留在执行中。','This session will stop reporting. The task will remain in progress.')))
     collect=async lease=>({lease_version:lease.lease_version})
   }
   const controls=node('div',null,'row')
-  const save=node('button',submitting?'提交验收':name==='update_progress'?'保存进度':name==='release_claim'?'确认释放':'确认续期','primary')
+  const save=node('button',submitting?ui('提交验收','Submit for review'):name==='update_progress'?ui('保存进度','Save progress'):name==='release_claim'?ui('确认释放','Confirm release'):ui('确认续期','Confirm extension'),'primary')
   save.type='button'
-  const cancel=button('取消',()=>box.replaceChildren())
+  const cancel=button(ui('取消','Cancel'),()=>box.replaceChildren())
   const progress=node('p',null,'quiet');progress.setAttribute('role','status')
   const feedback=node('div',null,'review-alert warn')
   feedback.setAttribute('role','alert')
@@ -562,7 +664,7 @@ async function workForm(task,name,box){
   fields.oninput=()=>{
     checked=undefined
     feedback.hidden=true
-    if(submitting)save.textContent='提交验收'
+    if(submitting)save.textContent=ui('提交验收','Submit for review')
   }
   controls.append(save,cancel)
   form.append(fields,feedback,controls,progress)
@@ -581,15 +683,15 @@ async function workForm(task,name,box){
           summary:extra.summary,file_ids:extra.file_ids}
         const key=JSON.stringify(args)
         if(checked?.key!==key){
-          progress.textContent='正在核对交付说明和附件…'
+          progress.textContent=ui('正在核对交付说明和附件…','Checking summary and attachments…')
           const {quality_warnings:warnings}=await call('review_delivery',args)
           checked={key,warnings}
           if(warnings.length){
             const reminders=node('ul')
             for(const warning of warnings)reminders.append(node('li',warning))
-            feedback.replaceChildren(node('strong','请核对以下内容，尚未送验'),reminders,
-              node('p','修改后重新提交。确认无需调整时，可保留原文送验。'))
-            save.textContent='核对后送验'
+            feedback.replaceChildren(node('strong',ui('请核对以下内容，尚未送验','Review before submitting')),reminders,
+              node('p',ui('修改后重新提交。确认无需调整时，可保留原文送验。','Edit and resubmit, or submit the original if no changes are needed.')))
+            save.textContent=ui('核对后送验','Submit after review')
             feedback.hidden=false;progress.textContent=''
             controls.scrollIntoView({block:'nearest'})
             return
@@ -597,11 +699,11 @@ async function workForm(task,name,box){
         }
         if(checked.warnings.length)extra.quality_warnings=checked.warnings
       }
-      progress.textContent='正在提交…'
+      progress.textContent=ui('正在提交…','Submitting…')
       const result=await write(name,{task_id:task.id,lease_id:lease.lease_id,...extra,
         ...(['submit_result','update_progress'].includes(name)?{expected_version:task.version}:{})})
-      const confirmation=submitting?'已送验 · 交付 v'+result.delivery_version:name==='update_progress'?'进度已更新':
-        name==='release_claim'?'已释放':'已续期至 '+timestamp(result.expires_at)
+      const confirmation=submitting?ui('已送验 · 交付 v','Submitted · Delivery v')+result.delivery_version:name==='update_progress'?ui('进度已更新','Progress updated'):
+        name==='release_claim'?ui('已释放','Released'):ui('已续期至 ','Extended until ')+timestamp(result.expires_at)
       box.replaceChildren()
       await load(query)
       report(task.number+' · '+confirmation)
@@ -613,39 +715,39 @@ function history(task){
   const versions=task.deliveries||[]
   const box=node('details')
   const latest=versions[0]
-  box.append(node('summary',['执行记录',task.last_report_at?'最近回报 '+timestamp(task.last_report_at):'',
-    latest?'交付 v'+latest.version:task.delivery_id?'已有交付':''].filter(Boolean).join(' · ')))
-  if(!versions.length)box.append(node('p',task.delivery_id?'请在本人确认页核对交付。':'没有可展示的交付版本。','quiet'))
+  box.append(node('summary',[ui('执行记录','Execution history'),task.last_report_at?ui('最近回报 ','Last update ')+timestamp(task.last_report_at):'',
+    latest?ui('交付 v','Delivery v')+latest.version:task.delivery_id?ui('已有交付','Delivery available'):''].filter(Boolean).join(' · ')))
+  if(!versions.length)box.append(node('p',task.delivery_id?ui('请在本人确认页核对交付。','Check the delivery on the confirmation page.'):ui('没有可展示的交付版本。','No delivery versions available.'),'quiet'))
   for(const [index,d] of versions.entries()){
     const part=node('section',null,'evidence')
     const previous=versions[index+1]
-    part.append(node('h3','交付 v'+d.version+' · '+timestamp(d.created_at)),node('p',d.summary))
+    part.append(node('h3',ui('交付 v','Delivery v')+d.version+' · '+timestamp(d.created_at)),node('p',d.summary))
     if(previous){
-      const changed=[['summary','交付说明'],['test_evidence','验证证据'],['delivery_review','审校记录']]
+      const changed=[['summary',ui('交付说明','Delivery summary')],['test_evidence',ui('验证证据','Test evidence')],['delivery_review',ui('审校记录','Review notes')]]
         .filter(([k])=>previous[k]!==d[k]).map(([,label])=>label)
-      if(d.attachments_changed)changed.push('附件')
-      if(d.links_changed)changed.push('链接')
-      part.append(node('p','与 v'+previous.version+' 相比，'+(changed.length?changed.join('、')+'有变更':'交付内容相同'),'quiet'))
+      if(d.attachments_changed)changed.push(ui('附件','Attachments'))
+      if(d.links_changed)changed.push(ui('链接','Links'))
+      part.append(node('p',ui('与 v','Compared with v')+previous.version+ui(' 相比，',', ')+(changed.length?changed.join('、')+ui('有变更',' changed'):ui('交付内容相同','delivery unchanged')),'quiet'))
     }
-    if(d.file_count||d.link_count)part.append(node('p',[d.file_count?'附件 '+d.file_count+' 个':'',d.link_count?'链接 '+d.link_count+' 条':''].filter(Boolean).join(' · '),'quiet'))
-    if(d.test_evidence)part.append(node('p','验证 · '+d.test_evidence))
-    if(d.delivery_review)part.append(node('p','审校记录 · '+d.delivery_review))
+    if(d.file_count||d.link_count)part.append(node('p',[d.file_count?ui('附件 ','Attachments ')+d.file_count+ui(' 个',''):'',d.link_count?ui('链接 ','Links ')+d.link_count+ui(' 条',''):''].filter(Boolean).join(' · '),'quiet'))
+    if(d.test_evidence)part.append(node('p',ui('验证 · ','Tests · ')+d.test_evidence))
+    if(d.delivery_review)part.append(node('p',ui('审校记录 · ','Review notes · ')+d.delivery_review))
     for(const hint of d.delivery_review_hints||[])part.append(node('p',hint,'warn'))
     for(const r of d.reviews||[])part.append(node('p',[verbs[r.result]||r.result,timestamp(r.created_at),r.reason].filter(Boolean).join(' · '),r.result==='accept'?'quiet':'warn'))
     box.append(part)
   }
-  if(canCall&&config.projects&&task.confirmed&&query.view==='execute'){
+  if(canCall&&config.projects&&advertised('list_task_events')&&task.confirmed&&query.view==='execute'){
     const log=node('ol')
     let after
-    box.append(log,button('加载操作记录',async b=>{
+    box.append(log,button(ui('加载操作记录','Load history'),async b=>{
       const page=await call('list_task_events',{task_id:task.id,limit:20,...(after?{after_event_id:after}:{})})
       for(const ev of page.items){
         log.append(node('li',[timestamp(ev.created_at),verbs[ev.action]||ev.action,ev.details?.reason||ev.details?.note].filter(Boolean).join(' · ')))
         after=ev.id
       }
       b.hidden=!page.has_more
-      b.textContent='更多记录'
-      if(!page.items.length)log.append(node('li','暂无操作记录'))
+      b.textContent=ui('更多记录','More history')
+      if(!page.items.length)log.append(node('li',ui('暂无操作记录','No history')))
     }))
   }
   return box
@@ -655,87 +757,87 @@ async function intent(task,action,box){
   if(['accept','reject','return_accepted'].includes(action))args.delivery_id=task.delivery_id||null
   const result=await write('create_task_intent',args)
   if(!/^[a-f0-9]{64}$/.test(result.id)||result.url!==config.base+'/automation?intent='+result.id)
-    throw Error('确认页来源不匹配，请从平台查看任务。')
-  box.replaceChildren(link('本人确认'+verbs[action]+' · '+task.number,result.url),
-    node('p','链接 10 分钟有效。确认后请返回刷新。','quiet'))
+    throw Error(ui('确认页来源不匹配，请从平台查看任务。','Unexpected confirmation link. Open the task in DevFlow.'))
+  box.replaceChildren(link(ui('本人确认','Confirm in DevFlow')+verbs[action]+' · '+task.number,result.url),
+    node('p',ui('链接 10 分钟有效。确认后请返回刷新。','Link valid for 10 minutes. Return and refresh after confirming.'),'quiet'))
   if(cap.openLinks)box.firstChild.click()
 }
 async function chooseDevice(task,action,box){
   const data=await call('list_devices',{})
   const request=data.requests.find(r=>r.task_id===task.id&&['pending','failed','expired'].includes(r.status))
   box.replaceChildren()
-  if(request)box.append(node('p',request.reason||'等待设备预检。','quiet'))
+  if(request)box.append(node('p',request.reason||ui('等待设备预检。','Waiting for device checks.'),'quiet'))
   if(action==='cancel_run'){
-    if(!request)throw Error('派单状态已变化，请刷新。')
-    box.append(button('确认取消本次派单',async()=>{
+    if(!request)throw Error(ui('派单状态已变化，请刷新。','Dispatch changed. Refresh the list.'))
+    box.append(button(ui('确认取消本次派单','Cancel this dispatch'),async()=>{
       await write('cancel_run',{task_id:task.id,run_request_id:request.id})
       await load(query)
-      report('已取消 '+task.number+' 的派单。')
+      report(ui('已取消 ','Cancelled dispatch for ')+task.number+ui(' 的派单。','.'))
     }))
     return
   }
   const devices=data.devices.filter(d=>task.dispatch_device_ids?.includes(d.id)&&d.online&&d.enabled&&!d.paused&&!d.revoked&&d.capabilities.includes('execute'))
-  if(!devices.length){box.append(node('p','没有在线的执行器。请检查设备连接或暂停状态。'));return}
+  if(!devices.length){box.append(node('p',ui('没有在线的执行器。请检查设备连接或暂停状态。','No executors online. Check device connectivity and paused status.')));return}
   const select=node('select')
-  select.setAttribute('aria-label','选择执行设备')
-  options(select,devices,'选择执行设备',true)
-  box.append(select,button('提交到设备',async()=>{
-    if(!select.value)throw Error('请选择执行设备。')
+  select.setAttribute('aria-label',ui('选择执行设备','Select device'))
+  options(select,devices,ui('选择执行设备','Select device'),true)
+  box.append(select,button(ui('提交到设备','Dispatch to device'),async()=>{
+    if(!select.value)throw Error(ui('请选择执行设备。','Select a device.'))
     await write('request_run',{task_id:task.id,device_id:select.value,expected_version:task.version})
     await load(query)
-    report(task.number+' 已派单，等待本机预检。')
+    report(task.number+ui(' 已派单，等待本机预检。',' dispatched. Waiting for device checks.'))
   }))
 }
 function draw(){
   drawFilters()
   list.replaceChildren()
-  if(!items.length)list.append(node('p','当前条件下没有任务。','quiet'))
+  if(!items.length)list.append(node('p',ui('当前条件下没有任务。','No matching tasks.'),'quiet'))
   for(const t of items){
     const row=node('article')
     const title=node('div',null,'row')
     title.append(node('h2',t.title),node('span',t.status==='paused'?names.paused:names[t.phase]||names[t.status]||t.status,t.phase==='blocked'?'warn':'stage'))
-    const meta=[t.number,[t.project,t.customer].filter(Boolean).join(' / '),kinds[t.type]||t.type,t.due_date?t.due_date+' 截止':'']
+    const meta=[t.number,[t.project,t.customer].filter(Boolean).join(' / '),kinds[t.type]||t.type,t.due_date?t.due_date+ui(' 截止',' due'):'']
     row.append(title,node('p',meta.filter(Boolean).join(' · '),'quiet'))
     if(t.relay){
-      row.append(node('p','Codex 自动接力 · '+(relayLabels[t.relay.state]||'状态待核对')+' · 剩余 '+t.relay.remaining_handoffs+' 次 · '+timestamp(t.relay.expires_at)+' 到期','stage'))
+      row.append(node('p',ui('Codex 自动接力 · ','Codex auto handoff · ')+(relayLabels[t.relay.state]||ui('状态待核对','Check status'))+ui(' · 剩余 ',' · ')+t.relay.remaining_handoffs+ui(' 次 · ',' remaining · ')+timestamp(t.relay.expires_at)+ui(' 到期',' expiry'),'stage'))
     }
     if(t.gaps?.length){
-      const direct=t.allowed_actions?.includes('start_here')||t.lease_expires_at
-      row.append(node('p',(direct?'后台执行缺项 · ':'')+t.gaps.join('，'),'quiet'))
-      if(direct&&!t.lease_expires_at)row.append(node('p','本人确认后，可在此对话处理。','quiet'))
+      const direct=config.work&&advertised('create_task_intent')&&(t.allowed_actions?.includes('start_here')||t.lease_expires_at)
+      row.append(node('p',(direct?ui('后台执行缺项 · ','Background execution needs · '):'')+t.gaps.join('，'),'quiet'))
+      if(direct&&!t.lease_expires_at)row.append(node('p',ui('本人确认后，可在此对话处理。','Confirm to work in this chat.'),'quiet'))
     }
-    if(t.phase==='running'||t.status==='in_progress')row.append(node('p','进度 '+t.progress+'%','quiet'))
-    if(t.lease_expires_at)row.append(node('p','当前对话可处理至 '+timestamp(t.lease_expires_at),'quiet'))
-    if(t.allowed_actions?.includes('resume_here'))
-      row.append(node('p','交接已就绪。请在目标对话中说“接力 '+t.number+'”，核对工作区和提交后确认。','quiet'))
+    if(t.phase==='running'||t.status==='in_progress')row.append(node('p',ui('进度 ','Progress ')+t.progress+'%','quiet'))
+    if(t.lease_expires_at)row.append(node('p',ui('当前对话可处理至 ','This chat can work until ')+timestamp(t.lease_expires_at),'quiet'))
+    if(config.work&&advertised('create_task_intent')&&t.allowed_actions?.includes('resume_here'))
+      row.append(node('p',ui('交接已就绪。请在目标对话中说“接力 ','Handoff ready. In the target chat, say “Resume ')+t.number+ui('”，核对工作区和提交后确认。','”, check the workspace and commit, then confirm.'),'quiet'))
     const last=t.delivery?.reviews?.at(-1)
     if(last&&['reject','return_accepted'].includes(last.result))row.append(node('p',verbs[last.result]+' · '+last.reason,'warn'))
-    else if(t.return_reason)row.append(node('p','退回原因 · '+t.return_reason,'warn'))
+    else if(t.return_reason)row.append(node('p',ui('退回原因 · ','Return reason · ')+t.return_reason,'warn'))
     if(t.status!=='draft')row.append(history(t))
     const actions=node('div',null,'row'),box=node('div')
     if(canCall){
       for(const action of t.allowed_actions||[]){
-        if(config.work&&['update_progress','submit_result','renew_claim','release_claim'].includes(action))
+        if(config.work&&advertised(action)&&advertised('get_task')&&(action!=='submit_result'||advertised('review_delivery'))&&['update_progress','submit_result','renew_claim','release_claim'].includes(action))
           actions.append(button(verbs[action],()=>workForm(t,action,box)))
-        if(['authorize','revoke','publish','accept','reject','return_accepted','start_here'].includes(action))
+        if(advertised('create_task_intent')&&(action!=='start_here'||config.work)&&['authorize','revoke','publish','accept','reject','return_accepted','start_here'].includes(action))
           actions.append(button(verbs[action],()=>intent(t,action,box),['reject','return_accepted'].includes(action)?'warn':''))
-        if(config.dispatch&&['request_run','cancel_run'].includes(action))
-          actions.append(button(action==='request_run'?'指定设备':'取消派单',()=>chooseDevice(t,action,box)))
+        if(config.dispatch&&advertised('list_devices')&&advertised(action)&&['request_run','cancel_run'].includes(action))
+          actions.append(button(action==='request_run'?ui('指定设备','Assign device'):ui('取消派单','Cancel dispatch'),()=>chooseDevice(t,action,box)))
       }
     }
     if(t.status!=='draft'&&typeof t.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(t.id))
-      actions.append(link('虚拟办公室',config.base+'/office?task='+t.id))
-    if(t.gaps?.length||t.status==='draft')actions.append(link(t.status==='draft'?'在平台编辑':'查看缺项',config.base+'/automation'))
+      actions.append(link(ui('虚拟办公室','Virtual office'),config.base+'/office?task='+t.id))
+    if(t.gaps?.length||t.status==='draft')actions.append(link(t.status==='draft'?ui('在平台编辑','Edit in DevFlow'):ui('查看缺项','Check requirements'),config.base+'/automation'))
     row.append(actions,box);list.append(row)
   }
   $('more').hidden=!cursor||!canCall
 }
 function apply(page,append=false){
-  if(!page||!page.counts||!Array.isArray(page.items))throw Error('未收到有效工作台数据，请刷新。')
+  if(!page||!page.counts||!Array.isArray(page.items))throw Error(ui('未收到有效工作台数据，请刷新。','Invalid workbench response. Refresh the list.'))
   query.view=page.view||'execute'
   items=append?[...new Map([...items,...page.items].map(t=>[t.id,t])).values()]:page.items
   counts=page.counts;cursor=page.next_cursor
-  $('time').textContent=page.as_of?'更新于 '+timestamp(page.as_of):''
+  $('time').textContent=page.as_of?ui('更新于 ','Updated ')+timestamp(page.as_of):''
   draw()
 }
 async function load(args=query,append=false){
@@ -743,7 +845,7 @@ async function load(args=query,append=false){
   closePanel()
   const ticket=++generation
   list.setAttribute('aria-busy','true')
-  report('正在刷新…')
+  report(ui('正在刷新…','Refreshing…'))
   try{
     const clean={view:args.view||'execute',limit:20}
     for(const key of ['q','project_id','customer_id','team_id','phase'])if(args[key])clean[key]=args[key]
@@ -759,7 +861,7 @@ function filterCustomers(){
     if($('filterProject').value&&project.id!==$('filterProject').value)continue
     for(const c of project.customer_links||[])links.set(c.customer_id,{id:c.customer_id,name:c.customer_name})
   }
-  options($('filterCustomer'),[...links.values()],'全部客户')
+  options($('filterCustomer'),[...links.values()],ui('全部客户','All customers'))
   $('filterCustomer').hidden=!links.size
 }
 async function fetchProjects(){
@@ -770,9 +872,9 @@ async function fetchProjects(){
     available.push(...page.items);next=page.next_cursor
   }while(next)
   projects=available
-  const current=$('toolbox').querySelector('select[aria-label=材料所属项目]')
-  if(current&&!current.value)options(current,projects,'选择项目',true)
-  options($('filterProject'),projects,'全部项目')
+  const current=$('toolbox').querySelector('select[data-material]')
+  if(current&&!current.value)options(current,projects,ui('选择项目','Select project'),true)
+  options($('filterProject'),projects,ui('全部项目','All projects'))
   $('filterProject').hidden=false
   reflect()
 }
@@ -797,33 +899,33 @@ async function formOptions(){
   const pid=$('project').value
   const ticket=++choicesVersion
   $('save').disabled=true
-  for(const k of ['team','kind','customer','assignee','acceptor'])options($(k),[],'请选择')
+  for(const k of ['team','kind','customer','assignee','acceptor'])options($(k),[],ui('请选择','Select'))
   if(!pid)return
   try{
     const o=await call('get_task_form_options',{project_id:pid})
     if(ticket!==choicesVersion)return
-    options($('customer'),o.customers,'暂无客户',true)
-    if(o.customers.length>1)$('customer').options[0].text='选择客户'
+    options($('customer'),o.customers,ui('暂无客户','No customers'),true)
+    if(o.customers.length>1)$('customer').options[0].text=ui('选择客户','Select customer')
     if(o.customers.some(c=>c.id===query.customer_id))$('customer').value=query.customer_id
-    options($('team'),o.teams,'选择团队',true)
-    options($('kind'),o.types,'选择类型',true)
-    for(const k of ['assignee','acceptor'])options($(k),o.members,'待指定')
+    options($('team'),o.teams,ui('选择团队','Select team'),true)
+    options($('kind'),o.types.map(t=>({...t,name:kinds[t.id]||t.name})),ui('选择类型','Select type'),true)
+    for(const k of ['assignee','acceptor'])options($(k),o.members,ui('待指定','Unassigned'))
     $('save').disabled=false
-    report(o.teams.length?'':'本项目未设置团队。',!o.teams.length)
+    report(o.teams.length?'':ui('本项目未设置团队。','No team is configured for this project.'),!o.teams.length)
   }catch(e){report(e.message,true)}
 }
 function editing(){
   preview=null
   $('fields').disabled=false;$('preview').hidden=true;$('edit').hidden=true
-  $('save').textContent='预览草稿'
+  $('save').textContent=ui('预览草稿','Preview drafts')
 }
 $('project').onchange=formOptions
 $('add').onclick=async()=>{
   $('add').disabled=true
   try{
     if(!projects.length)await fetchProjects()
-    if(!projects.length)throw Error('当前授权范围没有项目。')
-    editing();options($('project'),projects,'选择项目',true)
+    if(!projects.length)throw Error(ui('当前授权范围没有项目。','No projects available for this connection.'))
+    editing();options($('project'),projects,ui('选择项目','Select project'),true)
     if(query.project_id)$('project').value=query.project_id
     $('draft').hidden=false;await formOptions()
     $('titles').focus()
@@ -834,8 +936,9 @@ $('edit').onclick=editing
 $('cancel').onclick=()=>{++choicesVersion;$('draft').hidden=true;report('')}
 function collectDrafts(){
   const titles=$('titles').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)
-  if(!titles.length||titles.length>50||titles.some(t=>t.length>300))throw Error('请填写 1 至 50 条标题，每条最多 300 字。')
-  if(new Set(titles).size!==titles.length)throw Error('标题重复，请核对后再保存。')
+  if(titles.length>1&&!advertised('draft_tasks'))throw Error(ui('当前连接仅支持单条草稿。','This connection supports one draft at a time.'))
+  if(!titles.length||titles.length>50||titles.some(t=>t.length>300))throw Error(ui('请填写 1 至 50 条标题，每条最多 300 字。','Enter 1–50 titles, each up to 300 characters.'))
+  if(new Set(titles).size!==titles.length)throw Error(ui('标题重复，请核对后再保存。','Remove duplicate titles before saving.'))
   const common={project_id:$('project').value,owner_team_id:$('team').value,type:$('kind').value,
     acceptance_criteria:$('criteria').value.trim(),deliverable:$('deliverable').value.trim()}
   for(const [id,key] of Object.entries({customer:'customer_id',due:'due_date',assignee:'assignee_id',acceptor:'acceptor_id'})){
@@ -852,11 +955,11 @@ bindForm($('draft'),$('save'),async()=>{
       $('batch').replaceChildren(...preview.map(t=>node('li',t.title)))
       $('context').textContent=['project','customer','team','kind','assignee','acceptor']
         .filter(k=>$(k).value).map(k=>$(k).selectedOptions[0]?.text).concat(
-          $('due').value?$('due').value+' 截止':'未填截止日',
-          $('criteria').value.trim()?'完成要求 · '+$('criteria').value.trim():'',
-          $('deliverable').value.trim()?'交付物 · '+$('deliverable').value.trim():'').filter(Boolean).join(' · ')
+          $('due').value?$('due').value+ui(' 截止',' due'):ui('未填截止日','No due date'),
+          $('criteria').value.trim()?ui('完成要求 · ','Acceptance criteria · ')+$('criteria').value.trim():'',
+          $('deliverable').value.trim()?ui('交付物 · ','Deliverable · ')+$('deliverable').value.trim():'').filter(Boolean).join(' · ')
       $('fields').disabled=true;$('preview').hidden=false;$('edit').hidden=false
-      $('save').textContent='确认保存 '+preview.length+' 条草稿'
+      $('save').textContent=ui('确认保存 ','Save ')+preview.length+ui(' 条草稿',' drafts')
     }catch(err){report(err.message,true)}
     return
   }
@@ -869,10 +972,11 @@ bindForm($('draft'),$('save'),async()=>{
     $('draft').reset();editing();$('draft').hidden=true
     await load({view:'created',phase:'draft',project_id})
     reflect()
-    report('已保存草稿 · '+saved.map(t=>t.number||t.id).join('、'))
+    report(ui('已保存草稿 · ','Drafts saved · ')+saved.map(t=>t.number||t.id).join('、'))
   }catch(err){report(err.message,true)}
   finally{writing=false;for(const el of [$('save'),$('edit'),$('cancel'),$('add')])el.disabled=false}
 })
+localize(config.locale)
 window.addEventListener('message',e=>{
   const m=e.data
   if(e.source!==parent||m?.jsonrpc!=='2.0')return
@@ -889,17 +993,27 @@ window.addEventListener('message',e=>{
   }
   if(m.method==='ui/resource-teardown'){closePanel();++generation;send({id:m.id,result:{}})}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.1'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.4'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+  localize(result.hostContext?.locale||config.locale)
   cap=result.hostCapabilities||{}
   canCall=Boolean(cap.serverTools)
   send({method:'ui/notifications/initialized',params:{}})
-  $('add').hidden=!canCall||!config.create||!config.projects
+  if(!canCall){
+    for(const tab of $('views').children)tab.disabled=true
+    $('fallback').textContent=ui('当前宿主仅能预览。可在对话中查询任务，或打开平台处理。','Preview only. Ask for your tasks in chat or open DevFlow to make changes.')
+  }
+  $('add').hidden=!canCall||!config.create||!config.projects||
+    !['create_task','get_task_form_options','list_projects'].every(advertised)
   $('reload').hidden=!canCall;$('search').hidden=!canCall
-  if(canCall&&config.projects)fetchProjects().catch(e=>report(e.message,true))
-  if(canCall&&Array.isArray(config.tools)&&!/codebuddy/i.test(result.hostInfo?.name||''))enableShortcuts(config.tools)
+  if(canCall&&config.projects&&advertised('list_projects'))fetchProjects().catch(e=>report(e.message,true))
+  if(canCall&&Array.isArray(config.tools)&&(config.sidebarTools===true||!/codebuddy/i.test(result.hostInfo?.name||'')))enableShortcuts(config.tools)
   if(initialized)draw()
   new ResizeObserver(()=>send({method:'ui/notifications/size-changed',params:{height:document.body.offsetHeight}})).observe(document.body)
-}).catch(err=>report(err.message,true))
+}).catch(err=>{
+  list.replaceChildren()
+  report(err.message,true)
+  $('fallback').textContent=ui('请在对话中询问“我的任务”，或打开平台查看。','Ask for your tasks in chat or open DevFlow.')
+})
 </script>
 </body>
 </html>

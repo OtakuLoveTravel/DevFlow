@@ -6,7 +6,7 @@ import pytest
 from alembic import command
 from sqlalchemy import text
 
-from task_center import recovery as r
+from task_center import recovery as r, restore_isolation
 from task_center.core.errors import AppError
 from task_center.core.security import principal_for_user
 from task_center.integrations import operations as ops
@@ -194,3 +194,82 @@ def test_reject_agent_and_tampered_point(ext_ctx):
     assert exc.value.status == 404
     assert r.create(r.Policy(keep=1), db, actor)['cleanup_pending'] == 1
     assert manifest.exists()
+
+
+def test_relay_drill_and_fail_closed_validation(ext_ctx, monkeypatch):
+    from task_center.workbench_models import CodexRelay
+    db, admin, *_, root = ext_ctx
+    tid = ext_draft(db, admin)['id']
+    db.add(AgentCredential(id='c', name='test', user_id='admin', created_by='admin', token_hash='test'))
+    db.flush()
+    from task_center.devices import Device
+    db.add(Device(id='device', credential_id='c', key_hash='test', name='demo', client='codex',
+                  version='1', capabilities=['workbench'], enabled=False, mode='interactive', last_seen_at='2026'))
+    for state in ['pending', 'running', 'submitted']:
+        db.add(CodexRelay(id=state, intent_digest=state, task_id=tid, user_id='admin', project_id='project',
+                          credential_id='c', device_id='device', version=1, branch='test', revision='test',
+                          sessions=[], state=state, created_at='2026', expires_at='2099'))
+    db.commit()
+    actor = principal_for_user(admin)
+    created = r.create(r.Policy(keep=1), db, actor)
+    source = root/'recovery'/created['id']
+    result = r.restore(source, root/'offline')
+    assert result['quarantined']['agent_devices'] == 1
+    assert result['quarantined']['codex_relays'] == 2
+    with sqlite3.connect(root/'offline/db/task-center.sqlite3') as conn:
+        assert dict(conn.execute('select id, state from codex_relays')) == {
+            'pending':'revoked', 'running':'revoked', 'submitted':'submitted'}
+    assert db.get(CodexRelay, 'running').state == 'running'
+    monkeypatch.setattr(restore_isolation, '_quarantine', lambda conn: {})
+    with pytest.raises(AppError, match='隔离'):
+        r.restore(source, root/'unsafe')
+    assert not (root/'unsafe').exists()
+
+
+def test_legacy_cli_and_preview_quarantine_before_publish(ext_ctx, monkeypatch):
+    import subprocess
+    import sys
+    from task_center.devices import Device
+    from task_center.integrations.records import Notification
+    from task_center.workbench_models import CodexRelay
+
+    db, admin, *_, root = ext_ctx
+    task = ext_draft(db, admin)
+    db.add(AgentCredential(id='c', name='demo', user_id=admin.id, created_by=admin.id, token_hash='synthetic'))
+    db.flush()
+    db.add_all([
+        Device(id='device', credential_id='c', key_hash='example', name='example', client='codex',
+               version='1', capabilities=['workbench'], enabled=False, mode='interactive', last_seen_at='2026'),
+        CodexRelay(id='relay', intent_digest='demo', task_id=task['id'], user_id=admin.id, project_id='project',
+                   credential_id='c', device_id='device', version=1, branch='test', revision='test',
+                   sessions=[], state='running', created_at='2026', expires_at='2099'),
+        Notification(id='mail', dedupe_key='test', recipient='user@example.invalid', subject='test',
+                     body='test', status='pending'),
+        ReportSubscription(owner_id=admin.id, team_id='team'),
+    ])
+    db.commit()
+    backup = ops.create_backup(db, principal_for_user(admin))
+    source = root/'backups'/backup['id']
+    before = ops.sha256(source/'database.sqlite3')
+    out = root/'legacy'
+    out.mkdir()
+    command = [sys.executable, str(Path(__file__).parents[2]/'scripts/restore.py'), str(source), str(out)]
+    subprocess.run(command, check=True, cwd=root, capture_output=True)
+    with sqlite3.connect(out/'db/task-center.sqlite3') as conn:
+        assert conn.execute('select active from agent_credentials').fetchone() == (0,)
+        assert conn.execute('select paused from agent_devices').fetchone() == (1,)
+        assert conn.execute('select state from codex_relays').fetchone() == ('revoked',)
+        assert conn.execute('select status from notification_outbox').fetchone() == ('cancelled',)
+        assert conn.execute('select enabled from report_subscriptions').fetchone() == (0,)
+        assert conn.execute('select id from tasks').fetchone() == (task['id'],)
+    assert ops.sha256(source/'database.sqlite3') == before and db.get(AgentCredential,'c').active
+    assert db.get(CodexRelay, 'relay').state == 'running'
+    assert db.get(Notification, 'mail').status == 'pending'
+    target = root/'empty'
+    target.mkdir()
+    monkeypatch.setattr(restore_isolation, '_quarantine', lambda conn:{})
+    with pytest.raises(AppError, match='隔离'):
+        ops.restore_backup(source, target)
+    assert not list(target.iterdir())
+    with pytest.raises(AppError, match='隔离'):
+        ops.preview_restore(db, backup['id'])
