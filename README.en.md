@@ -8,43 +8,57 @@ DevFlow is a self-hosted workspace for developers and small teams. Use it on you
 
 ## Product tour
 
-A customer reports that an exported spreadsheet has its columns in the wrong order. Follow the ticket from support to engineering, through review and into the weekly report. The screenshots use demo data.
+### Start with your own day
 
-### Plan the day
+Pin up to three priorities in **Today’s plan** without changing the team’s priorities. Record who you are waiting for, defer an item or set a reminder while the page is open. Private notes stay out of team reports. When an idea needs input from others, preview it as a draft before sharing it.
 
-Support links the ticket to a bug and records the expected column order and steps to reproduce it. A developer picks the fix as one of three priorities in **Today’s plan**. To check competing deadlines, select a day in the seven-day overview.
+Use **Inbox and rules** to separate reviews from changes requested on your own work. Preview a recurring reminder before enabling it. Planning, rule-based task capture and standard reports work without a model.
 
 ![Overview with priorities, upcoming deadlines and project risks](docs/assets/tour/overview-en.png)
 
-### Find the next person to act
+### Follow a customer issue through delivery
 
-In the **Virtual office**, the team lead can see whether anyone has picked up the fix. If the reviewer is waiting for a sample file, the lead can open the task and add it. Expand the project in **Timeline** to see whether the schedule leaves time for regression testing.
+Suppose the columns in an exported spreadsheet appear in the wrong order.
 
-[View the virtual office in Chinese](docs/parallel/office-scene.png)
+1. **Define the result.** Support attaches a sample to the ticket. A product manager extracts action items from meeting notes, checks the proposed owners and saves drafts. The linked bug specifies that both single and batch exports must preserve the column order shown on screen.
+2. **Plan the work.** Assign a developer and a reviewer. Expand the project in **Timeline** to check whether the schedule leaves time for regression testing.
+   ![Expanded project schedules and individual task bars](docs/assets/tour/timeline-en.png)
 
-![Expanded project schedules and individual task bars](docs/assets/tour/timeline-en.png)
+3. **Find the bottleneck.** The **Virtual office** shows unclaimed, queued and active work alongside pending reviews. If testing is waiting for a batch sample, the lead can see who needs to supply it. The office uses reported task events. Private notes, screens and full agent conversations stay out of the replay.
+4. **Compare revisions.** The first delivery passes the single export test but fails the batch test. The reviewer records the failing case and requests changes. Both versions remain available when the developer resubmits.
+5. **Reuse the solution.** Save the reproduction steps, affected version and fix as a case for review. Preview a workflow template with roles for support, engineering and testing. A preview lets the team check the sequence before anyone starts work.
 
-### Review the fix
-
-The developer submits change notes, a sample export and test results. The reviewer checks the columns against the original ticket. If single exports pass but batch exports still fail, the reviewer can describe the failing case and request changes. The first delivery stays available for comparison when the next revision arrives.
+[View a handoff replay](docs/parallel/office-replay.png) · [Explore workflow design](docs/parallel/office-design-case.png)
 
 ![Task list with priorities, assignees and actions available to the signed-in user](docs/assets/tour/tasks-en.png)
 
-In **Documents**, search by project, task ID or filename. Each upload preserves a separate file. Only files and task links you have permission to see appear in the results.
+### Choose how much work to delegate
 
-### Trace the weekly report back to the task
+DevFlow manages permissions, task history and review. A connected AI client performs authorized work in a configured workspace. Start with a read-only request such as “List the three tasks that have waited longest for review and include links.” With draft access, ask the agent to turn meeting notes into proposed tasks and flag missing owners.
 
-In **Reports**, choose **Team report** and **Weekly**. Check what shipped and what remains blocked by project. Open a task to verify the details, export the report to Word or download the data as Excel. Weeks run from Monday through Sunday in Beijing time.
+Autonomous execution requires explicit authorization. An agent can submit results for human review. Submission alone does not merge code or deploy it.
+
+| Entry point | What to expect |
+| --- | --- |
+| Web app | Plan, assign, review and report without an AI client. |
+| Codex and Claude Desktop | Request access to tasks, drafts and authorized work through a paired client. |
+| CodeBuddy IDE and Code CLI | Install separately. Available interface components vary by client. |
+| Cursor | Experimental MCP access for queries and optional drafts. Dispatch and conversational execution are unavailable. |
+| Subscription client | Pick up eligible assignments in a configured workspace and submit results for review. |
+
+In a [recorded Codex handoff test](docs/parallel/codex-native.md), session A checked the baseline, saved the handoff and confirmed it had stopped. Session B verified the project, Git revision and workspace. Once the operator approved the switch, B ran regression tests and submitted the results. A supervisor accepted the delivery in the web app. The test used demo data and made no remote code changes.
+
+When a device goes offline, check its last reported step and confirm that execution has stopped before switching devices. See the [client matrix](docs/parallel/client-matrix.md), [plugin guide](docs/agent-plugins.md) and [MCP reference](docs/mcp-contract.md) for permissions and tested capabilities. These guides are in Chinese.
+
+### Check what the weekly report actually proves
+
+After a repository is connected, DevFlow uses explicit task IDs to link commits to tasks. Ambiguous matches need review. Unmatched changes stay out of evidence reports. You can also record work manually.
+
+A commit shows that code changed. A submission identifies the revision offered for review. Acceptance records a reviewer’s decision. Check deployment records separately to establish what reached production.
+
+Use **Activity and risks** to investigate overdue work, blockers, review delays and capacity issues. In **Reports**, review daily, weekly or monthly results by project. Personal reports count work you performed or contributed to. Assigning or reviewing a task alone does not count as implementing it. Weeks run Monday through Sunday in Beijing time. Export weekly and monthly reports to Word or Excel, or configure email delivery with a verified address.
 
 ![Engineering team weekly report with a summary and work grouped by project](docs/assets/tour/team-week-en.png)
-
-## Bring an AI agent into the workflow
-
-Once you connect a client, try a read-only request.
-
-> Review my plan for today. Suggest three priorities based on deadlines and blockers. Leave the plan unchanged.
-
-Before authorizing an agent to work on the fix, confirm the scope, workspace and acceptance criteria. Check **Execution and handoff** for progress and next steps. A person reviews the result. See the [client matrix](docs/parallel/client-matrix.md) and [two-session Codex handoff test](docs/parallel/codex-native.md) for tested capabilities. Both documents are in Chinese.
 
 ## Running DevFlow
 
