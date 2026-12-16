@@ -1,4 +1,7 @@
 {
+  "全选（全部功能、当前及未来项目）": "Select all features and projects, including future projects",
+  "允许读取、创建草稿、派发和对话处理。自动包含以后新建或加入的项目，失去项目权限后立即停止访问。不会开启后台执行。": "Allow reading, drafting, dispatch and in-chat work. Projects you create or join later are included. Access ends when you lose project permission. Background execution stays off.",
+  "授权全部功能和项目": "Authorize all features and projects",
   "试验版 · 本地 MCP。仅支持查询与可选的草稿创建。宿主兼容性待验证，无法显示卡片时请打开网页工作台。": "Experimental local MCP. Read tasks and optionally create drafts. Host compatibility is unverified. Open the web workbench if cards are unavailable.",
   "各 Agent 订阅方式": "Agent subscription guides",
   "登录 Codex 桌面端并打开本机仓库。按绝对路径匹配 Codex 项目 ID，确认客户端可以创建项目会话和定时任务。": "Sign in to Codex Desktop and open the local repository. Match the Codex project ID by absolute path and check that the client can create project sessions and scheduled tasks.",

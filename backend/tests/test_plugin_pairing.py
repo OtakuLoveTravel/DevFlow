@@ -184,3 +184,27 @@ def test_connected_is_a_receipt_not_a_live_grant(client,mcp_db,change):
         assert error.value.status==401
     assert poll(client,data)=={'status':'connected'}
     assert dispatch(mcp_db['token'],'list_my_tasks',{})['ok']
+
+
+def test_codex_all_projects_tracks_membership(client, mcp_db):
+    headers = login(client)
+    path, data, _ = start(client)
+    full = dict(APPROVAL, project_ids=[], all_projects=True, can_create=True, can_dispatch=True, can_work=True)
+    for invalid in [dict(full, project_ids=['p1']), dict(full, can_work=False)]:
+        assert client.post(path+'/approve', headers=headers, json=invalid).status_code == 422
+    other, _, _ = start(client, 'claude')
+    assert client.post(other+'/approve', headers=headers, json=full).status_code == 403
+    assert client.post(path+'/approve', headers=headers, json=full).status_code == 200
+    reply = poll(client, data)
+    with mcp_db['factory']() as db:
+        key, actor = authenticate(db, reply['token'])
+        assert key.all_projects and actor.project_ids == ['p1']
+        assert {'tasks:create', 'tasks:dispatch', 'workbench:execute'} <= set(key.scopes)
+        db.add(ProjectMember(project_id='p2', user_id='alice', role='member'))
+        db.commit()
+        key, actor = authenticate(db, reply['token'])
+        assert set(key.project_ids) == set(actor.project_ids) == {'p1', 'p2'}
+        db.execute(delete(ProjectMember).where(ProjectMember.user_id=='alice', ProjectMember.project_id=='p1'))
+        db.commit()
+        key, actor = authenticate(db, reply['token'])
+        assert key.project_ids == actor.project_ids == ['p2']

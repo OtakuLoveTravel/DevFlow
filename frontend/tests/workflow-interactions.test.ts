@@ -860,3 +860,24 @@ it('自动执行入口只读预览，选择且生成后才有启用指令，变�
  expect(writes()).toHaveLength(0)
  app.unmount()
 })
+
+it('Codex 全选动态覆盖新增项目，保留本人核对和手工选择',async()=>{
+ vi.stubGlobal('location',new URL('http://192.168.0.12:18016'))
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json(pairing))
+ const {state,app}=mount(PluginPairing,{device:'test'},'member',store=>{store.projectId='p'})
+ await flush()
+ expect(state.allAccess).toBe(false)
+ state.allAccess=true
+ expect(state.allowed).toBe(false)
+ state.confirmed=true
+ expect(state.allowed).toBe(false)
+ state.allAccess=false
+ expect(state.projects).toEqual(['p'])
+ expect(state.canWork).toBe(false)
+ state.allAccess=true
+ state.trustHttp=true
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json({status:'approved'}))
+ await state.decide('approve')
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({all_projects:true,project_ids:[],can_create:true,can_dispatch:true,can_work:true,trust_http:true})
+ app.unmount()
+})

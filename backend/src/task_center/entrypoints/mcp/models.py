@@ -23,6 +23,7 @@ class AgentCredential(Base):
     name: Mapped[str] = mapped_column(String, nullable=False)
     user_id: Mapped[str] = mapped_column(String, ForeignKey('users.id'), nullable=False, index=True)
     token_hash: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    all_projects: Mapped[bool] = mapped_column(Boolean, default=False, server_default='0')
     project_ids: Mapped[list] = mapped_column(JSON, default=list)
     scopes: Mapped[list] = mapped_column(JSON, default=list)
     task_types: Mapped[list] = mapped_column(JSON, default=list)

@@ -149,6 +149,12 @@ def credential_expiry(data, previous=None):
 
 def _credential_projects(db, credential, user):
     """始终按代表人和发行人的现有授权取交集，永久不等于永远有权。"""
+    if credential.all_projects:
+        if credential.created_by != user.id or not user.active or user.must_change_password or user.role == 'viewer':
+            return set()
+        if user.role == 'admin':
+            return set(db.scalars(select(Project.id)))
+        return set(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)))
     projects=set(credential.project_ids)
     if user.role not in ('admin','organization_admin'):
         projects &= set(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id==user.id)))
@@ -192,6 +198,10 @@ def authenticate(db, token: str, *, mcp=False) -> tuple[AgentCredential, Princip
     if user.role=='viewer':raise AppError('FORBIDDEN','只读成员不能使用代理凭证',403)
     if user.must_change_password:raise AppError('PASSWORD_CHANGE_REQUIRED','请先登录网页修改初始密码',428)
     live_projects = _credential_projects(db,credential,user)
+    if credential.all_projects:
+        # 下游同时检查凭证与本人范围。只更新本次读取视图，不写回签发快照。
+        from sqlalchemy.orm.attributes import set_committed_value
+        set_committed_value(credential, 'project_ids', sorted(live_projects))
     actor = Principal(id=user.id, role=user.role, name=user.name, agent_id=credential.id, scopes=list(credential.scopes), project_ids=list(live_projects))
     return credential, actor
 
@@ -249,7 +259,7 @@ def human_credential_actor(db, actor: Principal) -> Principal:
     return Principal(id=current.id,role=current.role,name=current.name)
 
 
-def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, interactive=False) -> dict:
+def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, interactive=False, all_projects=False) -> dict:
     actor=human_credential_actor(db,actor)
     if actor.role!='admin' and data.get('user_id')!=actor.id:raise AppError('FORBIDDEN','仅可为本人创建Agent凭证',403)
     user = db.get(User, data.get('user_id'))
@@ -265,6 +275,8 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
             raise AppError('VALIDATION_ERROR', f'{key} 必须为字符串列表')
     projects = list(dict.fromkeys(data.get('project_ids', [])))
     scopes = list(dict.fromkeys(data.get('scopes', [])))
+    if all_projects and (not interactive or projects or user.id != actor.id):
+        raise AppError('FORBIDDEN', '全部项目须由本人在插件配对时选择', 403)
     # This capability is a server-issued restriction, never a checkbox on a generic Key.
     allowed_scopes = SCOPES
     if interactive:
@@ -306,9 +318,9 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
     if oauth_expiry is not None:
         expires_at = oauth_expiry
     token = ('tc_oauth_' if oauth_expiry else 'tc_agent_') + secrets.token_urlsafe(36)
-    credential = AgentCredential(id=('oauth_' if oauth_expiry else '') + new_id(), name=name, user_id=user.id, token_hash=token_digest(token), project_ids=projects, scopes=scopes, task_types=types, source_file_ids=source_file_ids, created_by=actor.id, expires_at=expires_at)
+    credential = AgentCredential(all_projects=all_projects, id=('oauth_' if oauth_expiry else '') + new_id(), name=name, user_id=user.id, token_hash=token_digest(token), project_ids=projects, scopes=scopes, task_types=types, source_file_ids=source_file_ids, created_by=actor.id, expires_at=expires_at)
     db.add(credential)
-    db.add(AuditEvent(actor_id=actor.id, action='agent.credential.create', details={'credential_id': credential.id, 'user_id': user.id, 'project_ids': projects, 'scopes': scopes, 'source_file_ids': source_file_ids}))
+    db.add(AuditEvent(actor_id=actor.id, action='agent.credential.create', details={'credential_id': credential.id, 'user_id': user.id, 'project_ids': projects, 'all_projects': all_projects, 'scopes': scopes, 'source_file_ids': source_file_ids}))
     if oauth_expiry:
         db.flush()  # The code consumption and token mint must commit together.
     else:
@@ -317,7 +329,7 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
 
 
 def credential_public(credential) -> dict:
-    return {**{key: getattr(credential, key) for key in ['id', 'name', 'user_id', 'project_ids', 'scopes', 'task_types', 'source_file_ids', 'active', 'expires_at', 'created_at']},'permanent':credential.expires_at is None}
+    return {**{key: getattr(credential, key) for key in ['id', 'name', 'user_id', 'project_ids', 'all_projects', 'scopes', 'task_types', 'source_file_ids', 'active', 'expires_at', 'created_at']},'permanent':credential.expires_at is None}
 
 
 def update_credential_scopes(db, actor, credential_id, data):

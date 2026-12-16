@@ -15,7 +15,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from task_center.agent_subscription import public_base
@@ -45,11 +45,21 @@ class Start(Body):
 
 
 class Approval(Body):
-    project_ids: list[str] = Field(min_length=1, max_length=500)
+    project_ids: list[str] = Field(max_length=500)
+    all_projects: bool = False
     can_create: bool
     can_dispatch: bool = False
     can_work: bool = False
     trust_http: bool
+
+    @model_validator(mode='after')
+    def validate_selection(self):
+        if self.all_projects:
+            if self.project_ids or not (self.can_create and self.can_dispatch and self.can_work):
+                raise ValueError('全部项目需选择全部插件功能并留空项目列表')
+        elif not self.project_ids:
+            raise ValueError('请至少选择一个项目')
+        return self
 
 
 class Poll(Body):
@@ -69,6 +79,7 @@ class Grant:
     session_hash: str = ''
     base: str = ''
     projects: tuple[str, ...] = ()
+    all_projects: bool = False
     can_create: bool = False
     can_dispatch: bool = False
     can_work: bool = False
@@ -162,6 +173,9 @@ def approve(ident: str, data: Approval, request: Request, actor=Depends(get_prin
             raise AppError('FORBIDDEN', 'Cursor 试验版仅支持读取和可选的草稿创建权限', 403)
         grant.user_id = actor.id
         grant.session_hash = hashlib.sha256(request.cookies[session_cookie()].encode()).hexdigest()
+        if data.all_projects and grant.client != 'codex':
+            raise AppError('FORBIDDEN', '仅 Codex 支持动态项目授权', 403)
+        grant.all_projects = data.all_projects
         grant.projects = projects
         grant.base = base
         grant.can_create = data.can_create
@@ -197,7 +211,7 @@ def _redeem(db, grant):
         scopes.extend(['workbench:execute', 'tasks:claim', 'tasks:write', 'results:submit', 'files:read', 'files:write'])
     credential = issue_credential(db, actor, dict(name=f'DevFlow · {grant.client}', user_id=actor.id,
                                                  project_ids=list(grant.projects), scopes=scopes, expires_in_days=90),
-                                  interactive=grant.can_work)
+                                  interactive=grant.can_work, all_projects=grant.all_projects)
     return dict(status='connected', token=credential['token'], credential_id=credential['id'],
                 expires_at=credential['expires_at'])
 

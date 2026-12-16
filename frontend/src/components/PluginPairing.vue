@@ -10,13 +10,14 @@ const store=useWorkspace()
 type Grant={client:PluginClient;user_code:string;status:'pending'|'approved'|'denied'|'expired'|'connected';expires_in:number}
 const grant=ref<Grant>()
 const projects=ref<string[]>(store.projectId?[store.projectId]:[])
+const allAccess=ref(false)
 const canDispatch=ref(false),canWork=ref(false)
 const canCreate=ref(false),confirmed=ref(false),trustHttp=ref(false)
 const site=location.origin
 const http=location.protocol==='http:'&&!['127.0.0.1','localhost','[::1]'].includes(location.hostname)
 const busy=ref(false),error=ref(''),remaining=ref(0)
 const path='/plugin-pairing/'+encodeURIComponent(props.device)
-const projectScope=computed(()=>projects.value.length>0 && projects.value.every(id=>store.projects.some(p=>p.id===id)))
+const projectScope=computed(()=>allAccess.value ? grant.value?.client==='codex' && store.projects.length>0 : projects.value.length>0 && projects.value.every(id=>store.projects.some(p=>p.id===id)))
 const pending=computed(()=>grant.value?.status==='pending' && !busy.value && !error.value && remaining.value>0)
 const allowed=computed(()=>pending.value && projectScope.value && confirmed.value && (!http||trustHttp.value))
 let poll:ReturnType<typeof setTimeout>,clock:ReturnType<typeof setTimeout>
@@ -57,7 +58,10 @@ async function decide(action:'approve'|'deny'){
   if(!pending.value || Date.now()>=deadline || (action==='approve'&&!allowed.value))return
   busy.value=true
   clearTimeout(clock)
-  const payload=action==='approve'?{project_ids:[...projects.value],can_create:canCreate.value,can_dispatch:canDispatch.value,can_work:canWork.value,trust_http:http&&trustHttp.value}:{}
+  const selection=allAccess.value
+    ? {all_projects:true,project_ids:[],can_create:true,can_dispatch:true,can_work:true}
+    : {project_ids:[...projects.value],can_create:canCreate.value,can_dispatch:canDispatch.value,can_work:canWork.value}
+  const payload=action==='approve'?{...selection,trust_http:http&&trustHttp.value}:{}
   try{
     const response=await api(path+'/'+action,'POST',payload)
     if(response.status!==(action==='approve'?'approved':'denied'))throw Error()
@@ -89,21 +93,27 @@ onMounted(inspect)
       <h3>{{ t('允许读取的项目（至少一项）') }}</h3>
       <p>{{ t('仅可读取所选项目内本人获准查看的任务。凭证有效期为 90 天，可在在线 MCP 中吊销。') }}</p>
       <fieldset :disabled="busy">
-        <div class="projects">
+        <template v-if="grant.client==='codex'">
+          <label><input type="checkbox" v-model="allAccess" @change="confirmed=false"><strong>{{ t('全选（全部功能、当前及未来项目）') }}</strong></label>
+          <p v-if="allAccess">{{ t('允许读取、创建草稿、派发和对话处理。自动包含以后新建或加入的项目，失去项目权限后立即停止访问。不会开启后台执行。') }}</p>
+        </template>
+        <div v-if="!allAccess" class="projects">
           <label v-for="project in store.projects" :key="project.id">
             <input type="checkbox" v-model="projects" :value="project.id">{{ project.name }}
           </label>
           <p v-if="!store.projects.length">{{ t('暂无可选项目，请联系项目负责人。') }}</p>
         </div>
+        <template v-if="!allAccess">
         <label><input type="checkbox" v-model="canCreate">{{ t('同时允许创建任务草稿（可选）') }}</label>
         <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canDispatch">{{ t('允许派发到已授权设备（可选）。仍需本人确认任务 AI 授权，并启用本机执行订阅。') }}</label>
         <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canWork">{{ t('允许在此对话处理任务（可选）') }}</label>
-        <p v-if="canWork&&grant.client==='codex'">{{t('只处理你已允许 AI 执行的任务。普通任务每次开始前确认。自动接力另按单项任务授权一次，期间可领取、读写任务文件、上报进度和送验。不会开启后台调度。')}}</p>
+        </template>
+        <p v-if="(allAccess||canWork)&&grant.client==='codex'">{{t('只处理你已允许 AI 执行的任务。普通任务每次开始前确认。自动接力另按单项任务授权一次，期间可领取、读写任务文件、上报进度和送验。不会开启后台调度。')}}</p>
         <p v-else-if="canWork">{{ t('仅限本人已授权 AI 执行的任务。每次开始前须在网页确认，插件获得该任务 15 分钟租约，可在对话中读取任务文件、上传产出、回报进度、送验、续期或释放。不会开启后台调度。') }}</p>
         <label v-if="http" role="alert"><input type="checkbox" v-model="trustHttp">{{ t('我信任当前内网站点 {site}，了解 HTTP 明文传输可能泄露凭证和任务内容。',{site}) }}</label>
         <label><input type="checkbox" v-model="confirmed">{{ t('已核对设备与核对码，确认是我发起的连接。') }}</label>
       </fieldset>
-      <button type="button" class="primary" :disabled="!allowed" @click="decide('approve')">{{ t('授权所选项目') }}</button>
+      <button type="button" class="primary" :disabled="!allowed" @click="decide('approve')">{{ allAccess?t('授权全部功能和项目'):t('授权所选项目') }}</button>
       <button type="button" :disabled="!pending" @click="decide('deny')">{{ t('拒绝授权') }}</button>
     </template>
     <p v-else-if="grant.status==='approved'" role="status">{{ t('已授权，正在等待本机插件领取凭证。请保持客户端运行。') }}</p>
