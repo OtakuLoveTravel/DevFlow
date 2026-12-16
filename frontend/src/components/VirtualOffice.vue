@@ -9,6 +9,8 @@ import {focusRunningSession,historicalDesks,newHandoffs,type OfficeSnapshot,type
 import OfficeDirectory from './OfficeDirectory.vue'
 import DeskActivity from './DeskActivity.vue'
 import {officeDemo} from '../officeDemo'
+import OfficeFloor from './OfficeFloor.vue'
+import {preferences,teamList,inDepartment} from '../officeRoster'
 import OfficeScene from './OfficeScene.vue'
 import OfficeInbox from './OfficeInbox.vue'
 import OfficeFocus from './OfficeFocus.vue'
@@ -21,11 +23,19 @@ const snapshot=shallowRef<OfficeSnapshot|null>(null)
 const events=shallowRef<OfficeHandoff[]>([])
 const filter=ref(''), mode=ref('all'), screen=ref(false), demo=ref(false)
 const replayId=ref('')
-const view=ref('scene'),drawer=ref(false),tab=ref('工作队列')
+const tr=(zh:string,en:string)=>locale.value==='en-US'?en:zh
+const department=ref(''),role=ref('')
+const preferenceKey='office-display:'+store.user?.id
+const settings=ref(preferences(null))
+try{settings.value=preferences(localStorage.getItem(preferenceKey))}catch{/* Storage unavailable */}
+watch(settings,value=>{
+ try{localStorage.setItem(preferenceKey,JSON.stringify(value))}catch{/* Keep in memory */}
+},{deep:true})
+const view=ref('floor'),drawer=ref(false),tab=ref('工作队列')
 const focused=ref(''),lastSync=ref('')
 function inspect(id:string){
  if(screen.value||point.value>=0)return
- filter.value='';mode.value='all'
+ if(!desks.value.some(d=>d.id===id))clearFilters()
  if(id!==selected.value)focused.value=''
  selected.value=id;tab.value='工作队列';drawer.value=true
 }
@@ -46,10 +56,19 @@ const timeline=computed(()=>(snapshot.value?.nodes??[]).flatMap(n=>n.steps.map(s
 const point=computed(()=>timeline.value.findIndex(s=>s.id===replayId.value))
 const event=computed(()=>timeline.value[point.value<0?timeline.value.length-1:point.value])
 const all=computed(()=>(point.value>=0&&snapshot.value?historicalDesks(snapshot.value,replayId.value):snapshot.value?.desks??[]).map(focusRunningSession))
-const desks=computed(()=>all.value.filter(d=>{
+const roster=computed(()=>all.value.filter(d=>d.profile?.active!==false||d.current||d.queue.length||d.waiting.length))
+const departments=computed(()=>teamList(roster.value))
+function clearFilters(){
+ department.value='';role.value='';filter.value='';mode.value='all'
+}
+const desks=computed(()=>(view.value==='scene'&&!screen.value?all.value:roster.value).filter(d=>{
+ if(!inDepartment(d,department.value))return false
+ if(role.value==='lead'){
+  if(!d.profile?.teams.some(team=>team.role==='manager'&&(!department.value||department.value===team.id)))return false
+ }else if(role.value&&role.value!==d.profile?.role)return false
  const items=[d.current,...d.parallel??[],...d.queue,...d.waiting].filter(Boolean)
  const q=filter.value.trim().toLowerCase()
- if(q&&![d.name,...items.flatMap(i=>[i?.number,i?.title,i?.position,i?.mode,...(i?.sessions??[]).flatMap(s=>[s.session_alias,s.step_id,s.client])])].some(v=>v?.toLowerCase().includes(q)))return false
+ if(q&&![d.name,...(d.profile?.teams.map(team=>team.name)??[]),...items.flatMap(i=>[i?.number,i?.title,i?.position,i?.mode,...(i?.sessions??[]).flatMap(s=>[s.session_alias,s.step_id,s.client])])].some(v=>v?.toLowerCase().includes(q)))return false
  return mode.value==='all'||mode.value==='blocked'&&d.waiting.some(i=>i.blocked)||
   mode.value==='review'&&items.some(i=>i?.role==='review')||mode.value==='working'&&d.current||
   mode.value==='lost'&&items.some(i=>i?.sessions?.some(s=>s.current&&s.state==='unknown'))||
@@ -58,15 +77,24 @@ const desks=computed(()=>all.value.filter(d=>{
 const visible=computed(()=>screen.value?all.value.map((d,i)=>({
  ...d,queue:d.queue.map(i=>({...i,number:''})),waiting:d.waiting.map(i=>({...i,number:''})),name:t('工位')+' '+(i+1),current:d.current?{...d.current,title:'',position:null,number:t('进行中')}:null
 })):all.value)
-const memberView=computed(()=>screen.value||view.value==='members'||view.value==='scene')
-watch(view,()=>{filter.value='';mode.value='all'})
+const memberView=computed(()=>view.value==='floor'||screen.value||view.value==='members'||view.value==='scene')
+watch([view,screen,project],()=>{clearFilters();drawer.value=false})
+watch(snapshot,data=>{
+ if(!data)return
+ if(department.value&&department.value!=='@other'&&!departments.value.some(([id])=>id===department.value))department.value=''
+ if(drawer.value&&!desks.value.some(d=>d.id===selected.value))drawer.value=false
+})
 const counts=computed(()=>({
  running:desks.value.filter(d=>d.current).length,
  queue:desks.value.reduce((sum,d)=>sum+d.queue.length,0),
  waiting:desks.value.reduce((sum,d)=>sum+d.waiting.length,0)
 }))
 const mine=computed(()=>all.value.find(d=>d.id===store.user?.id)??null)
-const chosen=computed(()=>desks.value.find(d=>d.id===selected.value)??desks.value.find(d=>d.id===mine.value?.id)??desks.value[0])
+const chosen=computed(()=>{
+ const match=desks.value.find(d=>d.id===selected.value)
+ if(drawer.value)return match
+ return match??desks.value.find(d=>d.id===mine.value?.id)??desks.value[0]
+})
 const names=computed(()=>new Map<string,string>([['@inbox',t('公共收件位')],...all.value.map(d=>[d.id,d.name] as const)]))
 const recent=computed(()=>snapshot.value?.handoffs.slice().reverse()??[])
 const history=computed(()=>recent.value.filter(e=>e.to_id===chosen.value?.id||e.from_id===chosen.value?.id))
@@ -206,11 +234,24 @@ onUnmounted(()=>{
   <template v-if="snapshot">
    <header class="filters">
     <select v-if="!screen" v-model="view" :aria-label="t('展示方式')" @change="replayId=''">
+     <option value="floor">{{tr('团队总览','Team overview')}}</option>
      <option value="scene">{{t('虚拟办公室')}}</option>
      <option value="members">{{t('员工列表')}}</option>
      <option value="positions">{{t('岗位实例')}}</option>
      <option value="projects">{{t('项目泳道')}}</option>
     </select>
+    <template v-if="!screen&&(view==='floor'||view==='members')">
+     <select v-model="department" :aria-label="tr('部门','Department')">
+      <option value="">{{tr('全部部门','All departments')}}</option>
+      <option v-for="[id,name] in departments" :key="id" :value="id">{{name}}</option>
+      <option v-if="roster.some(d=>!d.profile?.teams.length)" value="@other">{{tr('未显示部门','No visible team')}}</option>
+     </select>
+     <select v-model="role" :aria-label="tr('角色','Role')">
+      <option value="">{{tr('全部角色','All roles')}}</option>
+      <option value="lead">{{tr('部门负责人','Team lead')}}</option>
+      <option v-for="(name,key) in {admin:'管理员',manager:'主管',member:'成员',viewer:'只读成员'}" :key="key" :value="key">{{t(name)}}</option>
+     </select>
+    </template>
     <input v-if="!screen&&memberView" v-model="filter" type="search" :placeholder="t('员工、岗位、工具、任务或会话')" :aria-label="t('员工、岗位、工具、任务或会话')">
     <select v-if="memberView" v-model="mode" :aria-label="t('工位筛选')">
      <option value="all">{{t('全部工位')}}</option>
@@ -223,8 +264,23 @@ onUnmounted(()=>{
     <small v-if="!screen&&view==='members'">{{t('工作工位')}} {{counts.running}} · {{t('排队项')}} {{counts.queue}} · {{t('等待项')}} {{counts.waiting}}</small>
     <button class="wall-toggle" @click="screen=!screen;filter='';demo=false;replayId=''">{{screen?t('退出大屏'):t('脱敏大屏')}}</button>
    </header>
-   <div class="empty" v-if="memberView&&!desks.length&&all.length">{{t('没有符合条件的工位')}} <button @click="filter='';mode='all'">{{t('清除筛选')}}</button></div>
-   <OfficeDirectory v-if="!screen&&view!=='scene'" :snapshot="snapshot" :desks="desks" :projects="store.projectOptions.map(p=>({id:p.id,name:p.name}))" :lanes="view==='projects'" :positions="view==='positions'" @select="inspect" @open="open"/>
+   <header v-if="!screen&&view==='floor'" class="display">
+    <label>{{tr('布局','Layout')}} <select v-model="settings.layout">
+     <option value="map">{{tr('办公分布图','Floor plan')}}</option><option value="auto">{{tr('自动列表','Auto list')}}</option><option value="teams">{{tr('部门分区','Departments')}}</option>
+     <option value="grid">{{tr('工位网格','Desk grid')}}</option><option value="compact">{{tr('紧凑总览','Compact')}}</option>
+    </select></label>
+    <label>{{tr('员工','People')}} <select v-model="settings.portrait">
+     <option value="studio">{{tr('插画','Illustration')}}</option><option value="pixel">{{tr('像素','Pixel')}}</option><option value="initial">{{tr('姓名首字','Initials')}}</option>
+    </select></label>
+    <label>{{tr('工位','Desks')}} <select v-model="settings.theme">
+     <option value="mint">{{tr('薄荷','Mint')}}</option><option value="oak">{{tr('暖木','Oak')}}</option><option value="night">{{tr('深蓝','Midnight')}}</option>
+    </select></label>
+    <button v-if="department||role||filter||mode!=='all'" @click="clearFilters">{{t('清除筛选')}}</button>
+    <button class="wall-toggle" @click="view='scene'">{{tr('查看动画与回放','Animation and replay')}}</button>
+   </header>
+   <div class="empty" v-if="memberView&&!desks.length&&all.length">{{t('没有符合条件的工位')}} <button @click="clearFilters">{{t('清除筛选')}}</button></div>
+   <OfficeFloor v-if="view==='floor'||(screen&&view!=='scene')" :desks="desks" :department="department" :settings="settings" :masked="screen" @select="inspect"/>
+   <OfficeDirectory v-else-if="!screen&&view!=='scene'" :snapshot="snapshot" :desks="desks" :projects="store.projectOptions.map(p=>({id:p.id,name:p.name}))" :lanes="view==='projects'" :positions="view==='positions'" @select="inspect" @open="open"/>
    <OfficeScene v-else :key="String(screen)" :desks="visible"
     :matches="desks.length===all.length?undefined:desks.map(d=>d.id)"
     :accepted-by="event?.action==='accept'?event.actor_id:undefined"
@@ -245,7 +301,7 @@ onUnmounted(()=>{
      </nav>
     </div>
    </OfficeScene>
-   <small v-if="screen||view==='scene'">{{t('摸鱼中仅表示任务队列为空，不用于考勤。')}}</small>
+   <small v-if="view==='scene'">{{t('摸鱼中仅表示任务队列为空，不用于考勤。')}}</small>
    <template v-if="!screen&&point<0">
    <details v-if="snapshot.decisions.length">
     <summary>{{t('待协调与验收')}} ({{snapshot.decisions.length}})</summary>
@@ -310,6 +366,7 @@ onUnmounted(()=>{
 .office.wall{position:fixed;inset:0;z-index:5000;background:white;padding:16px;overflow:auto;align-content:start}
 header,.item,.of-summary nav{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 header span,small,.of-summary nav,.empty{font-size:13px;color:#667772}
+.display label{font-size:13px;color:#526e65}
 header input{flex:1 1 185px;min-width:0}
 header select{max-width:min(240px,100%);text-overflow:ellipsis}
 .sync,.wall-toggle{margin-inline-start:auto}
@@ -341,6 +398,11 @@ summary{font-weight:600}details[open] summary{margin-bottom:8px}
 @media(max-width:720px){
  .panels,.of-summary{grid-template-columns:minmax(0,1fr)}
  header select{flex:1;max-width:100%}
+ .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .filters input,.filters small{grid-column:1/-1}
+ .filters select,.filters button{width:100%}
+ .display label{display:grid;gap:3px;flex:1 1 85px;min-width:0}
+ .display select{width:100%;padding-inline:4px}
  header input{order:3;flex-basis:100%}
  .sync{order:4;flex-basis:100%}
  .office.wall{padding:8px}

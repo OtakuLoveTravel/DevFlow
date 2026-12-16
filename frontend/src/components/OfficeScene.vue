@@ -164,7 +164,7 @@ onUnmounted(()=>{
       <rect x="-62" y="-13" width="124" height="22" rx="6" fill="#ffd17e"/>
       <text y="27" font-size="13" fill="white">{{en?'Shared inbox':'公共收件位'}} {{inboxCount}}</text>
      </g>
-     <g v-for="([x,y],i) in seats" :key="i" :opacity="matches&&!matches.includes(badges[(room-1)*5+i]?.desk.id) ? .32 : 1" :transform="'translate('+x+' '+y+')'">
+     <g v-for="([x,y],i) in seats.slice(0,desks.length-(room-1)*5)" :key="i" :opacity="matches&&!matches.includes(badges[(room-1)*5+i]?.desk.id) ? .32 : 1" :transform="'translate('+x+' '+y+')'">
       <g v-html="seatArt[i].chair"/>
       <template v-for="b in [badges[(room-1)*5+i]]" :key="b?.desk.id??i">
        <g v-if="b&&!b.trip" :class="{typing:b.on}" v-html="seatArt[i].sitting"/>
@@ -191,7 +191,6 @@ onUnmounted(()=>{
         <g v-if="b.idle" v-html="restArt"/>
         <g v-else-if="b.warn"><circle cx="42" cy="-69" r="15" fill="#b95926"/><text x="42" y="-63" fill="white" font-size="18">{{b.state==='unknown'?'?':'!'}}</text></g>
        </template>
-       <text v-else y="50" fill="#fff6de" font-size="13">{{en?'Vacant':'空位'}}</text>
       </template>
      </g>
      <g v-for="t in active.filter(t=>t.room===room-1||t.paperRoom===room-1)" :key="t.event.id">

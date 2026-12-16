@@ -18,6 +18,9 @@ def office_snapshot(
     from task_center.team_flow import build_team_flow
 
     snapshot = build_team_flow(db, actor, project_id, task_id=task_id)
+    if not actor.agent_id and task_id is None:
+        from task_center.office_roster import attach_roster
+        attach_roster(db, actor, snapshot['desks'], project_id)
     snapshot['viewer_id'] = actor.id
     from task_center.execution_status import public_execution_status
 
