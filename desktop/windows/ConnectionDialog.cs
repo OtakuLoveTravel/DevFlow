@@ -56,8 +56,8 @@ internal sealed class ConnectionDialog : Form
             }
             help.ForeColor = Color.FromArgb(155, 55, 33);
             help.Text = English
-                ? "Enter an HTTPS origin only. For a server running on this PC, use http://127.0.0.1:port. Omit page paths and sign-in details."
-                : "请填写 HTTPS 服务根地址，去掉页面路径和登录信息。仅当服务在这台电脑上时，可使用 http://127.0.0.1:端口。";
+                ? "Enter an HTTP or HTTPS server address with no path, query, or sign-in details."
+                : "请填写 HTTP 或 HTTPS 服务根地址，去掉页面路径、查询参数和登录信息。";
             input.Focus();
         };
         UpdateLabels();
@@ -72,8 +72,12 @@ internal sealed class ConnectionDialog : Form
         connect.Text = English ? "Connect" : "连接";
         cancel.Text = English ? "Cancel" : "取消";
         help.ForeColor = Color.FromArgb(76, 91, 89);
-        help.Text = English
-            ? "Use the HTTPS address from your administrator. For a server running on this PC, enter its local address, e.g. http://127.0.0.1:8000."
-            : "填写管理员提供的 HTTPS 地址。只有服务也在本机运行时，才填写本机地址，例如 http://127.0.0.1:8000。";
+        bool cleartext = input.Text.TrimStart().StartsWith("http://", StringComparison.OrdinalIgnoreCase);
+        if (cleartext) help.ForeColor = Color.FromArgb(155, 55, 33);
+        help.Text = cleartext
+            ? (English ? "HTTP is not encrypted. Use it only on a trusted network; prefer HTTPS for work accounts."
+                       : "HTTP 不加密。仅在可信网络使用，工作账号建议用 HTTPS。")
+            : (English ? "Enter your team's HTTP or HTTPS address, e.g. http://192.168.1.105:8000."
+                       : "填写团队提供的 HTTP 或 HTTPS 地址，例如 http://192.168.1.105:8000。");
     }
 }

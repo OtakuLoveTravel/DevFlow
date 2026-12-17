@@ -12,16 +12,22 @@ foreach (string culture in new[] { "zh-CN", "en-US" })
 {
     CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
     foreach (var address in new[] { "https://team.example.org", " HTTPS://TEAM.Example.org:9443/ ",
-        "http://localhost:8000", "http://127.0.0.1:18739", "https://intranet", "https://10.2.3.4:443" })
+        "http://localhost:8000", "http://127.0.0.1:18739", "https://intranet", "https://10.2.3.4:443", "http://192.168.0.2:8000", "http://intranet", "http://team.example.org/" })
         Check(ClientPolicy.TryServer(address, out _), address);
 
-    foreach (var address in new string?[] { null, "", "https://", "https://host/path", "http://host",
+    foreach (var address in new string?[] { null, "", "https://", "https://host/path", "http://host/path",
         "https://host/?a=1", "https://host/#fragment", "https://user@host", "https://user:password@host",
         "https://host//", "https://host/..", "https://..", @"https://host\path", "https://.test",
-        "https://one..two", "http://192.168.0.2", "http://127.1", "http://localhost.invalid:8000",
+        "https://one..two", "http://127.1", "http://host:65536",
         "http://127.0.0.1:0", "http://127.0.0.1:65536", "file:///C:/DevFlow", "devflow://office",
         "https://-bad.example", "https://bad-.example", "http://2130706433", "http://127.0.0.1/./" })
         Check(!ClientPolicy.TryServer(address, out _), "reject " + address);
+
+    var lan = new Uri("http://devflow.lan");
+    Check(ClientPolicy.Matches(lan, "http://DEVFLOW.LAN:80/mine"), "HTTP same origin");
+    Check(!ClientPolicy.Matches(lan, "https://devflow.lan/mine"), "HTTP change of scheme rejected");
+    Check(!ClientPolicy.Matches(lan, "http://devflow.lan:8000/mine"), "HTTP change of port rejected");
+    Check(ClientPolicy.ProfileKey(lan) != ClientPolicy.ProfileKey(new Uri("https://devflow.lan")), "HTTP and HTTPS profiles are distinct");
 
     var server = new Uri("https://team.example.org:443");
     Check(ClientPolicy.Matches(server, "https://TEAM.example.org/mine?view=mine"), "same origin");

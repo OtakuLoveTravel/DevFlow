@@ -1,10 +1,19 @@
 import Foundation
 
+enum ServerOrigin {
+    static func matches(_ url: URL, _ base: URL) -> Bool {
+        guard let scheme=base.scheme?.lowercased(),
+              let port=["http":80,"https":443][scheme],
+              let host=base.host?.lowercased(), !host.isEmpty else {return false}
+        return url.scheme?.lowercased() == scheme && url.host?.lowercased() == host &&
+            (url.port ?? port) == (base.port ?? port) && url.user == nil && url.password == nil
+    }
+}
+
 // Rebuild a business route in memory. Never persist raw links, callbacks or confirmation parameters.
 enum Reconnect {
     static func route(_ url: URL, origin: URL) -> String {
-        guard url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port,
-              url.user == nil, url.password == nil,
+        guard ServerOrigin.matches(url,origin),
               let parts = URLComponents(url:url, resolvingAgainstBaseURL:false) else { return "/" }
         let path = parts.percentEncodedPath
         let keys: Set<String>

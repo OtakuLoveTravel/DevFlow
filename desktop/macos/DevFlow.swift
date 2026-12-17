@@ -51,8 +51,7 @@ enum Destination {
         return Screen.allCases.first(where: {String(describing:$0) == host})?.rawValue
     }
     static func matches(_ url: URL, _ base: URL) -> Bool {
-        url.scheme == base.scheme && url.host == base.host && url.port == base.port &&
-            url.user == nil && url.password == nil
+        ServerOrigin.matches(url,base)
     }
 }
 
@@ -270,8 +269,15 @@ struct Desktop: View {
             }
             .listStyle(.sidebar).navigationSplitViewColumnWidth(min:184,ideal:model.english ? 225 : 202,max:292)
             .safeAreaInset(edge:.bottom) {
-                Text(model.origin.host ?? "DevFlow").font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).padding(12).help(model.origin.absoluteString)
+                VStack(alignment:.leading, spacing:4) {
+                    Text(model.origin.host ?? "DevFlow").font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).help(model.origin.absoluteString)
+                    if model.origin.scheme == "http" {
+                        Label(model.english ? "Unencrypted HTTP" : "HTTP 明文连接", systemImage:"exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                            .help(model.english ? "Use HTTP only on a trusted network." : "仅在可信网络使用 HTTP。")
+                    }
+                }.padding(12)
             }
         } detail: {
             ZStack {

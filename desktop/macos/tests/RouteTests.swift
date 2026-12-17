@@ -32,6 +32,18 @@ struct RouteTests {
             let url=URL(string:input, relativeTo:base)!.absoluteURL
             precondition(Reconnect.route(url, origin:base)==expected, input)
         }
-        print("\(cases.count) reconnect checks passed")
+        let lan=URL(string:"http://devflow.lan")!
+        let httpCases=[
+            ("http://DEVFLOW.LAN:80/tasks/local", "/tasks/local"),
+            ("http://devflow.lan/tasks/local", "/tasks/local"),
+            ("https://devflow.lan/tasks/local", "/"),
+            ("http://devflow.lan:8000/tasks/local", "/"),
+            ("http://other.lan/tasks/local", "/"),
+            ("http://user@devflow.lan/tasks/local", "/")
+        ]
+        for (input, expected) in httpCases {
+            precondition(Reconnect.route(URL(string:input)!,origin:lan)==expected,input)
+        }
+        print("\(cases.count + httpCases.count) reconnect checks passed")
     }
 }

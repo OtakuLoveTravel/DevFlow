@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import {locale,t} from './i18n'
+import {api} from './api/client'
 import {desktop,syncDesktopLanguage,hasUnsavedDraft} from './desktop'
 import DevFlowMark from './components/DevFlowMark.vue'
 import LanguageSwitch from './components/LanguageSwitch.vue'
 import MobileInstall from './components/MobileInstall.vue'
-import {computed,defineAsyncComponent,onMounted,ref,watch} from 'vue'
+import {computed,defineAsyncComponent,onMounted,provide,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
 import {Grid,List,User,Calendar,DataAnalysis,ChatDotRound,Setting,SwitchButton,Plus,Connection,Loading,Menu,Close,OfficeBuilding,Share,Operation,Monitor,Document} from '@element-plus/icons-vue'
@@ -40,6 +41,18 @@ const DesktopHome=defineAsyncComponent(()=>import('./components/DesktopHome.vue'
 const DesktopRelay=defineAsyncComponent(()=>import('./components/DesktopRelay.vue'))
 const {assistantOpen,assistantVisited,openAssistant,closeAssistant}=useAssistantLauncher(()=>store.user,()=>route.path,path=>router.replace(path))
 const loginForm=ref({identifier:'',password:''}),logging=ref(false),createKey=ref(0)
+const demoEnabled=ref(false)
+const demoReviewer=computed(()=>demoEnabled.value&&store.user?.id==='admin')
+const demoTask='/tasks/demo-task-2'
+provide('devflow.reviewerDemo',demoReviewer)
+const demoText=(zh:string,en:string)=>locale.value==='en-US'?en:zh
+async function enterDemo(){
+ if(logging.value||!demoEnabled.value)return
+ logging.value=true
+ try{await store.login('admin@example.local','Admin123!');await router.replace('/')}
+ catch(e){ElMessage.error((e as Error).message)}
+ finally{logging.value=false}
+}
 const menu=ref(false)
 const groups=computed(()=>[
  {title:t('工作'),items:[
@@ -115,7 +128,10 @@ watch(()=>store.user?.id,()=>{
 },{flush:'sync'})
 async function changePassword(){if(!passwordForm.value.next||passwordForm.value.next!==passwordForm.value.confirm){ElMessage.warning(t('请输入一致的新密码'));return}changingPassword.value=true;try{await store.changePassword(passwordForm.value.current,passwordForm.value.next);passwordForm.value={current:'',next:'',confirm:''};ElMessage.success(t('密码已修改'))}catch(e){ElMessage.error((e as Error).message)}finally{changingPassword.value=false}}
 watch(()=>store.projectId,()=>{if(store.projectId&&store.customerId&&!store.projectCustomers.some(r=>r.project_id===store.projectId&&r.customer_id===store.customerId))store.customerId=''})
-onMounted(()=>store.restore())
+onMounted(()=>{
+ void store.restore()
+ void api('/demo/availability').then(data=>{demoEnabled.value=data?.enabled===true}).catch(()=>{})
+})
 </script>
 <template>
  <div v-if="!store.ready" class="boot-state"><el-icon class="is-loading" :size="28"><Loading/></el-icon><h3>{{t('正在连接研发任务中心')}}</h3></div>
@@ -132,6 +148,7 @@ onMounted(()=>store.restore())
     </el-form-item>
     <el-button native-type="submit" type="primary" :loading="logging" class="login-submit">{{t('登录')}}</el-button>
    </el-form>
+   <el-button v-if="demoEnabled" :disabled="logging" @click="enterDemo">{{demoText('以示例验收人进入','Try as the demo reviewer')}}</el-button>
    <p class="login-hint">{{t('仅供组织内部使用 · 数据按团队和项目授权')}}</p>
   </section>
  </div>
@@ -187,6 +204,11 @@ onMounted(()=>store.restore())
      <el-button v-else-if="!relayPage&&intent===null && device===null && install===null && canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine','/automation'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">{{t('新建任务')}}</el-button>
     </div>
    </header>
+   <section v-if="demoReviewer && route.path==='/'" class="demo-tour" :aria-label="demoText('体验一张任务','Try one task')">
+    <strong>{{demoText('本地演示：验收一张日期筛选缺陷','Local demo: review a date-filter fix')}}</strong>
+    <p>{{demoText('先查看 v1 的退回理由，再对照 v2 的验证证据。用任务内的「验收通过」手动结束，然后到团队周报查看记录。','Read why v1 was returned, then compare the v2 test evidence. Use Accept in the task to review it yourself, then find the record in the team weekly report.')}}</p>
+    <RouterLink :to="demoTask+'?delivery=demo-delivery-filter-v1'">{{demoText('1. 查看 v1 退回','1. Read the v1 return')}}</RouterLink>
+   </section>
    <section class="page-content" :class="{'task-workspace':['/tasks','/mine'].includes(activePath)}">
     <nav v-if="current && section.links.length && route.path===activePath && !relayPage && intent===null && install===null && device===null" class="workspace-links" :aria-label="current.label">
      <RouterLink v-for="[url,zh,en] in section.links" :key="url" :to="url" :aria-current="activePath===url?'page':undefined">{{locale==='en-US'?en:zh}}</RouterLink>
@@ -256,4 +278,11 @@ onMounted(()=>store.restore())
  .app-shell.desktop-shell .main .topbar{padding:9px 14px}
  .app-shell.desktop-shell .main .page-content{padding:12px 7px 16px 14px}
 }
+</style>
+
+
+<style scoped>
+.demo-tour{margin:12px 20px 0;padding:12px 16px;border:1px solid #9ac9ba;border-radius:10px;background:#edf8f4;color:#174739}
+.demo-tour p{margin:6px 0}
+.demo-tour a{color:#075c47;text-decoration:underline;text-underline-offset:3px}
 </style>

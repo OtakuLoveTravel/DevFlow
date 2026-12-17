@@ -4,6 +4,10 @@
 
 ## 第一次试用
 
+发布镜像后，普通试用只需 Docker，使用 [README 的一条命令](../README.md#try-with-docker)。试用仅绑定回环地址，停机即清除私有临时数据库，后台调度关闭。正式部署不要使用此命令。首次发布前可以走下面的源码启动方式；它也适合开发者验证改动。
+
+### 从源码试用
+
 ```bash
 TASK_CENTER_SEED_DEMO=1 TASK_CENTER_DATA_DIR="$PWD/.agent-tmp/demo/data" ./scripts/dev.sh
 ```
@@ -204,3 +208,7 @@ TASK_CENTER_TEST_URL=http://127.0.0.1:8000 .venv/bin/python tests/e2e/smoke.py
 ```
 
 若页面提示未构建，先检查前端构建结果和 Node 版本。若空库启动失败，优先核对演示开关、初始化邮箱和密码长度。若看不到某项目或团队报告，先检查成员、项目和管理权限。更多规则见[贡献指南](../CONTRIBUTING.md)。
+
+## 开源镜像发布（维护者）
+
+发布工作流在 `linux/amd64` 和 `linux/arm64` 分别验证独立示例库的启动与页面入口；仅版本标签（例如 `v0.1.0`）通过后才推送镜像的版本标签和滚动的 `demo` 标签。首次发布时在 GHCR 核对镜像包公开可拉取（公开仓库不保证包可见性一致），在另一台机器以未登录身份复核 README 命令，再建立 GitHub Release 并附变更和验证边界。正式部署用经过验证的版本或摘要，不依赖滚动的 `demo` 标签。

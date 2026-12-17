@@ -1,9 +1,8 @@
 DevFlow · Windows 员工工作台
 
 1. 解压压缩包，双击 DevFlow.exe。本程序自带 .NET 运行库，请保留同目录文件。
-2. 填写管理员提供的 DevFlow HTTPS 服务根地址，例如 https://devflow.example.com。
-   仅当服务就在这台 Windows 电脑上运行时，才使用 http://127.0.0.1:端口。
-   其他电脑的本机地址只能在它自己那台电脑上使用。
+2. 填写管理员提供的 HTTP 或 HTTPS 服务根地址，例如 http://192.168.1.105:8000。
+   HTTP 不加密，仅在可信网络使用；公网或工作账号优先用 HTTPS。
 3. 用自己的 DevFlow 账号登录。在页面右上角切换中文和英文。
 4. 打开「今日计划」查看待办。点击星标选择重点，点击任务标题查看详情。
    每行右侧的「…」可以设提醒或延期。稍后要做的事点「记一件事」。
@@ -22,8 +21,8 @@ https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section
 
 DevFlow for Windows
 
-Extract the archive, then open DevFlow.exe. Enter the HTTPS origin supplied by your
-administrator. Use a loopback address only if the server runs on this PC. Sign in
+Extract the archive, then open DevFlow.exe. Enter the HTTP or HTTPS origin supplied by your
+administrator. HTTP is unencrypted; use it only on a trusted network. Sign in
 with your own account. The language switch is in the top bar.
 Use Today to review open tasks, star up to three priorities, or select … to defer
 an item or set a reminder. Select a title to see details. Virtual office shows

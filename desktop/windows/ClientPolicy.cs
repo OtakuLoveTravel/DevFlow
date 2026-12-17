@@ -41,7 +41,6 @@ internal static class ClientPolicy
         if (!string.Equals(host, uri.Host, StringComparison.OrdinalIgnoreCase) ||
             host.Split('.').Any(label => label.Length is 0 or > 63 ||
                 label.StartsWith('-') || label.EndsWith('-'))) return false;
-        if (uri.Scheme != Uri.UriSchemeHttps && uri.Host is not ("127.0.0.1" or "localhost")) return false;
         server = uri;
         return true;
     }

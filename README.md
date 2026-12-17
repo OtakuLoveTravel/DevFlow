@@ -1,14 +1,26 @@
 # DevFlow
 
-[简体中文完整导览](README.zh-CN.md) · [English guide](README.en.md) · [本地体验](#本地体验) · [Try DevFlow](#try-devflow) · [MulanPSL-2.0](LICENSE)
+**Self-hosted task handoffs and human review for teams using coding agents.**
 
-**DevFlow 是面向个人和小团队的自托管研发协作平台。** 从一段会议纪要到一份验收通过的交付，团队可以在同一张任务里核对原始材料、执行人、计划日期、AI 智能体上报的步骤和每次送验的结果。
+让 Agent 的工作可以接手，让每次交付有证据、有人验收。A single task keeps the acceptance criteria, agent steps, handoff record and delivery versions together.
 
-**DevFlow is a self-hosted workspace for developers and small teams.** Turn meeting notes into tasks, coordinate people and AI agents in a virtual office, and trace a reported result back to the delivery and the person who reviewed it.
+[See the recorded handoff](docs/parallel/codex-native.md) · [Try with Docker](#try-with-docker) · [简体中文](README.zh-CN.md) · [English guide](README.en.md)
 
-![DevFlow 虚拟办公室，按部门展示工位、正在处理的任务和需要协调的事项](docs/assets/ui/office-scene-68ede97159.png)
+![30-second illustrated walkthrough: return a delivery, see the next owner, and inspect the new version](docs/assets/ui/handoff-preview.gif)
 
-[浏览新版界面导览](docs/screenshots.md) · [执行进度](docs/assets/ui/attention-19cce97f15.png) · [团队日报](docs/assets/ui/daily-be6f13e2c4.png) · [周期分析](docs/assets/ui/analysis-4a260640c4.png)
+[Static screenshot](docs/assets/ui/office-replay-en-86448b674f.png) · [Social preview image](docs/assets/ui/devflow-social.png)
+
+## Try with Docker
+
+The public image is available after the first container release is published. Until then, use the [source demo](#try-devflow). Once published, run:
+
+```bash
+docker run --rm -p 127.0.0.1:8000:8000 --tmpfs /data:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 -e TASK_CENTER_SEED_DEMO=1 -e TASK_CENTER_DISABLE_SCHEDULER=1 -e TASK_CENTER_DEMO_LOCALE=en-US -e TASK_CENTER_PUBLIC_URL=http://127.0.0.1:8000 ghcr.io/otakulovetravel/devflow:demo
+```
+
+Open [localhost](http://127.0.0.1:8000) and choose **Try as the demo reviewer**. Review v1’s return, inspect and approve v2, then open the weekly report. The manual demo login is `admin@example.local` / `Admin123!`. This demo binds to your machine only, uses fictional data and requires no model key. The database is discarded on exit. Do not use demo credentials or this temporary setup for team data; follow the [team deployment guide](docs/getting-started.md#为自己的团队部署).
+
+中文体验：把命令中的 `en-US` 改成 `zh-CN`，登录后查看示例任务。镜像尚未发布时，请用[源码体验](#本地体验)。
 
 ## 从你的角色开始
 

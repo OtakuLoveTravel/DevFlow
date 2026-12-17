@@ -258,8 +258,8 @@ internal sealed class MainWindow : Form
         if (connecting)
         {
             ShowMessage(English
-                ? "This address redirected outside the team server. Check the HTTPS address with your administrator and select Change server."
-                : "服务跳转到了其他地址，已阻止。请向管理员核对 HTTPS 地址，点击左下角的“更换服务”。", true);
+                ? "This address redirected outside the team server. Check the server address with your administrator and select Change server."
+                : "服务跳转到了其他地址，已阻止。请向管理员核对服务地址，点击左下角的“更换服务”。", true);
             return;
         }
         notice.Text = English

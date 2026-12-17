@@ -125,6 +125,11 @@ app.include_router(file_preview_router);app.include_router(dashboard_router);app
 app.router.routes.append(Route('/mcp',mcp_app,methods=['GET','POST','DELETE']))
 app.mount('/mcp',mcp_app)
 
+@app.get('/api/v1/demo/availability', include_in_schema=False)
+def demo_availability():
+    from task_center.seed import reviewer_demo_available
+    return JSONResponse({'enabled': reviewer_demo_available()}, headers={'Cache-Control': 'no-store'})
+
 @app.get('/health/live')
 def live():return {'status':'UP'}
 

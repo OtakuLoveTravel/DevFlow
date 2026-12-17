@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { t as tr,locale } from '../i18n'
 import {useRoute} from 'vue-router'
-import {nextTick} from 'vue'
+import {inject,nextTick} from 'vue'
+import type {ComputedRef} from 'vue'
 
 import {computed,onMounted,onUnmounted,reactive,ref,watch} from 'vue';import {ElMessage,ElMessageBox} from 'element-plus';import {Upload,Download,Edit,Plus,Refresh} from '@element-plus/icons-vue';import {api,download,query} from '../api/client';import {useWorkspace} from '../stores/workspace';import {type Row,types,taskGuides,taskFieldDefinitions,allowedActions,statusLabel,taskNextStep,publicationRecipients,nameOf,fmtDate,hours,today,systemTaskFieldKeys,editableTaskPatch,effortRule,effortSourceLabel,effortIssueLabel,effortBreakdown,businessDate,worklogPayload,effortEntryDescription} from '../domain';import StatusBadge from './StatusBadge.vue';import TaskForm from './TaskForm.vue'
 import {changeTaskRecycle} from '../composables/taskRecycle'
@@ -12,6 +13,8 @@ import DeliveryEvidence from './DeliveryEvidence.vue'
 import RelatedTaskDialog from './RelatedTaskDialog.vue'
 import FilePreview from './FilePreview.vue'
 import TaskContentForm from './TaskContentForm.vue'
+const reviewerDemo=inject<ComputedRef<boolean>>('devflow.reviewerDemo')
+const demoText=(zh:string,en:string)=>locale.value==='en-US'?en:zh
 const onlinePreview=ref<Row|null>(null)
 const aiDialog=ref(false),aiInstructions=ref(''),detailReady=ref(false),deliveryLoadError=ref(false)
 let initialEditHandled=false,initialActionHandled=false,detailRequest=0,disposed=false
@@ -182,6 +185,12 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
     <el-tag v-else-if="task.ai_execution_confirmed" type="success" effect="plain">{{ tr('已确认AI自主执行') }}</el-tag>
    </div>
    <h2 class="detail-heading">{{task.title}}</h2>
+   <nav v-if="reviewerDemo && task.id==='demo-task-2' && !inline" class="demo-task-nav" :aria-label="demoText('示例验收步骤','Demo review steps')">
+    <RouterLink :to="{path:'/tasks/demo-task-2',query:{delivery:'demo-delivery-filter-v1'}}">{{demoText('1. 查看 v1 退回','1. Read the v1 return')}}</RouterLink>
+    <RouterLink :to="{path:'/tasks/demo-task-2',query:{delivery:'demo-delivery-filter-v2'}}">{{demoText('2. 核对 v2 证据','2. Check the v2 evidence')}}</RouterLink>
+    <el-button v-if="actions.includes('accept') && $route.query.delivery==='demo-delivery-filter-v2'" type="primary" :disabled="!detailReady||deliveryLoadError" @click="beginAction('accept')">{{demoText('验收 v2','Review v2')}}</el-button>
+    <RouterLink v-if="task.status==='accepted'" to="/reports?tab=team">{{demoText('3. 查看团队周报','3. Open team weekly report')}}</RouterLink>
+   </nav>
    <ol v-if="stageIndex>=0" class="stage-track" :aria-label="tr('任务阶段')">
     <li v-for="(stage,index) in stages" :key="stage" :class="{past:index<stageIndex,current:index===stageIndex}" :aria-current="index===stageIndex?'step':undefined">{{statusLabel(stage)}}</li>
    </ol>
@@ -295,6 +304,7 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
 </template>
 
 <style scoped>
+.demo-task-nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#edf8f4;border:1px solid #9ac9ba;border-radius:10px;padding:10px 14px;margin:0 0 14px}.demo-task-nav a{text-decoration:underline;color:#075c47}
 .selected-delivery{border-left:3px solid var(--accent);padding-left:12px}.selected-delivery strong{scroll-margin-top:80px;color:var(--accent)}
 .detail-wrap{overflow-wrap:anywhere}
 .detail-top{margin-bottom:8px}

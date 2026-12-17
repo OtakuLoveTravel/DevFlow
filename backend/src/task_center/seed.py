@@ -84,8 +84,8 @@ def seed_demo():
             # 标题、类型、状态、执行人、项目、起止偏移、进度、分钟、工作记录、阻塞
             (text('统一工单字段与验收标准', 'Standardize ticket fields and acceptance criteria'), 'requirement', 'todo', 'alice', 'platform',
              -3, -1, 0, 480, '', ''),
-            (text('修复任务列表日期筛选', 'Fix date filters in the task list'), 'bug', 'in_progress', 'alice', 'platform',
-             -1, 0, 75, 180, text('已修正跨月筛选，正在补充时区测试', 'Fixed date ranges spanning two months. Adding time zone tests.'), ''),
+            (text('修复任务列表日期筛选', 'Fix date filters in the task list'), 'bug', 'pending_review', 'alice', 'platform',
+             -1, 0, 100, 180, text('单日、跨月日期筛选和清空筛选均已复测。', 'Retested single-day and cross-month filters plus clearing the filter.'), ''),
             (text('完善任务详情交互', 'Improve task details'), 'development', 'pending_review', 'bob', 'platform',
              -2, 1, 100, 360, text('交付材料与验收记录已合并到同一页面，可逐版查看', 'Deliverables and review records now appear together for each version.'), ''),
             (text('编写项目上线检查表', 'Write a launch checklist'), 'document', 'draft', 'bob', 'shared',
@@ -135,6 +135,8 @@ def seed_demo():
                 milestone_id='milestone-pilot' if project=='platform' else None,
                 accepted_at=now() if status=='accepted' else None,
             )
+            if index == 2:
+                task.acceptance_criteria = text('单日与跨月筛选都返回正确任务，清空后恢复完整列表。', 'Single-day and cross-month ranges return the expected tasks. Clearing the filter restores the full list.')
             db.add(task)
             db.flush()
             db.add(TaskOwner(task_id=task_id, user_id=acceptor))
@@ -149,7 +151,18 @@ def seed_demo():
             db.add(log)
             db.flush()
             if status in ('pending_review', 'accepted'):
-                delivery = Delivery(task_id=task_id, version=1, summary=note, file_ids=[], links=[],
+                version = 1
+                if index == 2:
+                    first = Delivery(id='demo-delivery-filter-v1', task_id=task_id, version=1,
+                                     summary=text('完成单日日期筛选。', 'Implemented single-day date filtering.'),
+                                     test_evidence=text('单日筛选通过。', 'Single-day filter passed.'), created_by=assignee)
+                    db.add(first)
+                    db.flush()
+                    db.add(TaskReview(task_id=task_id, delivery_id=first.id, reviewer_id=acceptor, result='reject',
+                                      reason=text('跨月筛选未通过，请修复并补充清空筛选的复测。', 'Cross-month filtering failed. Fix it and also verify clearing the filter.')))
+                    version = 2
+                delivery_id = {'id': 'demo-delivery-filter-v2'} if index == 2 else {}
+                delivery = Delivery(**delivery_id, task_id=task_id, version=version, summary=note, file_ids=[], links=[],
                                     test_evidence=note, worklog_ids=[log.id], created_by=assignee)
                 db.add(delivery)
                 db.flush()
@@ -157,3 +170,14 @@ def seed_demo():
                     db.add(TaskReview(task_id=task_id, delivery_id=delivery.id, reviewer_id=acceptor,
                                       result='accept', reason=text('已按验收条件复核', 'Verified against the acceptance criteria')))
         db.commit()
+
+
+def reviewer_demo_available():
+    """Only expose quick entry on a demo instance with the synthetic tour data."""
+    if os.getenv('TASK_CENTER_SEED_DEMO') != '1':
+        return False
+    with SessionLocal() as db:
+        admin = db.get(User, 'admin')
+        latest = db.get(Delivery, 'demo-delivery-filter-v2')
+        return bool(admin and admin.email == 'admin@example.local' and latest
+                    and latest.task_id == 'demo-task-2')

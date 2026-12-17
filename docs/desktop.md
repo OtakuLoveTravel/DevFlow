@@ -21,7 +21,7 @@
 
 1. 在网站登录，打开「智能订阅 → 插件与设备 → 下载桌面端」。英特尔和 AMD 的 64 位电脑使用 x64，Windows on ARM 使用 ARM64。包由团队管理员提供，下载前核对版本和 SHA-256。
 2. 解压到本人可写的位置，保留同目录文件，运行 `DevFlow.exe`。包内含 .NET 运行库，还需 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section)。若组织限制未签名程序，请联系管理员取得获准的发行包。
-3. 填写团队提供的 HTTPS 根地址，例如 `https://devflow.example.com`，不要附任务链接、密码或访问令牌。只有服务运行在此电脑上时才可用 `http://127.0.0.1:端口`。另一台电脑的回环地址无法连接到这台 Mac。
+3. 填写团队提供的 HTTP 或 HTTPS 根地址，例如 `http://192.168.1.105:8000`。不要附任务链接、密码或访问令牌。HTTP 明文连接仅用于可信网络，公网及工作账号应优先使用 HTTPS。
 4. 登录本人账号。左下角「更换服务」可换团队，先保存正在编辑的内容。右上角切换语言会同步侧栏和正文，成员姓名、任务原文和提交证据保留原语言。
 
 ### 管理员准备下载
@@ -34,7 +34,7 @@ python3 desktop/windows/build.py
 export TASK_CENTER_DESKTOP_RELEASES="$PWD/desktop/windows/dist"
 ```
 
-以该环境启动[服务](getting-started.md)。部署时将 Windows ZIP 和 `SHA256SUMS.txt` 放在同一只读发布目录，将变量指向服务进程可读的绝对路径。容器内使用实际挂载路径。可同时发布 `DevFlow-macOS-arm64-1.1.5.zip`，将该文件的 SHA-256 和文件名以两个空格分隔追加到同一清单。105 内部 Mac 包使用 `http://127.0.0.1:8000`，需要管理员为使用者配置到 105 的本机端口转发。Windows 可通过同一转发地址或团队 HTTPS 地址连接。[下载服务](../backend/src/task_center/desktop_releases.py)验证文件清单、目录结构和内容校验值。未提供合格的发行包时，网站隐藏下载入口，不会引导到失效地址。
+以该环境启动[服务](getting-started.md)。部署时将 Windows ZIP 和 `SHA256SUMS.txt` 放在同一只读发布目录，将变量指向服务进程可读的绝对路径。容器内使用实际挂载路径。可同时发布 `DevFlow-macOS-arm64-1.1.5.zip`，将该文件的 SHA-256 和文件名以两个空格分隔追加到同一清单。旧的 105 Mac 包固定连接本机回环地址，依赖管理员提供的端口转发。重新构建时可指定内网 HTTP 根地址，运行的服务必须监听客户端可访问的地址；只监听服务器回环的服务仍需反向代理或端口转发。[下载服务](../backend/src/task_center/desktop_releases.py)验证文件清单、目录结构和内容校验值。未提供合格的发行包时，网站隐藏下载入口，不会引导到失效地址。
 
 Windows 上可在下载目录运行 `Get-FileHash .\DevFlow-Windows-*-1.1.5.zip -Algorithm SHA256`。本次内部包未作 Authenticode 签名，以下值只对应本次文件。重新构建后以经核对的新清单为准。
 
@@ -50,7 +50,7 @@ Windows 上可在下载目录运行 `Get-FileHash .\DevFlow-Windows-*-1.1.5.zip 
 在装有 Xcode 命令行工具的 Mac 上使用仓库根目录执行以下命令。将示例地址换成自己的服务根地址。构建脚本按当前 Mac 架构生成 macOS 13 及以上版本的应用。
 
 ```bash
-desktop/macos/build.sh http://127.0.0.1:18739
+desktop/macos/build.sh http://192.168.1.105:8000
 codesign --verify --strict desktop/macos/dist/DevFlow.app
 (cd desktop/macos/dist && shasum -a 256 -c SHA256SUMS.txt)
 ```

@@ -86,3 +86,35 @@ def test_demo_locale_only_affects_new_synthetic_data(tmp_path, monkeypatch):
             assert db.get(User, "alice").locale is None
             assert db.get(Task, "demo-task-2").title == "修复任务列表日期筛选"
             assert fields == {row.id: set(row.fields) for row in db.scalars(select(Task))}
+
+
+def test_guided_demo_requires_demo_mode_and_accepts_only_v2(tmp_path, monkeypatch):
+    import pytest
+    from task_center.core.errors import AppError
+    from task_center.models import TaskReview
+
+    engine = create_engine(f"sqlite:///{tmp_path}/demo-tour.db")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(seed, "SessionLocal", factory)
+    monkeypatch.setenv("TASK_CENTER_SEED_DEMO", "1")
+    assert not seed.reviewer_demo_available()
+    seed.seed_demo()
+    assert seed.reviewer_demo_available()
+    monkeypatch.setenv("TASK_CENTER_SEED_DEMO", "0")
+    assert not seed.reviewer_demo_available()
+
+    with factory() as db:
+        task = db.get(Task, "demo-task-2")
+        assert task.status == "pending_review"
+        assert db.get(Delivery, "demo-delivery-filter-v2").test_evidence
+        returned = db.scalar(select(TaskReview).where(TaskReview.delivery_id == "demo-delivery-filter-v1"))
+        assert returned.result == "reject" and returned.reason
+        svc = TaskService(db, principal_for_user(db.get(User, "admin")))
+        payload = {"expected_version": task.version, "reason": "Verified"}
+        with pytest.raises(AppError) as error:
+            svc.action(task.id, "accept", {**payload, "delivery_id": "demo-delivery-filter-v1", "delivery_version": 1})
+        assert error.value.code == "VERSION_CONFLICT"
+        svc.action(task.id, "accept", {**payload, "delivery_id": "demo-delivery-filter-v2", "delivery_version": 2})
+        assert db.get(Task, task.id).status == "accepted"
+        assert db.scalar(select(TaskReview).where(TaskReview.delivery_id == "demo-delivery-filter-v2")).result == "accept"
