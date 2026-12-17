@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import TaskSuggestions from './TaskSuggestions.vue'
+import GitHubReferencePicker from './GitHubReferencePicker.vue'
+import { applyIssuePreview,githubIssueField,normalizeGitHubReference,type GitHubReference } from '../githubReference'
 import { t as tr } from '../i18n'
 
 import {exceedsAttachmentLimit,type PendingAttachment} from '../composables/useDraftAttachments'
@@ -45,6 +47,7 @@ const availableTemplates=computed(()=>store.templates.filter(t=>t.type===form.ty
 const editableFields=computed(()=>taskFieldDefinitions(form.type,form.fields||{}).filter(field=>!systemTaskFieldKeys.includes(field.key)&&['string','undefined'].includes(typeof form.fields[field.key])))
 function applyTemplate(){const template=store.templates.find(t=>t.id===templateId.value);if(!template)return;form.fields={...form.fields,...applyTaskTemplate(form.fields||{},template.fields||{})}}
 const projectCustomers=computed(()=>store.customerOptions)
+const githubInternalTask=computed(()=>Boolean(normalizeGitHubReference(form.fields?.[githubIssueField],'issue')))
 
 const selectedProject=computed(()=>store.projects.find(p=>p.id===form.project_id))
 const projectTeams=computed(()=>store.teams.filter(t=>!selectedProject.value?.team_ids||selectedProject.value.team_ids.includes(t.id)))
@@ -80,16 +83,18 @@ watch(()=>form.project_id,(projectId,previousProjectId)=>{
  if(!acceptors.value.some(u=>u.id===form.acceptor_id))form.acceptor_id=''
  form.collaborator_ids=(form.collaborator_ids||[]).filter((id:string)=>projectUsers.value.some(u=>u.id===id))
 },{immediate:true})
-function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warning(tr('尚未加入项目，请联系项目负责人或管理员添加项目授权后创建任务'));return;}if(!form.owner_ids?.length){ElMessage.warning(tr('请选择任务负责人'));return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning(tr('请填写标题、项目和主责团队'));return}if(!props.initial?.id&&!String(form.customer_id||'').trim()){ElMessage.warning(tr('请选择所属客户'));return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=defaultReviewer.value?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
+function attachIssue(value:GitHubReference){if(!props.busy)Object.assign(form,applyIssuePreview(form,value))}
+function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warning(tr('尚未加入项目，请联系项目负责人或管理员添加项目授权后创建任务'));return;}if(!form.owner_ids?.length){ElMessage.warning(tr('请选择任务负责人'));return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning(tr('请填写标题、项目和主责团队'));return}if(!props.initial?.id&&!githubInternalTask.value&&!String(form.customer_id||'').trim()){ElMessage.warning(tr('请选择所属客户'));return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=defaultReviewer.value?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
 </script>
 <template><el-form label-position="top" class="task-form compact-task-form simple-task-form" :disabled="busy" @submit.prevent="submit" @paste="pasteAttachments"><el-alert v-if="!store.projects.length" :title="tr('尚未加入项目')" :description="tr('所有成员均可创建任务。请联系项目负责人或管理员将你加入所属项目，刷新后即可选择项目并保存任务。')" type="warning" :closable="false" show-icon/>
  <div v-if="form.related_task_id" class="related-hint">{{ tr('保存后双向关联，各自验收。请在原任务中按权限查看材料，附件不会自动复制。') }}</div>
+ <GitHubReferencePicker kind="issue" :project="form.project_id" :initial="form.fields?.[githubIssueField]" :disabled="busy" @apply="attachIssue"/>
  <div class="simple-task-grid">
   <el-form-item :label="tr('任务类型')"><el-select v-model="form.type"><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select></el-form-item>
   <el-form-item :label="tr('任务标题 *')" class="task-title-input"><el-input v-model="form.title" maxlength="200" show-word-limit :placeholder="tr('用一句话描述要交付的结果')"/></el-form-item>
   <el-form-item :label="tr('所属项目 *')"><el-select filterable v-model="form.project_id" :disabled="!!(savedDraftId||initial?.id||form.related_task_id)"><el-option v-for="p in store.projectOptions" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item>
   <el-form-item :label="tr('主责团队 *')"><el-select filterable v-model="form.owner_team_id" :disabled="!!(savedDraftId||initial?.id)"><el-option v-for="t in projectTeams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item>
-  <el-form-item :label="tr('所属客户')" :required="!initial?.id"><el-select filterable v-model="form.customer_id" clearable :placeholder="tr('请选择所属客户')"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
+  <el-form-item :label="tr('所属客户')" :required="!initial?.id&&!githubInternalTask"><el-select filterable v-model="form.customer_id" clearable :placeholder="githubInternalTask?tr('内部任务可不选择客户'):tr('请选择所属客户')"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
   <el-form-item :label="tr('优先级')"><PrioritySelect v-model="form.priority"/></el-form-item>
   <el-form-item :label="tr('任务负责人')"><el-select v-model="form.owner_ids" multiple filterable><el-option v-for="u in projectOwners" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
   <el-form-item :label="tr('执行人（可多选）')"><el-select v-model="executorIds" multiple clearable filterable :placeholder="tr('留空待认领')"><el-option v-for="u in projectUsers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>

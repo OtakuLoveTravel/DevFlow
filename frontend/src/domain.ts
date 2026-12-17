@@ -113,7 +113,7 @@ export function applyRecommendationBatch(form:Row,response:Row[]|Row):Row[]{
  return candidates
 }
 
-export const systemTaskFieldKeys=['_discarded_draft','source','_paused_from','testers','signers','agent_execution_allowed']
+export const systemTaskFieldKeys=['github_issue_url','_discarded_draft','source','_paused_from','testers','signers','agent_execution_allowed']
 export function applyTaskTemplate(current:Row,template:Row[]|Row):Row{
  const fields:Row={}
  const apply=(key:string,value:unknown)=>{if(key&&!systemTaskFieldKeys.includes(key))fields[key]=current[key]??value??''}

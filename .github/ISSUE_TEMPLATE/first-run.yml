@@ -1,0 +1,28 @@
+name: First run feedback
+description: Report where the public demo or first review got stuck
+title: "[First run]: "
+body:
+  - type: dropdown
+    id: stage
+    attributes:
+      label: What was the first step that did not work?
+      options:
+        - Anonymous Docker pull
+        - App startup or sign-in
+        - Reviewing delivery versions
+        - Weekly report
+        - GitHub issue or pull request
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: DevFlow version / image tag and architecture
+      placeholder: v0.1.0, Linux arm64
+  - type: textarea
+    id: observed
+    attributes:
+      label: What did you expect, and what happened instead?
+      description: Use a fictional example. Do not paste tokens, private task details, customer data, or internal URLs.
+    validations:
+      required: true

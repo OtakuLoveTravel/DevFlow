@@ -9,16 +9,17 @@
 ### 从源码试用
 
 ```bash
-TASK_CENTER_SEED_DEMO=1 TASK_CENTER_DATA_DIR="$PWD/.agent-tmp/demo/data" ./scripts/dev.sh
+PYTHON_DOTENV_DISABLED=1 TASK_CENTER_SEED_DEMO=1 TASK_CENTER_DISABLE_SCHEDULER=1 \
+  TASK_CENTER_DATA_DIR="$PWD/.agent-tmp/demo/data" ./scripts/dev.sh
 ```
 
 脚本按锁文件安装依赖，构建 Vue 前端，并启动一个同时提供页面和 API 的服务。首次下载依赖需要网络。打开 [本地首页](http://127.0.0.1:8000)，用 [演示账号](../README.md#本地体验)登录。端口已占用时在命令前加 `PORT=18000`，浏览器改用对应端口。
 
 推荐先试这三个动作。
 
-1. 用管理员登录，在「工作总览」点今天的日期。点击任务查看截止日期、负责人、进度和下一步。
-2. 打开「任务中心」，筛选「已暂停」，点「继续任务」核对新起止日期。取消弹窗可以保留原状态。
-3. 在「报告中心 → 团队报告」切换周报和月报。查看本期总结，点项目名称复核任务，当期报告会自动保存，点「导出 Word」下载。
+1. 点击「直接体验示例验收」，直达待验收的示例任务。
+2. 核对 v1 退回意见与 v2 的验证证据，再由本人确认通过。
+3. 打开示例团队周报，核对该任务已完成。此后可选连接 Codex，只读查询任务；无需在试用时输入模型密钥。
 
 本地数据会保留。需要重置演示时，换一个新的空目录启动。仅将 `TASK_CENTER_SEED_DEMO` 改为 `0` 不会清理演示账号。请勿把体验环境开放给其他网络。
 

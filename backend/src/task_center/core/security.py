@@ -30,6 +30,7 @@ _VIEWER_REQUESTS = frozenset({
     ('POST', '/auth/email/bind/request'), ('POST', '/auth/email/bind/confirm'),
     ('POST', '/auth/email-verification/request'), ('POST', '/auth/email-verification/confirm'),
     ('POST', '/tasks'), ('PATCH', '/tasks/{ident}'), ('POST', '/tasks/{ident}/{action}'),
+    ('POST', '/github-references/preview'),
     ('POST', '/tasks/batch-drafts'), ('POST', '/tasks/batch-publish'), ('POST', '/files'),
 })
 

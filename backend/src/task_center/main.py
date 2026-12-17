@@ -22,6 +22,7 @@ from task_center.extended import router as extended_router,initialize_from_envir
 from task_center.deployments import router as deployment_router
 from task_center.workspace import router as workspace_router
 from task_center.imports import router as imports_router
+from task_center.github_reference import router as github_reference_router
 from task_center.dashboard_analysis import router as dashboard_router
 from task_center.file_preview import router as file_preview_router
 from task_center.entrypoints.mcp.api import router as mcp_router
@@ -122,6 +123,7 @@ app.include_router(recovery.router)
 app.include_router(offboarding.router)
 app.include_router(oauth_router)
 app.include_router(automation_router)
+app.include_router(github_reference_router)
 app.include_router(file_preview_router);app.include_router(dashboard_router);app.include_router(deployment_router);app.include_router(workspace_router);app.include_router(imports_router)
 app.router.routes.append(Route('/mcp',mcp_app,methods=['GET','POST','DELETE']))
 app.mount('/mcp',mcp_app)

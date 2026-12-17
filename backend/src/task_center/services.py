@@ -595,6 +595,8 @@ class TaskService:
         for key in ('estimated_minutes','progress'):
             if key in data and (isinstance(data[key],bool) or not isinstance(data[key],int) or data[key]<0 or data[key]>(100 if key=='progress' else 1000000)):raise AppError('VALIDATION_ERROR',f'{key} 超出范围')
         if 'fields' in data and not isinstance(data['fields'],dict):raise AppError('VALIDATION_ERROR','类型字段必须为对象')
+        from task_center.github_reference import normalize_github_issue_fields
+        normalize_github_issue_fields(data)
         for key in ('description','acceptance_criteria','deliverable','blocked_reason'):
             if key in data and (not isinstance(data[key],str) or len(data[key])>100000):raise AppError('VALIDATION_ERROR',f'{key} 必须为不超过100000字的文本')
 

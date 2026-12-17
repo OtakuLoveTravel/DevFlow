@@ -44,12 +44,13 @@ const loginForm=ref({identifier:'',password:''}),logging=ref(false),createKey=re
 const demoEnabled=ref(false)
 const demoReviewer=computed(()=>demoEnabled.value&&store.user?.id==='admin')
 const demoTask='/tasks/demo-task-2'
+const demoReview={path:demoTask,query:{delivery:'demo-delivery-filter-v2'}}
 provide('devflow.reviewerDemo',demoReviewer)
 const demoText=(zh:string,en:string)=>locale.value==='en-US'?en:zh
 async function enterDemo(){
  if(logging.value||!demoEnabled.value)return
  logging.value=true
- try{await store.login('admin@example.local','Admin123!');await router.replace('/')}
+ try{await store.login('admin@example.local','Admin123!');await router.replace(demoReview)}
  catch(e){ElMessage.error((e as Error).message)}
  finally{logging.value=false}
 }
@@ -148,7 +149,7 @@ onMounted(()=>{
     </el-form-item>
     <el-button native-type="submit" type="primary" :loading="logging" class="login-submit">{{t('登录')}}</el-button>
    </el-form>
-   <el-button v-if="demoEnabled" :disabled="logging" @click="enterDemo">{{demoText('以示例验收人进入','Try as the demo reviewer')}}</el-button>
+   <el-button v-if="demoEnabled" :disabled="logging" @click="enterDemo">{{demoText('直接体验示例验收','Try the sample review')}}</el-button>
    <p class="login-hint">{{t('仅供组织内部使用 · 数据按团队和项目授权')}}</p>
   </section>
  </div>
@@ -207,7 +208,7 @@ onMounted(()=>{
    <section v-if="demoReviewer && route.path==='/'" class="demo-tour" :aria-label="demoText('体验一张任务','Try one task')">
     <strong>{{demoText('本地演示：验收一张日期筛选缺陷','Local demo: review a date-filter fix')}}</strong>
     <p>{{demoText('先查看 v1 的退回理由，再对照 v2 的验证证据。用任务内的「验收通过」手动结束，然后到团队周报查看记录。','Read why v1 was returned, then compare the v2 test evidence. Use Accept in the task to review it yourself, then find the record in the team weekly report.')}}</p>
-    <RouterLink :to="demoTask+'?delivery=demo-delivery-filter-v1'">{{demoText('1. 查看 v1 退回','1. Read the v1 return')}}</RouterLink>
+    <RouterLink :to="demoReview">{{demoText('打开示例交付','Open the sample delivery')}}</RouterLink>
    </section>
    <section class="page-content" :class="{'task-workspace':['/tasks','/mine'].includes(activePath)}">
     <nav v-if="current && section.links.length && route.path===activePath && !relayPage && intent===null && install===null && device===null" class="workspace-links" :aria-label="current.label">

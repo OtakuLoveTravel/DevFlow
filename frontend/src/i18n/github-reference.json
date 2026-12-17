@@ -1,0 +1,20 @@
+{
+  "内部任务可不选择客户": "Optional for internal work",
+  "引用 GitHub Issue（可选）": "Reference a GitHub issue (optional)",
+  "关联 GitHub PR（可选）": "Attach a GitHub pull request (optional)",
+  "只填空白字段，生成草稿后仍需本人确认发布。": "Fills only empty fields. Drafts still require your approval to publish.",
+  "将该 PR 和已核对的提交加入本次交付，不代表测试通过。": "Link the PR and verified revision to this delivery. This does not verify tests.",
+  "GitHub 链接": "GitHub link",
+  "读取公开信息": "Preview public data",
+  "只关联链接": "Attach link only",
+  "请粘贴 github.com 的 HTTPS 链接。": "Paste an HTTPS link from github.com.",
+  "Issue 原有验收条件": "Acceptance criteria in the issue",
+  "PR 当前提交": "Current PR revision",
+  "填入草稿": "Fill draft",
+  "加入本次交付": "Attach to this delivery",
+  "查看 GitHub Issue 来源": "View source GitHub issue",
+  "GitHub 返回的预览不匹配": "The GitHub preview does not match the link.",
+  "无法读取该链接。私有仓库可只关联原链接，再手动填写内容。": "Unable to read this link. For private repositories, attach the link and enter details manually.",
+  "GitHub 暂时限制读取。可以只关联链接。": "GitHub is rate-limiting previews. You can still attach the link.",
+  "暂时无法读取 GitHub。可以只关联链接。": "GitHub is currently unavailable. You can still attach the link."
+}

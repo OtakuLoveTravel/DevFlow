@@ -4,7 +4,7 @@
 
 让 Agent 的工作可以接手，让每次交付有证据、有人验收。A single task keeps the acceptance criteria, agent steps, handoff record and delivery versions together.
 
-[See the recorded handoff](docs/parallel/codex-native.md) · [Try with Docker](#try-with-docker) · [简体中文](README.zh-CN.md) · [English guide](README.en.md)
+[Try the reviewer demo from source](#try-devflow) · [See the recorded handoff](docs/parallel/codex-native.md) · [简体中文](README.zh-CN.md) · [English guide](README.en.md)
 
 ![30-second illustrated walkthrough: return a delivery, see the next owner, and inspect the new version](docs/assets/ui/handoff-preview.gif)
 
@@ -12,13 +12,13 @@
 
 ## Try with Docker
 
-The public image is available after the first container release is published. Until then, use the [source demo](#try-devflow). Once published, run:
+The public image is not yet verified for anonymous use. Until the first [versioned release](https://github.com/OtakuLoveTravel/DevFlow/releases) passes the public pull check, use the [source demo](#try-devflow). This is the Docker command for after release:
 
 ```bash
 docker run --rm -p 127.0.0.1:8000:8000 --tmpfs /data:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 -e TASK_CENTER_SEED_DEMO=1 -e TASK_CENTER_DISABLE_SCHEDULER=1 -e TASK_CENTER_DEMO_LOCALE=en-US -e TASK_CENTER_PUBLIC_URL=http://127.0.0.1:8000 ghcr.io/otakulovetravel/devflow:demo
 ```
 
-Open [localhost](http://127.0.0.1:8000) and choose **Try as the demo reviewer**. Review v1’s return, inspect and approve v2, then open the weekly report. The manual demo login is `admin@example.local` / `Admin123!`. This demo binds to your machine only, uses fictional data and requires no model key. The database is discarded on exit. Do not use demo credentials or this temporary setup for team data; follow the [team deployment guide](docs/getting-started.md#为自己的团队部署).
+Open [localhost](http://127.0.0.1:8000) and choose **Try the sample review**. Review v1’s return, inspect and approve v2, then open the weekly report. The manual demo login is `admin@example.local` / `Admin123!`. This demo binds to your machine only, uses fictional data and requires no model key. The database is discarded on exit. Do not use demo credentials or this temporary setup for team data; follow the [team deployment guide](docs/getting-started.md#为自己的团队部署).
 
 中文体验：把命令中的 `en-US` 改成 `zh-CN`，登录后查看示例任务。镜像尚未发布时，请用[源码体验](#本地体验)。
 
@@ -96,11 +96,11 @@ Use the web app for team administration or connect a desktop client to the same 
 ```bash
 git clone https://gitee.com/interest_organization/DevFlow.git
 cd DevFlow
-PYTHON_DOTENV_DISABLED=1 TASK_CENTER_SEED_DEMO=1 \
+PYTHON_DOTENV_DISABLED=1 TASK_CENTER_SEED_DEMO=1 TASK_CENTER_DISABLE_SCHEDULER=1 \
   TASK_CENTER_DATA_DIR="$PWD/.agent-tmp/demo/data" ./scripts/dev.sh
 ```
 
-打开[本地工作台](http://127.0.0.1:8000)。先用管理员查看组织概览和办公分布图，再换成员账号体验今日计划。按 `Ctrl+C` 停止服务。
+打开[本地工作台](http://127.0.0.1:8000)，点「直接体验示例验收」。核对示例第一版的退回理由和第二版的测试证据，通过后看它如何进入团队周报。按 `Ctrl+C` 停止服务。
 
 | 演示角色 · Demo role | 登录名 · Email | 本地演示密码 · Demo password |
 | --- | --- | --- |
@@ -116,11 +116,15 @@ On macOS or Linux, install Git, Python 3.12+, uv, Node.js 22.12+ and npm. From a
 ```bash
 git clone https://github.com/OtakuLoveTravel/DevFlow.git
 cd DevFlow
-PYTHON_DOTENV_DISABLED=1 TASK_CENTER_SEED_DEMO=1 TASK_CENTER_DEMO_LOCALE=en-US \
+PYTHON_DOTENV_DISABLED=1 TASK_CENTER_SEED_DEMO=1 TASK_CENTER_DISABLE_SCHEDULER=1 TASK_CENTER_DEMO_LOCALE=en-US \
   TASK_CENTER_DATA_DIR="$PWD/.agent-tmp/demo-en/data" ./scripts/dev.sh
 ```
 
-Open [localhost](http://127.0.0.1:8000) and use a [demo account](#本地体验). Choose English in the language switcher if needed. Sign in as the administrator to see the whole organization or as Alice to try a developer’s daily plan. Stop the server with `Ctrl+C`.
+Open [localhost](http://127.0.0.1:8000) and choose **Try the sample review**. Read why v1 was returned, check v2’s evidence, then approve it and open the weekly report. No model key or plugin required. Stop the server with `Ctrl+C`.
+
+## Keep your GitHub workflow
+
+Paste a public GitHub Issue when drafting a task: use its title, description and explicitly listed acceptance criteria without replacing what you already wrote. When submitting a delivery, attach the PR and current revision for a human reviewer. This is a snapshot, not an automatic sync or merge. Private repositories can be linked manually; no GitHub token is required.
 
 ## 数据与恢复
 
