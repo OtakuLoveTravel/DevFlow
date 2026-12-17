@@ -52,7 +52,7 @@ python3 subscribe.py --subscription https://tasks.example.org/agent-subscription
 py -3 -X utf8 .\subscribe.py --subscription https://tasks.example.org/agent-subscription --client codex --account '<本人账户>' --key-file "$HOME\.config\devflow\agent.key" --projects .\projects.json
 ```
 
-安装器自动配置 runtime/.venv、依赖、Codex 配套开发技能、Git 和客户端检查，并用 inspect 只读核验平台。macOS 注册本人 LaunchAgent，Windows 注册本人登录运行的计划任务，复用同名服务。服务每分钟监督，扫描间隔 30 分钟。不重复手工创建。CLI 使用包内 worker-skill，跳过 Codex 心跳与 AGENTS.md 注册。确保服务账户能找到 CLI 并有项目内工具权限，禁止跳过权限检查。
+安装器自动配置 runtime/.venv、依赖、Codex 配套开发技能、Git 和客户端检查，并用 inspect 只读核验平台。macOS 注册本人 LaunchAgent，Windows 注册本人登录运行的计划任务，复用同名服务。服务每分钟监督，每 30 分钟定时扫描，任务完成时额外扫描。不重复手工创建。CLI 使用包内 worker-skill，跳过 Codex 心跳与 AGENTS.md 注册。确保服务账户能找到 CLI 并有项目内工具权限，禁止跳过权限检查。
 
 根据安装返回的 startup 继续执行以下操作，不能仅凭安装器退出码认定订阅成功。
 
@@ -101,6 +101,7 @@ Codex 按更新后的 `schedule.json` 修订原调度，保留原目标会话、
 4. 仅处理本次 `dispatches`。Codex 遇到 `action=resume` 必须复用原开发会话。用 read_thread 验证 thread_id、项目和空闲状态。先 attach 绑定本轮 run_id 到该 thread_id，再用 send_message_to_thread 发送本轮 prompt 一次。禁止新建、分叉或选择最近会话。会话不可用、权限不足或结果不确定时报告，不能重复投递。CLI 由监督进程按原会话 ID 恢复。
 5. 只有 Codex 的 `action=create` 才按以下步骤新建。再次核对客户端项目 ID 和目录，以 `dispatch.target.projectId` 和本地环境创建独立开发会话，标题直接使用 `dispatch.title`。在目标项目根用已安装的 `devflow-task-worker/scripts/context.py --render <任务单绝对路径>` 渲染开场信息，将输出原样作为提示词。开场只显示任务来源、功能、人工说明、业务描述和验收要求，不拼接任务编号、命令、路径或成果协议。开发会话必须绑定映射项目。
 6. 获得真实 `threadId` 后执行 `attach --task <任务ID> --run <执行ID> --thread <真实线程ID>`。遇到临时网络或权限问题，只重试同一组 ID 的绑定。创建结果不确定时保持隔离并核对原会话，不重复派发。
+7. Codex 每轮扫描成功并完成全部派发和绑定后，在同一调度目录用同一 Runner 执行 `wait-completion`，保持本轮会话，等待同一进程输出。reason 为 completion 或 periodic 时立即执行 `scan --completion`（返工授权规则同上），按原规则处理本轮派发并再次等待。每次送验成功只接力一次。暂无可领任务就结束本次接力，等原定时扫描。不要自行循环调用 scan。接力扫描返回 RUNNER_BUSY 时等待监督操作结束后重试同一条命令，最多等待 60 秒。idle、paused、timeout、命令最终失败或派发不确定时结束本轮，保留原定时心跳。CLI 由监督进程自动处理。
 
 ## 开发交接、验证与送验
 

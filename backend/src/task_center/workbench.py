@@ -506,6 +506,22 @@ def create_intent(db, credential, actor, args, token):
     return dict(id=ident,url=url,task_id=intent.task_id,action=intent.action,expires_at=intent.expires_at,**extra)
 
 
+def plugin_confirmation(db, credential, actor, ident):
+    """View only: a bearer can poll its own request, never approve it."""
+    intent = db.get(TaskIntent,_hash(ident))
+    if not intent or intent.credential_id != credential.id or intent.user_id != actor.id:
+        raise AppError('NOT_FOUND','没有找到本连接的确认请求',404)
+    task = db.get(Task,intent.task_id)
+    if (not task or recycled(task) or task.project_id not in actor.project_ids or
+            credential.task_types and task.type not in credential.task_types):
+        raise AppError('FORBIDDEN','项目或任务授权已失效',403)
+    status = 'confirmed' if intent.consumed_at else 'expired' if intent.expires_at <= now() else 'pending'
+    if status == 'pending':
+        _validate(db,intent,actor)
+    return dict(status=status, action=intent.action, number=task.number, version=intent.expected_version,
+                expires_at=intent.expires_at, confirmed_at=intent.consumed_at)
+
+
 def _browser_intent(db, actor, ident, *, by_relay):
     if actor.agent_id:
         raise AppError('FORBIDDEN','仅限本人网页登录确认',403)

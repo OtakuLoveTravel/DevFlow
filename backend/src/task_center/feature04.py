@@ -1,5 +1,7 @@
 """项目活动、证据报告和风险简报的 Web 与 MCP 入口。"""
+import csv
 import hashlib
+import io
 import hmac
 import json
 import os
@@ -355,14 +357,14 @@ MCP_SCHEMAS = {
     'get_project_risks':schema(dict(**COMMON, as_of=STR, expand=dict(type='boolean')), ['project_id','as_of']),
 }
 for cadence, param in (('daily','day'),('weekly','week_start'),('monthly','month_start')):
-    MCP_SCHEMAS[f'get_{cadence}_report'] = schema({**COMMON, param:STR, 'team':dict(type='boolean')}, [param])
+    MCP_SCHEMAS[f'get_{cadence}_report'] = schema({**COMMON, param:STR, 'team':dict(type='boolean'), 'format':dict(enum=['json','csv'])}, [param])
 MCP_DESCRIPTIONS = {
     'record_activity':'持有效租约记录活动证据。不会送验或验收。source 使用项目绑定名称或 manual。',
     'link_git_commit':'持有效租约关联提交，event_id 使用完整 SHA，source 使用项目绑定仓库名。',
     'get_project_risks':'查看授权项目前三项风险，expand=true 展开来源与指标。',
-    'get_daily_report':'北京日期只读日报，省略项目查询全部授权项目。',
-    'get_weekly_report':'北京周一开始的只读周报，返回来源和缺口。',
-    'get_monthly_report':'北京月初开始的只读月报，返回晨会提纲。',
+    'get_daily_report':'北京日期只读日报，省略项目查询全部授权项目。format=csv 显式导出受权任务明细。',
+    'get_weekly_report':'北京周一开始的只读周报，返回来源和缺口。format=csv 显式导出受权任务明细。',
+    'get_monthly_report':'北京月初开始的只读月报，返回晨会提纲。format=csv 显式导出受权任务明细。',
 }
 MCP_WRITES = {'record_activity','link_git_commit'}
 MCP_SCOPES = {k:'tasks:write' if k in MCP_WRITES else 'tasks:manage' if k=='get_project_risks' else 'tasks:read'
@@ -384,6 +386,35 @@ def check_access(db, credential, actor, name, a):
             require(binding and binding.enabled)
     if a.get('project_id'):
         scope(db, actor, a['project_id'], credential)
+
+
+def _report_csv(reports, cadence, day):
+    """Export the authorized task projection, never source messages or attachment links."""
+    out = io.StringIO(newline='')
+    writer = csv.writer(out, quoting=csv.QUOTE_ALL)
+    columns = ('number','title','status','progress','due_date','accepted_at','risk')
+    writer.writerow(('project_id','period_start','period_end_exclusive','scope',*columns,'evidence_kinds'))
+
+    def cell(value):
+        if value is None:
+            return ''
+        text = str(value)
+        # Strip NUL and neutralize spreadsheet formula/control prefixes, even after whitespace.
+        text = text.replace(chr(0), '')
+        if text.startswith(('\t','\r','\n')) or text.lstrip('\ufeff \t\r\n').startswith(('=','+','-','@','＝','＋','－','＠')):
+            return "'" + text
+        return text
+
+    for project in reports:
+        for item in project['items']:
+            writer.writerow(cell(value) for value in (
+                project['project_id'],project['start'],project['end_exclusive'],'team' if project['team'] else 'personal',
+                *(item.get(key) for key in columns),
+                ','.join(sorted({fact['kind'] for fact in item['evidence']}))))
+            if out.tell() > 512_000:
+                raise AppError('VALIDATION_ERROR','报告太大，请选择单个项目或较短周期')
+    return dict(filename=f'devflow-report-{cadence}-{day.isoformat()}.csv',
+                mime_type='text/csv;charset=utf-8', content=out.getvalue())
 
 
 def execute(db, credential, actor, name, a):
@@ -413,7 +444,9 @@ def execute(db, credential, actor, name, a):
         return result
     require((cadence!='week' or not day.weekday()) and (cadence!='month' or day.day==1), '请使用周期首日', 400)
     if a.get('project_id'):
-        return report(db, actor, a['project_id'], cadence, day, a.get('team',False), credential)
-    return dict(projects=[report(db, actor, p, cadence, day, a.get('team',False), credential)
-                          for p in sorted(set(actor.project_ids).intersection(credential.project_ids))
-                          if not a.get('team') or manager(db, actor, p)])
+        result = report(db, actor, a['project_id'], cadence, day, a.get('team',False), credential)
+        return _report_csv([result], cadence, day) if a.get('format') == 'csv' else result
+    projects = [report(db, actor, p, cadence, day, a.get('team',False), credential)
+                for p in sorted(set(actor.project_ids).intersection(credential.project_ids))
+                if not a.get('team') or manager(db, actor, p)]
+    return _report_csv(projects, cadence, day) if a.get('format') == 'csv' else dict(projects=projects)

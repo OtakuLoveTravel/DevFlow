@@ -7,19 +7,24 @@ import {knownClient,pluginNames,type PluginClient} from '../pluginInstall'
 
 const props=defineProps<{device:string}>()
 const store=useWorkspace()
-type Grant={client:PluginClient;user_code:string;status:'pending'|'approved'|'denied'|'expired'|'connected';expires_in:number}
+type Grant={client:PluginClient;user_code:string;status:'pending'|'approved'|'denied'|'expired'|'connected';expires_in:number;native_approval?:boolean;native_approval_fingerprint?:string}
 const grant=ref<Grant>()
 const projects=ref<string[]>(store.projectId?[store.projectId]:[])
 const allAccess=ref(false)
-const canDispatch=ref(false),canWork=ref(false)
-const canCreate=ref(false),confirmed=ref(false),trustHttp=ref(false)
+const canDispatch=ref(false),canWork=ref(false),canReadWorkspace=ref(false)
+const canCreate=ref(false),confirmed=ref(false),trustHttp=ref(false),canConfirmNatively=ref(false)
+const localFingerprint=ref('')
+const nativeHttp=location.protocol==='http:'
 const site=location.origin
 const http=location.protocol==='http:'&&!['127.0.0.1','localhost','[::1]'].includes(location.hostname)
 const busy=ref(false),error=ref(''),remaining=ref(0)
 const path='/plugin-pairing/'+encodeURIComponent(props.device)
 const projectScope=computed(()=>allAccess.value ? grant.value?.client==='codex' && store.projects.length>0 : projects.value.length>0 && projects.value.every(id=>store.projects.some(p=>p.id===id)))
 const pending=computed(()=>grant.value?.status==='pending' && !busy.value && !error.value && remaining.value>0)
-const allowed=computed(()=>pending.value && projectScope.value && confirmed.value && (!http||trustHttp.value))
+const fingerprint=computed(()=>localFingerprint.value.trim().toLowerCase().replace(/[\s-]/g,''))
+const nativeMatched=computed(()=>!canConfirmNatively.value||!nativeHttp||
+  /^[a-f0-9]{24}$/.test(fingerprint.value)&&fingerprint.value===grant.value?.native_approval_fingerprint)
+const allowed=computed(()=>pending.value && projectScope.value && confirmed.value && (!http||trustHttp.value) && nativeMatched.value)
 let poll:ReturnType<typeof setTimeout>,clock:ReturnType<typeof setTimeout>
 let deadline=0
 const controller=new AbortController()
@@ -61,7 +66,10 @@ async function decide(action:'approve'|'deny'){
   const selection=allAccess.value
     ? {all_projects:true,project_ids:[],can_create:true,can_dispatch:true,can_work:true}
     : {project_ids:[...projects.value],can_create:canCreate.value,can_dispatch:canDispatch.value,can_work:canWork.value}
-  const payload=action==='approve'?{...selection,trust_http:http&&trustHttp.value}:{}
+  const native=grant.value?.native_approval===true&&canConfirmNatively.value
+  const payload=action==='approve'?{...selection,can_read_workspace:canReadWorkspace.value,can_confirm_natively:native,
+    trust_http:http?trustHttp.value:native&&nativeHttp,
+    ...(native&&nativeHttp?{native_approval_fingerprint:fingerprint.value}:{})}:{}
   try{
     const response=await api(path+'/'+action,'POST',payload)
     if(response.status!==(action==='approve'?'approved':'denied'))throw Error()
@@ -94,7 +102,7 @@ onMounted(inspect)
       <p>{{ t('仅可读取所选项目内本人获准查看的任务。凭证有效期为 90 天，可在在线 MCP 中吊销。') }}</p>
       <fieldset :disabled="busy">
         <template v-if="grant.client==='codex'">
-          <label><input type="checkbox" v-model="allAccess" @change="confirmed=false"><strong>{{ t('全选（全部功能、当前及未来项目）') }}</strong></label>
+          <label><input type="checkbox" v-model="allAccess" @change="confirmed=false"><strong>{{ t('全选（任务操作、当前及未来项目）') }}</strong></label>
           <p v-if="allAccess">{{ t('允许读取、创建草稿、派发和对话处理。自动包含以后新建或加入的项目，失去项目权限后立即停止访问。不会开启后台执行。') }}</p>
         </template>
         <div v-if="!allAccess" class="projects">
@@ -108,12 +116,19 @@ onMounted(inspect)
         <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canDispatch">{{ t('允许派发到已授权设备（可选）。仍需本人确认任务 AI 授权，并启用本机执行订阅。') }}</label>
         <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canWork">{{ t('允许在此对话处理任务（可选）') }}</label>
         </template>
+        <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canReadWorkspace" @change="confirmed=false">{{ t('允许读取工作区摘要（可选）：项目、甘特排期、团队与虚拟办公室、团队报告、文档目录、实施状态、客户和 Git 分支。仅限本人和所选项目权限，不授权修改。') }}</label>
         <p v-if="(allAccess||canWork)&&grant.client==='codex'">{{t('只处理你已允许 AI 执行的任务。普通任务每次开始前确认。自动接力另按单项任务授权一次，期间可领取、读写任务文件、上报进度和送验。不会开启后台调度。')}}</p>
         <p v-else-if="canWork">{{ t('仅限本人已授权 AI 执行的任务。每次开始前须在网页确认，插件获得该任务 15 分钟租约，可在对话中读取任务文件、上传产出、回报进度、送验、续期或释放。不会开启后台调度。') }}</p>
+        <label v-if="grant.native_approval"><input type="checkbox" v-model="canConfirmNatively" @change="confirmed=false">{{ t('允许使用此 Mac 的系统身份验证在 Codex 插件内确认操作。每次操作须单独验证。') }}</label>
+        <div v-if="grant.native_approval&&canConfirmNatively&&nativeHttp" class="notice">
+          <p>{{ t('内网 HTTP 不加密。只在可信内网继续，把 Codex 显示的本机公钥指纹输入下方，不要从这个网页复制。') }}</p>
+          <label>{{ t('Codex 显示的本机公钥指纹') }}<input v-model="localFingerprint" maxlength="40"
+            spellcheck="false" autocomplete="off" @input="confirmed=false"></label>
+        </div>
         <label v-if="http" role="alert"><input type="checkbox" v-model="trustHttp">{{ t('我信任当前内网站点 {site}，了解 HTTP 明文传输可能泄露凭证和任务内容。',{site}) }}</label>
         <label><input type="checkbox" v-model="confirmed">{{ t('已核对设备与核对码，确认是我发起的连接。') }}</label>
       </fieldset>
-      <button type="button" class="primary" :disabled="!allowed" @click="decide('approve')">{{ allAccess?t('授权全部功能和项目'):t('授权所选项目') }}</button>
+      <button type="button" class="primary" :disabled="!allowed" @click="decide('approve')">{{ allAccess?t('授权已选功能和全部项目'):t('授权所选项目') }}</button>
       <button type="button" :disabled="!pending" @click="decide('deny')">{{ t('拒绝授权') }}</button>
     </template>
     <p v-else-if="grant.status==='approved'" role="status">{{ t('已授权，正在等待本机插件领取凭证。请保持客户端运行。') }}</p>

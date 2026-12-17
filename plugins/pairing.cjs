@@ -137,10 +137,12 @@ function save(token) {
 function announce(info, callback) {
   console.error(ui('请在 10 分钟内打开 ' + info.url + ' ，核对设备码 ' + info.code + '，仅授权本人所选项目。',
     'Within 10 minutes, open ' + info.url + ', verify device code ' + info.code + ' and choose the projects to authorize.'))
+  if(info.fingerprint)console.error(ui('本机确认公钥指纹：'+info.fingerprint,
+    'Native approval public-key fingerprint: '+info.fingerprint))
   callback?.(info)
 }
 
-async function enroll({onPrompt, signal, open = openPage, renew = false} = {}) {
+async function enroll({onPrompt, signal, open = openPage, renew = false, nativeSetup = false} = {}) {
   localDirectories()
   const before = credential()
   if (before && !renew) return
@@ -183,10 +185,14 @@ async function enroll({onPrompt, signal, open = openPage, renew = false} = {}) {
   try {
     fs.writeFileSync(path.join(lock,'owner'), String(process.pid), privateFile)
     if (credential() !== before) return
-    const grant = await post('start', {client}, signal)
+    const native_approval_key=nativeSetup?await require('./approval.cjs').enrollmentKey():undefined
+    if(nativeSetup&&!native_approval_key)throw Error('DEVFLOW_NATIVE_CONFIRMATION_UNAVAILABLE')
+    const grant = await post('start', {client,...(native_approval_key?{native_approval_key}:{})}, signal)
     if (!/^[A-Za-z0-9_-]{20,128}$/.test(grant.id) || !/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(grant.user_code)
         || !/^[A-Za-z0-9_-]{32,128}$/.test(grant.device_code)) throw Error('DEVFLOW_PAIRING_RESPONSE')
-    const info = {url: base + '/automation?device=' + grant.id, code: grant.user_code}
+    const fingerprint=native_approval_key?require('node:crypto').createHash('sha256')
+      .update(Buffer.from(native_approval_key,'hex')).digest('hex').slice(0,24):undefined
+    const info = {url: base + '/automation?device=' + grant.id, code: grant.user_code, fingerprint}
     fs.writeFileSync(display, JSON.stringify(info), privateFile)
     announce(info, onPrompt)
     open(info.url)

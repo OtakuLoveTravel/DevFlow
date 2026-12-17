@@ -266,10 +266,10 @@ MCP_WRITES = set()
 
 
 def execute(db, credential, actor, name, a):
-    from task_center.entrypoints.mcp.service import credential_expired, _credential_projects
+    from task_center.entrypoints.mcp.service import credential_expired, _credential_projects, has_tool_scope
     user = db.get(User, actor.id)
     if (not user or not credential.active or credential_expired(credential) or actor.agent_id != credential.id
-            or credential.user_id != actor.id or MCP_SCOPES[name] not in credential.scopes):
+            or credential.user_id != actor.id or not user.active or not has_tool_scope(credential, name)):
         raise AppError('FORBIDDEN', '凭证无效', 403)
     permitted = set(actor.project_ids) & _credential_projects(db, credential, user)
     project = a.get('run_id') or a.get('project_id')

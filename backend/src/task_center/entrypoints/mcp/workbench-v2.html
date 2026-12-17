@@ -117,7 +117,9 @@ footer{justify-content:space-between;padding-top:7px}
   <button type="button" id="find">查询</button>
   <button type="button" id="clear">重置</button>
 </form>
+<div class="row" id="projectNotice" hidden><span id="projectStatus" role="status" aria-live="polite"></span><button type="button" id="retryProjects">重试加载筛选项</button></div>
 <nav id="filters" aria-label="按状态筛选"></nav>
+<section id="batchPublish" aria-label="批量发布草稿" hidden></section>
 <div id="chart" aria-label="任务分布" hidden></div>
 <div id="notice" role="status" aria-live="polite"></div>
 <div class="quiet" id="fallback"></div>
@@ -236,7 +238,7 @@ function send(message){const payload={jsonrpc:'2.0',...message};parent.postMessa
 function rpc(method,params){
   return new Promise((resolve,reject)=>{
     const id=++serial
-    const timeout=params?.name==='upload_output'&&params.arguments?.final?180000:30000
+    const timeout=params?.name==='upload_output'&&params.arguments?.final?180000:params?.name==='confirm_devflow_native'?115000:30000
     const timer=setTimeout(()=>{pending.delete(id);reject(Error(ui('响应超时，请刷新核对结果后重试。','Request timed out. Refresh to check the result before retrying.')))},timeout)
     pending.set(id,msg=>{
       clearTimeout(timer)
@@ -248,7 +250,7 @@ function rpc(method,params){
 }
 function read(result){
   const body=result?.structuredContent
-  if(result?.isError||!body?.ok)throw Object.assign(Error((!english||!/[一-鿿]/.test(body?.message))&&body?.message||ui('操作未完成，请核对权限后刷新。','Unable to complete the action. Check access and refresh.')),{code:body?.code})
+  if(result?.isError||!body?.ok)throw Object.assign(Error((!english||!/[一-鿿]/.test(body?.message))&&body?.message||ui('操作未完成，请核对权限后刷新。','Unable to complete the action. Check access and refresh.')),{code:body?.code,requestId:body?.request_id})
   return body.data
 }
 async function call(name,args){return read(await rpc('tools/call',{name,arguments:args}))}
@@ -287,6 +289,10 @@ const quickTools=()=>([
   ['get_handoff',ui('交接状态','Handoffs'),ui('按任务编号或标题查询有权查看的交接记录。不会领取任务。','Find handoffs by task number or title. This does not claim a task.')],
   ['extract_material',ui('材料提取','From notes'),ui('粘贴获准使用的纪要，提取行动项和依赖。不会创建任务。','Paste approved notes to extract action items and dependencies. No tasks will be created.')],
   ['get_daily_report',ui('开发活动','Activity'),ui('按北京时间查看本人当天的活动证据，区分送验与验收。','View my work for the day in Beijing time. Submissions and acceptances are separate.')],
+  ['get_workspace_section',ui('项目与计划','Projects & plans'),ui('按账号权限查阅项目、计划及关联档案。','View project plans and records within your access.')],
+  ['get_team_flow',ui('虚拟办公室','Virtual office'),ui('查看授权项目的工位、队列和执行步骤。','View desks, queues, and steps for an authorized project.')],
+  ['get_weekly_report',ui('周报','Weekly report'),ui('按北京时间查看周报。','View a weekly report in Beijing time.')],
+  ['get_monthly_report',ui('月报','Monthly report'),ui('按北京时间查看月报。','View a monthly report in Beijing time.')],
   ['get_integration_capabilities',ui('集成状态','Integration'),ui('仅显示本次连接的权限。任务仍需单独核对。','Access for this connection. Task permissions still apply.')]
 ])
 const relayNames=()=>({authorized:ui('等待自动领取','Waiting for automatic claim'),running:ui('执行中','Running'),frozen:ui('等待停机','Waiting for shutdown'),ready:ui('等待接力','Ready for handoff'),launching:ui('等待后继会话领取','Waiting for next session'),submitted:ui('已送验','Submitted'),released:ui('已释放','Released'),revoked:ui('已撤销','Revoked'),expired:ui('已过期','Expired'),stale:ui('任务已变更','Task changed')})
@@ -351,6 +357,8 @@ function drawConnection(out,data){
   const versions=text(release&&ui('可安装版本 ','Available package ')+release,
                       reported&&ui('最近上报版本 ','Last reported ')+reported)
   if(versions)out.append(node('p',versions,'quiet'))
+  if(data.native_approval===true)out.append(node('p',ui('Mac 本机确认已启用','macOS approval is enabled'),'quiet'))
+  if(data.credential?.expires_at)out.append(node('p',ui('插件凭证到期：','Pairing credential expires: ')+timestamp(data.credential.expires_at),'quiet'))
   out.append(node('p',ui('后台处理需要单独订阅并启动执行器。安装插件不会自动接单。','Background work needs a separate subscription and a running worker. Installing a plugin does not claim tasks.'),'quiet'))
   const links=node('div',null,'row')
   links.append(link(ui('管理连接','Manage connections'),config.base+'/feature-01'))
@@ -367,6 +375,272 @@ function drawConnection(out,data){
     out.append(details)
   }
 }
+function nativeDecision(kind,id,action,onDone){
+  if(!config.nativeApproval||!(/^[a-f0-9]{64}$/.test(id))||action==='authorize_relay')return null
+  const root=node('div')
+  let field
+  if(kind==='task'&&['authorize','reject','return_accepted'].includes(action)){
+    const label=node('label')
+    field=node('textarea')
+    field.maxLength=160
+    field.required=true
+    label.append(document.createTextNode(action==='authorize'?ui('本次执行范围','Execution scope'):ui('退回原因','Return reason')),field)
+    root.append(label)
+  }
+  const status=node('p',null,'quiet')
+  status.setAttribute('role','status')
+  root.append(button(ui('使用 Mac 验证确认','Confirm with macOS'),async()=>{
+    if(field&&!field.reportValidity())return
+    const decision=field?{[action==='authorize'?'ai_instructions':'reason']:field.value.trim()}:{}
+    if(field&&!Object.values(decision)[0])return
+    status.textContent=ui('请在 macOS 提示里核对并验证。','Review the details in the macOS prompt.')
+    try{
+      const result=await call('confirm_devflow_native',{kind,intent_id:id,decision})
+      if(result?.status!=='confirmed')throw Error()
+      status.textContent=ui('已由本人确认。','Confirmed by you.')
+      if(typeof onDone==='function')onDone()
+    }catch(error){
+      status.textContent=ui('未能核实本人确认。请核对操作状态，或使用下方确认页。','Approval not verified. Check its status or use the confirmation page.')
+        +(error.requestId?' · '+error.requestId:'')
+    }
+  }),status)
+  return root
+}
+function exportReport(tool,args,out,ticket){
+  const block=node('div',null,'row')
+  const prepared=node('div')
+  block.append(button(ui('导出 CSV','Export CSV'),async()=>{
+    try{
+      const value=await call(tool,{...args,format:'csv'})
+      if(ticket!==panelGeneration)return
+      if(typeof value?.content!=='string'||value.content.length>500000||
+          !/^devflow-report-(day|week|month)-\d{4}-\d{2}-\d{2}\.csv$/.test(value.filename)||
+          value.mime_type!=='text/csv;charset=utf-8')throw Error(ui('报告格式不正确。','Invalid report format.'))
+      const area=node('textarea')
+      area.value=value.content;area.readOnly=true;area.rows=3
+      area.setAttribute('aria-label',ui('报告 CSV 内容','Report CSV'))
+      const download=button(ui('下载 CSV','Download CSV'),()=>{
+        const href=URL.createObjectURL(new Blob([area.value],{type:'text/csv;charset=utf-8'}))
+        const link=node('a');link.href=href;link.download=value.filename
+        document.body.append(link);link.click();link.remove()
+        setTimeout(()=>URL.revokeObjectURL(href),1000)
+      })
+      const copy=button(ui('复制 CSV','Copy CSV'),async()=>{
+        try{await navigator.clipboard.writeText(area.value)}
+        catch{area.focus();area.select()}
+      })
+      prepared.replaceChildren(download,copy,area)
+    }catch(error){
+      if(ticket===panelGeneration)prepared.replaceChildren(node('p',
+        [error.message,error.requestId].filter(Boolean).join(' · '),'warn'))
+    }
+  }))
+  out.append(block,prepared)
+}
+const workspaceLabels=()=>({
+  projects:ui('项目总览','Project overview'),schedule:ui('计划与甘特','Schedule & Gantt'),
+  organization:ui('团队与项目','Teams & projects'),documents:ui('文档管理','Documents'),
+  deployments:ui('实施状态','Deployment status'),customers:ui('客户档案','Customers'),branches:ui('Git 分支','Git branches')
+})
+async function showWorkspace(tool,choice,controls,out){
+  const sections=node('select'), dates=node('input')
+  const team=node('input'),teamLabel=node('label')
+  choice.setAttribute('aria-label',ui('选择授权项目','Choose authorized project'))
+  sections.setAttribute('aria-label',ui('功能模块','Workspace section'))
+  options(choice,projects,ui('选择项目','Select a project'),true)
+  controls.append(choice)
+  if(!projects.length) {
+    try{await fetchProjects();if(choice.isConnected)options(choice,projects,ui('选择项目','Select a project'),true)}catch{}
+    if(!choice.isConnected)return
+  }
+  let offset=0,selected='projects',currentReportProject='',canChange=false,canSettings=false
+  const isReport=['get_weekly_report','get_monthly_report'].includes(tool)
+  if(isReport){
+    dates.type='date'
+    dates.setAttribute('aria-label',ui('报告周期','Report period'))
+    dates.value=timestamp(new Date()).slice(0,10)
+    team.type='checkbox'
+    teamLabel.hidden=true
+    teamLabel.append(team,document.createTextNode(ui('团队口径','Team scope')))
+    controls.append(dates,teamLabel)
+  }
+  function showWorkspaceChange(action,id,expected,output){
+    const label=node('label'),input=node('input'),review=node('div')
+    const timeout=action==='set_model_timeout'
+    input.type=timeout?'number':'text';input.value=String(expected);input.required=true
+    if(timeout){input.min='1';input.max='300';input.step='1'}else input.maxLength=100
+    label.append(document.createTextNode(timeout?ui('超时秒数','Timeout in seconds'):ui('新名称','New name')),input)
+    output.replaceChildren(label,button(ui('生成变更确认','Prepare change'),async()=>{
+      if(!input.reportValidity())return
+      const selectedProject=choice.value,ticket=panelGeneration
+      const value=timeout?input.valueAsNumber:input.value.trim()
+      if(value===expected)return
+      const result=await write('prepare_workspace_change',{action,project_id:selectedProject,target_id:id,expected,value})
+      if(ticket!==panelGeneration||!output.isConnected)return
+      const url=typeof result.url==='string'&&result.url.startsWith(config.base+'/api/v1/workspace-change/')?result.url:''
+      if(!/^[a-f0-9]{64}$/.test(url.slice((config.base+'/api/v1/workspace-change/').length)))
+        throw Error(ui('确认页地址无效。','Invalid approval URL.'))
+      review.replaceChildren(node('p',String(result.change.expected)+' → '+String(result.change.value)))
+      const inline=nativeDecision('workspace',url.split('/').at(-1),null)
+      if(inline)review.append(inline)
+      review.append(link(ui('打开本人确认页','Open secure confirmation'),url))
+    }),review)
+  }
+  function showRows(data,append=false){
+    if(!append)out.replaceChildren()
+    const tasks=data.items||[]
+    const stamp=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)?Date.parse(value+'T00:00:00Z'):NaN
+    const bounds=tasks.flatMap(item=>[stamp(item.start),stamp(item.end)]).filter(Number.isFinite)
+    const lo=bounds.length?Math.min(...bounds):null, hi=bounds.length?Math.max(...bounds)+86400000:null
+    if(data.section==='schedule'&&lo!==null)out.append(node('p',
+      new Date(lo).toISOString().slice(0,10)+' → '+new Date(hi-86400000).toISOString().slice(0,10),'quiet'))
+    for(const item of tasks){
+      const p=node('p')
+      p.append(node('strong',item.title||''),document.createTextNode(
+        [item.detail,names[item.status]||item.status].filter(Boolean).map(v=>' · '+v).join('')))
+      out.append(p)
+      if(canChange&&advertised('prepare_workspace_change')&&['project','team'].includes(item.kind)){
+        const editor=node('div')
+        out.append(button(ui('改名','Rename'),()=>showWorkspaceChange(item.kind==='project'?'rename_project':'rename_team',item.id,item.title,editor)),editor)
+      }
+      if(item.start||item.end)out.append(node('div',[item.start||'—',item.end||'—'].join(' → '),'quiet'))
+      if(data.section==='schedule'&&lo!==null){
+        const from=stamp(item.start),to=stamp(item.end)
+        if(Number.isFinite(from)&&Number.isFinite(to)&&to>=from){
+          const row=node('div'),bar=node('div')
+          row.style.cssText='max-width:540px;background:#e8efec;border-radius:4px;margin:4px 0 8px'
+          bar.style.cssText='height:8px;background:#16765d;border-radius:4px'
+          bar.style.marginInlineStart=((from-lo)/(hi-lo)*100)+'%'
+          bar.style.width=((to+86400000-from)/(hi-lo)*100)+'%'
+          row.setAttribute('aria-hidden','true');row.append(bar);out.append(row)
+        }
+      }
+      if(Number.isFinite(item.progress)) {
+        const bar=node('progress')
+        bar.max=100;bar.value=Math.max(0,Math.min(100,item.progress))
+        bar.setAttribute('aria-label',ui('任务完成度','Task progress')+' '+bar.value+'%')
+        out.append(bar)
+      }
+      for(const [field,label] of [['test',ui('测试','Test')],['review',ui('验收','Review')],['release',ui('上线','Release')]]){
+        if(item[field])out.append(node('span',label+' '+item[field]+'  ','quiet'))
+      }
+      if(item.counts)out.append(node('p',Object.entries(item.counts).map(([state,count])=>(names[state]||state)+' '+count).join(' · '),'quiet'))
+    }
+    if(!out.childElementCount)out.append(node('p',ui('暂无可见记录。','No visible records.')))
+    offset=data.next_offset
+    if(Number.isInteger(offset))out.append(button(ui('下一页','Next page'),async b=>{await readPage(true);b.remove()}))
+  }
+  async function readPage(append=false){
+    const ticket=++panelGeneration,project_id=choice.value
+    if(!append)out.replaceChildren()
+    if(!project_id){out.textContent=ui('请选择授权项目。','Choose an authorized project.');return}
+    if(!append)out.textContent=ui('读取中…','Loading…')
+    try{
+      if(tool==='get_workspace_section'){
+        if(selected==='settings'){
+          const data=await call('get_workspace_settings',{project_id})
+          if(ticket!==panelGeneration)return
+          out.replaceChildren(node('h3',ui('系统设置','System settings')))
+          const editor=node('div')
+          out.append(editor)
+          showWorkspaceChange('set_model_timeout','model_config',data.timeout_seconds,editor)
+          return
+        }
+        const data=await call(tool,{project_id,section:selected,offset:append?offset:0})
+        if(ticket!==panelGeneration)return
+        if(selected==='projects'){
+          sections.replaceChildren()
+          canChange=data.can_change_workspace===true
+          canSettings=data.can_change_settings===true&&advertised('get_workspace_settings')&&advertised('prepare_workspace_change')
+          for(const key of data.available_sections||[])if(Object.hasOwn(workspaceLabels(),key)){
+            sections.add(new Option(workspaceLabels()[key],key))
+          }
+          if(canSettings)sections.add(new Option(ui('系统设置','System settings'),'settings'))
+          sections.value=selected
+          if(!sections.isConnected)controls.insertBefore(sections,refresh)
+        }
+        showRows(data,append)
+      }else if(tool==='get_team_flow'){
+        const data=await call(tool,{project_id})
+        if(ticket!==panelGeneration)return
+        out.replaceChildren()
+        for(const desk of data.desks||[]){
+          out.append(node('h3',desk.name))
+          for(const item of [desk.current,...(desk.parallel||[]),...(desk.queue||[]),...(desk.waiting||[])].filter(Boolean)){
+            const row=node('div',null,'row')
+            row.append(node('span',[item.number,item.title,names[item.status]||item.status].filter(Boolean).join(' · ')))
+            const task=(data.nodes||[]).find(n=>n.id===item.id)
+            if(task&&advertised('get_node_activity'))row.append(button(ui('步骤明细','Steps'),async()=>{
+              const detail=await call('get_node_activity',{project_id,run_id:task.run_id,node_id:task.id})
+              if(ticket!==panelGeneration)return
+              const lines=(detail.steps||[]).slice(-10).map(step=>[verbs[step.action]||step.action,timestamp(step.at)].filter(Boolean).join(' · '))
+              row.querySelector('pre')?.remove()
+              row.append(node('pre',lines.join('\n')||ui('暂无步骤记录。','No step records.')))
+            }))
+            out.append(row)
+          }
+        }
+        if(!out.childElementCount)out.append(node('p',ui('暂无可见工位。','No visible desks.')))
+        if(data.cursor&&advertised('list_flow_events')){
+          const log=node('div',null,'results')
+          let cursor=data.cursor
+          const check=button(ui('查看新增事件','Check new events'),async()=>{
+            try{
+              const events=await call('list_flow_events',{run_id:project_id,cursor,limit:20})
+              if(ticket!==panelGeneration)return
+              cursor=events.next_cursor
+              log.replaceChildren()
+              for(const event of events.items||[])log.append(node('p',
+                [event.current?.number,event.current?.title,verbs[event.action]||event.action,timestamp(event.at)].filter(Boolean).join(' · ')))
+              if(!events.items?.length)log.append(node('p',ui('没有新增事件。','No new events.')))
+              if(events.has_more)log.append(node('p',ui('还有后续事件，可继续读取。','More events are available.')))
+            }catch(error){
+              if(ticket!==panelGeneration)return
+              log.textContent=error.code==='CURSOR_EXPIRED'?
+                ui('事件游标已失效，请重新读取工位。','Cursor expired. Reload the office.'):
+                [error.message,error.requestId].filter(Boolean).join(' · ')
+            }
+          })
+          out.append(check,log)
+        }
+      }else if(isReport){
+        if(project_id!==currentReportProject){
+          team.checked=false;teamLabel.hidden=true
+          if(advertised('get_workspace_section')){
+            const caps=await call('get_workspace_section',{project_id,section:'projects',limit:1})
+            if(ticket!==panelGeneration)return
+            teamLabel.hidden=caps.can_team_report!==true
+          }
+          currentReportProject=project_id
+        }
+        const day=new Date(dates.value+'T00:00:00Z')
+        if(!Number.isFinite(day.getTime()))throw Error(ui('请选择报告日期。','Choose a report date.'))
+        const week=tool==='get_weekly_report'
+        if(week)day.setUTCDate(day.getUTCDate()-(day.getUTCDay()+6)%7)
+        else day.setUTCDate(1)
+        const reportArgs={project_id,[week?'week_start':'month_start']:day.toISOString().slice(0,10),team:!teamLabel.hidden&&team.checked}
+        const data=await call(tool,reportArgs)
+        if(ticket!==panelGeneration)return
+        out.replaceChildren()
+        out.append(node('h3',week?ui('周报','Weekly report'):ui('月报','Monthly report')))
+        for(const item of data.items||[])out.append(node('p',[item.number,item.title,names[item.status]||item.status].filter(Boolean).join(' · ')))
+        if(!data.items?.length)out.append(node('p',ui('该周期暂无可见成果。','No visible results for this period.')))
+        exportReport(tool,reportArgs,out,ticket)
+      }
+    }catch(error){
+      if(ticket!==panelGeneration)return
+      const line=node('p',[error.message,error.requestId].filter(Boolean).join(' · '),'warn')
+      if(append)out.append(line);else out.replaceChildren(line)
+    }
+  }
+  const refresh=button(ui('读取','Load'),()=>readPage())
+  controls.append(refresh)
+  choice.oninput=()=>{selected='projects';sections.remove();void readPage()}
+  sections.oninput=()=>{selected=sections.value;void readPage()}
+  team.onchange=()=>readPage()
+  dates.onchange=()=>readPage()
+  if(choice.value)await readPage()
+}
 async function showPanel([tool,title,hint],trigger){
   closePanel()
   trigger.setAttribute('aria-pressed','true')
@@ -377,6 +651,9 @@ async function showPanel([tool,title,hint],trigger){
   header.append(node('h2',title),button(ui('收起','Close'),closePanel))
   box.append(header,node('p',hint,'quiet'),controls,out)
   const choice=node('select'),text=node('textarea'),date=node('input')
+  if(['get_workspace_section','get_team_flow','get_weekly_report','get_monthly_report'].includes(tool)){
+    return showWorkspace(tool,choice,controls,out)
+  }
   const receipts=new Map()
   function reset(){
     ++panelGeneration
@@ -453,6 +730,7 @@ async function showPanel([tool,title,hint],trigger){
           if(t.accepted_at&&!evidence.includes(ui('验收通过','Accept')))evidence.push(ui('验收通过','Accept'))
           if(evidence.length)line(t.number,t.title,evidence.join('、'))
         }
+        exportReport(tool,args(),out,ticket)
       }else{
         drawConnection(out,data)
       }
@@ -766,9 +1044,23 @@ async function intent(task,action,box){
   const result=await write('create_task_intent',args)
   if(!/^[a-f0-9]{64}$/.test(result.id)||result.url!==config.base+'/automation?intent='+result.id)
     throw Error(ui('确认页来源不匹配，请从平台查看任务。','Unexpected confirmation link. Open the task in DevFlow.'))
-  box.replaceChildren(link(ui('本人确认','Confirm in DevFlow')+verbs[action]+' · '+task.number,result.url),
-    node('p',ui('链接 10 分钟有效。确认后请返回刷新。','Link valid for 10 minutes. Return and refresh after confirming.'),'quiet'))
-  if(cap.openLinks)box.firstChild.click()
+  const title=[verbs[action],task.number,task.title].filter(Boolean).join(' · ')
+  const status=node('p',ui('待本人确认 · 任务版本 ','Awaiting your approval · Task version ')+task.version,'quiet')
+  status.setAttribute('role','status')
+  box.replaceChildren(node('strong',title),status)
+  if(args.delivery_id&&task.delivery_version)box.append(node('p',
+    ui('本次仅作用于交付 v','Applies only to delivery v')+task.delivery_version,'quiet'))
+  const inline=nativeDecision('task',result.id,action)
+  if(inline)box.append(inline)
+  box.append(link(ui('打开本人确认页','Open secure confirmation'),result.url))
+  if(advertised('get_task_confirmation'))box.append(button(ui('核对确认结果','Check approval status'),async()=>{
+    const receipt=await call('get_task_confirmation',{intent_id:result.id})
+    if(!status.isConnected)return
+    const labels={pending:ui('仍待本人确认。','Still awaiting your approval.'),
+      confirmed:ui('已收到本人确认。','Approved by you.'),expired:ui('请求已到期，请重新发起。','Request expired; start again.')}
+    status.textContent=labels[receipt.status]||ui('暂无法核对结果。','Unable to verify status.')
+  }))
+  box.append(node('p',ui('链接 10 分钟有效；生成请求不会执行操作。','Link valid for 10 minutes. Creating the request does not perform the action.'),'quiet'))
 }
 async function chooseDevice(task,action,box){
   const data=await call('list_devices',{})
@@ -796,13 +1088,54 @@ async function chooseDevice(task,action,box){
     report(task.number+ui(' 已派单，等待本机预检。',' dispatched. Waiting for device checks.'))
   }))
 }
+const batchChosen=new Map()
+let batchGeneration=0
+function batchAvailable(){
+  return canCall&&query.view==='created'&&advertised('preview_selected_task_drafts')&&advertised('create_batch_publish_intent')
+}
+function drawBatch(){
+  const region=$('batchPublish')
+  region.hidden=!batchAvailable()||batchChosen.size===0
+  region.replaceChildren()
+  if(region.hidden)return
+  const selected=Array.from(batchChosen,([id,expected_version])=>({id,expected_version}))
+  const ticket=++batchGeneration
+  const result=node('div')
+  region.append(button(ui('预览批量发布','Preview batch publish')+' · '+selected.length,async()=>{
+    const preview=await call('preview_selected_task_drafts',{tasks:selected})
+    if(ticket!==batchGeneration||!result.isConnected)return
+    result.replaceChildren(node('h3',ui('拟发布 ','About to publish ')+preview.count+ui(' 条草稿',' drafts')))
+    const list=node('ol')
+    for(const task of preview.items||[])list.append(node('li',task.number+' · '+task.title+' · v'+task.version))
+    result.append(list,button(ui('生成本人确认请求','Prepare owner approval'),async()=>{
+      const grant=await write('create_batch_publish_intent',{tasks:selected})
+      if(ticket!==batchGeneration||!result.isConnected)return
+      const prefix=config.base+'/devflow-batch-publish/'
+      if(typeof grant.url!=='string'||!grant.url.startsWith(prefix)||!/^[a-f0-9]{64}$/.test(grant.url.slice(prefix.length)))
+        throw Error(ui('批量确认页地址无效。','Invalid approval URL.'))
+      const inline=nativeDecision('batch',grant.id,null)
+      if(inline&&selected.length<=10)result.append(inline)
+      result.append(link(ui('打开批量发布确认页','Open batch approval'),grant.url))
+    }))
+  }),result)
+}
 function draw(){
   drawFilters()
+  if(!batchAvailable())batchChosen.clear()
+  const available=new Map(items.filter(t=>t.status==='draft'&&t.allowed_actions?.includes('publish')).map(t=>[t.id,t.version]))
+  for(const [id,v] of batchChosen)if(available.get(id)!==v)batchChosen.delete(id)
+  drawBatch()
   list.replaceChildren()
   if(!items.length)list.append(node('p',ui('当前条件下没有任务。','No matching tasks.'),'quiet'))
   for(const t of items){
     const row=node('article')
     const title=node('div',null,'row')
+    if(batchAvailable()&&available.has(t.id)){
+      const check=node('input');check.type='checkbox';check.checked=batchChosen.has(t.id)
+      check.setAttribute('aria-label',ui('选中草稿 ','Select draft ')+(t.number||t.title))
+      check.onchange=()=>{if(check.checked)batchChosen.set(t.id,t.version);else batchChosen.delete(t.id);drawBatch()}
+      title.append(check)
+    }
     title.append(node('h2',t.title),node('span',t.status==='paused'?names.paused:names[t.phase]||names[t.status]||t.status,t.phase==='blocked'?'warn':'stage'))
     const meta=[t.number,[t.project,t.customer].filter(Boolean).join(' / '),kinds[t.type]||t.type,t.due_date?t.due_date+ui(' 截止',' due'):'']
     row.append(title,node('p',meta.filter(Boolean).join(' · '),'quiet'))
@@ -833,8 +1166,23 @@ function draw(){
           actions.append(button(action==='request_run'?ui('指定设备','Assign device'):ui('取消派单','Cancel dispatch'),()=>chooseDevice(t,action,box)))
       }
     }
-    if(t.status!=='draft'&&typeof t.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(t.id))
-      actions.append(link(ui('虚拟办公室','Virtual office'),config.base+'/office?task='+t.id))
+    if(t.status!=='draft'&&typeof t.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(t.id)){
+      if(canCall&&advertised('get_team_flow')&&t.project_id){
+        actions.append(button(ui('虚拟办公室','Virtual office'),async()=>{
+          box.replaceChildren(node('p',ui('正在读取任务工位…','Loading task desk…'),'quiet'))
+          try{
+            const snapshot=await call('get_team_flow',{project_id:t.project_id,task_id:t.id})
+            box.replaceChildren()
+            const task=(snapshot.nodes||[]).find(item=>item.id===t.id)
+            if(!task){box.append(node('p',ui('暂无可见的执行记录。','No visible execution record.')));return}
+            for(const desk of snapshot.desks||[])box.append(node('p',desk.name,'quiet'))
+            for(const step of (task.steps||[]).slice(-10))box.append(node('p',
+              [verbs[step.action]||step.action,timestamp(step.at)].filter(Boolean).join(' · ')))
+            if(!box.childElementCount)box.append(node('p',ui('暂无可见的执行记录。','No visible execution record.')))
+          }catch(error){box.replaceChildren(node('p',[error.message,error.requestId].filter(Boolean).join(' · '),'warn'))}
+        }))
+      }else actions.append(link(ui('在平台查看虚拟办公室','Open virtual office in DevFlow'),config.base+'/office?task='+t.id))
+    }
     if(t.gaps?.length||t.status==='draft')actions.append(link(t.status==='draft'?ui('在平台编辑','Edit in DevFlow'):ui('查看缺项','Check requirements'),config.base+'/automation'))
     row.append(actions,box);list.append(row)
   }
@@ -885,7 +1233,22 @@ async function fetchProjects(){
   options($('filterProject'),projects,ui('全部项目','All projects'))
   $('filterProject').hidden=false
   reflect()
+  $('projectNotice').hidden=true
 }
+async function loadProjectFilters(){
+  const retry=$('retryProjects')
+  if(retry.disabled)return
+  retry.disabled=true
+  retry.textContent=ui('重试加载筛选项','Retry filters')
+  try{await fetchProjects()}
+  catch(e){
+    const id=e.requestId
+    $('projectStatus').textContent=ui('项目及客户筛选项暂时无法加载，不影响任务查询。','Project and customer filters are unavailable. Task search still works.')+
+      (id?' · '+id:'')
+    $('projectNotice').hidden=false
+  }finally{retry.disabled=false}
+}
+$('retryProjects').onclick=loadProjectFilters
 function reflect(){
   $('q').value=query.q||''
   $('filterProject').value=query.project_id||''
@@ -1001,7 +1364,7 @@ window.addEventListener('message',e=>{
   }
   if(m.method==='ui/resource-teardown'){closePanel();++generation;send({id:m.id,result:{}})}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.4'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.6'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   localize(result.hostContext?.locale||config.locale)
   cap=result.hostCapabilities||{}
   canCall=Boolean(cap.serverTools)
@@ -1013,7 +1376,7 @@ rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.4'},appCapabilities:{}
   $('add').hidden=!canCall||!config.create||!config.projects||
     !['create_task','get_task_form_options','list_projects'].every(advertised)
   $('reload').hidden=!canCall;$('search').hidden=!canCall
-  if(canCall&&config.projects&&advertised('list_projects'))fetchProjects().catch(e=>report(e.message,true))
+  if(canCall&&config.projects&&advertised('list_projects'))loadProjectFilters()
   if(canCall&&Array.isArray(config.tools)&&(config.sidebarTools===true||!/codebuddy/i.test(result.hostInfo?.name||'')))enableShortcuts(config.tools)
   if(initialized)draw()
   new ResizeObserver(()=>send({method:'ui/notifications/size-changed',params:{height:document.body.offsetHeight}})).observe(document.body)

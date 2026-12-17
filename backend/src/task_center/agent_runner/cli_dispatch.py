@@ -108,7 +108,7 @@ async def launch(runner, dispatch, tool, children):
     runner.save()
 
 
-async def tick(runner, children, scan):
+async def tick(runner, children, scan, *, completion=False):
     # Preserve only the session identifier. Never log CLI replies or infer a session by recency.
     for job in runner.state['jobs'].values():
         process = children.get(job['run_id'])
@@ -136,7 +136,7 @@ async def tick(runner, children, scan):
         except RunnerError as error:
             issues.append({'code':str(error)})
     # A missing executable must not block submission of previously completed work.
-    result = await runner.scan(allow_dispatch=bool(tool)) if scan else await runner.supervise()
+    result = await runner.scan(allow_dispatch=bool(tool), completion=completion) if scan else await runner.supervise()
     result['issues'].extend(issues)
     for job in runner.state['jobs'].values():
         child = children.get(job['run_id'])
@@ -179,7 +179,9 @@ async def cycle(config, children):
             return await tick(runner,children,False)
         validate_config(config)
         request = runner.root/'scan.request'
-        scan = request.exists() or time.time()-runner.state.get('last_scan_at',0)>=1800
+        scan = request.exists() or runner.periodic_due()
+        completion = not scan and any(runner.completion_events())
+        scan = scan or completion
         token = Path(config['token_file']).read_text(encoding='utf-8-sig').strip()
         async with connect(config['mcp_url'],token,account_name=config.get('account_name')) as platform:
             runner.platform = platform
@@ -190,7 +192,7 @@ async def cycle(config, children):
                 except Exception:
                     # supervise() still has to reconcile leases and report connectivity failures.
                     pass
-            result = await tick(runner,children,scan)
+            result = await tick(runner,children,scan,completion=completion)
             if scan:
                 atomic_json(runner.root/'last-scan.json',result)
                 if any(i['code'].startswith(('CLI_NOT_INSTALLED','CLI_VERSION_UNSUPPORTED','CLI_START_FAILED','WORKER_SKILL_MISSING')) for i in result['issues']):

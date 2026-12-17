@@ -13,7 +13,7 @@ from task_center import plugin_pairing as pairing
 from task_center.api import router as api
 from task_center.core.errors import AppError
 from task_center.entrypoints.mcp.models import AgentCredential
-from task_center.entrypoints.mcp.service import authenticate
+from task_center.entrypoints.mcp.service import authenticate, dispatch, load_extensions, tool_visible
 from task_center.models import AuditEvent, ProjectMember, User
 from test_mcp import mcp_db
 
@@ -208,3 +208,37 @@ def test_codex_all_projects_tracks_membership(client, mcp_db):
         db.commit()
         key, actor = authenticate(db, reply['token'])
         assert key.project_ids == actor.project_ids == ['p2']
+
+
+@pytest.mark.parametrize('opt_in', [False, True])
+def test_workspace_insights_opt_in_stays_read_only_and_live(client, mcp_db, opt_in):
+    path, data, _ = start(client)
+    headers = login(client)
+    approval = {**APPROVAL, 'can_read_workspace': True} if opt_in else APPROVAL
+    assert client.post(path+'/approve',headers=headers,json=approval).json() == {'status':'approved'}
+    token = poll(client, data)['token']
+    load_extensions()
+    read_tools = ('get_team_flow', 'get_node_activity', 'list_flow_events')
+    with mcp_db['factory']() as db:
+        key, _ = authenticate(db,token)
+        assert ('workspace:read' in key.scopes) is opt_in
+        assert 'tasks:manage' not in key.scopes
+        assert all(tool_visible(tool,key) is opt_in for tool in read_tools)
+        assert not tool_visible('edit_task', key)
+    if not opt_in:
+        with pytest.raises(AppError, match='workspace:read|tasks:manage'):
+            dispatch(token, 'get_team_flow', {'project_id':'p1'})
+        return
+    flow = dispatch(token, 'get_team_flow', {'project_id':'p1'})
+    assert flow['ok'] and 'nodes' in flow['data']
+    assert dispatch(token, 'list_flow_events', {'run_id':'p1'})['ok']
+    for tool, args in [('get_team_flow', {'project_id':'p2'}), ('list_flow_events', {'run_id':'p2'})]:
+        with pytest.raises(AppError) as e:
+            dispatch(token, tool, args)
+        assert e.value.code == 'FORBIDDEN'
+    with mcp_db['factory']() as db:
+        db.execute(delete(ProjectMember).where(ProjectMember.project_id=='p1', ProjectMember.user_id=='alice'))
+        db.commit()
+    with pytest.raises(AppError) as e:
+        dispatch(token, 'get_team_flow', {'project_id':'p1'})
+    assert e.value.code == 'FORBIDDEN'

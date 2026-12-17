@@ -306,6 +306,43 @@ def test_project_membership_removal_revokes_lists_and_create_replay(mcp_db):
     assert error.value.code in ('FORBIDDEN', 'NOT_FOUND')
 
 
+def test_project_listing_ignores_legacy_orphan_customer_link(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch
+    from task_center.models import Customer, ProjectCustomer
+    with mcp_db['factory']() as db:
+        db.connection().exec_driver_sql('PRAGMA foreign_keys=OFF')
+        db.add(Customer(id='c1', name='正常客户'))
+        db.flush()
+        db.add_all([ProjectCustomer(project_id='p1', customer_id='c1'),
+                    ProjectCustomer(project_id='p1', customer_id='missing')])
+        try:
+            db.commit()
+        finally:
+            db.connection().exec_driver_sql('PRAGMA foreign_keys=ON')
+    items = dispatch(mcp_db['token'], 'list_projects', {})['data']['items']
+    assert [item['id'] for item in items] == ['p1']
+    assert [link['customer_name'] for link in items[0]['customer_links']] == ['正常客户']
+
+
+@pytest.mark.asyncio
+async def test_read_transport_internal_error_has_correlatable_request_id(monkeypatch, caplog):
+    from types import SimpleNamespace
+    from task_center.entrypoints.mcp import server
+
+    def fail(*_):
+        raise RuntimeError('synthetic fault')
+
+    monkeypatch.setattr(server, 'dispatch', fail)
+    result = await server._call_tool(SimpleNamespace(request=None),
+                                     SimpleNamespace(name='list_projects', arguments={}))
+    body = result.structured_content
+    assert result.is_error and body['code'] == 'INTERNAL_ERROR'
+    assert body['request_id'] == body['incident_id']
+    assert len(body['request_id']) == 32
+    assert body['request_id'] in caplog.text and body['request_id'] in body['message']
+    assert 'synthetic fault' not in body['message']
+
+
 def test_individual_source_grant_is_separate_from_member_sharing(mcp_db):
     from task_center.entrypoints.mcp.service import dispatch, issue_credential
     from task_center.models import File

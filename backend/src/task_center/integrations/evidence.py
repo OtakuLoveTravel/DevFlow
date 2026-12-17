@@ -22,8 +22,16 @@ def manager(db, actor, project):
         project_id=project, user_id=actor.id, role='manager'))))
 
 
-def scope(db, actor, project, credential=None, *, write=False):
-    service = TaskService(db, actor, member_operations=bool(credential and 'tasks:manage' in credential.scopes))
+def scope(db, actor, project, credential=None, *, write=False, report_team=False):
+    team_read = bool(report_team and not write and credential and 'workspace:read' in credential.scopes)
+    if team_read:
+        from task_center.core.security import Principal
+        require(manager(db, actor, project) and project in credential.project_ids and project in actor.project_ids)
+        # Only construct a read view after checking current role and pairing scope.
+        # This does not enlist tasks:manage or grant any TaskService writes to the connection.
+        service = TaskService(db, Principal(actor.id, actor.role, actor.name))
+    else:
+        service = TaskService(db, actor, member_operations=bool(credential and 'tasks:manage' in credential.scopes))
     if write:
         service.write_lock()
     require(service.project_access(project), '项目不可用', 404)
@@ -34,8 +42,8 @@ def scope(db, actor, project, credential=None, *, write=False):
     return service
 
 
-def visible(db, actor, project, credential=None, *, write=False):
-    service = scope(db, actor, project, credential, write=write)
+def visible(db, actor, project, credential=None, *, write=False, report_team=False):
+    service = scope(db, actor, project, credential, write=write, report_team=report_team)
     rows = {}
     for task in db.scalars(select(Task).filter_by(project_id=project).order_by(Task.number)):
         if task.status in ('draft', 'cancelled') or recycled(task) or not service.can_access(task, write):
@@ -44,7 +52,7 @@ def visible(db, actor, project, credential=None, *, write=False):
             from task_center.entrypoints.mcp.service import task_executor
             if credential.task_types and task.type not in credential.task_types:
                 continue
-            if not service.member_operations and not (task_executor(db, task, actor.id) and ai_execution_ready(task, actor.id)):
+            if not (service.member_operations or (report_team and 'workspace:read' in credential.scopes)) and not (task_executor(db, task, actor.id) and ai_execution_ready(task, actor.id)):
                 continue
         rows[task.id] = task
     return rows
@@ -64,9 +72,9 @@ def period(day, cadence):
 
 def report(db, actor, project, cadence, day, team=False, credential=None):
     start, end = period(day, cadence)
-    tasks = visible(db, actor, project, credential)
     if team:
-        require(manager(db, actor, project) and (not credential or 'tasks:manage' in credential.scopes))
+        require(manager(db, actor, project) and (not credential or bool({'tasks:manage','workspace:read'}.intersection(credential.scopes))))
+    tasks = visible(db, actor, project, credential, report_team=team)
     def within(value):
         return in_period(value, start.isoformat(), end.isoformat())
 

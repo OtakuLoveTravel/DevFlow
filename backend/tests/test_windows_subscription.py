@@ -30,8 +30,10 @@ def test_windows_schedule_uses_powershell_for_scan_render_and_both_bindings(tmp_
     c=m.personal_config(manifest,profile,'成员甲',key,target,{'p1':{'directory':str(tmp_path),'codex_project_id':'desktop'}})
     monkeypatch.setattr(m.sys,'platform','win32')
     prompt=m.schedule_descriptor(c,target/'config.json',target)['prompt'].replace('\\','/')
-    assert prompt.count("Scripts/python.exe'") == 4
-    assert prompt.count("& '") == 4 and "O''Brien" in prompt
+    assert prompt.count("Scripts/python.exe'") == 6
+    assert prompt.count("& '") == 6 and "O''Brien" in prompt
+    assert "O''Brien/devflow-subscription/config.json' wait-completion" in prompt
+    assert "O''Brien/devflow-subscription/config.json' scan --completion" in prompt
     assert prompt.count('attach --task') == 2 and 'send_message_to_thread' in prompt
     assert "context.py' --render" in prompt and 'bin/python' not in prompt
 

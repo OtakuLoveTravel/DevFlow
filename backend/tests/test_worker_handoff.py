@@ -207,3 +207,76 @@ def test_worker_delivery_review_forwarded_without_modifying_summary(handoff):
     submitted, = [args for name, args in platform.calls if name == 'submit_result']
     assert submitted['delivery_review'] == review
     assert review not in submitted['summary']
+
+
+@pytest.mark.parametrize('empty_queue', [False, True])
+def test_completion_wakes_and_claims_next_without_delaying_timer(handoff, empty_queue):
+    import time
+    from task_center.agent_runner.runner import state_lock
+    r, platform, repo, clock, root = handoff
+    before = time.time() - 90
+    r.state['last_regular_scan_at'] = before
+    r.save()
+    clock[0] = time.time()
+    original = platform.call
+    next_task = dict(platform.task, id='t2', number='TC-2', status='todo', execution_lease=None)
+
+    async def queued(name, args):
+        reply = await original(name, args)
+        if name == 'submit_result' and not empty_queue:
+            platform.task = next_task
+        if name == 'claim_task':
+            reply['task_id'] = 't2'
+        return reply
+
+    platform.call = queued
+
+    def complete(delay):
+        assert delay == 60
+        with state_lock(r.root):
+            outcome(root, commit(repo))
+
+    assert r.wait_completion(r.config, complete) == 'completion'
+    result = run(r.scan(completion=True))
+    assert [d['task_id'] for d in result['submitted']] == ['t1']
+    if empty_queue:
+        assert not result['dispatches']
+        assert r.wait_completion(r.config, lambda _: pytest.fail('idle must not wait')) == 'idle'
+        assert r.state['last_regular_scan_at'] == before
+        platform.task = next_task
+        calls = len(platform.calls)
+        for moment in (clock[0] + 60, clock[0] + 120, before + 1799):
+            clock[0] = moment
+            assert run(r.scan(completion=True))['skipped']
+        assert len(platform.calls) == calls
+        clock[0] = before + 1800
+        assert r.periodic_due()
+        result = run(r.scan())
+        before = clock[0]
+    assert [d['task_id'] for d in result['dispatches']] == ['t2']
+    assert r.state['last_regular_scan_at'] == before
+    assert 'next_relay_at' not in r.state
+    run(r.attach('t2', result['dispatches'][0]['run_id'], 'second'))
+    clock[0] += 61
+    assert run(r.scan(completion=True))['skipped']
+    assert len([n for n, _ in platform.calls if n == 'submit_result']) == 1
+    clock[0] = before + 1800
+    assert r.periodic_due()
+
+
+def test_completion_ignores_foreign_paused_and_consumed_results(handoff):
+    r, _, repo, _, root = handoff
+    sha = commit(repo)
+    outcome(root, sha, thread_id='foreign')
+    assert not any(r.completion_events())
+    outcome(root, sha)
+    pause = r.root/'PAUSED'
+    pause.touch()
+    assert r.wait_completion(r.config) == 'paused'
+    assert run(r.scan(completion=True))['paused']
+    pause.unlink()
+    run(r.supervise())
+    assert r.wait_completion(r.config) == 'completion'
+    assert run(r.scan())['submitted']
+    assert run(r.scan(completion=True))['skipped']
+    assert r.wait_completion(r.config) == 'idle'

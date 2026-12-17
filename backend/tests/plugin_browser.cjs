@@ -99,6 +99,8 @@ async function run(){
  const intent=async(name,value)=>{
    opened=''
    await action(name)
+   assert.equal(opened,'')
+   await row.getByRole('link',{name:'打开本人确认页',exact:true}).click()
    await waitFor(()=>!!opened)
    await account.goto(opened)
    if(value)await account.locator('.plugin-panel textarea').fill(value)

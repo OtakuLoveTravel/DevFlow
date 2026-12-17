@@ -17,9 +17,11 @@ def parser():
     p = argparse.ArgumentParser(description='Codex 本地任务调度与状态回填')
     p.add_argument('--config', required=True)
     commands = p.add_subparsers(dest='command', required=True)
+    commands.add_parser('wait-completion')
     for name in ('scan', 'supervise', 'status', 'inspect', 'probe', 'doctor'):
         command = commands.add_parser(name)
         if name == 'scan':
+            command.add_argument('--completion', action='store_true')
             command.add_argument('--resume-authorized', action='store_true',
                                  help='仅在固定调度会话中已获本人明确授权且客户端允许时领取返工任务')
     for name in ('check', 'progress', 'block', 'submit', 'finish', 'attach', 'read-file', 'upload', 'recover'):
@@ -95,9 +97,10 @@ async def execute(args, config):
         if args.command == 'scan':
             if Path.cwd().resolve() != Path(config['controller_directory']).resolve():
                 raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
-            result = await runner.scan(allow_rework=args.resume_authorized)
+            result = await runner.scan(allow_rework=args.resume_authorized, completion=args.completion)
             # Recover the exact dispatch payload after output loss without re-dispatching it.
-            atomic_json(Path(config['state_dir'])/'last-scan.json',result)
+            if not result.get('skipped'):
+                atomic_json(Path(config['state_dir'])/'last-scan.json',result)
             return result
         if args.command == 'supervise':
             return await runner.supervise()
@@ -134,6 +137,11 @@ def main():
         config['_config_path'] = str(Path(args.config).resolve())
         stage = 'validation'
         validate_config(config)
+        if args.command == 'wait-completion':
+            if config.get('client','codex') != 'codex' or Path.cwd().resolve() != Path(config['controller_directory']).resolve():
+                raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
+            print(json.dumps({'reason': Runner.wait_completion(config)}))
+            return 0
         stage = 'state_lock'
         with state_lock(config['state_dir']):
             stage = 'execution'

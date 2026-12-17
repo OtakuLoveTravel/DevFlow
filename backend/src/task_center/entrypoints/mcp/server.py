@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import time
+from uuid import uuid4
 from collections import defaultdict, deque
 from urllib.parse import urlparse
 from pathlib import Path
@@ -48,7 +49,7 @@ def _resource_uri(scopes):
         mode += '-dispatch' if 'tasks:dispatch' in scopes else ''
         mode += '-projects' if 'tasks:read' in scopes else ''
         mode += '-work' if 'workbench:execute' in scopes else ''
-        return f'ui://devflow/workbench/v2/{mode}-r214'
+        return f'ui://devflow/workbench/v2/{mode}-r216'
     return f'ui://devflow/workbench/v1/{mode}'
 
 
@@ -75,19 +76,25 @@ async def _read_resource(ctx, params):
     scopes = set(credential.scopes)
     current = _resource_uri(scopes)
     supported = {current}
-    if current.endswith('-r214'):
-        base = current.removesuffix('-r214')
-        supported.update({base, base + '-r211', base + '-r212', base + '-r213'})
+    if current.endswith('-r216'):
+        base = current.removesuffix('-r216')
+        supported.update({base, *(base + suffix for suffix in ('-r211','-r212','-r213','-r214','-r215'))})
     if not scopes.intersection({'workbench:read', 'tasks:read'}) or str(params.uri) not in supported:
         raise MCPError(-32002, '工作台资源不存在')
     if 'workbench:read' in scopes:
         from task_center.agent_subscription import _plugin_base
         load_extensions()
+        from task_center.native_approval import enrolled
+        def native_approval_enabled():
+            with database.SessionLocal() as db:
+                return enrolled(db,credential)
+        native_approval=await anyio.to_thread.run_sync(native_approval_enabled)
         source = Path(__file__).with_name('workbench-v2.html').read_text(encoding='utf-8')
         html = source.replace('__DEVFLOW_HOST__', json.dumps({
             'tools': [n for n in TOOL_SCHEMAS if tool_visible(n, credential)],
             'base': _plugin_base(), 'create': 'tasks:create' in scopes, 'projects':'tasks:read' in scopes,
             'dispatch':'tasks:dispatch' in scopes, 'work':'workbench:execute' in scopes,
+            'nativeApproval':native_approval,
         }))
     else:
         html = WORKBENCH.replace('CAN_CREATE', json.dumps('tasks:create' in scopes))
@@ -157,8 +164,10 @@ async def _call_tool(ctx, params):
         result = {'ok': False, 'code': error.code, 'message': str(getattr(error, 'message', error)), 'request_id': (params.arguments or {}).get('request_id'), 'retryable': error.code in ('STORAGE_BUSY', 'RATE_LIMITED'), 'details': getattr(error, 'details', None)}
         return types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))], structuredContent=result, isError=True)
     except Exception:
-        logger.exception('MCP tool failure: %s', params.name)
-        result = {'ok': False, 'code': 'INTERNAL_ERROR', 'message': '服务处理失败，请凭 request_id 查询日志', 'request_id': (params.arguments or {}).get('request_id'), 'retryable': False}
+        # Keep transport diagnostics independent of user-controlled idempotency keys.
+        incident_id = uuid4().hex
+        logger.exception('MCP tool failure: %s request_id=%s', params.name, incident_id)
+        result = {'ok': False, 'code': 'INTERNAL_ERROR', 'message': f'服务处理失败，请凭 request_id 查询日志：{incident_id}', 'request_id': (params.arguments or {}).get('request_id') or incident_id, 'incident_id': incident_id, 'retryable': False}
         return types.CallToolResult(content=[types.TextContent(type='text', text=json.dumps(result, ensure_ascii=False))], structuredContent=result, isError=True)
 
 

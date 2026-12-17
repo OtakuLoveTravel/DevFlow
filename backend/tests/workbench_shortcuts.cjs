@@ -36,20 +36,35 @@ async function test(){
           get_handoff:{snapshot:{version:2,state:'ready',evidence:{next:'接续测试'}},blockers:[]},
           extract_material:{items:[{line:1,title:'提取内容'}]},
           get_daily_report:{projects:[{items:[{number:'03',title:'演示',evidence:[{kind:'submit'}]}]}]},
+          get_workspace_section:args.section==='schedule'?
+            {section:'schedule',items:[{id:'schedule',title:'已排期任务',start:'2026-12-18',end:'2026-12-22',progress:50}]}:
+            {section:'projects',can_change_workspace:!!window.workspaceAdmin,can_change_settings:!!window.workspaceAdmin,
+              available_sections:['projects','schedule'],items:[{kind:'project',id:'p',title:'可见项目'}]},
+          get_workspace_settings:{timeout_seconds:60},
+          prepare_workspace_change:{url:(window.fixtureBase||'https://example.invalid')+'/api/v1/workspace-change/'+'b'.repeat(64),change:args},
+          preview_selected_task_drafts:{count:1,items:[{number:'TC-BATCH',title:'批量测试草稿',version:1}]},
+          create_batch_publish_intent:{url:(window.fixtureBase||'https://example.invalid')+'/devflow-batch-publish/'+'c'.repeat(64),id:'c'.repeat(64)},
+          confirm_devflow_native:{status:'confirmed',kind:args.kind},
+          get_team_flow:{desks:[{name:'当前成员',current:{id:'t',title:'正在处理',status:'in_progress'}}],nodes:[{id:'t',run_id:'t'}]},
+          get_node_activity:{steps:[{action:'start',at:'2026-12-18T02:00:00Z'}]},
+          get_weekly_report:args.format==='csv'?{filename:'devflow-report-week-2026-12-14.csv',mime_type:'text/csv;charset=utf-8',content:'标题\r\n周报任务\r\n'}:{items:[{title:'周报任务'}]},
+          get_monthly_report:{items:[{title:'月报任务'}]},
           get_integration_capabilities:window.capabilities||{tools:['get_workbench'],version:1}
         }[name]
-        const respond=()=>reply({structuredContent:{ok:true,data}})
+        const respond=()=>reply(window.failProjects&&name==='list_projects'?
+          {isError:true,structuredContent:{ok:false,code:'INTERNAL_ERROR',request_id:'incident-test',message:'generic failure'}}:
+          {structuredContent:{ok:true,data}})
         if(window.delay===name)window.finish=respond
         else respond()
       })
     })
     const load=async(host,config,locale,readonly=false)=>{
-      await page.evaluate(({host,html,locale,readonly})=>new Promise(resolve=>{
-        window.host=host;window.locale=locale;window.readonly=readonly
+      await page.evaluate(({host,html,locale,readonly,fixtureBase})=>new Promise(resolve=>{
+        window.fixtureBase=fixtureBase;window.host=host;window.locale=locale;window.readonly=readonly
         const frame=document.querySelector('iframe')
         frame.onload=()=>resolve()
         frame.srcdoc=html
-      }),{host,locale,readonly,html:source.replace('__DEVFLOW_HOST__',JSON.stringify({base:'https://example.invalid',...config}))})
+      }),{host,locale,readonly,fixtureBase:config.base,html:source.replace('__DEVFLOW_HOST__',JSON.stringify({base:'https://example.invalid',...config}))})
       await page.frameLocator('iframe').locator(readonly?'#fallback':'#reload').waitFor()
     }
     const f=page.frameLocator('iframe')
@@ -65,6 +80,23 @@ async function test(){
     await load('App',{tools,projects:true})
     assert.equal(await menu.count(),6)
     assert.deepEqual(await page.evaluate(()=>window.calls.map(c=>c[0])),['list_projects'])
+    await page.evaluate(()=>{window.failProjects=true})
+    await load('App',{tools,projects:true})
+    await page.evaluate(()=>{
+      const frame=document.querySelector('iframe')
+      frame.contentWindow.postMessage({jsonrpc:'2.0',method:'ui/notifications/tool-result',params:{
+        structuredContent:{ok:true,data:{view:'execute',counts:{total:1},items:[{id:'row',number:'TC-KEEP',title:'任务保留',status:'todo'}]}}
+      }},'*')
+    })
+    await f.getByText('任务保留',{exact:true}).waitFor()
+    await f.locator('#projectNotice').filter({hasText:'incident-test'}).waitFor()
+    assert.equal(await f.locator('#notice').textContent(),'')
+    await page.evaluate(()=>{window.failProjects=false})
+    await click('重试加载筛选项')
+    await f.locator('#projectNotice').waitFor({state:'hidden'})
+    await f.getByText('任务保留',{exact:true}).waitFor()
+
+
     await click('今日任务');await expect('仅我可见');await expect('<img src=x>')
     assert.equal(await result.locator('img').count(),0)
     await click('收件提醒');await expect('核对方案')
@@ -124,6 +156,51 @@ async function test(){
     await load('DevFlow CodeBuddy',{sidebarTools:true,locale:'en-US',tools:['get_notifications']})
     assert.deepEqual(await menu.allTextContents(),['Inbox'])
     await click('Inbox');await expect('核对方案')
+    const workspace=['get_workspace_section','get_team_flow','get_node_activity','get_weekly_report','get_monthly_report']
+    await load('Codex',{tools:[...tools,...workspace],projects:true})
+    await click('项目与计划');await expect('可见项目')
+    await f.getByLabel('功能模块').selectOption('schedule');await expect('已排期任务')
+    assert(!(await f.getByLabel('功能模块').textContent()).includes('客户档案'))
+    await click('虚拟办公室');await expect('正在处理')
+    await click('步骤明细');await expect('开始')
+    await click('周报');await expect('周报任务')
+    await click('导出 CSV')
+    await f.getByLabel('报告 CSV 内容').waitFor()
+    assert((await f.getByLabel('报告 CSV 内容').inputValue()).includes('周报任务'))
+    assert((await page.evaluate(()=>window.calls)).some(([name,args])=>name==='get_weekly_report'&&args.format==='csv'&&args.project_id==='p'))
+    await click('月报');await expect('月报任务')
+    assert(await f.getByLabel('团队口径').isHidden())
+    await page.evaluate(()=>{window.workspaceAdmin=true})
+    await load('Codex',{tools:[...tools,...workspace,'get_workspace_settings','prepare_workspace_change',
+      'preview_selected_task_drafts','create_batch_publish_intent'],projects:true,nativeApproval:true,base:'http://192.168.1.105:8000'})
+    await click('项目与计划')
+    await expect('可见项目')
+    await click('改名')
+    await f.getByLabel('新名称').fill('新项目名')
+    await click('生成变更确认')
+    await f.getByRole('link',{name:'打开本人确认页'}).waitFor()
+    await expect('可见项目 → 新项目名')
+    await f.getByLabel('功能模块').selectOption('settings')
+    await f.getByLabel('超时秒数').fill('90')
+    await click('生成变更确认')
+    await expect('60 → 90')
+    await click('收起')
+    await page.evaluate(()=>{
+      document.querySelector('iframe').contentWindow.postMessage({jsonrpc:'2.0',
+        method:'ui/notifications/tool-result',params:{structuredContent:{ok:true,data:{view:'created',
+          counts:{all:1,draft:1},items:[{id:'draft',number:'TC-BATCH',title:'批量测试草稿',version:1,
+            status:'draft',allowed_actions:['publish']}]}}}},'*')
+    })
+    await f.getByLabel('选中草稿 TC-BATCH').check()
+    await click('预览批量发布 · 1')
+    await f.getByText('拟发布 1 条草稿').waitFor()
+    await click('生成本人确认请求')
+    assert((await f.getByRole('link',{name:'打开批量发布确认页'}).getAttribute('href')).endsWith('/'+'c'.repeat(64)))
+    await click('使用 Mac 验证确认')
+    await f.getByText('已由本人确认。',{exact:true}).waitFor()
+    const nativeCall=(await page.evaluate(()=>window.calls)).find(([name])=>name==='confirm_devflow_native')
+    assert.deepEqual(nativeCall?.[1],{kind:'batch',intent_id:'c'.repeat(64),decision:{}})
+
     await load('Preview',{tools},'en-US',true)
     await f.getByText('Preview only.',{exact:false}).waitFor()
     assert.equal(await menu.count(),0)

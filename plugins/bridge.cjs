@@ -7,10 +7,11 @@ const {randomUUID} = require('node:crypto')
 const {client, base_url:base} = require('./platform.json')
 const {setup, credential, enroll, ui} = require('./pairing.cjs')
 const {uploadTool,interactive,canUpload,uploader} = require('./upload.cjs')
+const native = require('./approval.cjs')
 const instructions = fs.readFileSync(path.join(__dirname,'instructions.md'),'utf8')
 const supported = ['2025-11-25','2025-06-18','2025-03-26','2024-11-05']
 const capabilities = {tools:{listChanged:true},resources:{listChanged:true}}
-const version = '2.1.4'
+const version = '2.1.6'
 const output = data => console.log(JSON.stringify({jsonrpc:'2.0', ...data}))
 const safeError = error => /^DEVFLOW_[A-Z_0-9]+$/.test(error?.message)
   ? error.message : 'DEVFLOW_CHECK_CONFIG_OR_NETWORK'
@@ -46,9 +47,10 @@ function connectReply(msg, pending, status) {
   const modern = msg.method==='server/discover' || Boolean(msg.params?._meta?.['io.modelcontextprotocol/protocolVersion'])
   const complete = modern ? {resultType:'complete'} : {}
   const listing = modern ? {...complete,ttlMs:0,cacheScope:'private'} : {}
+  const fingerprint=pending?.fingerprint?ui(' 本机确认公钥指纹：',' Native approval public-key fingerprint: ')+pending.fingerprint:''
   const message = pending
     ? ui('请本人打开 ' + pending.url + ' 核对设备码 ' + pending.code + ' 并选择授权项目。完成后重新查询我的任务。',
-      'Open ' + pending.url + ', verify device code ' + pending.code + ' and select projects. Then ask for your tasks again.')
+      'Open ' + pending.url + ', verify device code ' + pending.code + ' and select projects. Then ask for your tasks again.')+fingerprint
     : status || ui('等待浏览器授权。若未弹出，请调用 connect_devflow 获取授权地址与核对码。','Waiting for browser approval. Call connect_devflow for the link and device code if no browser opens.')
   switch (msg.method) {
     case 'initialize':
@@ -78,10 +80,10 @@ async function serve() {
     output({method:'notifications/tools/list_changed'})
     output({method:'notifications/resources/list_changed'})
   }
-  function startPairing() {
+  function startPairing(renew=false,nativeSetup=false) {
     if (pairing) return
     status = ''
-    pairing = enroll({signal:controller.signal,renew:Boolean(failedKey),onPrompt:info=>{prompt=info}})
+    pairing = enroll({signal:controller.signal,renew:renew||Boolean(failedKey),nativeSetup,onPrompt:info=>{prompt=info}})
       .then(()=>{failedKey=undefined;changed()})
       .catch(error=>{
         const code=safeError(error)
@@ -137,6 +139,20 @@ async function serve() {
         if (uploadKey && uploadKey!==key) { files.dispose(); uploadKey=undefined }
         const connect = msg.method==='tools/call' && msg.params?.name==='connect_devflow'
         if (key && key !== failedKey) {
+          if (msg.method==='tools/call'&&msg.params?.name==='enable_native_devflow_approval'&&native.supported) {
+            startPairing(true,true)
+            for(let i=0;i<80&&pairing&&!prompt;i++)await new Promise(resolve=>setTimeout(resolve,100))
+            const result=connectReply({...msg,params:{...msg.params,name:'connect_devflow'}},prompt,status)
+            output({id:msg.id,result})
+            continue
+          }
+          if (msg.method==='tools/call'&&msg.params?.name==='confirm_devflow_native'&&native.supported) {
+            const result=await native.confirm(key,msg.params.arguments)
+            const response={structuredContent:{ok:true,data:result},content:[{type:'text',text:JSON.stringify(result)}]}
+            if(msg.params._meta?.['io.modelcontextprotocol/protocolVersion'])response.resultType='complete'
+            output({id:msg.id,result:response})
+            continue
+          }
           if (connect) {
             output({id:msg.id,result:{resultType:'complete',isError:false,content:[{type:'text',text:ui('凭证已保存。请刷新工具列表，再打开我的任务。','Connection saved. Refresh the tool list and ask for your tasks again.')}]}})
             changed()
@@ -170,6 +186,19 @@ async function serve() {
               uploadKey = canUpload(body.result.tools) ? key : undefined
               if (uploadKey) body.result.tools.push(uploadTool)
               else files.dispose()
+              if(native.supported){
+                const resourceUri=body.result.tools.find(t=>t.name==='get_workbench')?._meta?.ui?.resourceUri
+                if(resourceUri){
+                  body.result.tools.push({name:'enable_native_devflow_approval',
+                    description:'按用户明确要求重新配对以启用 macOS 本机确认。需要一次本人在 DevFlow 授权页确认。',
+                    inputSchema:{type:'object',properties:{},additionalProperties:false}})
+                  body.result.tools.push({name:'confirm_devflow_native',description:'卡片按钮专用，macOS 系统验证本次明确操作。',
+                    inputSchema:{type:'object',required:['kind','intent_id'],properties:{
+                      kind:{type:'string',enum:['task','batch','workspace']},
+                      intent_id:{type:'string',pattern:'^[a-f0-9]{64}$'},decision:{type:'object'}},additionalProperties:false},
+                    _meta:{ui:{resourceUri,visibility:['app']}},annotations:{readOnlyHint:false,destructiveHint:true}})
+                }
+              }
             }
             if (body) output(body)
             continue

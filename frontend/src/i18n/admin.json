@@ -113,7 +113,7 @@
   "在线 MCP": "Online MCP",
   "创建本人凭证，授权项目、类型及读取、领取、更新进度和送验。按需授权文件读取与上传。": ", create a personal credential. Grant access to projects, task types, reading, claiming, progress updates and submission. Grant file access as needed.",
   "把接入说明交给本机客户端。凭证仅保存在本机安全文件中，请勿粘贴到对话里。": "Give the instructions to your local client. Store credentials in a secure local file and keep them out of chats.",
-  "首次订阅自动启用并立即扫描，以后每 30 分钟一次。重新订阅会保留原启停状态。": "The first subscription starts immediately and scans every 30 minutes. Updates preserve the current activation state.",
+  "首次订阅自动启用并立即扫描，以后每 30 分钟定时扫描，送验成功后自动接下一项。重新订阅会保留原启停状态。": "The first subscription starts immediately and scans every 30 minutes. Successful submission triggers automatic pickup. Updates preserve the current activation state.",
   "复制接入说明": "Copy setup instructions",
   "查看订阅清单 ↗": "View manifest ↗",
   "请管理员核对平台公开地址 TASK_CENTER_PUBLIC_URL，配置完成后刷新获取接入说明。": "Ask your administrator to check TASK_CENTER_PUBLIC_URL. Refresh after configuration.",

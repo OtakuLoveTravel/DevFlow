@@ -26,7 +26,9 @@ from .models import AgentCredential, AgentUpload, IdempotencyRecord, TaskLease, 
 from .tools import TOOL_SCHEMAS, TOOL_DESCRIPTIONS
 
 INTERACTIVE_BLOCKED = {'receive_handoff', 'claim_task', 'update_task', 'change_task_status', 'log_work', 'report_preflight'}
-SCOPES = {'workbench:read', 'tasks:dispatch', 'tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'tasks:manage', 'worklogs:write', 'files:read', 'files:write', 'results:submit', 'recommendations:read'}
+WORKSPACE_READ = 'workspace:read'
+WORKSPACE_FLOW = {'get_team_flow', 'get_node_activity', 'list_flow_events'}
+SCOPES = {WORKSPACE_READ, 'workbench:read', 'tasks:dispatch', 'tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'tasks:manage', 'worklogs:write', 'files:read', 'files:write', 'results:submit', 'recommendations:read'}
 MEMBER_TOOLS = {'publish_task':'publish','edit_task':'edit','start_task':'start','complete_task':'accept'}
 DEVICE_TOOLS = {'device_heartbeat':'tasks:read', 'list_devices':'tasks:read', 'request_run':'tasks:dispatch',
                 'cancel_run':'tasks:dispatch', 'report_preflight':'tasks:claim'}
@@ -35,7 +37,7 @@ TOOL_SCOPE = {
     'review_delivery':'workbench:execute',
     'get_team_flow': 'tasks:manage',
     'get_node_activity':'tasks:manage',
-    'get_workbench':'workbench:read', 'get_task_form_options':'workbench:read', 'create_task_intent':'workbench:read',
+    'get_workbench':'workbench:read', 'get_task_form_options':'workbench:read', 'create_task_intent':'workbench:read','get_task_confirmation':'workbench:read',
     'list_projects': 'tasks:read', 'list_my_tasks': 'tasks:read', 'get_task': 'tasks:read',
     'list_task_events': 'tasks:read', 'create_task': 'tasks:create', 'draft_tasks': 'tasks:create',
     'update_task': 'tasks:write', 'recommend_assignees': 'recommendations:read',
@@ -63,7 +65,7 @@ def load_extensions():
         if _loaded:
             return
         pending = {}
-        for index in range(1, 7):
+        for index in range(1, 10):
             path = f'task_center.feature{index:02d}'
             module = import_module(path)
             schemas = module.MCP_SCHEMAS
@@ -94,6 +96,11 @@ def load_extensions():
 
 def tool_visible(name, credential):
     scopes = credential.scopes
+    if name in ('preview_selected_task_drafts','create_batch_publish_intent'):
+        from task_center.feature08 import grants
+        return not credential.id.startswith('oauth_') and grants(credential)
+    if name in WORKSPACE_FLOW:
+        return 'tasks:read' in scopes and has_tool_scope(credential, name)
     if name in codex_relay.TOOLS:
         return codex_relay.paired(credential)
     if name in EXTENSIONS:
@@ -102,7 +109,7 @@ def tool_visible(name, credential):
             return False
         if name == 'capture_work' and 'workbench:read' not in scopes:
             return False
-        if (TOOL_SCOPE[name] == 'tasks:manage' or EXTENSIONS[name].__name__ == 'task_center.feature04'
+        if (TOOL_SCOPE[name] in {'tasks:manage', WORKSPACE_READ} or EXTENSIONS[name].__name__ == 'task_center.feature04'
                 or name == 'save_knowledge_draft') and 'tasks:read' not in scopes:
             return False
         if (credential.name.startswith('DevFlow · ') and name in WRITE_TOOLS
@@ -188,7 +195,7 @@ def authenticate(db, token: str, *, mcp=False) -> tuple[AgentCredential, Princip
     user = db.get(User, credential.user_id)
     if not user:
         raise AppError('UNAUTHENTICATED', '代表成员不存在', 401)
-    if 'workbench:execute' in credential.scopes and not user.active:
+    if (credential.id.startswith('pair_') or {'workbench:execute', WORKSPACE_READ}.intersection(credential.scopes)) and not user.active:
         raise AppError('UNAUTHENTICATED', '交互插件需要有效的成员账号', 401)
     if credential.id.startswith('oauth_'):
         from task_center.agent_oauth import validate_grant
@@ -259,7 +266,7 @@ def human_credential_actor(db, actor: Principal) -> Principal:
     return Principal(id=current.id,role=current.role,name=current.name)
 
 
-def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, interactive=False, all_projects=False) -> dict:
+def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, interactive=False, all_projects=False, workspace_read=False, paired=False) -> dict:
     actor=human_credential_actor(db,actor)
     if actor.role!='admin' and data.get('user_id')!=actor.id:raise AppError('FORBIDDEN','仅可为本人创建Agent凭证',403)
     user = db.get(User, data.get('user_id'))
@@ -278,12 +285,14 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
     if all_projects and (not interactive or projects or user.id != actor.id):
         raise AppError('FORBIDDEN', '全部项目须由本人在插件配对时选择', 403)
     # This capability is a server-issued restriction, never a checkbox on a generic Key.
-    allowed_scopes = SCOPES
+    allowed_scopes = SCOPES - {WORKSPACE_READ}
     if interactive:
         allowed_scopes = devices.EXECUTE | {'workbench:read', 'workbench:execute', 'tasks:create',
                                              'tasks:dispatch', 'files:read', 'files:write'}
         if actor.id != user.id or not (devices.EXECUTE | {'workbench:read','workbench:execute'}) <= set(scopes):
             raise AppError('FORBIDDEN', '交互执行须本人配对授权', 403)
+    if workspace_read and actor.id == user.id and oauth_expiry is None:
+        allowed_scopes = allowed_scopes | {WORKSPACE_READ}
     if not name or len(name) > 100 or not scopes or not set(scopes) <= allowed_scopes:
         raise AppError('VALIDATION_ERROR', '请填写名称及有效 scope')
     allowed = {p['id'] for p in TaskService(db, actor).get_visible_projects()}
@@ -318,9 +327,9 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
     if oauth_expiry is not None:
         expires_at = oauth_expiry
     token = ('tc_oauth_' if oauth_expiry else 'tc_agent_') + secrets.token_urlsafe(36)
-    credential = AgentCredential(all_projects=all_projects, id=('oauth_' if oauth_expiry else '') + new_id(), name=name, user_id=user.id, token_hash=token_digest(token), project_ids=projects, scopes=scopes, task_types=types, source_file_ids=source_file_ids, created_by=actor.id, expires_at=expires_at)
+    credential = AgentCredential(all_projects=all_projects, id=('oauth_' if oauth_expiry else 'pair_' if paired else '') + new_id(), name=name, user_id=user.id, token_hash=token_digest(token), project_ids=projects, scopes=scopes, task_types=types, source_file_ids=source_file_ids, created_by=actor.id, expires_at=expires_at)
     db.add(credential)
-    db.add(AuditEvent(actor_id=actor.id, action='agent.credential.create', details={'credential_id': credential.id, 'user_id': user.id, 'project_ids': projects, 'all_projects': all_projects, 'scopes': scopes, 'source_file_ids': source_file_ids}))
+    db.add(AuditEvent(actor_id=actor.id, action='agent.credential.create', details={'credential_id': credential.id, 'user_id': user.id, 'project_ids': projects, 'all_projects': all_projects, 'scopes': scopes, 'source_file_ids': source_file_ids, 'paired': paired}))
     if oauth_expiry:
         db.flush()  # The code consumption and token mint must commit together.
     else:
@@ -346,7 +355,7 @@ def update_credential_scopes(db, actor, credential_id, data):
     if set(data)!={'scopes','expected_scopes'}:raise AppError('VALIDATION_ERROR','仅允许调整scope并提供原scope')
     for name in ['scopes','expected_scopes']:
         if not isinstance(data[name],list) or any(not isinstance(s,str) for s in data[name]):raise AppError('VALIDATION_ERROR','scope须为字符串列表')
-    if not data['scopes'] or not set(data['scopes'])<=SCOPES:raise AppError('VALIDATION_ERROR','包含无效scope')
+    if not data['scopes'] or not set(data['scopes'])<=(SCOPES - {WORKSPACE_READ} | (set(key.scopes) & {WORKSPACE_READ})):raise AppError('VALIDATION_ERROR','包含无效scope')
     if set(data['expected_scopes'])!=set(key.scopes):raise AppError('VERSION_CONFLICT','权限已改变，请刷新后重试',409)
     previous=list(key.scopes);key.scopes=list(dict.fromkeys(data['scopes']))
     if set(previous)-set(key.scopes):
@@ -381,6 +390,12 @@ def member_task_actions(service, task):
     if service.can_access(task,True) and task.assignee_id and task.status=='todo':actions.append('start_task')
     if (service.manages(task) or task.acceptor_id==service.actor.id) and task.status=='pending_review':actions.append('complete_task')
     return actions
+
+
+def has_tool_scope(credential, name):
+    if name in ('preview_selected_task_drafts','create_batch_publish_intent'):
+        return tool_visible(name,credential)
+    return TOOL_SCOPE[name] in credential.scopes or (name in WORKSPACE_FLOW and WORKSPACE_READ in credential.scopes)
 
 
 def ensure_scope(credential, scope):
@@ -541,7 +556,8 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                 db.connection().exec_driver_sql('BEGIN IMMEDIATE')
                 db.info['defer_commit'] = True
             credential, actor = authenticate(db, token, mcp=True)
-            ensure_scope(credential, TOOL_SCOPE[name])
+            if not has_tool_scope(credential, name):
+                ensure_scope(credential, TOOL_SCOPE[name])
             if 'workbench:execute' in credential.scopes:
                 if name in INTERACTIVE_BLOCKED:
                     raise AppError('FORBIDDEN', '交互执行须通过 start_here 本人确认领取，仅允许回报和送验', 403)
@@ -549,6 +565,9 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                     devices.check_interactive_device(db, credential)
                 if name == 'renew_claim' and args.get('lease_seconds', 900) > 900:
                     raise AppError('VALIDATION_ERROR', '交互租约单次续期最多 15 分钟')
+            if name == 'create_batch_publish_intent':
+                from task_center.feature08 import create_intent
+                return {'ok': True, 'request_id': request_id, 'data': create_intent(db, credential, actor, args, token)}
             if name == 'create_task_intent':
                 from task_center.workbench import create_intent
                 return {'ok':True, 'request_id':request_id, 'data':create_intent(db,credential,actor,args,token)}
@@ -567,8 +586,8 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                         scoped_task(db, credential, actor, args['task_id'])
                 if hasattr(extension, 'check_access'):
                     extension.check_access(db, credential, actor, name, args)
-            else:
-                _check_replay_access(db, credential, actor, args, draft_creation=name in ('create_task','draft_tasks'),member_operation=MEMBER_TOOLS.get(name),member_read=name in ('get_task','list_task_events','get_team_flow') and 'tasks:manage' in credential.scopes)
+            elif not (name == 'get_team_flow' and WORKSPACE_READ in credential.scopes):
+                _check_replay_access(db, credential, actor, args, draft_creation=name in ('create_task','draft_tasks'),member_operation=MEMBER_TOOLS.get(name),member_read=name == 'get_team_flow' or (name in ('get_task','list_task_events') and 'tasks:manage' in credential.scopes))
             if write and name not in MEMBER_TOOLS and args.get("task_id"):
                 task=db.get(Task,args["task_id"])
                 if task and (not agent_executable(task) or db.get(Project,task.project_id).status=="paused"):raise AppError("AGENT_EXECUTION_FORBIDDEN","远程处理任务须由人员操作",403)
@@ -662,6 +681,9 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
                                      task_types=credential.task_types or None)
         return build_team_flow(db, human, a['project_id'], task_id=a.get('task_id'), cursor_owner=credential.id,
                                task_types=credential.task_types or None)
+    if name == 'get_task_confirmation':
+        from task_center.workbench import plugin_confirmation
+        return plugin_confirmation(db,credential,actor,a['intent_id'])
     if name == 'get_workbench':
         from task_center.workbench import workbench
         return workbench(db, actor, a, credential)
@@ -690,7 +712,12 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
     if name == 'list_projects':
         projects = [p for p in service.get_visible_projects() if p['id'] in credential.project_ids]
         for project in projects:
-            project['customer_links'] = [{**serialize(link),'customer_name':db.get(Customer,link.customer_id).name} for link in db.scalars(select(ProjectCustomer).where(ProjectCustomer.project_id==project['id']))]
+            project['customer_links'] = [
+                {**serialize(link), 'customer_name': customer_name}
+                for link, customer_name in db.execute(select(ProjectCustomer, Customer.name)
+                    .join(Customer, Customer.id == ProjectCustomer.customer_id)
+                    .where(ProjectCustomer.project_id == project['id']))
+            ]
             project['teams'] = [{'id': team.id, 'name': team.name} for team in db.scalars(select(Team).join(ProjectTeam, ProjectTeam.team_id == Team.id).where(ProjectTeam.project_id == project['id']))]
             project['milestones'] = [serialize(milestone) for milestone in db.scalars(select(Milestone).where(Milestone.project_id == project['id']))]
         return _page(sorted(projects, key=lambda row: (row.get('updated_at', row.get('created_at', '')), row['id'])), a)

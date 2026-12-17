@@ -99,6 +99,7 @@ def test_schedule_descriptor_is_active_and_outside_business_project(tmp_path):
     assert result['status']=='ACTIVE' and result['projectId'] is None
     assert c['controller_directory'] == str(tmp_path/'installed/personal'/Path(c['state_dir']).parent.name)
     assert result['rrule']=='FREQ=MINUTELY;INTERVAL=30'
+    assert 'wait-completion' in result['prompt'] and 'scan --completion' in result['prompt']
     assert result['kind']=='heartbeat' and result['destination']=='local'
     assert result['targetThreadId'] is None
     assert str(tmp_path/'config.json') in result['prompt']

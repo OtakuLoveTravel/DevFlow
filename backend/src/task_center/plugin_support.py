@@ -19,8 +19,11 @@ def capabilities(db, credential, actor):
         connection = dict(client=device.client if device.client in CLIENTS.values() else None,
                           reported_version=device.version if re.fullmatch(r'[0-9]{1,5}(?:\.[0-9]{1,5}){1,3}', device.version) else None,
                           online=status['online'], paused=device.paused)
-    result = dict(plugin_version=VERSION, connection=connection, help=HELP, feedback=HELP+'#feedback',
+    result = dict(plugin_version=VERSION, connection=connection, credential={'expires_at':credential.expires_at},
+                  help=HELP, feedback=HELP+'#feedback',
                   limits=HELP+'#limits', installations='/feature-01')
+    from task_center.native_approval import enrolled
+    result['native_approval']=enrolled(db,credential)
     if actor.role == 'admin' and credential.created_by == actor.id and 'tasks:manage' in actor.scopes:
         result['operations'] = dict(web='/settings?tab=operations', organization='/organization',
                                     browser_confirmation_required=True)

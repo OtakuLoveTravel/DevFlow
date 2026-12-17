@@ -20,7 +20,12 @@ from .models import AgentCredential, AgentUpload, TaskLease
 from .server import bearer
 from .service import authorized_file, authenticate, credential_public, ensure_scope, human_credential_actor, issue_credential, scoped_task, utc, valid_lease, update_credential_scopes
 
+from task_center.feature09 import router as workspace_change_router
+from task_center.native_approval import router as native_approval_router
+
 router = APIRouter(prefix='/api/v1', tags=['Agent MCP'])
+router.include_router(workspace_change_router)
+router.include_router(native_approval_router)
 
 
 @router.get('/agent-credentials')

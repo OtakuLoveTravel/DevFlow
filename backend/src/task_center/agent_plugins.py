@@ -14,7 +14,7 @@ CLIENTS = {'codex.zip': 'codex', 'claude.mcpb': 'claude',
            'codebuddy-ide.zip': 'codebuddy-ide', 'codebuddy.zip': 'codebuddy', 'cursor.zip': 'cursor'}
 LABELS = {'codex': 'Codex', 'claude': 'Claude Desktop', 'codebuddy-ide': 'CodeBuddy IDE',
           'codebuddy': 'CodeBuddy Code CLI', 'cursor': 'Cursor（实验性本地 MCP）'}
-VERSION = '2.1.4'
+VERSION = '2.1.6'
 
 
 def plugin_origin(base_url: str) -> str:
@@ -51,6 +51,8 @@ def _package(client: str, base: str) -> dict[str, str]:
         prefix + 'platform.json': {'client': client, 'base_url': base},
         prefix + 'bridge.cjs': _source('bridge.cjs'),
         prefix + 'pairing.cjs': _source('pairing.cjs'),
+        prefix + 'approval.cjs': _source('approval.cjs'),
+        prefix + 'NativeApproval.swift': _source('NativeApproval.swift'),
         prefix + 'upload.cjs': _source('upload.cjs'),
         prefix + 'instructions.md': instructions,
     }

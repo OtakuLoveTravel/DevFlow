@@ -198,6 +198,9 @@ def heartbeat(db, actor, credential, args):
     device.capabilities = args['capabilities']
     device.last_seen_at = now()
     device.enabled = executing and args['enabled']
+    if args['capabilities'] == ['workbench'] and not args['enabled'] and not proof:
+        from task_center.plugin_renewal import renew_from_heartbeat
+        renew_from_heartbeat(db, actor, credential, device)
     db.flush()
     # Heartbeats carry no business result. Bound the per-minute replay cache.
     db.execute(delete(IdempotencyRecord).where(IdempotencyRecord.credential_id == credential.id,

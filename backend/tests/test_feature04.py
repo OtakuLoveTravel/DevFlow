@@ -1,3 +1,4 @@
+import csv
 from datetime import date
 
 import pytest
@@ -147,6 +148,28 @@ def test_mcp_dispatch_replay_and_scope(ctx, ext_ctx, monkeypatch):
                                    ('monthly','month_start','month','2026-12-01')]:
         assert call('get_'+name+'_report',project_id='project',**{param:day})==f.report(
             db,alice,'project',cadence,date.fromisoformat(day))
+        exported = call('get_'+name+'_report',project_id='project',format='csv',**{param:day})
+        rows = list(csv.DictReader(exported['content'].splitlines()))
+        assert exported['filename'] == f'devflow-report-{cadence}-{day}.csv'
+        assert exported['mime_type'] == 'text/csv;charset=utf-8'
+        assert len(rows) == 1 and rows[0]['title'] == "'=1+1" and rows[0]['scope'] == 'personal'
+        assert rows[0]['number'] == 'DF-42' and rows[0]['evidence_kinds'] == 'git'
+        assert 'https://' not in exported['content'] and 'aaaaaa' not in exported['content']
+        with pytest.raises(AppError):
+            call('get_'+name+'_report',project_id='private',format='csv',**{param:day})
+        with pytest.raises(AppError):
+            call('get_'+name+'_report',project_id='project',team=True,format='csv',**{param:day})
+    credential.scopes = [*credential.scopes, 'workspace:read']
+    member = db.scalar(select(ProjectMember).filter_by(project_id='project',user_id='alice'))
+    member.role = 'manager'
+    db.commit()
+    rows = list(csv.DictReader(call('get_weekly_report',project_id='project',week_start='2026-12-14',
+                                    team=True,format='csv')['content'].splitlines()))
+    assert len(rows) == 1 and rows[0]['number'] == 'DF-42' and rows[0]['scope'] == 'team'
+    member.role = 'member'
+    db.commit()
+    with pytest.raises(AppError):
+        call('get_weekly_report',project_id='project',week_start='2026-12-14',team=True,format='csv')
     with pytest.raises(AppError):
         call('get_project_risks',project_id='project',as_of='2026-12-14')
     lease.active=False
@@ -156,6 +179,7 @@ def test_mcp_dispatch_replay_and_scope(ctx, ext_ctx, monkeypatch):
     credential.task_types=['bug']
     db.commit()
     assert not call('get_daily_report',project_id='project',day='2026-12-14')['items']
+    assert 'DF-42' not in call('get_daily_report',day='2026-12-14',format='csv')['content']
 
 
 def test_migration_roundtrip():

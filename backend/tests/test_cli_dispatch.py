@@ -111,3 +111,27 @@ def test_supervisor_consumes_manual_request_and_reports_incomplete_exit(setup_ru
     assert result['issues'][0]['code']=='CLI_EXIT_NO_RESULT' and not children
     assert any(name=='release_claim' for name,_ in platform.calls)
     assert not any(name=='submit_result' for name,_ in platform.calls)
+
+
+@pytest.mark.parametrize('client',['claude','codebuddy'])
+def test_cycle_reacts_to_result_before_timer(setup_runner, monkeypatch, client):
+    from contextlib import asynccontextmanager
+    from task_center.agent_runner import cli_dispatch
+    r, platform, repo, clock = setup_runner
+    clock[0] = time.time()
+    r.config.update(client=client, worker_handoff=True)
+    (repo/'.git/info/exclude').write_text('.agent-tmp/\n')
+    commit(repo, '初始：基线')
+    dispatch = run(r.scan())['dispatches'][0]
+    run(r.attach('t1', dispatch['run_id'], 'thread'))
+    outcome(repo/'.agent-tmp/devflow'/dispatch['run_id'], commit(repo))
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        yield platform
+
+    monkeypatch.setattr(cli_dispatch, 'connect', connect)
+    monkeypatch.setattr(cli_dispatch, 'executable', lambda _: sys.executable)
+    assert run(cli_dispatch.cycle(r.config, {}))['submitted']
+    assert not run(cli_dispatch.cycle(r.config, {})).get('submitted')
+    assert sum(name == 'submit_result' for name, _ in platform.calls) == 1

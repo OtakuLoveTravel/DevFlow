@@ -22,7 +22,7 @@ from task_center.agent_subscription import public_base
 from task_center.core.database import get_db
 from task_center.core.errors import AppError
 from task_center.core.security import Principal, get_principal, session_cookie
-from task_center.entrypoints.mcp.service import human_credential_actor, issue_credential
+from task_center.entrypoints.mcp.service import WORKSPACE_READ, human_credential_actor, issue_credential
 from task_center.models import WebSession
 from task_center.services import TaskService
 
@@ -42,6 +42,7 @@ class Body(BaseModel):
 
 class Start(Body):
     client: Literal['codex', 'claude', 'codebuddy', 'codebuddy-ide', 'cursor']
+    native_approval_key: str | None = Field(default=None,pattern=r'^04[a-f0-9]{128}$')
 
 
 class Approval(Body):
@@ -50,6 +51,9 @@ class Approval(Body):
     can_create: bool
     can_dispatch: bool = False
     can_work: bool = False
+    can_read_workspace: bool = False
+    can_confirm_natively: bool = False
+    native_approval_fingerprint: str | None = Field(default=None,pattern=r'^[a-f0-9]{24}$')
     trust_http: bool
 
     @model_validator(mode='after')
@@ -83,6 +87,11 @@ class Grant:
     can_create: bool = False
     can_dispatch: bool = False
     can_work: bool = False
+    can_read_workspace: bool = False
+    native_approval_key: str | None = None
+    can_confirm_natively: bool = False
+    native_http_confirmed: bool = False
+    native_origin: str = ''
 
 
 _grants: dict[str, Grant] = {}
@@ -120,7 +129,12 @@ def _limited():
 
 @router.post('/start')
 def start(data: Start, request: Request):
-    _origin(True)  # No credential is issued here. Approval separately checks consent.
+    base=_origin(True)  # No credential is issued here. Approval separately checks consent.
+    if data.native_approval_key:
+        from task_center.native_approval import lan_http, matching_origin, public_key
+        if not matching_origin(request,base) or not (base.startswith('https://') or lan_http(base)) or data.client!='codex':
+            raise AppError('FORBIDDEN','本机本人确认仅支持 HTTPS 或可信内网 HTTP Codex 配对',403)
+        public_key(data.native_approval_key)
     peer = request.client.host if request.client else 'unknown'
     with _lock:
         now = monotonic()
@@ -132,7 +146,8 @@ def start(data: Start, request: Request):
             _limited()
         _starts.append((now, peer))
         ident, secret = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
-        _grants[ident] = Grant(data.client, hashlib.sha256(secret.encode()).digest(), now + TTL)
+        _grants[ident] = Grant(data.client, hashlib.sha256(secret.encode()).digest(), now + TTL,
+                               native_approval_key=data.native_approval_key,native_origin=base if data.native_approval_key else '')
         return dict(id=ident, device_code=secret, user_code=_display_code(ident), expires_in=TTL, interval=INTERVAL)
 
 
@@ -144,13 +159,17 @@ def _browser_grant(ident, actor):
 
 
 @router.get('/{ident}')
-def inspect(ident: str, actor=Depends(get_principal)):
+def inspect(ident: str, request:Request, actor=Depends(get_principal)):
     with _lock:
         grant = _browser_grant(ident, actor)
         if not grant:
             return dict(client=None, user_code=None, status='expired', expires_in=0)
+        from task_center.native_approval import fingerprint, matching_origin
+        extra={}
+        if grant.native_approval_key and grant.native_origin==public_base() and matching_origin(request,grant.native_origin):
+            extra={'native_approval':True,'native_approval_fingerprint':fingerprint(grant.native_approval_key)}
         return dict(client=grant.client, user_code=_display_code(ident), status=grant.status,
-                    expires_in=max(0, math.ceil(grant.deadline - monotonic())))
+                    expires_in=max(0, math.ceil(grant.deadline - monotonic())),**extra)
 
 
 def _pending(ident, actor):
@@ -169,8 +188,18 @@ def approve(ident: str, data: Approval, request: Request, actor=Depends(get_prin
         raise AppError('FORBIDDEN', '请选择本人获准访问的项目', 403)
     with _lock:
         grant = _pending(ident, actor)
-        if grant.client == 'cursor' and (data.can_dispatch or data.can_work):
+        if grant.client == 'cursor' and (data.can_dispatch or data.can_work or data.can_read_workspace):
             raise AppError('FORBIDDEN', 'Cursor 试验版仅支持读取和可选的草稿创建权限', 403)
+        if data.can_confirm_natively:
+            from task_center.native_approval import fingerprint, lan_http, matching_origin
+            if not grant.native_approval_key or grant.native_origin!=base or not matching_origin(request,base):
+                raise AppError('FORBIDDEN','本机本人确认不在原配对地址',403)
+            if base.startswith('http://'):
+                if (not lan_http(base) or not data.trust_http or not hmac.compare_digest(
+                        fingerprint(grant.native_approval_key),data.native_approval_fingerprint or '')):
+                    raise AppError('FORBIDDEN','内网 HTTP 须由本人确认明文传输并核对插件显示的本机公钥指纹',403)
+                grant.native_http_confirmed=True
+        grant.can_confirm_natively=data.can_confirm_natively
         grant.user_id = actor.id
         grant.session_hash = hashlib.sha256(request.cookies[session_cookie()].encode()).hexdigest()
         if data.all_projects and grant.client != 'codex':
@@ -181,6 +210,7 @@ def approve(ident: str, data: Approval, request: Request, actor=Depends(get_prin
         grant.can_create = data.can_create
         grant.can_dispatch = data.can_dispatch
         grant.can_work = data.can_work
+        grant.can_read_workspace = data.can_read_workspace
         grant.status = 'approved'
         return {'status': grant.status}
 
@@ -207,11 +237,18 @@ def _redeem(db, grant):
     scopes = ['tasks:read', 'workbench:read'] + (['tasks:create'] if grant.can_create else [])
     if grant.can_dispatch:
         scopes.append('tasks:dispatch')
+    if grant.can_read_workspace:
+        scopes.append(WORKSPACE_READ)
     if grant.can_work:
         scopes.extend(['workbench:execute', 'tasks:claim', 'tasks:write', 'results:submit', 'files:read', 'files:write'])
     credential = issue_credential(db, actor, dict(name=f'DevFlow · {grant.client}', user_id=actor.id,
                                                  project_ids=list(grant.projects), scopes=scopes, expires_in_days=90),
-                                  interactive=grant.can_work, all_projects=grant.all_projects)
+                                  interactive=grant.can_work, all_projects=grant.all_projects,
+                                  workspace_read=grant.can_read_workspace, paired=True)
+    if grant.can_confirm_natively and grant.native_approval_key:
+        from task_center.native_approval import register
+        register(db,credential['id'],grant.native_approval_key,allow_http=grant.native_http_confirmed)
+        db.commit()
     return dict(status='connected', token=credential['token'], credential_id=credential['id'],
                 expires_at=credential['expires_at'])
 

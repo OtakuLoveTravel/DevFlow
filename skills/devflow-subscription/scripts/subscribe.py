@@ -180,7 +180,8 @@ action=resume 是验收退回，发送前再次核对本会话授权与客户端
 不重复派发或删除状态；创建结果不确定时停止并报告。暂停时不得领取、执行或自行恢复。草稿不自动发布；本人主执行或共同执行人列表包含本人均可依授权执行，不要只筛主执行人；同一任务只有一个有效租约。
 attach遇到本地权限或临时网络失败时，按客户端审批或重试机制对同一task_id、run_id、真实threadId重试绑定；禁止重新创建开发会话。开发会话等待绑定期间无需回报业务阻塞。
 平台变更仅Runner/MCP；不能改用浏览器、人类会话、普通REST或SQL绕过接口。不得自行验收、推送或部署。
-开发会话只负责分析、开发、验证、本地提交和项目内成果文件；不要求其调用中央Runner、MCP、progress、finish或submit。状态回填、附件上传、完成识别和送验由扫描及一分钟监督负责；每半小时回报真实工作区观察，不虚构开发百分比或测试通过。无变化简短记录；持续到用户停用订阅。'''
+开发会话只负责分析、开发、验证、本地提交和项目内成果文件；不要求其调用中央Runner、MCP、progress、finish或submit。状态回填、附件上传、完成识别和送验由扫描及一分钟监督负责；每半小时回报真实工作区观察，不虚构开发百分比或测试通过。无变化简短记录；持续到用户停用订阅。
+每轮扫描成功并完成全部派发和绑定后，在同一调度目录执行 {command} wait-completion，保持本轮会话，等待同一进程输出。reason 为 completion 或 periodic 时立即执行 {command} scan --completion（返工授权规则同上），按原规则处理本轮派发并再次等待。每次送验成功只接力一次。暂无可领任务就结束本次接力，等原定时扫描。不要自行循环调用 scan。接力扫描返回 RUNNER_BUSY 时等待监督操作结束后重试同一条命令，最多等待 60 秒。idle、paused、timeout、命令最终失败或派发不确定时结束本轮，保留原定时心跳。'''
     return {'name':'DevFlow 个人任务订阅：'+config['account_name'],'kind':'heartbeat','destination':'local','targetThreadId':config.get('controller_thread_id'),'executionEnvironment':'local',
         'projectId':None,'status':'PAUSED' if config.get('paused',True) or (Path(config['state_dir'])/'PAUSED').exists() else 'ACTIVE',
         'rrule':'FREQ=MINUTELY;INTERVAL=30','prompt':prompt}
