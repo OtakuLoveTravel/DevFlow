@@ -45,8 +45,8 @@ def settings(value: str) -> dict:
         transport["NSAllowsArbitraryLoadsInWebContent"] = True
     return dict(
         CFBundleDisplayName="DevFlow", CFBundleName="DevFlow",
-        CFBundleIdentifier="org.devflow.workspace.mac", CFBundleVersion="8",
-        CFBundleShortVersionString="1.1.5", CFBundleLocalizations=["zh-Hans", "en"],
+        CFBundleIdentifier="org.devflow.workspace.mac", CFBundleVersion="9",
+        CFBundleShortVersionString="1.1.6", CFBundleLocalizations=["zh-Hans", "en"],
         CFBundleExecutable="DevFlow", CFBundlePackageType="APPL", CFBundleIconFile="DevFlow.icns",
         LSMinimumSystemVersion="13.0", NSPrincipalClass="NSApplication",
         NSHighResolutionCapable=True, DevFlowOrigin=origin, NSAppTransportSecurity=transport,

@@ -1,6 +1,6 @@
 # DevFlow 桌面工作台
 
-2026-12-16 · 员工客户端 1.1.5 · 配套插件 2.1.4
+2026-12-17 · 员工客户端 1.1.6 · 配套插件 2.1.4
 
 [日常工作图解（Word）](DevFlow-日常工作与自动接力指南-v1.1.5.docx) · [四类插件的安装方法](agent-plugins.md) · [逐项核对设计](parallel/design-audit.md)
 
@@ -34,9 +34,9 @@ python3 desktop/windows/build.py
 export TASK_CENTER_DESKTOP_RELEASES="$PWD/desktop/windows/dist"
 ```
 
-以该环境启动[服务](getting-started.md)。部署时将 Windows ZIP 和 `SHA256SUMS.txt` 放在同一只读发布目录，将变量指向服务进程可读的绝对路径。容器内使用实际挂载路径。可同时发布 `DevFlow-macOS-arm64-1.1.5.zip`，将该文件的 SHA-256 和文件名以两个空格分隔追加到同一清单。旧的 105 Mac 包固定连接本机回环地址，依赖管理员提供的端口转发。重新构建时可指定内网 HTTP 根地址，运行的服务必须监听客户端可访问的地址；只监听服务器回环的服务仍需反向代理或端口转发。[下载服务](../backend/src/task_center/desktop_releases.py)验证文件清单、目录结构和内容校验值。未提供合格的发行包时，网站隐藏下载入口，不会引导到失效地址。
+以该环境启动[服务](getting-started.md)。部署时将 Windows ZIP 和 `SHA256SUMS.txt` 放在同一只读发布目录，将变量指向服务进程可读的绝对路径。容器内使用实际挂载路径。可同时发布 `DevFlow-macOS-arm64-1.1.6.zip`，将该文件的 SHA-256 和文件名以两个空格分隔追加到同一清单。旧的 105 Mac 包固定连接本机回环地址，依赖管理员提供的端口转发。重新构建时可指定内网 HTTP 根地址，运行的服务必须监听客户端可访问的地址；只监听服务器回环的服务仍需反向代理或端口转发。[下载服务](../backend/src/task_center/desktop_releases.py)验证文件清单、目录结构和内容校验值。未提供合格的发行包时，网站隐藏下载入口，不会引导到失效地址。
 
-Windows 上可在下载目录运行 `Get-FileHash .\DevFlow-Windows-*-1.1.5.zip -Algorithm SHA256`。本次内部包未作 Authenticode 签名，以下值只对应本次文件。重新构建后以经核对的新清单为准。
+Windows 上可在下载目录运行 `Get-FileHash .\DevFlow-Windows-*-1.1.6.zip -Algorithm SHA256`。本次内部包未作 Authenticode 签名，以下为 1.1.5 历史校验值；安装 1.1.6 时请使用对应发布目录的新清单。
 
 | 发行包 | 本次 SHA-256 |
 | --- | --- |
