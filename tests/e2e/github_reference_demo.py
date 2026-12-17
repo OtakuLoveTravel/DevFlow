@@ -33,7 +33,8 @@ with sync_playwright() as pw:
     # Hold the lazy task workspace until after the shell button is clicked.
     # This reproduces the cold-start race without relying on machine speed.
     held = []
-    page.route(re.compile(r'/assets/TasksPanel-[^/]+\.js$'), lambda route: held.append(route))
+    task_chunk = re.compile(r'/assets/TasksPanel-[^/]+\.js$')
+    page.route(task_chunk, lambda route: held.append(route))
     page.goto(base+'/tasks', wait_until='domcontentloaded')
     page.get_by_role('button',name='新建任务',exact=True).click()
     assert held, 'Expected the production TasksPanel chunk to be held'
@@ -42,6 +43,8 @@ with sync_playwright() as pw:
     dialog=page.get_by_role('dialog',name='新建任务')
     title=dialog.locator('.task-title-input input')
     title.fill(typed)
+    # Only delay the initial workspace load, not the saved draft detail.
+    page.unroute(task_chunk)
     dialog.get_by_text('引用 GitHub Issue（可选）',exact=True).click()
     dialog.get_by_role('textbox',name='GitHub 链接').fill(issue+'?utm_source=fixture')
     dialog.get_by_role('button',name='读取公开信息',exact=True).click()
