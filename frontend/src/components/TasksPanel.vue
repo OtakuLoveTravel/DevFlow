@@ -15,6 +15,7 @@ import {uploadDraftAttachments,exceedsAttachmentLimit,type PendingAttachment} fr
 import {useKeywordPagination} from '../composables/useKeywordFilter'
 import {clampPage} from '../domain'
 const props=defineProps<{mine?:boolean;createKey:number}>(),store=useWorkspace(),route=useRoute(),router=useRouter(),rows=ref<Row[]>([]),loading=ref(true),saving=ref(false),dialog=ref(false),selection=ref<Row[]>([]),selected=ref(''),selectedEdit=ref(false),selectedAction=ref(''),filters=ref({status:'',type:'',q:'',team_id:'',assignee_id:''}),page=ref(1),pageSize=ref(20),unassigned=ref(false)
+const emit=defineEmits<{createHandled:[]}>()
 const recycleOpen=ref(false),recycled=ref<Row[]>([]),recycleLoading=ref(false),recycleSelection=ref<Row[]>([]),batchBusy=ref(false)
 const {keyword:recycleKeyword,filteredRows:filteredRecycled,page:recyclePage,pageSize:recycleSize,pagedRows:recycleRows,tableSort:recycleSort,onSortChange:sortRecycled}=useKeywordPagination(recycled,row=>[row.number,row.title,nameOf(store.projects,row.project_id),nameOf(store.users,row.assignee_id)])
 const viewer=computed(()=>store.user?.role==='viewer')
@@ -218,7 +219,7 @@ async function save(data:Row,attachments:PendingAttachment[]=[]){
  }catch(error){ElMessage.error((error as Error).message);if(savedDraft.value)await load(false)}finally{saving.value=false}
 }
 async function exportRows(format:string){if(!filteredRows.value.length){ElMessage.info(tr('当前列表没有可导出的任务'));return}try{await download('/exports'+query({format,customer_id:store.customerId,project_id:store.projectId,team_id:filters.value.team_id,status:filters.value.status,type:filters.value.type,mine:props.mine||undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,task_scope:!props.mine&&taskScope.value==='related'?'related':undefined,q:filters.value.q,task_ids:(selection.value.length?selection.value:filteredRows.value).map(x=>x.id).join(',')}),tr('任务列表.{v0}', {v0: format}))}catch(e){ElMessage.error((e as Error).message)}}
-watch(()=>props.createKey,openNewDraft);watch(()=>[props.mine,store.projectId,store.customerId,filters.value.status,filters.value.type,filters.value.team_id,filters.value.assignee_id,taskScope.value,mineView.value],()=>load());watch(()=>route.params.id,id=>{
+watch(()=>props.createKey,key=>{if(key){openNewDraft();emit('createHandled')}},{immediate:true});watch(()=>[props.mine,store.projectId,store.customerId,filters.value.status,filters.value.type,filters.value.team_id,filters.value.assignee_id,taskScope.value,mineView.value],()=>load());watch(()=>route.params.id,id=>{
  const next=String(id||'')
  if(next!==selected.value){selectedAction.value='';selectedEdit.value=false}
  selected.value=next

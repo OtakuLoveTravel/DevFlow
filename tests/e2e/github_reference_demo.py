@@ -30,8 +30,15 @@ with sync_playwright() as pw:
     page.goto(base)
     page.get_by_role('button',name='直接体验示例验收',exact=True).click()
     expect(page).to_have_url(re.compile('/tasks/demo-task-2'))
-    page.goto(base+'/tasks')
+    # Hold the lazy task workspace until after the shell button is clicked.
+    # This reproduces the cold-start race without relying on machine speed.
+    held = []
+    page.route(re.compile(r'/assets/TasksPanel-[^/]+\.js$'), lambda route: held.append(route))
+    page.goto(base+'/tasks', wait_until='domcontentloaded')
     page.get_by_role('button',name='新建任务',exact=True).click()
+    assert held, 'Expected the production TasksPanel chunk to be held'
+    for route in held:
+        route.continue_()
     dialog=page.get_by_role('dialog',name='新建任务')
     title=dialog.locator('.task-title-input input')
     title.fill(typed)
@@ -53,5 +60,6 @@ with sync_playwright() as pw:
     page.goto(base+'/tasks/'+new['id'])
     source=page.get_by_role('link',name='查看 GitHub Issue 来源')
     expect(source).to_have_attribute('href',issue)
+    expect(page.get_by_role('dialog',name='新建任务')).to_have_count(0)
     browser.close()
     print('GitHub issue browser: preserves the original title, saves canonical source and criteria in a draft.')

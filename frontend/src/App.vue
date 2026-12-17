@@ -231,7 +231,7 @@ onMounted(()=>{
     <Feature05 v-else-if="current && activePath==='/feature-05'" :key="store.user.id"/>
     <Feature06 v-else-if="current && activePath==='/feature-06'" :key="store.user.id"/>
     <VirtualOffice v-else-if="activePath==='/office'" :key="store.user.id"/>
-    <TasksPanel v-else-if="activePath==='/tasks'||activePath==='/mine'" :mine="activePath==='/mine'" :create-key="createKey"/>
+    <TasksPanel v-else-if="activePath==='/tasks'||activePath==='/mine'" :mine="activePath==='/mine'" :create-key="createKey" @create-handled="createKey=0"/>
     <TimelinePanel v-else-if="activePath==='/timeline'"/>
     <DocumentsPanel v-else-if="activePath==='/documents'"/>
     <ReportsPanel v-else-if="activePath==='/reports'" :query="route.query" @navigate="query=>router.replace({path:'/reports',query})"/>
