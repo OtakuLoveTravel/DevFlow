@@ -14,6 +14,11 @@ on:
       - 'tests/e2e/verify_public_image.sh'
       - '.github/workflows/container-release.yml'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing version tag to retry publishing (blank: verify only)"
+        required: false
+        type: string
   push:
     branches: ['master']
     tags: ['v*.*.*']
@@ -25,12 +30,18 @@ jobs:
   demo-smoke:
     # Playwright 1.57 does not support Ubuntu 26.04.
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         platform: [linux/amd64, linux/arm64]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+      - name: Build static web assets on the native builder
+        if: inputs.release_tag != ''
+        run: sed -i 's/^FROM node:22-alpine AS web$/FROM --platform=$BUILDPLATFORM node:22-alpine AS web/' deploy/Dockerfile
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
@@ -67,20 +78,36 @@ jobs:
           python3 tests/e2e/release_demo.py
 
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     needs: demo-smoke
-    runs-on: ubuntu-latest
+    concurrency:
+      group: devflow-publish-${{ inputs.release_tag || github.ref_name }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+      - name: Build static web assets on the native builder
+        if: inputs.release_tag != ''
+        run: sed -i 's/^FROM node:22-alpine AS web$/FROM --platform=$BUILDPLATFORM node:22-alpine AS web/' deploy/Dockerfile
       - name: Validate version tag and image name
         id: image
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          revision="$(git rev-parse HEAD)"
+          test "$revision" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "version=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -88,6 +115,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Refuse to overwrite an existing version
+        env:
+          VERSIONED_IMAGE: ${{ steps.image.outputs.name }}:${{ steps.image.outputs.version }}
+        run: |
+          if docker buildx imagetools inspect "$VERSIONED_IMAGE" >/dev/null 2>&1; then
+            echo "This versioned image already exists; verify the existing image instead."
+            exit 1
+          fi
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -95,8 +130,9 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ${{ steps.image.outputs.name }}:${{ github.ref_name }}
+            ${{ steps.image.outputs.name }}:${{ steps.image.outputs.version }}
             ${{ steps.image.outputs.name }}:demo
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.version=${{ steps.image.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.image.outputs.revision }}
