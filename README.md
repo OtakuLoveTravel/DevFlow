@@ -4,7 +4,7 @@
 
 让 Agent 的工作可以接手，让每次交付有证据、有人验收。A single task keeps the acceptance criteria, agent steps, handoff record and delivery versions together.
 
-[Try the reviewer demo from source](#try-devflow) · [See the recorded handoff](docs/parallel/codex-native.md) · [简体中文](README.zh-CN.md) · [English guide](README.en.md)
+[Try with Docker](#try-with-docker) · [v0.1.0 release](https://github.com/OtakuLoveTravel/DevFlow/releases/tag/v0.1.0) · [See the recorded handoff](docs/parallel/codex-native.md) · [简体中文](README.zh-CN.md) · [English guide](README.en.md)
 
 ![30-second illustrated walkthrough: return a delivery, see the next owner, and inspect the new version](docs/assets/ui/handoff-preview.gif)
 
@@ -12,15 +12,15 @@
 
 ## Try with Docker
 
-The public image is not yet verified for anonymous use. Until the first [versioned release](https://github.com/OtakuLoveTravel/DevFlow/releases) passes the public pull check, use the [source demo](#try-devflow). This is the Docker command for after release:
+The public [v0.1.0 release](https://github.com/OtakuLoveTravel/DevFlow/releases/tag/v0.1.0) was tested on Linux amd64 and arm64. No registry login is required. Prefer to build it yourself? [Try from source](#try-devflow).
 
 ```bash
-docker run --rm -p 127.0.0.1:8000:8000 --tmpfs /data:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 -e TASK_CENTER_SEED_DEMO=1 -e TASK_CENTER_DISABLE_SCHEDULER=1 -e TASK_CENTER_DEMO_LOCALE=en-US -e TASK_CENTER_PUBLIC_URL=http://127.0.0.1:8000 ghcr.io/otakulovetravel/devflow:demo
+docker run --rm -p 127.0.0.1:8000:8000 --tmpfs /data:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700 -e TASK_CENTER_SEED_DEMO=1 -e TASK_CENTER_DISABLE_SCHEDULER=1 -e TASK_CENTER_DEMO_LOCALE=en-US -e TASK_CENTER_PUBLIC_URL=http://127.0.0.1:8000 ghcr.io/otakulovetravel/devflow:v0.1.0
 ```
 
 Open [localhost](http://127.0.0.1:8000) and choose **Try the sample review**. Review v1’s return, inspect and approve v2, then open the weekly report. The manual demo login is `admin@example.local` / `Admin123!`. This demo binds to your machine only, uses fictional data and requires no model key. The database is discarded on exit. Do not use demo credentials or this temporary setup for team data; follow the [team deployment guide](docs/getting-started.md#为自己的团队部署).
 
-中文体验：把命令中的 `en-US` 改成 `zh-CN`，登录后查看示例任务。镜像尚未发布时，请用[源码体验](#本地体验)。
+中文体验：把命令中的 `en-US` 改成 `zh-CN`，点击「直接体验示例验收」。不用 Docker 时，也可以从[源码体验](#本地体验)。
 
 ## 从你的角色开始
 

@@ -4,7 +4,7 @@
 
 ## 1. 公共试用放行
 
-- 主分支更新和手动运行只做验证，不发布镜像。确认 [Container release](../.github/workflows/container-release.yml) 把 Linux amd64 与 arm64 都跑绿。首次发版使用独立服务版本，例如 `v0.1.0`，不把 Codex 插件或桌面客户端版本当服务版本。
+- 主分支更新和未填写版本标签的手动运行只做验证。发版任务失败时，可以指定已有的版本标签重试，不能覆盖已推送的版本镜像。确认 [Container release](../.github/workflows/container-release.yml) 把 Linux amd64 与 arm64 都跑绿。首次发版使用独立服务版本，例如 `v0.1.0`，不把 Codex 插件或桌面客户端版本当服务版本。
 - 只有准备对外发布时才打并推送 SemVer 标签。等待构建、浏览器演练和 GHCR 出包。必要时将容器包可见性设为公开。
 - 在没有登录 GHCR 的环境验证两个架构：
 

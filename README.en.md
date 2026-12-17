@@ -1,6 +1,6 @@
 # DevFlow user guide
 
-[Project home](README.md) · [简体中文](README.zh-CN.md) · [Run the English demo](README.md#try-devflow) · [Documentation index](docs/README.md)
+[Project home](README.md) · [简体中文](README.zh-CN.md) · [Run the English demo](README.md#try-with-docker) · [Documentation index](docs/README.md)
 
 **DevFlow is a self-hosted workspace for developers and small teams who work with AI agents.** A developer can plan the day, a lead can find a blocked handoff, and a reviewer can compare two deliveries. They all use the same task, with its source material, acceptance criteria and history.
 

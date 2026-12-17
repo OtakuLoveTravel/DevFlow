@@ -1,6 +1,6 @@
 # DevFlow 中文使用导览
 
-[项目首页](README.md) · [English](README.en.md) · [本地体验与演示账号](README.md#本地体验) · [使用手册](docs/README.md)
+[项目首页](README.md) · [English](README.en.md) · [Docker 一键体验](README.md#try-with-docker) · [源码体验](README.md#本地体验) · [使用手册](docs/README.md)
 
 **DevFlow 把个人计划、团队交付和 AI 执行记录放在同一个自托管工作台里。** 成员从今天要做的事开始，主管从需要协调的事开始。双方打开同一张任务，就能核对谁负责、交付了哪一版、还差什么才能验收。
 
