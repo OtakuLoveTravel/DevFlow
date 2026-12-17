@@ -6,7 +6,6 @@ import {changeTaskRecycle} from '../composables/taskRecycle'
 import {riskOrder} from '../workbench'
 import {today} from '../domain'
 import {Filter} from '@element-plus/icons-vue'
-const showFilters=ref(false)
 const expandActions=ref(false),allColumns=ref(false)
 
 import {computed,nextTick,onMounted,ref,watch} from 'vue';import {useRoute,useRouter} from 'vue-router';import {ElMessage,ElMessageBox} from 'element-plus';import {Search,Download,Plus,Refresh} from '@element-plus/icons-vue';import {api,query,download} from '../api/client';import {useWorkspace} from '../stores/workspace';import {editableTaskPatch,sortTasks,type Row,types,statuses,statusLabel,nameOf,isOverdue,hours,canCreateTasks,fmtDate} from '../domain';import StatusBadge from './StatusBadge.vue';import TaskForm from './TaskForm.vue';import TaskDetail from './TaskDetail.vue'
@@ -67,7 +66,7 @@ function sortTaskColumn({prop,order}:SortChange){
  page.value=1
 }
 watch(taskOrder,order=>{
- // 表头和筛选面板共用排序，清空后回到风险优先。
+ // 表头和搜索栏共用排序，清空后回到风险优先。
  if(order)taskTable.value?.sort(order.prop,order.order)
  else taskTable.value?.clearSort()
 },{flush:'post'})
@@ -80,7 +79,6 @@ const filteredRows=computed(()=>{
  return sortedTableRows(rows,taskOrder.value,{completed_at:row=>row.completed_at||row.accepted_at})
 })
 watch(()=>filters.value.q,()=>{page.value=1;if(lastSearch!==filters.value.q&&lastSearch)void load()})
-const extraCount=computed(()=>[filters.value.team_id,filters.value.assignee_id,unassigned.value,sortField.value!=='risk'].filter(Boolean).length)
 function mobileSelect(row:Row,checked:boolean){
  selection.value=selection.value.filter(item=>item.id!==row.id)
  if(checked)selection.value.push(row)
@@ -238,19 +236,18 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 <template>
 <div class="panel tasks-panel">
   <div class="task-tools">
-   <div class="search-line">
-    <el-input v-model="filters.q" :prefix-icon="Search" :placeholder="tr('搜索标题或编号')" clearable style="width:230px" :aria-label="tr('搜索标题或编号')" @keyup.enter="load()" @clear="load()"/>
-    <el-select filterable :aria-label="tr('任务状态')" v-model="filters.status" :placeholder="mine&&mineView==='pending'?tr('待处理任务'):tr('全部状态')" clearable style="width:135px"><el-option v-for="(label,value) in statuses" :key="value" :label="label" :value="value"/></el-select>
-    <el-select filterable v-model="filters.type" :placeholder="tr('全部类型')" clearable style="width:135px"><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select>
-    <el-button :icon="Filter" :type="showFilters?'primary':'default'" :aria-expanded="showFilters" @click="showFilters=!showFilters">{{ tr('筛选') }}{{extraCount?' · '+extraCount:''}}</el-button>
-    <div class="tool-spacer"></div>
-    <el-checkbox v-model="allColumns" class="display-columns">{{ tr('显示全部列') }}</el-checkbox>
-    <el-button :icon="Refresh" circle :title="tr('刷新任务')" @click="load()"/><el-dropdown @command="exportRows"><el-button :icon="Download">{{selection.length?tr('导出 {v0} 项', {v0: selection.length}):tr('导出')}}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="xlsx">{{ tr('Excel 明细') }}</el-dropdown-item><el-dropdown-item command="docx">{{ tr('Word 汇报') }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
-   </div>
-   <div v-show="showFilters" class="task-extra">
-    <el-checkbox v-model="expandActions">{{ tr('平铺行内操作') }}</el-checkbox>
-    <el-select filterable v-model="filters.team_id" :placeholder="tr('全部团队')" clearable style="width:155px"><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select><el-select v-model="filters.assignee_id" filterable clearable :placeholder="tr('全部执行人')" :aria-label="tr('执行人筛选')" style="width:155px"><el-option v-for="user in store.users" :key="user.id" :label="user.name" :value="user.id"/></el-select>
-    <el-select filterable v-model="sortField" :aria-label="tr('任务排序字段')" style="width:145px"><el-option :label="tr('风险优先')" value="risk"/><el-option :label="tr('按截止时间')" value="due_date"/><el-option :label="tr('按创建时间')" value="created_at"/><el-option :label="tr('按实际完成时间')" value="completed_at"/></el-select><el-select v-if="sortField!=='risk'" filterable v-model="sortDirection" :aria-label="tr('任务排序方向')" style="width:125px"><el-option :label="sortField==='created_at'?tr('旧任务在前'):tr('较早在前')" value="asc"/><el-option :label="sortField==='created_at'?tr('新任务在前'):tr('较晚在前')" value="desc"/></el-select><el-checkbox v-if="!mine" v-model="unassigned">{{ tr('待认领') }}</el-checkbox>
+   <div class="search-line" role="search">
+    <el-input v-model="filters.q" :prefix-icon="Search" :placeholder="tr('搜索标题或编号')" clearable :aria-label="tr('搜索标题或编号')" @keyup.enter="load()" @clear="load()"/>
+    <el-select filterable :aria-label="tr('任务状态')" v-model="filters.status" :placeholder="mine&&mineView==='pending'?tr('待处理任务'):tr('全部状态')" clearable><el-option v-for="(label,value) in statuses" :key="value" :label="label" :value="value"/></el-select>
+    <el-select filterable :aria-label="tr('全部类型')" v-model="filters.type" :placeholder="tr('全部类型')" clearable><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select>
+    <el-select filterable :aria-label="tr('全部团队')" v-model="filters.team_id" :placeholder="tr('全部团队')" clearable><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select>
+    <el-select v-model="filters.assignee_id" filterable clearable :placeholder="tr('全部执行人')" :aria-label="tr('执行人筛选')"><el-option v-for="user in store.users" :key="user.id" :label="user.name" :value="user.id"/></el-select>
+    <el-select filterable v-model="sortField" :aria-label="tr('任务排序字段')"><el-option :label="tr('风险优先')" value="risk"/><el-option :label="tr('按截止时间')" value="due_date"/><el-option :label="tr('按创建时间')" value="created_at"/><el-option :label="tr('按实际完成时间')" value="completed_at"/></el-select>
+    <el-select v-if="sortField!=='risk'" filterable v-model="sortDirection" :aria-label="tr('任务排序方向')"><el-option :label="sortField==='created_at'?tr('旧任务在前'):tr('较早在前')" value="asc"/><el-option :label="sortField==='created_at'?tr('新任务在前'):tr('较晚在前')" value="desc"/></el-select>
+    <el-checkbox v-if="!mine" v-model="unassigned">{{ tr('待认领') }}</el-checkbox>
+    <div class="search-actions">
+     <el-button :icon="Refresh" circle :title="tr('刷新任务')" @click="load()"/><el-dropdown @command="exportRows"><el-button :icon="Download">{{selection.length?tr('导出 {v0} 项', {v0: selection.length}):tr('导出')}}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="xlsx">{{ tr('Excel 明细') }}</el-dropdown-item><el-dropdown-item command="docx">{{ tr('Word 汇报') }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+    </div>
    </div>
    <div v-if="selection.length" class="task-batch">
     <span>{{ tr('已选') }} {{selection.length}} {{ tr('项') }}</span>
@@ -258,6 +255,8 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
    </div>
   </div>
 <div class="toolbar task-quick-filters task-scope-controls"><el-radio-group v-if="!mine" :model-value="taskScope" size="small" :aria-label="tr('任务归属范围')" @change="(value:any)=>setTaskScope(String(value))"><el-radio-button value="all">{{ tr('全部任务') }}</el-radio-button><el-radio-button value="related">{{ tr('我的相关任务') }}</el-radio-button></el-radio-group><el-radio-group v-else :model-value="mineView" size="small" :aria-label="tr('我的任务记录范围')" @change="(value:any)=>setMineView(String(value))"><el-radio-button value="pending">{{ tr('待处理') }}</el-radio-button><el-radio-button value="all">{{ tr('全部记录') }}</el-radio-button><el-radio-button value="completed">{{ tr('已完成') }}</el-radio-button></el-radio-group><span class="muted small">{{mine?(mineView==='pending'?tr('执行待办与需要本人验收的交付'):tr('包括本人历史参与的任务，操作仍按当前权限显示')):tr('与我相关包括本人提出、负责、执行及验收的任务')}}</span>
+ <el-checkbox v-model="expandActions" class="display-columns">{{ tr('平铺行内操作') }}</el-checkbox>
+ <el-checkbox v-model="allColumns" class="display-columns">{{ tr('显示全部列') }}</el-checkbox>
  <el-button v-if="canManageRecycle" class="recycle-entry" size="small" @click="openRecycled">{{ tr('任务回收站') }}</el-button></div><div class="toolbar task-quick-filters chips" role="group" :aria-label="tr('任务快捷筛选')"><el-button v-for="item in quickOptions" :key="item.key" size="small" :type="quickFilter===item.key?'primary':'default'" :plain="quickFilter!==item.key" @click="setQuickFilter(item.key)">{{item.label}} {{item.count}}</el-button><el-button v-if="filteredRows.length" size="small" text @click="resetTaskFilters">{{ tr('清除筛选') }}</el-button></div>
 <template v-if="pagedRows.length">
 <div v-loading="loading" class="mobile-tasks">
@@ -433,14 +432,18 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 
 <style scoped>
 .task-tools{padding:9px 12px 3px;display:grid;gap:6px;flex:none}
-.search-line,.task-extra,.task-batch,.mobile-heading,.mobile-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.task-extra{background:#f7f9f8;border-radius:9px;padding:10px}
-.tool-spacer{flex:1}
+.search-line,.task-batch,.mobile-heading,.mobile-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.search-actions{display:flex;gap:8px;margin-left:auto}
+.search-line>.el-input{flex:2 1 165px;min-width:165px}
+.search-line>.el-select{flex:1 1 100px;min-width:100px}
+.search-line>.el-checkbox{margin:0}
+.search-line :deep(.el-select__wrapper){padding:4px 8px;gap:4px}
+.task-scope-controls .display-columns:first-of-type{margin-left:auto}
 .task-batch{font-size:13px;color:#22634f}
 .tasks-panel .el-button+.el-button{margin-left:0}
 .tasks-panel .task-scope-controls,.tasks-panel .chips{padding:4px 12px;margin:0;justify-content:flex-start;gap:10px}
 .tasks-panel .task-scope-controls{border:0;gap:10px}
-.tasks-panel .task-scope-controls .recycle-entry{margin-left:auto}
+
 .tasks-panel .chips{padding:6px 14px 12px;gap:6px}
 .tasks-panel .chips .el-button{border-radius:3px;padding:5px 9px;background:transparent;border-color:transparent;color:#47625a;height:29px;min-height:29px}
 .tasks-panel .chips .el-button:hover{background:#e5f2eb}
@@ -467,19 +470,15 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 .task-row-actions .el-button--danger{color:#b43731}
 .mobile-tasks{display:none}
 @media(max-width:850px){
- .tasks-panel .display-columns,.tasks-panel>.desktop-tasks,.tasks-panel>.table-footer>span,.tasks-panel .task-scope-controls>span,.search-line .tool-spacer{display:none}
+ .tasks-panel .display-columns,.tasks-panel>.desktop-tasks,.tasks-panel>.table-footer>span,.tasks-panel .task-scope-controls>span{display:none}
  .tasks-panel .task-scope-controls,.tasks-panel .chips{padding:6px 10px}
  .tasks-panel .chips{flex-wrap:nowrap;max-width:100%;overflow-x:auto;scrollbar-width:thin;min-height:44px}
  .task-tools{padding:10px 10px 3px;gap:6px;max-height:44%;overflow:auto}
- .task-tools .search-line{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto auto}
- .search-line>.el-input{grid-column:1/3;grid-row:1;width:100%!important}
- .search-line>.el-button.is-circle{grid-column:3;grid-row:1}
- .search-line>.el-dropdown{grid-column:4;grid-row:1}
- .search-line>.el-button:not(.is-circle){grid-column:3/-1;grid-row:2}
- .search-line .el-select{grid-row:2}
- .search-line :deep(.el-select__wrapper){padding:4px 8px;gap:3px}
- .search-line .el-select,.task-extra .el-select{width:100%!important;min-width:0}
- .task-extra{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .task-tools .search-line{gap:6px}
+ .search-line>.el-input{order:-1;flex:1 0 45%;min-width:0}
+ .search-actions{order:-1;gap:6px}
+ .search-line>.el-select{flex:0 0 calc(50% - 3px);min-width:0}
+ .tasks-panel .task-scope-controls .recycle-entry{margin-left:auto}
  .task-batch{font-size:11px;gap:3px}
  .task-batch .el-button{font-size:11px;padding:4px}
  .mobile-tasks{display:block;min-height:0;flex:1 1 0;overflow:auto}

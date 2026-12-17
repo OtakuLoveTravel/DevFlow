@@ -135,3 +135,15 @@ describe('任务中心的空结果与可执行操作',()=>{
   }finally{app.unmount()}
  })
 })
+
+describe('常驻任务搜索栏',()=>{
+ it.each([false,true])('搜索和筛选在首屏同一栏展示，个人视图 %s',async mine=>{
+  const {html}=await renderPanel(s=>{s.sortField.value='due_date'},mine)
+  const bar=html.split('role="search"')[1].split('task-scope-controls')[0]
+  for(const label of ['搜索标题或编号','任务状态','全部类型','全部团队','执行人筛选','任务排序字段','任务排序方向']){
+   expect(bar).toContain(label)
+  }
+  expect(bar).not.toContain('task-extra')
+  expect(bar.includes('待认领')).toBe(!mine)
+ })
+})
