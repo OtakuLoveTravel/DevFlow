@@ -404,6 +404,52 @@ def _relay(db, intent, task):
     return row
 
 
+def decision_context(db, key, actor, args):
+    # 重试也须仍是本人负责的任务。版本和可用动作只在首次执行时检查。
+    user = db.get(User, actor.id)
+    task = db.get(Task, args['task_id'])
+    if (not task or recycled(task) or task.project_id not in actor.project_ids
+            or key.task_types and task.type not in key.task_types):
+        raise AppError('FORBIDDEN', '任务不在授权范围内', 403)
+    service = TaskService(db, principal_for_user(user))
+    row = service.get_task(task.id)
+    eligible = _reviewer if args['action'] == 'accept' else _executor
+    if not eligible(row, actor.id):
+        raise AppError('FORBIDDEN', '本人无权操作该任务', 403)
+    return service, row
+
+
+def apply_decision(db, key, actor, args, service, row):
+    action = args['action']
+    if row['version'] != args['expected_version']:
+        raise AppError('VERSION_CONFLICT', '任务已更新，请刷新后重新操作', 409)
+    if action not in _actions(row, actor.id):
+        raise AppError('FORBIDDEN', '当前任务不允许此操作', 403)
+    payload = {'expected_version': row['version']}
+    if action == 'accept':
+        if 'ai_instructions' in args or 'delivery_id' not in args:
+            raise AppError('VALIDATION_ERROR', '请指定本次交付版本')
+        history = service.list_deliveries(row['id'])
+        if args['delivery_id'] != (history[0]['id'] if history else None):
+            raise AppError('VERSION_CONFLICT', '交付已更新，请重新核对', 409)
+        payload['delivery_id'] = args['delivery_id']
+        operation = 'accept'
+    elif action == 'authorize' and 'delivery_id' not in args:
+        instructions = (args.get('ai_instructions') or '').strip() or row.get('ai_instructions')
+        if not instructions:
+            instructions = '请按当前任务描述、交付要求和验收标准完成「' + row['title'] + '」，记录验证结果并送验。'
+        payload.update(ai_execution_confirmed=True, ai_instructions=instructions)
+        operation = 'set_ai_execution'
+    else:
+        raise AppError('VALIDATION_ERROR', '不支持的直接操作参数')
+    result = service.action(row['id'], operation, payload)
+    receipt = dict(task_id=row['id'], action=action, status=result['status'], version=result['version'],
+                   delivery_id=args.get('delivery_id'), ai_execution_confirmed=result['ai_execution_confirmed'])
+    db.add(AuditEvent(actor_id=actor.id, action='agent.workbench.direct.' + action,
+                      details={**receipt, 'agent_id':key.id, 'expected_version':row['version']}))
+    return receipt
+
+
 def _validate(db, intent, actor):
     if not intent or intent.user_id != actor.id:
         raise AppError('NOT_FOUND','未找到本人操作请求',404)

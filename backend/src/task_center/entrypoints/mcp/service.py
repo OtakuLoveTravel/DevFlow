@@ -34,6 +34,7 @@ DEVICE_TOOLS = {'device_heartbeat':'tasks:read', 'list_devices':'tasks:read', 'r
                 'cancel_run':'tasks:dispatch', 'report_preflight':'tasks:claim'}
 TOOL_SCOPE = {
     **DEVICE_TOOLS, **dict.fromkeys(codex_relay.TOOLS,'workbench:execute'),
+    'apply_task_decision':'workbench:decide',
     'review_delivery':'workbench:execute',
     'get_team_flow': 'tasks:manage',
     'get_node_activity':'tasks:manage',
@@ -47,7 +48,7 @@ TOOL_SCOPE = {
     'submit_result': 'results:submit',
     'list_tasks':'tasks:manage', 'publish_task':'tasks:manage', 'edit_task':'tasks:manage', 'start_task':'tasks:manage', 'complete_task':'tasks:manage',
 }
-WRITE_TOOLS = {'create_task_intent', 'create_task', 'draft_tasks', 'update_task', 'claim_task', 'renew_claim', 'release_claim', 'update_progress', 'change_task_status', 'log_work', 'prepare_upload', 'complete_upload', 'submit_result'}
+WRITE_TOOLS = {'apply_task_decision', 'create_task_intent', 'create_task', 'draft_tasks', 'update_task', 'claim_task', 'renew_claim', 'release_claim', 'update_progress', 'change_task_status', 'log_work', 'prepare_upload', 'complete_upload', 'submit_result'}
 WRITE_TOOLS.update(codex_relay.TOOLS - {'get_codex_relay'})
 WRITE_TOOLS.update(MEMBER_TOOLS)
 WRITE_TOOLS.update(set(DEVICE_TOOLS) - {'list_devices'})
@@ -96,6 +97,9 @@ def load_extensions():
 
 def tool_visible(name, credential):
     scopes = credential.scopes
+    if name == 'apply_task_decision':
+        return (credential.id.startswith('pair_') and credential.created_by == credential.user_id
+                and codex_relay.paired(credential) and 'workbench:decide' in scopes)
     if name in ('preview_selected_task_drafts','create_batch_publish_intent'):
         from task_center.feature08 import grants
         return not credential.id.startswith('oauth_') and grants(credential)
@@ -291,6 +295,8 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
                                              'tasks:dispatch', 'files:read', 'files:write'}
         if actor.id != user.id or not (devices.EXECUTE | {'workbench:read','workbench:execute'}) <= set(scopes):
             raise AppError('FORBIDDEN', '交互执行须本人配对授权', 403)
+    if paired and interactive and name == 'DevFlow · codex' and oauth_expiry is None:
+        allowed_scopes = allowed_scopes | {'workbench:decide'}
     if workspace_read and actor.id == user.id and oauth_expiry is None:
         allowed_scopes = allowed_scopes | {WORKSPACE_READ}
     if not name or len(name) > 100 or not scopes or not set(scopes) <= allowed_scopes:
@@ -572,7 +578,12 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                 from task_center.workbench import create_intent
                 return {'ok':True, 'request_id':request_id, 'data':create_intent(db,credential,actor,args,token)}
             extension = EXTENSIONS.get(name)
-            if name in codex_relay.TOOLS:
+            if name == 'apply_task_decision':
+                from task_center.workbench import decision_context
+                if not tool_visible(name, credential):
+                    raise AppError('FORBIDDEN', '未授权插件直接操作', 403)
+                decision_service, decision_row = decision_context(db, credential, actor, args)
+            elif name in codex_relay.TOOLS:
                 codex_relay.lookup(db,credential,actor,args)
             elif extension:
                 if not tool_visible(name, credential):
@@ -588,7 +599,7 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                     extension.check_access(db, credential, actor, name, args)
             elif not (name == 'get_team_flow' and WORKSPACE_READ in credential.scopes):
                 _check_replay_access(db, credential, actor, args, draft_creation=name in ('create_task','draft_tasks'),member_operation=MEMBER_TOOLS.get(name),member_read=name == 'get_team_flow' or (name in ('get_task','list_task_events') and 'tasks:manage' in credential.scopes))
-            if write and name not in MEMBER_TOOLS and args.get("task_id"):
+            if write and name not in MEMBER_TOOLS and name != "apply_task_decision" and args.get("task_id"):
                 task=db.get(Task,args["task_id"])
                 if task and (not agent_executable(task) or db.get(Project,task.project_id).status=="paused"):raise AppError("AGENT_EXECUTION_FORBIDDEN","远程处理任务须由人员操作",403)
             if write and args.get("upload_id"):
@@ -617,7 +628,11 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                     if name == 'claim_codex_relay':
                         valid_lease(db,credential,actor,args['task_id'],previous.result['data']['lease_id'])
                     return previous.result
-            data = _execute(db, credential, actor, name, args)
+            if name == 'apply_task_decision':
+                from task_center.workbench import apply_decision
+                data = apply_decision(db, credential, actor, args, decision_service, decision_row)
+            else:
+                data = _execute(db, credential, actor, name, args)
             if write and args.get('lease_id') and name not in codex_relay.TOOLS:
                 codex_relay.advance(db, name, args, data)
             result = {'ok': True, 'request_id': request_id, 'data': data}

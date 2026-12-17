@@ -276,3 +276,55 @@ def test_interactive_relay_requires_matching_snapshot_and_one_confirmation(clien
         assert [step['action'] for step in relay] == ['save_handoff','confirm_handoff_stop','receive_handoff']
         assert all(step['after']['status'] == 'in_progress' for step in relay)
         assert proof['commit'] not in str(relay) and new['lease_id'] not in str(relay)
+
+
+def test_codex_delegated_decisions(client, mcp_db, paired):
+    old, headers = paired
+    task = published_task(mcp_db, human_confirm=False, acceptor_id='alice')
+    args = dict(task_id=task['id'], expected_version=task['version'], action='authorize', request_id='confirm-ai')
+    tool = 'apply_task_decision'
+    with pytest.raises(AppError) as denied:
+        dispatch(old, tool, args)
+    assert denied.value.code == 'FORBIDDEN'
+    path, data, _ = start(client)
+    approval = dict(APPROVAL, can_decide=True)
+    other, _, _ = start(client, 'claude')
+    assert client.post(other+'/approve', headers=headers, json=dict(approval,can_work=True)).status_code == 403
+    assert client.post(path+'/approve', headers=headers, json=approval).status_code == 422
+    assert client.post(path+'/approve', headers=headers, json=dict(approval,can_work=True)).status_code == 200
+    token = poll(client, data)['token']
+    with pytest.raises(AppError) as unsupported:
+        dispatch(token, tool, dict(args,action='publish'))
+    assert unsupported.value.code == 'VALIDATION_ERROR'
+    result = dispatch(token, tool, args)
+    assert result['data']['ai_execution_confirmed'] and dispatch(token, tool, args) == result
+    with pytest.raises(AppError) as stale:
+        dispatch(token, tool, dict(args,request_id='stale'))
+    assert stale.value.code == 'VERSION_CONFLICT'
+    with mcp_db['factory']() as db:
+        service = TaskService(db, mcp_db['alice'])
+        row = service.get_task(task['id'])
+        assert row['ai_instructions'] and not db.scalar(select(TaskLease))
+        started = service.action(task['id'],'start',dict(expected_version=row['version']))
+        service.action(task['id'],'submit',dict(expected_version=started['version'],summary='交付',test_evidence='测试通过'))
+    row, = board(token,view='review')['items']
+    review = dict(task_id=row['id'], expected_version=row['version'], action='accept', request_id='review')
+    with pytest.raises(AppError) as changed:
+        dispatch(token,tool,dict(review,delivery_id='old'))
+    assert changed.value.code == 'VERSION_CONFLICT'
+    review['delivery_id'] = row['delivery_id']
+    accepted = dispatch(token, tool, review)
+    assert accepted['data']['status'] == 'accepted'
+    assert dispatch(token,tool,review) == accepted
+    assert not board(token,view='review')['items']
+
+    from task_center.models import ProjectMember
+    with mcp_db['factory']() as db:
+        audits = db.scalars(select(AuditEvent).where(AuditEvent.action.like('agent.workbench.direct.%'))).all()
+        assert {a.action for a in audits} == {'agent.workbench.direct.authorize', 'agent.workbench.direct.accept'}
+        assert len(audits) == 2
+        db.query(ProjectMember).filter_by(user_id='alice', project_id='p1').delete()
+        db.commit()
+    with pytest.raises(AppError) as revoked:
+        dispatch(token, tool, review)
+    assert revoked.value.code == 'FORBIDDEN'

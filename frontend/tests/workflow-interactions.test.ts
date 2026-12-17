@@ -659,7 +659,7 @@ it('私网授权必须选择项目并核对风险，禁止重复提交，凭证�
  await Promise.all([state.decide('approve'),state.decide('approve'),state.decide('deny')])
  expect(writes().length).toBe(1)
  expect(writes()[0]![0]).toBe('/api/v1/plugin-pairing/abc/approve')
- expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({project_ids:['p','q'],can_create:false,can_dispatch:false,can_work:false,trust_http:true})
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({project_ids:['p','q'],can_create:false,can_dispatch:false,can_work:false,can_read_workspace:false,can_confirm_natively:false,trust_http:true})
  grant.mockResolvedValueOnce(Response.json({...pairing,status:'connected'}))
  await vi.advanceTimersByTimeAsync(3000)
  expect(state.grant.status).toBe('connected')
@@ -734,7 +734,7 @@ it('对话处理仅在配对时单独授权，与派发及草稿权限无关',as
  state.confirmed=true
  vi.mocked(fetch).mockResolvedValueOnce(Response.json({status:'approved'}))
  await state.decide('approve')
- expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({project_ids:['p'],can_create:false,can_dispatch:false,can_work:true,trust_http:false})
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({project_ids:['p'],can_create:false,can_dispatch:false,can_work:true,can_read_workspace:false,can_confirm_natively:false,trust_http:false})
  app.unmount()
 })
 
@@ -878,6 +878,6 @@ it('Codex 全选动态覆盖新增项目，保留本人核对和手工选择',as
  state.trustHttp=true
  vi.mocked(fetch).mockResolvedValueOnce(Response.json({status:'approved'}))
  await state.decide('approve')
- expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({all_projects:true,project_ids:[],can_create:true,can_dispatch:true,can_work:true,trust_http:true})
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({all_projects:true,project_ids:[],can_create:true,can_dispatch:true,can_work:true,can_decide:true,can_read_workspace:false,can_confirm_natively:false,trust_http:true})
  app.unmount()
 })

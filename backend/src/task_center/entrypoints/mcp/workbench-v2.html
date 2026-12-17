@@ -1041,6 +1041,15 @@ function history(task){
 async function intent(task,action,box){
   const args={task_id:task.id,expected_version:task.version,action}
   if(['accept','reject','return_accepted'].includes(action))args.delivery_id=task.delivery_id||null
+  if(config.tools?.includes('apply_task_decision')&&['accept','authorize'].includes(action)){
+    const receipt=await write('apply_task_decision',args)
+    if(receipt.task_id!==task.id||receipt.action!==action||!(receipt.version>task.version)||
+       (action==='accept'?receipt.status!=='accepted'||receipt.delivery_id!==args.delivery_id:!receipt.ai_execution_confirmed))
+      throw Error(ui('未收到匹配的操作回执，请刷新核对。','Unexpected receipt. Refresh to verify.'))
+    await load(query)
+    report(task.number+' · '+(action==='accept'?ui('已验收通过','Accepted'):ui('已确认 AI 执行','AI execution authorized')))
+    return
+  }
   const result=await write('create_task_intent',args)
   if(!/^[a-f0-9]{64}$/.test(result.id)||result.url!==config.base+'/automation?intent='+result.id)
     throw Error(ui('确认页来源不匹配，请从平台查看任务。','Unexpected confirmation link. Open the task in DevFlow.'))
@@ -1161,7 +1170,8 @@ function draw(){
         if(config.work&&advertised(action)&&advertised('get_task')&&(action!=='submit_result'||advertised('review_delivery'))&&['update_progress','submit_result','renew_claim','release_claim'].includes(action))
           actions.append(button(verbs[action],()=>workForm(t,action,box)))
         if(advertised('create_task_intent')&&(action!=='start_here'||config.work)&&['authorize','revoke','publish','accept','reject','return_accepted','start_here'].includes(action))
-          actions.append(button(verbs[action],()=>intent(t,action,box),['reject','return_accepted'].includes(action)?'warn':''))
+          actions.append(button(config.tools?.includes('apply_task_decision')&&['accept','authorize'].includes(action)
+            ? (action==='accept'?ui('直接验收通过','Accept now'):ui('直接确认 AI 执行','Authorize AI now')):verbs[action],()=>intent(t,action,box),['reject','return_accepted'].includes(action)?'warn':''))
         if(config.dispatch&&advertised('list_devices')&&advertised(action)&&['request_run','cancel_run'].includes(action))
           actions.append(button(action==='request_run'?ui('指定设备','Assign device'):ui('取消派单','Cancel dispatch'),()=>chooseDevice(t,action,box)))
       }
@@ -1364,7 +1374,7 @@ window.addEventListener('message',e=>{
   }
   if(m.method==='ui/resource-teardown'){closePanel();++generation;send({id:m.id,result:{}})}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.6'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.7'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   localize(result.hostContext?.locale||config.locale)
   cap=result.hostCapabilities||{}
   canCall=Boolean(cap.serverTools)

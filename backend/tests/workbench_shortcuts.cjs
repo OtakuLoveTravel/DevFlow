@@ -29,7 +29,7 @@ async function test(){
           get_workbench:args.q==='TC-02'?{items:[],relay_receipts:[
             {task_id:'ended',number:'TC-02',title:'回归',state:'submitted',session_count:2,
               handoffs_completed:1,latest_delivery_version:1,task_status:'accepted'}
-          ]}:{items:[{id:'t',number:'TC-01',title:'复核',confirmed:true,status:'todo'}]},
+          ]}:{counts:{all:1},items:[{id:'t',number:'TC-01',title:'复核',confirmed:true,status:'todo'}]},
           list_projects:{items:[{name:'例子',id:'p'}]},
           get_today_plan:{running:[{title:'<img src=x>',number:'01'}],notes:[{text:'仅我可见'}]},
           get_notifications:{items:[{kind:'review',number:'02',title:'核对方案'}]},
@@ -44,6 +44,8 @@ async function test(){
           prepare_workspace_change:{url:(window.fixtureBase||'https://example.invalid')+'/api/v1/workspace-change/'+'b'.repeat(64),change:args},
           preview_selected_task_drafts:{count:1,items:[{number:'TC-BATCH',title:'批量测试草稿',version:1}]},
           create_batch_publish_intent:{url:(window.fixtureBase||'https://example.invalid')+'/devflow-batch-publish/'+'c'.repeat(64),id:'c'.repeat(64)},
+          apply_task_decision:{task_id:args.task_id,action:args.action,version:4,delivery_id:args.delivery_id,
+            status:args.action==='accept'?'accepted':'todo',ai_execution_confirmed:args.action==='authorize'},
           confirm_devflow_native:{status:'confirmed',kind:args.kind},
           get_team_flow:{desks:[{name:'当前成员',current:{id:'t',title:'正在处理',status:'in_progress'}}],nodes:[{id:'t',run_id:'t'}]},
           get_node_activity:{steps:[{action:'start',at:'2026-12-18T02:00:00Z'}]},
@@ -201,6 +203,21 @@ async function test(){
     const nativeCall=(await page.evaluate(()=>window.calls)).find(([name])=>name==='confirm_devflow_native')
     assert.deepEqual(nativeCall?.[1],{kind:'batch',intent_id:'c'.repeat(64),decision:{}})
 
+    await load('Codex',{tools:[...tools,'create_task_intent','apply_task_decision'],work:true})
+    await page.evaluate(()=>{window.calls=[]})
+    for(const [action,label,receipt] of [['accept','直接验收通过','已验收通过'],['authorize','直接确认 AI 执行','已确认 AI 执行']]){
+      await page.evaluate(action=>{
+        document.querySelector('iframe').contentWindow.postMessage({jsonrpc:'2.0',method:'ui/notifications/tool-result',
+          params:{structuredContent:{ok:true,data:{view:action==='accept'?'review':'execute',
+            counts:{all:1},items:[{id:'t',number:'TC-01',title:'直接操作',version:3,delivery_id:'d',status:action==='accept'?'pending_review':'todo',allowed_actions:[action]}]}}}},'*')
+      },action)
+      await click(label)
+      await f.locator('#notice').filter({hasText:receipt}).waitFor()
+    }
+    const requests=await page.evaluate(()=>window.calls.filter(([name])=>name!=='get_workbench'))
+    assert.deepEqual(requests.map(([name,args])=>[name,args.action,args.delivery_id,args.expected_version]),
+      [['apply_task_decision','accept','d',3],['apply_task_decision','authorize',undefined,3]])
+    assert(requests.every(([,args])=>args.request_id))
     await load('Preview',{tools},'en-US',true)
     await f.getByText('Preview only.',{exact:false}).waitFor()
     assert.equal(await menu.count(),0)

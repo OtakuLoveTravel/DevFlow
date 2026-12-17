@@ -10,7 +10,7 @@ const store=useWorkspace()
 type Grant={client:PluginClient;user_code:string;status:'pending'|'approved'|'denied'|'expired'|'connected';expires_in:number;native_approval?:boolean;native_approval_fingerprint?:string}
 const grant=ref<Grant>()
 const projects=ref<string[]>(store.projectId?[store.projectId]:[])
-const allAccess=ref(false)
+const allAccess=ref(false),canDecide=ref(false)
 const canDispatch=ref(false),canWork=ref(false),canReadWorkspace=ref(false)
 const canCreate=ref(false),confirmed=ref(false),trustHttp=ref(false),canConfirmNatively=ref(false)
 const localFingerprint=ref('')
@@ -67,7 +67,8 @@ async function decide(action:'approve'|'deny'){
     ? {all_projects:true,project_ids:[],can_create:true,can_dispatch:true,can_work:true}
     : {project_ids:[...projects.value],can_create:canCreate.value,can_dispatch:canDispatch.value,can_work:canWork.value}
   const native=grant.value?.native_approval===true&&canConfirmNatively.value
-  const payload=action==='approve'?{...selection,can_read_workspace:canReadWorkspace.value,can_confirm_natively:native,
+  const direct=grant.value?.client==='codex' && (allAccess.value || (canWork.value && canDecide.value))
+  const payload=action==='approve'?{...selection,...(direct?{can_decide:true}:{}),can_read_workspace:canReadWorkspace.value,can_confirm_natively:native,
     trust_http:http?trustHttp.value:native&&nativeHttp,
     ...(native&&nativeHttp?{native_approval_fingerprint:fingerprint.value}:{})}:{}
   try{
@@ -114,12 +115,16 @@ onMounted(inspect)
         <template v-if="!allAccess">
         <label><input type="checkbox" v-model="canCreate">{{ t('同时允许创建任务草稿（可选）') }}</label>
         <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canDispatch">{{ t('允许派发到已授权设备（可选）。仍需本人确认任务 AI 授权，并启用本机执行订阅。') }}</label>
-        <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canWork">{{ t('允许在此对话处理任务（可选）') }}</label>
+        <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canWork" @change="canDecide=false;confirmed=false">{{ t('允许在此对话处理任务（可选）') }}</label>
         </template>
+        <label v-if="grant.client==='codex'&&(allAccess||canWork)">
+          <input type="checkbox" :checked="allAccess||canDecide" :disabled="allAccess" @change="canDecide=!canDecide;confirmed=false">
+          {{ t('允许 Codex 直接验收和确认 AI 执行，无需逐次点击或输入。仅限本人有权操作的任务，未提供执行说明时沿用已有说明或按任务要求生成。') }}
+        </label>
         <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canReadWorkspace" @change="confirmed=false">{{ t('允许读取工作区摘要（可选）：项目、甘特排期、团队与虚拟办公室、团队报告、文档目录、实施状态、客户和 Git 分支。仅限本人和所选项目权限，不授权修改。') }}</label>
         <p v-if="(allAccess||canWork)&&grant.client==='codex'">{{t('只处理你已允许 AI 执行的任务。普通任务每次开始前确认。自动接力另按单项任务授权一次，期间可领取、读写任务文件、上报进度和送验。不会开启后台调度。')}}</p>
         <p v-else-if="canWork">{{ t('仅限本人已授权 AI 执行的任务。每次开始前须在网页确认，插件获得该任务 15 分钟租约，可在对话中读取任务文件、上传产出、回报进度、送验、续期或释放。不会开启后台调度。') }}</p>
-        <label v-if="grant.native_approval"><input type="checkbox" v-model="canConfirmNatively" @change="confirmed=false">{{ t('允许使用此 Mac 的系统身份验证在 Codex 插件内确认操作。每次操作须单独验证。') }}</label>
+        <label v-if="grant.native_approval"><input type="checkbox" v-model="canConfirmNatively" @change="confirmed=false">{{ t('允许使用此 Mac 的系统身份验证在 Codex 插件内确认操作。未委托直接操作的事项仍须逐次验证。') }}</label>
         <div v-if="grant.native_approval&&canConfirmNatively&&nativeHttp" class="notice">
           <p>{{ t('内网 HTTP 不加密。只在可信内网继续，把 Codex 显示的本机公钥指纹输入下方，不要从这个网页复制。') }}</p>
           <label>{{ t('Codex 显示的本机公钥指纹') }}<input v-model="localFingerprint" maxlength="40"
