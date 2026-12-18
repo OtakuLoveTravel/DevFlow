@@ -271,3 +271,35 @@ def test_all_projects_from_empty_membership_includes_new_project(mcp_db):
         db.get(User, admin.id).role = 'member'
         db.commit()
         assert authenticate(db, delegated['token'])[1].project_ids == []
+
+
+def test_all_projects_pages_across_legacy_null_dates(mcp_db):
+    from task_center.entrypoints.mcp.service import dispatch, issue_credential
+    from task_center.models import Project
+    with mcp_db['factory']() as db:
+        db.get(Project, 'p1').created_at = None
+        db.commit()
+        key = issue_credential(db, mcp_db['admin'], dict(user_id='admin', name='分页', scopes=['tasks:read']))
+    first = dispatch(key['token'], 'list_projects', {'limit': 1})['data']
+    assert [p['id'] for p in first['items']] == ['p1']
+    second = dispatch(key['token'], 'list_projects', {'limit': 1, 'cursor': first['next_cursor']})['data']
+    assert [p['id'] for p in second['items']] == ['p2']
+    assert second['next_cursor'] is None
+
+
+def test_authorize_all_projects_preserves_token_and_scopes(mcp_db):
+    from task_center.core.errors import AppError
+    from task_center.entrypoints.mcp.service import authorize_all_projects, authenticate, issue_credential
+    with mcp_db['factory']() as db:
+        admin = mcp_db['admin']
+        key = issue_credential(db, admin, dict(user_id='admin', name='本机', project_ids=['p1'], scopes=['tasks:read']))
+        with pytest.raises(AppError, match='授权范围已改变'):
+            authorize_all_projects(db, admin, key['id'], ['p2'])
+        with pytest.raises(AppError):
+            authorize_all_projects(db, admin, mcp_db['credential_id'], ['p1'])
+        authorize_all_projects(db, admin, key['id'], ['p1'])
+        current, actor = authenticate(db, key['token'])
+        assert current.all_projects and current.scopes == ['tasks:read']
+        assert set(actor.project_ids) == {'p1', 'p2'}
+        with pytest.raises(AppError):
+            authorize_all_projects(db, admin, key['id'], ['p1'])

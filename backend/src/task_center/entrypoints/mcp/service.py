@@ -355,6 +355,29 @@ def credential_public(credential) -> dict:
     return {**{key: getattr(credential, key) for key in ['id', 'name', 'user_id', 'project_ids', 'all_projects', 'scopes', 'task_types', 'source_file_ids', 'active', 'expires_at', 'created_at']},'permanent':credential.expires_at is None}
 
 
+def authorize_all_projects(db, actor, credential_id, expected_projects):
+    """将本人自建的独立凭证改为动态范围，不更换令牌或修改操作权限。"""
+    TaskService(db, actor).write_lock()
+    actor = human_credential_actor(db, actor)
+    key = db.get(AgentCredential, credential_id, populate_existing=True)
+    if not key or key.user_id != actor.id or key.created_by != actor.id:
+        raise AppError('NOT_FOUND', '凭证不存在或无管理权限', 404)
+    if key.id.startswith(('pair_', 'oauth_')) or {'workbench:execute', WORKSPACE_READ}.intersection(key.scopes):
+        raise AppError('FORBIDDEN', '插件和 OAuth 凭证须重新授权', 403)
+    if not key.active or credential_expired(key):
+        raise AppError('CREDENTIAL_EXPIRED', '已失效凭证不能调整权限', 409)
+    if key.all_projects or set(key.project_ids) != set(expected_projects):
+        raise AppError('VERSION_CONFLICT', '授权范围已改变', 409)
+    previous = list(key.project_ids)
+    key.all_projects = True
+    key.project_ids = sorted(_credential_projects(db, key, db.get(User, actor.id)))
+    db.add(AuditEvent(actor_id=actor.id, action='agent.credential.projects', details={
+        'credential_id': key.id, 'previous_project_ids': previous, 'all_projects': True,
+        'project_ids': key.project_ids}))
+    db.commit()
+    return credential_public(key)
+
+
 def update_credential_scopes(db, actor, credential_id, data):
     TaskService(db,actor).write_lock()
     actor=human_credential_actor(db,actor)
@@ -507,6 +530,11 @@ def valid_lease(db, credential, actor, task_id, lease_id):
     return task, lease
 
 
+def _page_key(row):
+    # 历史项目的创建时间可以为空，排序与游标须采用相同的比较值。
+    return [row.get('updated_at', row.get('created_at')) or '', row['id']]
+
+
 def _page(items, args):
     limit = args.get('limit', 50)
     start = 0
@@ -514,7 +542,7 @@ def _page(items, args):
     if cursor:
         try:
             previous = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
-            matches = [i for i, row in enumerate(items) if [row.get('updated_at', row.get('created_at', '')), row['id']] > previous]
+            matches = [i for i, row in enumerate(items) if _page_key(row) > previous]
             start = matches[0] if matches else len(items)
         except (ValueError, TypeError, KeyError):
             raise AppError('VALIDATION_ERROR', '分页游标无效')
@@ -522,7 +550,7 @@ def _page(items, args):
     next_cursor = None
     if start + limit < len(items) and selected:
         last = selected[-1]
-        next_cursor = base64.urlsafe_b64encode(json.dumps([last.get('updated_at', last.get('created_at', '')), last['id']]).encode()).decode()
+        next_cursor = base64.urlsafe_b64encode(json.dumps(_page_key(last)).encode()).decode()
     return {'items': selected, 'next_cursor': next_cursor}
 
 
@@ -745,7 +773,7 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
             ]
             project['teams'] = [{'id': team.id, 'name': team.name} for team in db.scalars(select(Team).join(ProjectTeam, ProjectTeam.team_id == Team.id).where(ProjectTeam.project_id == project['id']))]
             project['milestones'] = [serialize(milestone) for milestone in db.scalars(select(Milestone).where(Milestone.project_id == project['id']))]
-        return _page(sorted(projects, key=lambda row: (row.get('updated_at', row.get('created_at', '')), row['id'])), a)
+        return _page(sorted(projects, key=_page_key), a)
     if name == 'list_my_tasks':
         rows = service.list_tasks({'mine': False, 'project_id': a.get('project_id'), 'customer_id': a.get('customer_id'), 'status':a.get('status') or ['draft','todo','in_progress','pending_review']})
         rows = [row for row in rows if row['project_id'] in credential.project_ids and personally_assigned_task(db, actor, db.get(Task, row['id'])) and row['agent_executable'] and (not credential.task_types or row['type'] in credential.task_types)]
