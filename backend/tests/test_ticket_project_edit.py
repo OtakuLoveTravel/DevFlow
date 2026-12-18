@@ -1,3 +1,4 @@
+import pytest
 from sqlalchemy import select
 
 from test_api import api_ctx
@@ -6,7 +7,7 @@ from task_center.models import Customer, ProjectMember, ProjectTeam, TaskEvent
 
 def publish(client, **fields):
     response = client.post('/api/v1/tasks', json={
-        'title': '更正工单归属', 'type': 'ticket', 'project_id': 'project',
+        'title': '更正任务归属', 'type': 'ticket', 'project_id': 'project',
         'owner_team_id': 'team', 'assignee_id': 'alice', **fields,
     })
     assert response.status_code == 200, response.text
@@ -25,10 +26,16 @@ def grant_target(factory, *members):
         db.commit()
 
 
-def test_edit_ticket_project_and_customer(api_ctx):
+@pytest.mark.parametrize('task_type', ['ticket', 'development', 'bug', 'requirement', 'document'])
+def test_edit_published_project_and_customer(api_ctx, task_type):
     client, login, factory, _ = api_ctx
     login('alice')
-    path, task = publish(client)
+    path, task = publish(client, type=task_type)
+    if task_type == 'development':
+        started = client.post(path + '/start', json={'expected_version': task['version']})
+        assert started.status_code == 200, started.text
+        task = started.json()
+        assert task['status'] == 'in_progress'
     grant_target(factory, 'alice')
     patch = {'expected_version': task['version'], 'project_id': 'secret', 'customer_id': 'new'}
     response = client.patch(path, json=patch)
@@ -36,7 +43,7 @@ def test_edit_ticket_project_and_customer(api_ctx):
     updated = client.get(path).json()
     assert updated['project_id'] == 'secret' and updated['customer_id'] == 'new'
     assert updated['version'] == task['version'] + 1
-    for key in ('id', 'number', 'status', 'owner_ids', 'assignee_id', 'acceptor_id'):
+    for key in ('id', 'number', 'type', 'status', 'progress', 'actual_start_at', 'owner_ids', 'assignee_id', 'acceptor_id'):
         assert updated[key] == task[key]
     with factory() as db:
         event = db.scalar(select(TaskEvent).filter_by(task_id=task['id'], action='edit'))
@@ -60,13 +67,13 @@ def test_move_requires_project_access_and_valid_assignments(api_ctx):
     assert unchanged['project_id'] == 'project'
 
 
-def test_move_does_not_split_dependencies_or_change_other_task_types(api_ctx):
+def test_move_does_not_split_dependencies(api_ctx):
     client, login, factory, _ = api_ctx
     login('admin')
     grant_target(factory, 'alice')
     first = publish(client)
-    second = publish(client, dependency_ids=[first[1]['id']])
-    for path, task in (first, second, publish(client, type='bug')):
+    second = publish(client, type='bug', dependency_ids=[first[1]['id']])
+    for path, task in (first, second):
         response = client.patch(path, json={'expected_version': task['version'], 'project_id': 'secret'})
         assert response.json()['code'] == 'VALIDATION_ERROR'
         assert client.get(path).json()['project_id'] == 'project'

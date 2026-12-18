@@ -759,14 +759,14 @@ class TaskService:
                         seen.add(cur);pending.extend(self.db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id==cur)))
                 self.db.add(model(task_id=task.id,**{field:ident}))
 
-    def _validate_ticket_move(self, task: Task, data: dict) -> None:
+    def _validate_task_move(self, task: Task, data: dict) -> None:
         project_id = data['project_id']
         if not isinstance(project_id, str) or not project_id.strip():
             raise AppError('VALIDATION_ERROR', '请选择所属项目')
         if not self.can_create_tasks(project_id):
             raise AppError('FORBIDDEN', '无项目任务创建权限', 403)
 
-        # 在目标项目复核既有分工，版本检查通过前不修改原工单。
+        # 在目标项目复核既有分工，版本检查通过前不修改原任务。
         target = Task(project_id=project_id, owner_team_id=task.owner_team_id, status=task.status,
                       assignee_id=task.assignee_id, acceptor_id=task.acceptor_id, customer_id=task.customer_id)
         self._members(target, data)
@@ -788,7 +788,7 @@ class TaskService:
         link = select(TaskLink.task_id).where(or_(
             TaskLink.task_id == task.id, TaskLink.source_task_id == task.id))
         if task.milestone_id or self.db.scalar(dependency) or self.db.scalar(link):
-            raise AppError('VALIDATION_ERROR', '工单已有里程碑、任务依赖或关联任务，无法跨项目移动')
+            raise AppError('VALIDATION_ERROR', '任务已有里程碑、依赖或关联任务，无法跨项目移动')
 
     def update_task(self,task_id,data):
         self.write_lock()
@@ -815,7 +815,7 @@ class TaskService:
                 if not (self.manages(task) or author):raise AppError('FORBIDDEN','无任务编辑权限',403)
                 if task.status in ('accepted','cancelled'):raise AppError('INVALID_TRANSITION','已关闭任务不能通过通用编辑修改',409)
                 permitted={'title','type','priority','customer_id','description','acceptance_criteria','deliverable','due_date'}
-                if task.type == 'ticket' and not self.actor.agent_id:
+                if not self.actor.agent_id:
                     permitted.add('project_id')
         illegal=set(data)-permitted-{'expected_version','owner_ids','collaborator_ids','dependency_ids','template_file_ids','source_file_ids'}
         if illegal:raise AppError('VALIDATION_ERROR','不允许修改字段',details={'fields':sorted(illegal)})
@@ -829,7 +829,7 @@ class TaskService:
             if meta and ((self.actor.agent_id and not self.member_operations) or self.db.info.get('draft_write_source') in ('model','conversation_context')) and set(changed)&set(meta.locked_fields):raise AppError('FIELD_LOCKED','不能覆盖已人工确认的草稿字段',409,{'fields':sorted(set(changed)&set(meta.locked_fields))})
         moving = data.get('project_id', task.project_id) != task.project_id
         if moving:
-            self._validate_ticket_move(task, data)
+            self._validate_task_move(task, data)
         else:
             self._members(task,data,editing=True)
         values={k:v for k,v in data.items() if k in permitted}

@@ -595,7 +595,7 @@ _MESSAGES = {
     '无任务负责人管理权限': 'You cannot manage task owners.',
     '任务尚未由人工确认AI自主执行': 'AI execution requires human confirmation.',
     'Agent不可调整执行授权': 'Agents cannot change execution authorization.',
-    '工单已有里程碑、任务依赖或关联任务，无法跨项目移动': 'Tickets with a milestone, dependencies or linked tasks cannot move between projects.',
+    '任务已有里程碑、依赖或关联任务，无法跨项目移动': 'Tasks with a milestone, dependencies or linked tasks cannot move between projects.',
     '不允许修改字段': 'Field cannot be changed.',
     '不能修改已发布任务的协作范围': 'Collaboration scope cannot change after publication.',
     'Agent不能改写已确认的执行范围，请由人员编辑后重新确认': 'Agents cannot change confirmed execution scope. Ask a person to edit and confirm again.',

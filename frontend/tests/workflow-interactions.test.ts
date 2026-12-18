@@ -295,10 +295,10 @@ it('执行人筛选带入请求并在筛选变化后回到第一页',async()=>{c
 
 it('任务中心行内编辑进入同一任务并打开编辑弹窗，普通行点击不强制编辑',async()=>{const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.openEdit({id:'task',status:'todo',allowed_actions:['edit']});expect(state.selected).toBe('task');expect(state.selectedEdit).toBe(true);state.close();state.open({id:'other'});expect(state.selectedEdit).toBe(false);state.openEdit({id:'forbidden',status:'todo',allowed_actions:[]});expect(state.selected).toBe('other');app.unmount()})
 
-it('正式任务编辑只提交允许的内容字段，不夹带状态、归属或AI授权',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'todo',version:7,allowed_actions:['edit'],title:'旧标题',description:'旧说明',ai_execution_confirmed:true,ai_instructions:'原AI说明'};await state.saveEdit({title:'新标题',description:'新说明',due_date:'2026-12-20',status:'accepted',assignee_id:'v',owner_ids:['v'],project_id:'q',execution_mode:'remote',fields:{agent_execution_allowed:true},ai_execution_confirmed:true,ai_instructions:'绕过确认'});const requests=writes();expect(requests).toHaveLength(1);expect(requests[0]![0]).toBe('/api/v1/tasks/task');expect(JSON.parse(String(requests[0]![1]!.body))).toEqual({title:'新标题',description:'新说明',due_date:'2026-12-20',expected_version:7});app.unmount()})
+it('正式任务编辑只提交允许的内容字段，不夹带状态、分工或AI授权',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'todo',version:7,allowed_actions:['edit'],title:'旧标题',description:'旧说明',ai_execution_confirmed:true,ai_instructions:'原AI说明'};await state.saveEdit({title:'新标题',description:'新说明',due_date:'2026-12-20',status:'accepted',assignee_id:'v',owner_ids:['v'],owner_team_id:'other',execution_mode:'remote',fields:{agent_execution_allowed:true},ai_execution_confirmed:true,ai_instructions:'绕过确认'});const requests=writes();expect(requests).toHaveLength(1);expect(requests[0]![0]).toBe('/api/v1/tasks/task');expect(JSON.parse(String(requests[0]![1]!.body))).toEqual({title:'新标题',description:'新说明',due_date:'2026-12-20',expected_version:7});app.unmount()})
 
-it('已发工单可独立更正项目和客户，保存后同步最近选择并刷新列表',async()=>{
- const original={id:'task',status:'todo',type:'ticket',version:7,title:'工单',priority:'normal',project_id:'p',customer_id:'a',description:'',deliverable:'',acceptance_criteria:'',allowed_actions:['edit']}
+it.each(['development','ticket','bug','requirement','document'])('进行中的 %s 可独立更正项目和客户，保存后同步最近选择并刷新列表',async(type)=>{
+ const original={id:'task',status:'in_progress',type,version:7,title:'任务',priority:'normal',project_id:'p',customer_id:'a',description:'',deliverable:'',acceptance_criteria:'',allowed_actions:['edit']}
  const changed=vi.fn()
  const detail=mount(TaskDetail,{id:'task',onChanged:changed})
  await flush()
