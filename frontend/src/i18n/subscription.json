@@ -2,6 +2,8 @@
   "内网 HTTP 不加密。只在可信内网继续，把 Codex 显示的本机公钥指纹输入下方，不要从这个网页复制。": "Private-network HTTP is not encrypted. Continue only on a trusted network. Enter the local key fingerprint shown in Codex, not a value copied from this page.",
   "Codex 显示的本机公钥指纹": "Local public-key fingerprint shown in Codex",
   "允许使用此 Mac 的系统身份验证在 Codex 插件内确认操作。未委托直接操作的事项仍须逐次验证。": "Allow macOS identity verification for approvals inside the Codex plugin. Actions without direct delegation still require individual verification.",
+  "直接发布和修改任务": "Publish and edit tasks directly",
+  "允许 Codex 直接发布草稿和修改任务（可选）。仅限本人有权管理的任务，无需逐次确认。": "Allow Codex to publish drafts and edit tasks you can manage without further confirmation (optional).",
   "直接验收和确认 AI 执行": "Accept deliveries and authorize AI directly",
   "允许 Codex 直接验收和确认 AI 执行，无需逐次点击或输入。仅限本人有权操作的任务，未提供执行说明时沿用已有说明或按任务要求生成。": "Allow Codex to accept deliveries and authorize AI execution directly without additional clicks or input. Only your eligible tasks are included. Existing instructions or the task requirements are used by default.",
   "全选（任务操作、当前及未来项目）": "Select all task actions and current and future projects",

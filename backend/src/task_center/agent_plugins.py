@@ -14,7 +14,7 @@ CLIENTS = {'codex.zip': 'codex', 'claude.mcpb': 'claude',
            'codebuddy-ide.zip': 'codebuddy-ide', 'codebuddy.zip': 'codebuddy', 'cursor.zip': 'cursor'}
 LABELS = {'codex': 'Codex', 'claude': 'Claude Desktop', 'codebuddy-ide': 'CodeBuddy IDE',
           'codebuddy': 'CodeBuddy Code CLI', 'cursor': 'Cursor（实验性本地 MCP）'}
-VERSION = '2.1.7'
+VERSION = '2.1.8'
 
 
 def plugin_origin(base_url: str) -> str:

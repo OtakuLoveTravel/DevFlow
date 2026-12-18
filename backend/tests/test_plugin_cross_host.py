@@ -44,9 +44,9 @@ async def test_discovery_matches_connection(client, mcp_db, host, execute):
         assert ('reserve_codex_successor' in tools) == relay
         assert 'authorize_relay' in TOOL_SCHEMAS['create_task_intent']['properties']['action']['enum']
         uri = str(tools['get_workbench'].meta['ui']['resourceUri'])
-        assert uri.endswith('-r217')
-        for suffix in ('', '-r211', '-r212', '-r213', '-r214', '-r215', '-r216', '-r217'):
-            html = (await session.read_resource(uri.removesuffix('-r217') + suffix)).contents[0].text
+        assert uri.endswith('-r218')
+        for suffix in ('', '-r211', '-r212', '-r213', '-r214', '-r215', '-r216', '-r217', '-r218'):
+            html = (await session.read_resource(uri.removesuffix('-r218') + suffix)).contents[0].text
             assert "version:'" + VERSION + "'" in html
             config = json.loads(html.split('const config=', 1)[1].splitlines()[0])
             assert ('claim_codex_relay' in config['tools']) == relay

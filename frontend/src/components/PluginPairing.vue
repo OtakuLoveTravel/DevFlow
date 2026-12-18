@@ -10,7 +10,7 @@ const store=useWorkspace()
 type Grant={client:PluginClient;user_code:string;status:'pending'|'approved'|'denied'|'expired'|'connected';expires_in:number;native_approval?:boolean;native_approval_fingerprint?:string}
 const grant=ref<Grant>()
 const projects=ref<string[]>(store.projectId?[store.projectId]:[])
-const allAccess=ref(false),canDecide=ref(false)
+const allAccess=ref(false),canDecide=ref(false),canAuthor=ref(false)
 const canDispatch=ref(false),canWork=ref(false),canReadWorkspace=ref(false)
 const canCreate=ref(false),confirmed=ref(false),trustHttp=ref(false),canConfirmNatively=ref(false)
 const localFingerprint=ref('')
@@ -67,8 +67,9 @@ async function decide(action:'approve'|'deny'){
     ? {all_projects:true,project_ids:[],can_create:true,can_dispatch:true,can_work:true}
     : {project_ids:[...projects.value],can_create:canCreate.value,can_dispatch:canDispatch.value,can_work:canWork.value}
   const native=grant.value?.native_approval===true&&canConfirmNatively.value
+  const author=grant.value?.client==='codex' && (allAccess.value||canWork.value) && canAuthor.value
   const direct=grant.value?.client==='codex' && (allAccess.value || (canWork.value && canDecide.value))
-  const payload=action==='approve'?{...selection,...(direct?{can_decide:true}:{}),can_read_workspace:canReadWorkspace.value,can_confirm_natively:native,
+  const payload=action==='approve'?{...selection,...(author?{can_author:true}:{}),...(direct?{can_decide:true}:{}),can_read_workspace:canReadWorkspace.value,can_confirm_natively:native,
     trust_http:http?trustHttp.value:native&&nativeHttp,
     ...(native&&nativeHttp?{native_approval_fingerprint:fingerprint.value}:{})}:{}
   try{
@@ -115,8 +116,12 @@ onMounted(inspect)
         <template v-if="!allAccess">
         <label><input type="checkbox" v-model="canCreate">{{ t('同时允许创建任务草稿（可选）') }}</label>
         <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canDispatch">{{ t('允许派发到已授权设备（可选）。仍需本人确认任务 AI 授权，并启用本机执行订阅。') }}</label>
-        <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canWork" @change="canDecide=false;confirmed=false">{{ t('允许在此对话处理任务（可选）') }}</label>
+        <label v-if="grant.client!=='cursor'"><input type="checkbox" v-model="canWork" @change="canDecide=false;canAuthor=false;confirmed=false">{{ t('允许在此对话处理任务（可选）') }}</label>
         </template>
+        <label v-if="grant.client==='codex'&&(allAccess||canWork)">
+          <input type="checkbox" v-model="canAuthor" @change="confirmed=false">
+          {{ t('允许 Codex 直接发布草稿和修改任务（可选）。仅限本人有权管理的任务，无需逐次确认。') }}
+        </label>
         <label v-if="grant.client==='codex'&&(allAccess||canWork)">
           <input type="checkbox" :checked="allAccess||canDecide" :disabled="allAccess" @change="canDecide=!canDecide;confirmed=false">
           {{ t('允许 Codex 直接验收和确认 AI 执行，无需逐次点击或输入。仅限本人有权操作的任务，未提供执行说明时沿用已有说明或按任务要求生成。') }}

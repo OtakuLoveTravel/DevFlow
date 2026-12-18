@@ -142,7 +142,9 @@ class TaskService:
         self.db, self.actor = db, actor
         self.file_authorizer=file_authorizer
         self.member_operations=bool(member_operations)
-        if self.member_operations and (not actor.agent_id or "tasks:manage" not in actor.scopes):
+        self.author_only = member_operations == 'author'
+        required = 'workbench:author' if self.author_only else 'tasks:manage'
+        if self.member_operations and (not actor.agent_id or required not in actor.scopes):
             raise AppError("FORBIDDEN","任务管理需要独立tasks:manage授权",403)
         self._view_cache=None
 
@@ -886,6 +888,8 @@ class TaskService:
         finally:self.db.info['defer_commit']=previous
 
     def action(self,task_id,action,data, *, model_submission=False, relay=None):
+        if self.author_only and action != 'publish':
+            raise AppError('FORBIDDEN','仅授权编辑和发布',403)
         if self.member_operations and action not in {'publish','start','accept'}:
             raise AppError('FORBIDDEN','此任务管理入口不支持该动作',403)
         self.write_lock()

@@ -328,3 +328,58 @@ def test_codex_delegated_decisions(client, mcp_db, paired):
     with pytest.raises(AppError) as revoked:
         dispatch(token, tool, review)
     assert revoked.value.code == 'FORBIDDEN'
+
+
+def test_codex_author_opt_in(client, mcp_db, paired):
+    from test_mcp import new_draft
+    from task_center.entrypoints.mcp.service import authenticate, tool_visible
+    old, headers = paired
+    task = new_draft(mcp_db, human_confirm=False, assignee_id='alice')
+    args = dict(task_id=task['id'], expected_version=task['version'], request_id='publish')
+    for tool in ('publish_task','edit_task'):
+        with pytest.raises(AppError) as denied:
+            dispatch(old, tool, {**args, **({'patch':{'title':'修改标题'}} if tool=='edit_task' else {})})
+        assert denied.value.code == 'FORBIDDEN'
+    path, data, _ = start(client)
+    approval = dict(APPROVAL, can_author=True, can_work=True)
+    other, _, _ = start(client, 'claude')
+    assert client.post(other+'/approve', headers=headers, json=approval).status_code == 403
+    assert client.post(path+'/approve', headers=headers, json=dict(approval,can_work=False)).status_code == 422
+    assert client.post(path+'/approve', headers=headers, json=approval).status_code == 200
+    token = poll(client, data)['token']
+    with mcp_db['factory']() as db:
+        key, _ = authenticate(db, token)
+        assert 'tasks:manage' not in key.scopes
+        assert all(tool_visible(t,key) for t in ('publish_task','edit_task'))
+        assert not any(tool_visible(t,key) for t in ('start_task','complete_task','list_tasks','apply_task_decision'))
+    assert {'edit_task','publish_task'} <= set(get_task(token,task)['allowed_actions'])
+    result = dispatch(token,'publish_task',args)
+    assert result['data']['status']=='todo' and not result['data']['ai_execution_confirmed']
+    assert dispatch(token,'publish_task',args)==result
+    edit=dict(args,request_id='edit',patch={'title':'修改后的标题'})
+    with pytest.raises(AppError) as stale:
+        dispatch(token,'edit_task',edit)
+    assert stale.value.code=='VERSION_CONFLICT'
+    edit['expected_version']=result['data']['version']
+    edited=dispatch(token,'edit_task',edit)
+    assert edited['data']['title']=='修改后的标题'
+    assert dispatch(token,'edit_task',edit)==edited
+    with pytest.raises(AppError) as denied:
+        dispatch(token,'start_task',dict(args,request_id='start',expected_version=edited['data']['version']))
+    assert denied.value.code=='FORBIDDEN'
+
+
+def test_enable_author_on_existing_codex_keeps_other_scopes(paired,mcp_db):
+    from task_center.entrypoints.mcp.service import authenticate, enable_codex_author, tool_visible
+    token, _ = paired
+    with mcp_db['factory']() as db:
+        key, actor = authenticate(db,token)
+        previous = set(key.scopes)
+        with pytest.raises(AppError):
+            enable_codex_author(db,actor,key.id,previous)
+        with pytest.raises(AppError):
+            enable_codex_author(db,mcp_db['admin'],key.id,previous)
+        enable_codex_author(db,mcp_db['alice'],key.id,previous)
+        key, _ = authenticate(db,token)
+        assert set(key.scopes)==previous | {'workbench:author'}
+        assert tool_visible('publish_task',key) and tool_visible('edit_task',key)

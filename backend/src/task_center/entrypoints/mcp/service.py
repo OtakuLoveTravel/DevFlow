@@ -95,11 +95,31 @@ def load_extensions():
         _loaded = True
 
 
+AUTHOR_TOOLS = {'publish_task', 'edit_task'}
+
+
+def _codex_pair(key):
+    return key.id.startswith('pair_') and key.created_by == key.user_id and codex_relay.paired(key)
+
+
+def _author(key):
+    return 'workbench:author' in key.scopes and _codex_pair(key)
+
+
+def _author_read(db, key, actor, task_id):
+    if not _author(key):
+        return False
+    task = db.get(Task, task_id)
+    return bool(task and task.project_id in actor.project_ids and
+                TaskService(db, actor, member_operations='author').manages(task))
+
+
 def tool_visible(name, credential):
     scopes = credential.scopes
+    if name in AUTHOR_TOOLS and _author(credential):
+        return True
     if name == 'apply_task_decision':
-        return (credential.id.startswith('pair_') and credential.created_by == credential.user_id
-                and codex_relay.paired(credential) and 'workbench:decide' in scopes)
+        return _codex_pair(credential) and 'workbench:decide' in scopes
     if name in ('preview_selected_task_drafts','create_batch_publish_intent'):
         from task_center.feature08 import grants
         return not credential.id.startswith('oauth_') and grants(credential)
@@ -301,7 +321,7 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
         if actor.id != user.id or not (devices.EXECUTE | {'workbench:read','workbench:execute'}) <= set(scopes):
             raise AppError('FORBIDDEN', '交互执行须本人配对授权', 403)
     if paired and interactive and name == 'DevFlow · codex' and oauth_expiry is None:
-        allowed_scopes = allowed_scopes | {'workbench:decide'}
+        allowed_scopes = allowed_scopes | {'workbench:decide', 'workbench:author'}
     if workspace_read and actor.id == user.id and oauth_expiry is None:
         allowed_scopes = allowed_scopes | {WORKSPACE_READ}
     if not name or len(name) > 100 or not scopes or not set(scopes) <= allowed_scopes:
@@ -355,6 +375,26 @@ def credential_public(credential) -> dict:
     return {**{key: getattr(credential, key) for key in ['id', 'name', 'user_id', 'project_ids', 'all_projects', 'scopes', 'task_types', 'source_file_ids', 'active', 'expires_at', 'created_at']},'permanent':credential.expires_at is None}
 
 
+def enable_codex_author(db, actor, credential_id, expected_scopes):
+    """本人明确委托已配对的 Codex 直接发布和编辑，保留其他授权。"""
+    TaskService(db, actor).write_lock()
+    actor = human_credential_actor(db, actor)
+    key = db.get(AgentCredential, credential_id, populate_existing=True)
+    if not key or key.user_id != actor.id or not _codex_pair(key):
+        raise AppError('FORBIDDEN', '仅限本人已配对的 Codex', 403)
+    if not key.active or credential_expired(key):
+        raise AppError('CREDENTIAL_EXPIRED', '配对已失效', 409)
+    if set(expected_scopes) != set(key.scopes) or _author(key):
+        raise AppError('VERSION_CONFLICT', '权限已改变', 409)
+    devices.check_interactive_device(db, key)
+    previous = list(key.scopes)
+    key.scopes = [*previous, 'workbench:author']
+    db.add(AuditEvent(actor_id=actor.id, action='agent.credential.scopes', details={
+        'credential_id':key.id, 'previous_scopes':previous, 'scopes':key.scopes}))
+    db.commit()
+    return credential_public(key)
+
+
 def authorize_all_projects(db, actor, credential_id, expected_projects):
     """将本人自建的独立凭证改为动态范围，不更换令牌或修改操作权限。"""
     TaskService(db, actor).write_lock()
@@ -402,13 +442,15 @@ def update_credential_scopes(db, actor, credential_id, data):
 
 
 def scoped_member_task(db, credential, actor, task_id, operation=None):
-    ensure_scope(credential,'tasks:manage')
+    author = _author(credential) and operation in (None, 'publish', 'edit')
+    if not author:
+        ensure_scope(credential,'tasks:manage')
     ensure_scope(credential,'tasks:read')
-    service=TaskService(db,actor,member_operations=True)
+    service=TaskService(db,actor,member_operations='author' if author else True)
     task=db.get(Task,task_id)
     if not task or task.project_id not in actor.project_ids or task.project_id not in credential.project_ids or credential.task_types and task.type not in credential.task_types or not service.can_access(task):
         raise AppError('NOT_FOUND','任务不存在或未授权',404)
-    if operation in ('publish','edit'):
+    if author or operation in ('publish','edit'):
         allowed=service.manages(task)
     elif operation=='accept':
         allowed=service.manages(task) or task.acceptor_id==actor.id
@@ -424,12 +466,15 @@ def member_task_actions(service, task):
     actions=[]
     if service.manages(task) and task.status=='draft':actions.append('publish_task')
     if service.manages(task) and task.status not in ('accepted','cancelled'):actions.append('edit_task')
+    if service.author_only:return actions
     if service.can_access(task,True) and task.assignee_id and task.status=='todo':actions.append('start_task')
     if (service.manages(task) or task.acceptor_id==service.actor.id) and task.status=='pending_review':actions.append('complete_task')
     return actions
 
 
 def has_tool_scope(credential, name):
+    if name in AUTHOR_TOOLS and _author(credential):
+        return True
     if name in ('preview_selected_task_drafts','create_batch_publish_intent'):
         return tool_visible(name,credential)
     return TOOL_SCOPE[name] in credential.scopes or (name in WORKSPACE_FLOW and WORKSPACE_READ in credential.scopes)
@@ -636,7 +681,12 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                 if hasattr(extension, 'check_access'):
                     extension.check_access(db, credential, actor, name, args)
             elif not (name == 'get_team_flow' and WORKSPACE_READ in credential.scopes):
-                _check_replay_access(db, credential, actor, args, draft_creation=name in ('create_task','draft_tasks'),member_operation=MEMBER_TOOLS.get(name),member_read=name == 'get_team_flow' or (name in ('get_task','list_task_events') and 'tasks:manage' in credential.scopes))
+                member_read = (name == 'get_team_flow' or
+                               (name == 'get_task' and _author_read(db, credential, actor, args['task_id'])) or
+                               (name in ('get_task','list_task_events') and 'tasks:manage' in credential.scopes))
+                _check_replay_access(db, credential, actor, args,
+                                     draft_creation=name in ('create_task','draft_tasks'),
+                                     member_operation=MEMBER_TOOLS.get(name), member_read=member_read)
             if write and name not in MEMBER_TOOLS and name != "apply_task_decision" and args.get("task_id"):
                 task=db.get(Task,args["task_id"])
                 if task and (not agent_executable(task) or db.get(Project,task.project_id).status=="paused"):raise AppError("AGENT_EXECUTION_FORBIDDEN","远程处理任务须由人员操作",403)
@@ -744,6 +794,8 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
         from task_center.workbench import form_options
         return form_options(db, credential, actor, a['project_id'])
     delegated=name in MEMBER_TOOLS or name=='list_tasks' or name in ('get_task','list_task_events') and 'tasks:manage' in credential.scopes
+    if (name in AUTHOR_TOOLS and _author(credential)) or (name == 'get_task' and _author_read(db,credential,actor,a['task_id'])):
+        delegated = 'author'
     service = TaskService(db, actor, file_authorizer=lambda file: bool(authorized_file(db, credential, actor, file.id, draft_creation=name in ('create_task','draft_tasks'))),member_operations=delegated)
     if name=='list_tasks':
         ensure_scope(credential,'tasks:read')

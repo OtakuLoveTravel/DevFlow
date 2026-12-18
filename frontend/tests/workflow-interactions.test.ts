@@ -861,6 +861,24 @@ it('自动执行入口只读预览，选择且生成后才有启用指令，变�
  app.unmount()
 })
 
+it('Codex 单独勾选直接发布和编辑权限',async()=>{
+ vi.stubGlobal('location',new URL('http://192.168.0.12:18016'))
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json(pairing))
+ const {state,app}=mount(PluginPairing,{device:'test'},'member',store=>{store.projectId='p'})
+ await flush()
+ expect(state.canAuthor).toBe(false)
+ state.canWork=true
+ state.canAuthor=true
+ state.confirmed=true
+ state.trustHttp=true
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json({status:'approved'}))
+ await state.decide('approve')
+ const payload=JSON.parse(String(writes()[0]![1]?.body))
+ expect(payload.can_author).toBe(true)
+ expect(payload.can_decide).toBeUndefined()
+ app.unmount()
+})
+
 it('Codex 全选动态覆盖新增项目，保留本人核对和手工选择',async()=>{
  vi.stubGlobal('location',new URL('http://192.168.0.12:18016'))
  vi.mocked(fetch).mockResolvedValueOnce(Response.json(pairing))
