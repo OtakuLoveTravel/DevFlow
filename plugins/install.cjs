@@ -63,10 +63,13 @@ function compareVersion(a,b) {
   const parts = b.split('.').map(Number)
   return a.split('.').map((v,i)=> Number(v) - parts[i]).find(n=>n!==0) || 0
 }
-// Only these two paths were absent in earlier signed releases.
+// Some older installers omitted both signed native approval files.
+const nativeApproval = ['plugins/devflow/approval.cjs','plugins/devflow/NativeApproval.swift']
 const additions = ['plugins/devflow/upload.cjs','plugins/devflow/skills/devflow/references/delivery-review.md']
 function installedNames(names,state) {
-  return names.filter(n=>!additions.includes(n) || Object.hasOwn(state.hashes,n))
+  const nativeCount = nativeApproval.filter(n=>Object.hasOwn(state.hashes,n)).length
+  check(nativeCount === 0 || nativeCount === nativeApproval.length, '原生确认文件清单不完整。')
+  return names.filter(n=>!(additions.includes(n) || nativeApproval.includes(n)) || Object.hasOwn(state.hashes,n))
 }
 function priorState(target, platform, names) {
   if (!exists(target)) return null
@@ -243,7 +246,7 @@ function cliRegistration(client, target, old) {
 function install() {
   check(Number(process.versions.node.split('.')[0]) >= 18, '需要 Node.js 18 或更高版本。')
   const prefix = 'plugins/devflow/'
-  const names = [prefix + 'platform.json',prefix + 'bridge.cjs',prefix + 'instructions.md',prefix + 'pairing.cjs',...additions]
+  const names = [prefix + 'platform.json',prefix + 'bridge.cjs',prefix + 'instructions.md',prefix + 'pairing.cjs',...additions,...nativeApproval]
   const platform = parse(collect(__dirname, [names[0]])[names[0]])
   const {client,base_url} = platform
   check(['codex','codebuddy','codebuddy-ide', 'cursor'].includes(client), '未知客户端。')

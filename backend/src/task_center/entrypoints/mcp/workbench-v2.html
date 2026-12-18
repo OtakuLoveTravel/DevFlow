@@ -1374,7 +1374,7 @@ window.addEventListener('message',e=>{
   }
   if(m.method==='ui/resource-teardown'){closePanel();++generation;send({id:m.id,result:{}})}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.8'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.9'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   localize(result.hostContext?.locale||config.locale)
   cap=result.hostCapabilities||{}
   canCall=Boolean(cap.serverTools)

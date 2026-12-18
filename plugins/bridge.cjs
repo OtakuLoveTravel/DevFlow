@@ -11,7 +11,7 @@ const native = require('./approval.cjs')
 const instructions = fs.readFileSync(path.join(__dirname,'instructions.md'),'utf8')
 const supported = ['2025-11-25','2025-06-18','2025-03-26','2024-11-05']
 const capabilities = {tools:{listChanged:true},resources:{listChanged:true}}
-const version = '2.1.8'
+const version = '2.1.9'
 const output = data => console.log(JSON.stringify({jsonrpc:'2.0', ...data}))
 const safeError = error => /^DEVFLOW_[A-Z_0-9]+$/.test(error?.message)
   ? error.message : 'DEVFLOW_CHECK_CONFIG_OR_NETWORK'

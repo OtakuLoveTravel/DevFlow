@@ -49,7 +49,7 @@ def _resource_uri(scopes):
         mode += '-dispatch' if 'tasks:dispatch' in scopes else ''
         mode += '-projects' if 'tasks:read' in scopes else ''
         mode += '-work' if 'workbench:execute' in scopes else ''
-        return f'ui://devflow/workbench/v2/{mode}-r218'
+        return f'ui://devflow/workbench/v2/{mode}-r219'
     return f'ui://devflow/workbench/v1/{mode}'
 
 
@@ -76,9 +76,9 @@ async def _read_resource(ctx, params):
     scopes = set(credential.scopes)
     current = _resource_uri(scopes)
     supported = {current}
-    if current.endswith('-r218'):
-        base = current.removesuffix('-r218')
-        supported.update({base, *(base + suffix for suffix in ('-r211','-r212','-r213','-r214','-r215','-r216','-r217'))})
+    if current.endswith('-r219'):
+        base = current.removesuffix('-r219')
+        supported.update({base, *(base + suffix for suffix in ('-r211','-r212','-r213','-r214','-r215','-r216','-r217','-r218'))})
     if not scopes.intersection({'workbench:read', 'tasks:read'}) or str(params.uri) not in supported:
         raise MCPError(-32002, '工作台资源不存在')
     if 'workbench:read' in scopes:

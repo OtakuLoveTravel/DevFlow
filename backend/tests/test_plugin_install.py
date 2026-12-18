@@ -73,6 +73,8 @@ def test_codex_real_registration_and_upgrade(client_home):
     assert str(target) in (home/'.codex/config.toml').read_text().replace('\\\\', '\\')
     assert (home/'paired').read_text().splitlines() == [str(target/'plugins/devflow')]
     assert not (target/'plugins/devflow/unexpected.cjs').exists()
+    for name in ('approval.cjs', 'NativeApproval.swift'):
+        assert (target/'plugins/devflow'/name).read_bytes() == (home/'download/plugins/devflow'/name).read_bytes()
     run(home)
     instructions = Path('plugins/devflow/instructions.md')
     original = (target/instructions).read_bytes()
