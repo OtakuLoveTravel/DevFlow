@@ -382,7 +382,7 @@
   "完成要求（可选）": "Completion criteria (optional)",
   "验收补充（可选）": "Additional review notes (optional)",
   "可补充怎样核对完成结果": "How should the results be checked?",
-  "修改任务内容后需重新确认AI自主执行。状态、执行人及项目归属仍通过对应操作维护。": "Editing a task requires you to reauthorize AI execution. Use the corresponding actions to change status, assignees or project.",
+  "修改任务内容、项目或客户后需重新确认 AI 自主执行。": "Reauthorize AI execution after changing the task content, project or customer.",
   "保存修改": "Save changes",
   "任务详情": "Task details",
   "关闭 ✕": "Close ✕",

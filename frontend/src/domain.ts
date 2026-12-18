@@ -102,6 +102,7 @@ export function taskFieldDefinitions(type:string,fields:Row={}):{key:string;labe
 }
 export function editableTaskPatch(original:Row,edited:Row):Row{
  const published=['title','type','priority','customer_id','description','acceptance_criteria','deliverable','due_date']
+ if(original.type==='ticket')published.push('project_id')
  const allowed=original.status&&original.status!=='draft'?published:['execution_mode','owner_ids','customer_id','title','type','priority','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','estimated_minutes','start_date','due_date','test_date','review_date','release_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','template_file_ids','milestone_id','recommendation_id']
  return Object.fromEntries(allowed.filter(key=>Object.hasOwn(edited,key)&&JSON.stringify(original[key]??null)!==JSON.stringify(edited[key]??null)).map(key=>[key,edited[key]]))
 }

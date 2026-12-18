@@ -759,6 +759,37 @@ class TaskService:
                         seen.add(cur);pending.extend(self.db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id==cur)))
                 self.db.add(model(task_id=task.id,**{field:ident}))
 
+    def _validate_ticket_move(self, task: Task, data: dict) -> None:
+        project_id = data['project_id']
+        if not isinstance(project_id, str) or not project_id.strip():
+            raise AppError('VALIDATION_ERROR', '请选择所属项目')
+        if not self.can_create_tasks(project_id):
+            raise AppError('FORBIDDEN', '无项目任务创建权限', 403)
+
+        # 在目标项目复核既有分工，版本检查通过前不修改原工单。
+        target = Task(project_id=project_id, owner_team_id=task.owner_team_id, status=task.status,
+                      assignee_id=task.assignee_id, acceptor_id=task.acceptor_id, customer_id=task.customer_id)
+        self._members(target, data)
+        members = set(self.db.scalars(select(ProjectMember.user_id).where(ProjectMember.project_id == project_id)))
+        collaborators = self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id == task.id))
+        if not members.issuperset(collaborators):
+            raise AppError('VALIDATION_ERROR', '共同执行人必须是有效项目成员')
+        if 'owner_ids' not in data:
+            missing = set(self.owner_ids(task)) - members
+            # 沿用建单时对管理员和只读创建人的默认负责人例外。
+            if task.created_by in missing and (self.viewer_author(task) or
+                                               self.db.get(User, task.created_by).role == 'admin'):
+                missing.remove(task.created_by)
+            if missing:
+                raise AppError('VALIDATION_ERROR', '任务负责人必须是有效项目成员')
+
+        dependency = select(TaskDependency.id).where(or_(
+            TaskDependency.task_id == task.id, TaskDependency.depends_on_id == task.id))
+        link = select(TaskLink.task_id).where(or_(
+            TaskLink.task_id == task.id, TaskLink.source_task_id == task.id))
+        if task.milestone_id or self.db.scalar(dependency) or self.db.scalar(link):
+            raise AppError('VALIDATION_ERROR', '工单已有里程碑、任务依赖或关联任务，无法跨项目移动')
+
     def update_task(self,task_id,data):
         self.write_lock()
         task=self._load(task_id,write=self.actor.role!='viewer')
@@ -784,6 +815,8 @@ class TaskService:
                 if not (self.manages(task) or author):raise AppError('FORBIDDEN','无任务编辑权限',403)
                 if task.status in ('accepted','cancelled'):raise AppError('INVALID_TRANSITION','已关闭任务不能通过通用编辑修改',409)
                 permitted={'title','type','priority','customer_id','description','acceptance_criteria','deliverable','due_date'}
+                if task.type == 'ticket' and not self.actor.agent_id:
+                    permitted.add('project_id')
         illegal=set(data)-permitted-{'expected_version','owner_ids','collaborator_ids','dependency_ids','template_file_ids','source_file_ids'}
         if illegal:raise AppError('VALIDATION_ERROR','不允许修改字段',details={'fields':sorted(illegal)})
         if task.status!='draft' and ('collaborator_ids' in data or 'dependency_ids' in data):raise AppError('FORBIDDEN','不能修改已发布任务的协作范围',403)
@@ -794,18 +827,25 @@ class TaskService:
             current=self.task_dict(task)
             changed=[k for k,v in data.items() if k!='expected_version' and current.get(k)!=v]
             if meta and ((self.actor.agent_id and not self.member_operations) or self.db.info.get('draft_write_source') in ('model','conversation_context')) and set(changed)&set(meta.locked_fields):raise AppError('FIELD_LOCKED','不能覆盖已人工确认的草稿字段',409,{'fields':sorted(set(changed)&set(meta.locked_fields))})
-        self._members(task,data,editing=True)
+        moving = data.get('project_id', task.project_id) != task.project_id
+        if moving:
+            self._validate_ticket_move(task, data)
+        else:
+            self._members(task,data,editing=True)
         values={k:v for k,v in data.items() if k in permitted}
-        scope_fields={'assignee_id','collaborator_ids','title','type','customer_id','description','acceptance_criteria','deliverable','dependency_ids','source_file_ids','template_file_ids','fields','require_file'}
+        if moving:
+            values['recommendation_id'] = None
+        scope_fields={'project_id','assignee_id','collaborator_ids','title','type','customer_id','description','acceptance_criteria','deliverable','dependency_ids','source_file_ids','template_file_ids','fields','require_file'}
         previous=self.task_dict(task)
         scope_changed=any(key in data and data[key]!=previous.get(key) for key in scope_fields)
         if self.actor.agent_id and not self.member_operations and scope_changed:raise AppError('FORBIDDEN','Agent不能改写已确认的执行范围，请由人员编辑后重新确认',403)
-        invalidate_ai=bool(task.ai_confirmations) and (scope_changed or values.get('execution_mode')=='remote')
+        invalidate_ai = bool(task.ai_confirmations or task.ai_execution_confirmed) and (
+            scope_changed or values.get('execution_mode') == 'remote')
         if invalidate_ai:values.update(ai_execution_confirmed=False,ai_confirmed_by=None,ai_confirmed_at=None)
         if task.status!='draft' and data.get('due_date') and task.start_date and data['due_date']<task.start_date:raise AppError('VALIDATION_ERROR','截止日期不能早于任务开始日期')
         old_due=task.due_date
         self._mutate(task,data.get('expected_version'),values)
-        if invalidate_ai:
+        if invalidate_ai or moving:
             from task_center.entrypoints.mcp.models import TaskLease
             for lease in self.db.scalars(select(TaskLease).where(TaskLease.task_id==task.id)):lease.active=False
         if task.status!='draft' and old_due!=task.due_date:

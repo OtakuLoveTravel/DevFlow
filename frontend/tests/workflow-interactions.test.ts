@@ -297,6 +297,33 @@ it('任务中心行内编辑进入同一任务并打开编辑弹窗，普通行�
 
 it('正式任务编辑只提交允许的内容字段，不夹带状态、归属或AI授权',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'todo',version:7,allowed_actions:['edit'],title:'旧标题',description:'旧说明',ai_execution_confirmed:true,ai_instructions:'原AI说明'};await state.saveEdit({title:'新标题',description:'新说明',due_date:'2026-12-20',status:'accepted',assignee_id:'v',owner_ids:['v'],project_id:'q',execution_mode:'remote',fields:{agent_execution_allowed:true},ai_execution_confirmed:true,ai_instructions:'绕过确认'});const requests=writes();expect(requests).toHaveLength(1);expect(requests[0]![0]).toBe('/api/v1/tasks/task');expect(JSON.parse(String(requests[0]![1]!.body))).toEqual({title:'新标题',description:'新说明',due_date:'2026-12-20',expected_version:7});app.unmount()})
 
+it('已发工单可独立更正项目和客户，保存后同步最近选择并刷新列表',async()=>{
+ const original={id:'task',status:'todo',type:'ticket',version:7,title:'工单',priority:'normal',project_id:'p',customer_id:'a',description:'',deliverable:'',acceptance_criteria:'',allowed_actions:['edit']}
+ const changed=vi.fn()
+ const detail=mount(TaskDetail,{id:'task',onChanged:changed})
+ await flush()
+ detail.state.task=original
+ detail.store.recentTaskChoices=[{id:'task',project_id:'p',customer_id:'a'}]
+ let saved:any
+ const editor=mount(TaskContentForm,{initial:original,onSave:(row:any)=>saved=row})
+ const {form,submit}=editor.state
+ expect(form).toMatchObject({project_id:'p',customer_id:'a'})
+ form.customer_id=undefined
+ submit()
+ expect(saved.customer_id).toBeNull()
+ expect(saved).not.toHaveProperty('project_id')
+ form.customer_id='b'
+ form.project_id='q'
+ await flush()
+ submit()
+ await detail.state.saveEdit(saved)
+ expect(JSON.parse(String(writes()[0]![1]!.body))).toEqual({project_id:'q',customer_id:'b',expected_version:7})
+ expect(detail.store.recentTaskChoices[0]).toMatchObject({project_id:'q',customer_id:'b'})
+ expect(changed).toHaveBeenCalledOnce()
+ editor.app.unmount()
+ detail.app.unmount()
+})
+
 it('AI确认必须有详细说明，不能确认远程任务或无权任务',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'todo',version:7,execution_mode:'standard',allowed_actions:['set_ai_execution'],ai_execution_confirmed:false};state.openAiConfirmation();expect(state.aiDialog).toBe(true);state.aiInstructions='   ';await state.saveAiConfirmation();expect(writes()).toHaveLength(0);expect(state.aiDialog).toBe(true);state.aiDialog=false;state.task.execution_mode='remote';state.openAiConfirmation();expect(state.aiDialog).toBe(false);state.task.execution_mode='standard';state.task.allowed_actions=[];state.openAiConfirmation();expect(state.aiDialog).toBe(false);app.unmount()})
 
 it('AI确认单独提交版本和详细说明，失败保留输入，撤销也走专用接口',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'in_progress',version:7,execution_mode:'standard',allowed_actions:['set_ai_execution'],ai_execution_confirmed:false};state.openAiConfirmation();state.aiInstructions=' 修复扫码登录，保留原登录流程，提交回归测试结果 ';vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({code:'VERSION_CONFLICT',message:'任务已更新'}),{status:409}));await state.saveAiConfirmation();expect(state.aiDialog).toBe(true);expect(state.aiInstructions).toContain('扫码登录');expect(state.task.ai_execution_confirmed).toBe(false);expect(ElMessage.success).not.toHaveBeenCalled();state.task={...state.task,version:8,allowed_actions:['set_ai_execution']};await state.saveAiConfirmation();expect(JSON.parse(String(writes().at(-1)![1]!.body))).toEqual({expected_version:8,ai_execution_confirmed:true,ai_instructions:'修复扫码登录，保留原登录流程，提交回归测试结果'});expect(state.aiDialog).toBe(false);state.task={id:'task',status:'todo',version:9,execution_mode:'standard',allowed_actions:['set_ai_execution'],ai_execution_confirmed:true,ai_instructions:'已有说明'};await state.revokeAiConfirmation();expect(JSON.parse(String(writes().at(-1)![1]!.body))).toEqual({expected_version:9,ai_execution_confirmed:false,ai_instructions:'已有说明'});app.unmount()})
