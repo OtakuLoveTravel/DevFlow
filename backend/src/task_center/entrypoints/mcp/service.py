@@ -161,7 +161,12 @@ def credential_expiry(data, previous=None):
 def _credential_projects(db, credential, user):
     """始终按代表人和发行人的现有授权取交集，永久不等于永远有权。"""
     if credential.all_projects:
-        if credential.created_by != user.id or not user.active or user.must_change_password or user.role == 'viewer':
+        if user.must_change_password or user.role == 'viewer':
+            return set()
+        if credential.id.startswith('pair_') and (credential.created_by != user.id or not user.active):
+            return set()
+        issuer = db.get(User, credential.created_by)
+        if not issuer or issuer.must_change_password or (issuer.id != user.id and issuer.role != 'admin'):
             return set()
         if user.role == 'admin':
             return set(db.scalars(select(Project.id)))
@@ -308,9 +313,12 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
     # itself but cannot turn a normal member into a cross-project administrator.
     memberships = set(db.scalars(select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)).all())
     if not projects:
-        # Resolve once, so later membership grants never widen an existing key.
+        # 普通凭证留空即动态全部。配对和 OAuth 仍按各自的授权流程决定范围。
+        standalone = not paired and not interactive and oauth_expiry is None and not workspace_read
+        if standalone:
+            all_projects = True
         projects = sorted(allowed if user.role in ('admin','organization_admin') else allowed & memberships)
-        if not projects:
+        if not projects and not standalone:
             raise AppError('FORBIDDEN', '代表成员暂无可授权的项目', 403)
     if user.role not in ('admin', 'organization_admin') and not set(projects) <= memberships:
         raise AppError('FORBIDDEN', '代表成员没有所选项目权限', 403)
@@ -411,7 +419,9 @@ def ensure_scope(credential, scope):
 
 def scoped_task(db, credential, actor, task_id, write=False, require_confirmation=True):
     task = db.get(Task, task_id)
-    if not task or task.project_id not in credential.project_ids or not personally_assigned_task(db, actor, task) or (require_confirmation and not ai_execution_ready(task, actor.id, credential.id)):
+    # 设备派发也会直接加载凭证，动态范围以本次鉴权后的项目为准。
+    projects = actor.project_ids if credential.all_projects else credential.project_ids
+    if not task or task.project_id not in projects or not personally_assigned_task(db, actor, task) or (require_confirmation and not ai_execution_ready(task, actor.id, credential.id)):
         raise AppError('NOT_FOUND', '任务不存在或未授权', 404)
     if credential.task_types and task.type not in credential.task_types:
         raise AppError('NOT_FOUND', '任务不存在或未授权', 404)

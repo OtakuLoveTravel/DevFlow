@@ -7,7 +7,7 @@ vi.mock('element-plus',()=>({ElMessage:{success:vi.fn(),error:vi.fn(),info:vi.fn
 type Node={children:Node[];parent?:Node}
 const renderer=createRenderer<Node,Node>({createElement:()=>({children:[]}),createText:()=>({children:[]}),createComment:()=>({children:[]}),setText:()=>{},setElementText:()=>{},parentNode:n=>n.parent||null,nextSibling:()=>null,insert:(n,p)=>{n.parent=p;p.children.push(n)},remove:()=>{},patchProp:()=>{}})
 const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();await nextTick()}
-function mount(role='member'){const pinia=createPinia(),store=useWorkspace(pinia);store.user={id:'u',role};store.users=[{id:'u',name:'本人'},{id:'v',name:'其他人'}];store.projects=[{id:'p',name:'授权项目'}];const app=renderer.createApp({...SettingsPanel,render:()=>h('div')});app.use(pinia);app.provide(ssrContextKey,{modules:new Set()});app.directive('loading',{});app.mount({children:[]});return {app,state:(app as any)._instance.setupState}}
+function mount(role='member',issueFor?:{projectId:string}){const pinia=createPinia(),store=useWorkspace(pinia);store.user={id:'u',role};store.users=[{id:'u',name:'本人'},{id:'v',name:'其他人'}];store.projects=[{id:'p',name:'授权项目'}];const app=renderer.createApp({...SettingsPanel,render:()=>h('div')},{issueFor});app.use(pinia);app.provide(ssrContextKey,{modules:new Set()});app.directive('loading',{});app.mount({children:[]});return {app,state:(app as any)._instance.setupState}}
 beforeEach(()=>vi.stubGlobal('fetch',vi.fn(async()=>new Response('[]'))))
 afterEach(()=>vi.unstubAllGlobals())
 it('普通成员仅显示代表自己的凭证，包括管理员代建凭证',async()=>{const {app,state}=mount();await flush();state.credentials=[{id:'own',user_id:'u',created_by:'u'},{id:'delegated',user_id:'u',created_by:'admin'},{id:'other',user_id:'v',created_by:'u'}];expect(state.filteredCredentials.map((r:any)=>r.id)).toEqual(['own','delegated']);expect(state.credentialMembers.map((r:any)=>r.id)).toEqual(['u']);app.unmount()})
@@ -23,5 +23,15 @@ it('留空授权项目时由服务端按代表成员的权限确定范围',async
  await state.saveCredential()
  const request=vi.mocked(fetch).mock.calls.find(([,o])=>o?.method==='POST')!
  expect(JSON.parse(String(request[1]!.body))).toMatchObject({user_id:'v',project_ids:[]})
+ app.unmount()
+})
+
+it('从工作台指定项目进入时也默认留空',async()=>{
+ const {app,state}=mount('member',{projectId:'p'})
+ await flush()
+ expect(state.credentialDialog).toBe(true)
+ expect(state.credential.project_ids).toEqual([])
+ expect(state.credentialProjects({all_projects:true,project_ids:['p']})).toBe('全部项目（含后续新增）')
+ expect(state.credentialProjects({all_projects:false,project_ids:['p']})).toBe('授权项目')
  app.unmount()
 })

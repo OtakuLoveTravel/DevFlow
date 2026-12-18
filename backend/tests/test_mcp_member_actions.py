@@ -222,7 +222,7 @@ def test_member_management_discovery_marks_mutations_as_writes(mcp_db):
 
 
 @pytest.mark.parametrize('scope', [{}, {'project_ids':[]}])
-def test_default_projects_only_include_current_authorized_memberships(mcp_db,scope):
+def test_default_projects_follow_membership_changes(mcp_db,scope):
     from task_center.entrypoints.mcp.service import issue_credential, authenticate
     from task_center.models import ProjectMember
     from task_center.core.security import Principal
@@ -230,13 +230,44 @@ def test_default_projects_only_include_current_authorized_memberships(mcp_db,sco
     with mcp_db['factory']() as db:
         args={'user_id':'alice','name':'测试','scopes':['tasks:read'],**scope}
         member=Principal('alice','member','成员甲')
-        for actor in [member,mcp_db['admin']]:
-            result=issue_credential(db,actor,args)
-            assert result['project_ids']==['p1']
+        dynamic=[issue_credential(db,actor,args) for actor in [member,mcp_db['admin']]]
+        fixed=issue_credential(db,member,{**args,'project_ids':['p1']})
+        assert not fixed['all_projects']
+        assert all(key['all_projects'] and key['project_ids']==['p1'] for key in dynamic)
         with pytest.raises(AppError):
             issue_credential(db,mcp_db['admin'],{**args,'project_ids':['p2']})
         db.add(ProjectMember(project_id='p2',user_id='alice',role='member'))
         db.commit()
-        assert authenticate(db,result['token'])[1].project_ids==['p1']
-        assert issue_credential(db,member,args)['project_ids']==['p1','p2']
+        assert authenticate(db,fixed['token'])[1].project_ids==['p1']
+        for key in dynamic:
+            credential, actor=authenticate(db,key['token'])
+            assert sorted(actor.project_ids)==credential.project_ids==['p1','p2']
+        db.query(ProjectMember).filter_by(project_id='p1',user_id='alice').delete()
+        db.commit()
+        for key in dynamic:
+            assert authenticate(db,key['token'])[1].project_ids==['p2']
+        assert authenticate(db,fixed['token'])[1].project_ids==[]
         assert issue_credential(db,member,{**args,'project_ids':['p2']})['project_ids']==['p2']
+
+
+def test_all_projects_from_empty_membership_includes_new_project(mcp_db):
+    from task_center.entrypoints.mcp.service import issue_credential, authenticate
+    from task_center.models import Project, ProjectMember, User
+
+    with mcp_db['factory']() as db:
+        db.query(ProjectMember).filter_by(user_id='alice').delete()
+        admin = mcp_db['admin']
+        args = dict(user_id='alice', name='全部项目', scopes=['tasks:read'])
+        delegated = issue_credential(db, admin, args)
+        own = issue_credential(db, admin, {**args, 'user_id':'admin'})
+        assert authenticate(db, delegated['token'])[1].project_ids == []
+        db.add(Project(id='future', name='后续新增项目'))
+        db.commit()
+        assert 'future' in authenticate(db, own['token'])[1].project_ids
+        assert authenticate(db, delegated['token'])[1].project_ids == []
+        db.add(ProjectMember(project_id='future', user_id='alice', role='member'))
+        db.commit()
+        assert authenticate(db, delegated['token'])[1].project_ids == ['future']
+        db.get(User, admin.id).role = 'member'
+        db.commit()
+        assert authenticate(db, delegated['token'])[1].project_ids == []
