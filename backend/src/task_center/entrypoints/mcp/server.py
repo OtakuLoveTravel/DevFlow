@@ -49,7 +49,7 @@ def _resource_uri(scopes):
         mode += '-dispatch' if 'tasks:dispatch' in scopes else ''
         mode += '-projects' if 'tasks:read' in scopes else ''
         mode += '-work' if 'workbench:execute' in scopes else ''
-        return f'ui://devflow/workbench/v2/{mode}-r219'
+        return f'ui://devflow/workbench/v2/{mode}-r2110'
     return f'ui://devflow/workbench/v1/{mode}'
 
 
@@ -76,9 +76,9 @@ async def _read_resource(ctx, params):
     scopes = set(credential.scopes)
     current = _resource_uri(scopes)
     supported = {current}
-    if current.endswith('-r219'):
-        base = current.removesuffix('-r219')
-        supported.update({base, *(base + suffix for suffix in ('-r211','-r212','-r213','-r214','-r215','-r216','-r217','-r218'))})
+    if current.endswith('-r2110'):
+        base = current.removesuffix('-r2110')
+        supported.update({base, *(base + suffix for suffix in ('-r211','-r212','-r213','-r214','-r215','-r216','-r217','-r218','-r219'))})
     if not scopes.intersection({'workbench:read', 'tasks:read'}) or str(params.uri) not in supported:
         raise MCPError(-32002, '工作台资源不存在')
     if 'workbench:read' in scopes:
@@ -173,7 +173,15 @@ async def _call_tool(ctx, params):
 
 def get_mcp_server():
     load_extensions()
-    return Server('研发任务中心', version='1.0.0', instructions='只操作明确授权的任务。更新前读取 version；写入传唯一 request_id。执行前领取租约；成果用 submit_result 送验。新增仅产生草稿。已委托的验收和 AI 确认优先使用 apply_task_decision，已委托直接发布和编辑时，按本人明确指令先用 get_task 核对版本与 allowed_actions，再用 publish_task 或 edit_task。其他任务管理需要tasks:manage，且只能行使代表成员已有权限；自动订阅不发布或验收，不自行改派、合并或部署。', on_list_resources=_list_resources, on_read_resource=_read_resource, on_list_tools=_list_tools, on_call_tool=_call_tool, get_tool_input_schema=TOOL_SCHEMAS.get)
+    instructions = (
+        '只操作明确授权的任务。更新前读取 version，写入传唯一 request_id。'
+        '本人已委托且工具可用时，直接用 claim_task_direct 领取、submit_results_batch 批量送验，不再逐项确认。'
+        '单项用 submit_result 送验。新增仅产生草稿。已委托的验收和 AI 执行确认优先使用 apply_task_decision。'
+        '已委托直接发布和编辑时，按本人明确指令先用 get_task 核对版本与 allowed_actions，再用 publish_task 或 edit_task。'
+        '其他任务管理需要 tasks:manage，且只能行使代表成员已有权限。自动订阅不发布或验收，不自行改派、合并或部署。')
+    return Server('研发任务中心', version='1.0.0', instructions=instructions, on_list_resources=_list_resources,
+                  on_read_resource=_read_resource, on_list_tools=_list_tools, on_call_tool=_call_tool,
+                  get_tool_input_schema=TOOL_SCHEMAS.get)
 
 
 class AuthenticatedMCPApp:

@@ -51,6 +51,7 @@ class Approval(Body):
     can_create: bool
     can_dispatch: bool = False
     can_work: bool = False
+    can_claim: bool = False
     can_decide: bool = False
     can_author: bool = False
     can_read_workspace: bool = False
@@ -60,7 +61,7 @@ class Approval(Body):
 
     @model_validator(mode='after')
     def validate_selection(self):
-        if (self.can_decide or self.can_author) and not self.can_work:
+        if (self.can_decide or self.can_author or self.can_claim) and not self.can_work:
             raise ValueError('直接操作需同时授权对话处理')
         if self.all_projects:
             if self.project_ids or not (self.can_create and self.can_dispatch and self.can_work):
@@ -91,6 +92,7 @@ class Grant:
     can_create: bool = False
     can_dispatch: bool = False
     can_work: bool = False
+    can_claim: bool = False
     can_decide: bool = False
     can_author: bool = False
     can_read_workspace: bool = False
@@ -194,7 +196,7 @@ def approve(ident: str, data: Approval, request: Request, actor=Depends(get_prin
         raise AppError('FORBIDDEN', '请选择本人获准访问的项目', 403)
     with _lock:
         grant = _pending(ident, actor)
-        if (data.can_decide or data.can_author) and grant.client != 'codex':
+        if (data.can_decide or data.can_author or data.can_claim) and grant.client != 'codex':
             raise AppError('FORBIDDEN', '仅支持 Codex 配对委托', 403)
         if grant.client == 'cursor' and (data.can_dispatch or data.can_work or data.can_read_workspace):
             raise AppError('FORBIDDEN', 'Cursor 试验版仅支持读取和可选的草稿创建权限', 403)
@@ -218,6 +220,7 @@ def approve(ident: str, data: Approval, request: Request, actor=Depends(get_prin
         grant.can_create = data.can_create
         grant.can_dispatch = data.can_dispatch
         grant.can_work = data.can_work
+        grant.can_claim = data.can_claim
         grant.can_decide = data.can_decide
         grant.can_author = data.can_author
         grant.can_read_workspace = data.can_read_workspace
@@ -253,6 +256,8 @@ def _redeem(db, grant):
         scopes.append('workbench:author')
     if grant.can_decide:
         scopes.append('workbench:decide')
+    if grant.can_claim:
+        scopes.append('workbench:claim')
     if grant.can_work:
         scopes.extend(['workbench:execute', 'tasks:claim', 'tasks:write', 'results:submit', 'files:read', 'files:write'])
     credential = issue_credential(db, actor, dict(name=f'DevFlow · {grant.client}', user_id=actor.id,

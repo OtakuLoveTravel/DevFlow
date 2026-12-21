@@ -26,7 +26,10 @@ from .models import AgentCredential, AgentUpload, IdempotencyRecord, TaskLease, 
 from .tools import TOOL_SCHEMAS, TOOL_DESCRIPTIONS
 
 INTERACTIVE_BLOCKED = {'receive_handoff', 'claim_task', 'update_task', 'change_task_status', 'log_work', 'report_preflight'}
+DIRECT_DELIVERY = {'claim_task_direct', 'submit_results_batch'}
 WORKSPACE_READ = 'workspace:read'
+CODEX_OPTIONAL_SCOPES = {'workbench:claim', 'workbench:decide', 'workbench:author',
+                         'tasks:create', 'tasks:dispatch', WORKSPACE_READ}
 WORKSPACE_FLOW = {'get_team_flow', 'get_node_activity', 'list_flow_events'}
 SCOPES = {WORKSPACE_READ, 'workbench:read', 'tasks:dispatch', 'tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'tasks:manage', 'worklogs:write', 'files:read', 'files:write', 'results:submit', 'recommendations:read'}
 MEMBER_TOOLS = {'publish_task':'publish','edit_task':'edit','start_task':'start','complete_task':'accept'}
@@ -34,6 +37,7 @@ DEVICE_TOOLS = {'device_heartbeat':'tasks:read', 'list_devices':'tasks:read', 'r
                 'cancel_run':'tasks:dispatch', 'report_preflight':'tasks:claim'}
 TOOL_SCOPE = {
     **DEVICE_TOOLS, **dict.fromkeys(codex_relay.TOOLS,'workbench:execute'),
+    **dict.fromkeys(DIRECT_DELIVERY, 'workbench:claim'),
     'apply_task_decision':'workbench:decide',
     'review_delivery':'workbench:execute',
     'get_team_flow': 'tasks:manage',
@@ -51,6 +55,7 @@ TOOL_SCOPE = {
 WRITE_TOOLS = {'apply_task_decision', 'create_task_intent', 'create_task', 'draft_tasks', 'update_task', 'claim_task', 'renew_claim', 'release_claim', 'update_progress', 'change_task_status', 'log_work', 'prepare_upload', 'complete_upload', 'submit_result'}
 WRITE_TOOLS.update(codex_relay.TOOLS - {'get_codex_relay'})
 WRITE_TOOLS.update(MEMBER_TOOLS)
+WRITE_TOOLS.update(DIRECT_DELIVERY)
 WRITE_TOOLS.update(set(DEVICE_TOOLS) - {'list_devices'})
 
 
@@ -116,6 +121,8 @@ def _author_read(db, key, actor, task_id):
 
 def tool_visible(name, credential):
     scopes = credential.scopes
+    if name in DIRECT_DELIVERY:
+        return _codex_pair(credential) and 'workbench:claim' in scopes
     if name in AUTHOR_TOOLS and _author(credential):
         return True
     if name == 'apply_task_decision':
@@ -321,7 +328,7 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
         if actor.id != user.id or not (devices.EXECUTE | {'workbench:read','workbench:execute'}) <= set(scopes):
             raise AppError('FORBIDDEN', '交互执行须本人配对授权', 403)
     if paired and interactive and name == 'DevFlow · codex' and oauth_expiry is None:
-        allowed_scopes = allowed_scopes | {'workbench:decide', 'workbench:author'}
+        allowed_scopes = allowed_scopes | {'workbench:decide', 'workbench:author', 'workbench:claim'}
     if workspace_read and actor.id == user.id and oauth_expiry is None:
         allowed_scopes = allowed_scopes | {WORKSPACE_READ}
     if not name or len(name) > 100 or not scopes or not set(scopes) <= allowed_scopes:
@@ -424,7 +431,8 @@ def update_credential_scopes(db, actor, credential_id, data):
     key=db.get(AgentCredential,credential_id,populate_existing=True)
     if not key or actor.role!='admin' and key.user_id!=actor.id:
         raise AppError('NOT_FOUND','凭证不存在或无管理权限',404)
-    if 'workbench:execute' in key.scopes:
+    interactive = 'workbench:execute' in key.scopes
+    if interactive and (key.user_id != actor.id or not _codex_pair(key)):
         raise AppError('FORBIDDEN', '交互插件调整权限须重新配对', 403)
     if key.id.startswith('oauth_'):
         raise AppError('FORBIDDEN','OAuth 凭证调整权限须重新授权',403)
@@ -432,11 +440,26 @@ def update_credential_scopes(db, actor, credential_id, data):
     if set(data)!={'scopes','expected_scopes'}:raise AppError('VALIDATION_ERROR','仅允许调整scope并提供原scope')
     for name in ['scopes','expected_scopes']:
         if not isinstance(data[name],list) or any(not isinstance(s,str) for s in data[name]):raise AppError('VALIDATION_ERROR','scope须为字符串列表')
-    if not data['scopes'] or not set(data['scopes'])<=(SCOPES - {WORKSPACE_READ} | (set(key.scopes) & {WORKSPACE_READ})):raise AppError('VALIDATION_ERROR','包含无效scope')
     if set(data['expected_scopes'])!=set(key.scopes):raise AppError('VERSION_CONFLICT','权限已改变，请刷新后重试',409)
+    if interactive:
+        changed = set(data['scopes']) ^ set(key.scopes)
+        if not changed or not changed <= CODEX_OPTIONAL_SCOPES:
+            raise AppError('FORBIDDEN', '仅可调整本人 Codex 配对的可选操作权限', 403)
+        if changed.intersection(data['scopes']):
+            devices.check_interactive_device(db, key)
+    elif not data['scopes'] or not set(data['scopes'])<=(SCOPES - {WORKSPACE_READ} | (set(key.scopes) & {WORKSPACE_READ})):
+        raise AppError('VALIDATION_ERROR','包含无效scope')
     previous=list(key.scopes);key.scopes=list(dict.fromkeys(data['scopes']))
-    if set(previous)-set(key.scopes):
-        for lease in db.scalars(select(TaskLease).where(TaskLease.credential_id==key.id,TaskLease.active==True)):lease.active=False
+    removed = set(previous) - set(key.scopes)
+    if removed and (not interactive or 'workbench:claim' in removed):
+        leases = select(TaskLease).where(TaskLease.credential_id==key.id, TaskLease.active)
+        if interactive:
+            # 仅终止这项委托领取的租约，保留逐次确认和接力的独立授权。
+            direct_ids = select(IdempotencyRecord.result['data']['lease_id'].as_string()).where(
+                IdempotencyRecord.credential_id == key.id, IdempotencyRecord.tool == 'claim_task_direct')
+            leases = leases.where(TaskLease.id.in_(direct_ids))
+        for lease in db.scalars(leases):
+            lease.active = False
     db.add(AuditEvent(actor_id=actor.id,action='agent.credential.scopes',details={'credential_id':key.id,'previous_scopes':previous,'scopes':key.scopes}))
     db.commit();return credential_public(key)
 
@@ -645,9 +668,13 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                 db.connection().exec_driver_sql('BEGIN IMMEDIATE')
                 db.info['defer_commit'] = True
             credential, actor = authenticate(db, token, mcp=True)
+            if name in DIRECT_DELIVERY and not tool_visible(name, credential):
+                raise AppError('FORBIDDEN', '未委托此 Codex 连接直接领取和批量送验', 403)
             if not has_tool_scope(credential, name):
                 ensure_scope(credential, TOOL_SCOPE[name])
             if 'workbench:execute' in credential.scopes:
+                if name == 'claim_task' and tool_visible('claim_task_direct', credential):
+                    raise AppError('FORBIDDEN', '已委托直接领取，请使用 claim_task_direct', 403)
                 if name in INTERACTIVE_BLOCKED:
                     raise AppError('FORBIDDEN', '交互执行须通过 start_here 本人确认领取，仅允许回报和送验', 403)
                 if write and name != 'device_heartbeat':
@@ -713,8 +740,12 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                             scoped_task(db, credential, actor, item['id'], require_confirmation=False)
                     if name == 'reserve_codex_successor':
                         return {**previous.result,'data':dict(previous.result['data'],launch=False)}
-                    if name == 'claim_codex_relay':
+                    if name in ('claim_codex_relay', 'claim_task_direct'):
                         valid_lease(db,credential,actor,args['task_id'],previous.result['data']['lease_id'])
+                    if name == 'submit_results_batch':
+                        for item in previous.result['data']['items']:
+                            if item['ok']:
+                                scoped_task(db, credential, actor, item['task_id'], write=True)
                     return previous.result
             if name == 'apply_task_decision':
                 from task_center.workbench import apply_decision
@@ -744,7 +775,70 @@ def validate_arguments(name, args):
         raise AppError('VALIDATION_ERROR', '工具参数无效', details={'errors': [error.message for error in errors[:10]]})
 
 
+def _check_direct_claim(db, task, credential):
+    from task_center.workbench import _blocked_dependencies
+    if not tool_visible('claim_task_direct', credential):
+        raise AppError('FORBIDDEN', '此连接没有直接领取权限', 403)
+    if _blocked_dependencies(db, [task.id]):
+        raise AppError('DEPENDENCY_BLOCKED', '前置任务尚未验收', 409)
+    codex_relay.guard_other_claims(db, task)
+    handoff.guard_claim(db, task, credential, {})
+
+
+def _submit_batch_item(db, credential, actor, item):
+    """每项同一保存点内领取并送验。已持有租约时绝不替换，附件由调用方提前审校。"""
+    task = scoped_task(db, credential, actor, item['task_id'], write=True)
+    if task.version != item['expected_version']:
+        raise AppError('VERSION_CONFLICT', '任务已更新，请刷新后重新核对', 409)
+    if not item['test_evidence'].strip() or not item['delivery_review'].strip():
+        raise AppError('VALIDATION_ERROR', '批量送验须填写验证证据和审校记录')
+    submission = dict(item)
+    if 'lease_id' in item:
+        valid_lease(db, credential, actor, task.id, item['lease_id'])
+        if codex_relay.by_lease(db, item['lease_id']):
+            raise AppError('RELAY_RESERVED', '接力任务须由绑定会话单独送验', 409)
+    else:
+        if item.get('file_ids'):
+            raise AppError('LEASE_REQUIRED', '含附件请先领取任务并审校产出', 409)
+        claim = _execute(db, credential, actor, 'claim_task_direct',
+                         dict(task_id=task.id, expected_version=item['expected_version']))
+        submission.update(lease_id=claim['lease_id'], expected_version=claim['version'])
+    # 批次持有 SQLite 写锁，只在这里复查说明。附件在领取后用独立只读调用审校。
+    review = _execute(db, credential, actor, 'review_delivery',
+                      {k: submission[k] for k in ('task_id', 'expected_version', 'lease_id', 'summary')})
+    warnings = review['quality_warnings']
+    if any(warning not in item.get('quality_warnings', []) for warning in warnings):
+        raise AppError('REVIEW_REQUIRED', '请核实送验前提示后再提交', 409, {'quality_warnings': warnings})
+    result = _execute(db, credential, actor, 'submit_result', submission)
+    return {k: result[k] for k in ('task_id','version','status','delivery_id','delivery_version')}
+
+
+def _submit_results_batch(db, credential, actor, items):
+    if len({item['task_id'] for item in items}) != len(items):
+        raise AppError('VALIDATION_ERROR', '批量送验不能重复指定同一任务')
+    receipts = []
+    for item in items:
+        try:
+            with db.begin_nested():
+                receipt = _submit_batch_item(db, credential, actor, item)
+            receipts.append(dict(ok=True, **receipt))
+        except AppError as error:
+            if not db.in_transaction():
+                raise
+            receipt = dict(task_id=item['task_id'], ok=False, code=error.code, message=error.message)
+            if error.code == 'REVIEW_REQUIRED':
+                receipt.update(error.details)
+            receipts.append(receipt)
+    submitted = sum(row['ok'] for row in receipts)
+    db.add(AuditEvent(actor_id=actor.id, action='agent.workbench.submit_results_batch',
+                      details=dict(agent_id=credential.id, submitted=submitted,
+                                   task_ids=[row['task_id'] for row in receipts if row['ok']])))
+    return dict(items=receipts, submitted=submitted, failed=len(items)-submitted)
+
+
 def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, relay=None):
+    if name == 'submit_results_batch':
+        return _submit_results_batch(db, credential, actor, a['items'])
     if name in codex_relay.TOOLS:
         return codex_relay.execute(db,credential,actor,name,a)
     if name in EXTENSIONS:
@@ -878,7 +972,17 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
             actions.append('update_task')
         if task_executor(db, task, actor.id) and task.status in ('todo', 'in_progress') and ai_execution_ready(task, actor.id) and db.get(Project,task.project_id).status!='paused':
             held = result['execution_lease']
-            if not held and 'tasks:claim' in credential.scopes and devices.dispatch_info(db, credential, task)['available']:
+            if not held and tool_visible('claim_task_direct', credential):
+                try:
+                    devices.check_interactive_device(db, credential)
+                    devices.authorized_task(db, actor, credential, task.id)
+                    _check_direct_claim(db, task, credential)
+                except AppError:
+                    pass
+                else:
+                    if not devices.reservation(db, task.id):
+                        actions.extend(['claim_task_direct', 'submit_results_batch'])
+            elif not held and 'tasks:claim' in credential.scopes and devices.dispatch_info(db, credential, task)['available']:
                 actions.append('claim_task')
             elif held and held['owned_by_me']:
                 if 'tasks:claim' in credential.scopes:
@@ -891,6 +995,8 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
                     actions.append('prepare_upload')
                 if 'results:submit' in credential.scopes and task.status == 'in_progress':
                     actions.append('submit_result')
+                    if not held.get('relay_bound') and tool_visible('submit_results_batch', credential):
+                        actions.append('submit_results_batch')
         if 'workbench:execute' in credential.scopes:
             actions = [a for a in actions if a not in INTERACTIVE_BLOCKED]
         result['allowed_actions'] = actions
@@ -944,7 +1050,7 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
         if a['project_id'] not in credential.project_ids:
             raise AppError('FORBIDDEN', '项目未授权', 403)
         return service.recommend(a)
-    if name == 'claim_task':
+    if name in ('claim_task', 'claim_task_direct'):
         task = scoped_task(db, credential, actor, a['task_id'])
         if not task_executor(db, task, actor.id) or task.status not in ('todo', 'in_progress'):
             raise AppError('FORBIDDEN', '只能领取本人主执行或共同执行的待执行任务', 403)
@@ -953,7 +1059,7 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
         if task.version != a['expected_version']:
             raise AppError('VERSION_CONFLICT', '任务已更新，请刷新后重新决策', 409)
         if 'workbench:execute' in credential.scopes:
-            if not confirmed_interactive:
+            if not confirmed_interactive and name != 'claim_task_direct':
                 raise AppError('FORBIDDEN', '须本人确认本次领取', 403)
             devices.check_interactive_device(db, credential)
             devices.authorized_task(db, actor, credential, task.id)
@@ -961,9 +1067,12 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
                 raise AppError('RUN_RESERVED', '已有设备执行请求，请先取消', 409)
         else:
             devices.guard_claim(db, credential, task, a)
-        if relay is None:
-            codex_relay.guard_other_claims(db,task)
-        handoff.guard_claim(db, task, credential, a)
+        if name == 'claim_task_direct':
+            _check_direct_claim(db, task, credential)
+        else:
+            if relay is None:
+                codex_relay.guard_other_claims(db,task)
+            handoff.guard_claim(db, task, credential, a)
         existing = db.scalar(select(TaskLease).where(TaskLease.task_id == task.id))
         if lease_is_current(db, existing, task):
             raise AppError('LEASE_CONFLICT', '任务已有有效执行租约', 409)
@@ -979,6 +1088,9 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
         lease = TaskLease(id=new_id(), task_id=task.id, credential_id=credential.id, assignee_id=actor.id, version=1, active=True, expires_at=(datetime.now(timezone.utc)+timedelta(seconds=a.get('lease_seconds', 900))).isoformat(), created_at=now())
         db.add(lease)
         db.flush()
+        if name == 'claim_task_direct':
+            db.add(AuditEvent(actor_id=actor.id, action='agent.workbench.claim_task_direct',
+                              details=dict(agent_id=credential.id, task_id=task.id, version=task.version)))
         return {**_result_task(updated), 'lease_id': lease.id, 'lease_version': lease.version, 'expires_at': lease.expires_at}
     if name in ('renew_claim', 'release_claim'):
         task, lease = valid_lease(db, credential, actor, a['task_id'], a['lease_id'])

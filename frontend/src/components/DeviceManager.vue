@@ -49,6 +49,7 @@ async function operate(row:Row,action:string){
   failure.value=''
   try{
     const confirm=action==='disconnect'?t('会吊销此设备凭证并终止相关租约。请确认没有正在执行的工作。'):
+      action==='pause'&&row.can_claim?t('暂停将终止此插件的所有对话执行租约，恢复后可按委托重新领取。'):
       action==='pause'&&row.can_work?t('暂停将终止此插件的所有对话执行租约，恢复后须重新确认任务。'):
       action==='automatic'?t('设备可自动领取已由本人授权的任务。'):
       action==='cancel'?t('取消后，其他符合条件的设备可以自动领取这项任务。'):
@@ -97,7 +98,7 @@ async function operate(row:Row,action:string){
       <p>{{device.client}} · {{device.version}} · {{t('最近心跳')}} {{fmtDate(device.last_seen_at)}}</p>
       <template v-if="!device.revoked">
         <template v-if="device.can_work">
-          <p>{{device.paused?t('已暂停'):device.client==='codex'?t('对话处理 · 可按任务授权自动接力'):t('对话处理 · 逐次确认')}}</p>
+          <p>{{device.paused?t('已暂停'):device.can_claim?t('直接领取和批量送验'):device.client==='codex'?t('对话处理 · 可按任务授权自动接力'):t('对话处理 · 逐次确认')}}</p>
           <button v-if="!target" type="button" :disabled="busy" @click="operate(device,device.paused?'resume':'pause')">{{device.paused?t('恢复对话处理'):t('暂停对话处理')}}</button>
         </template>
         <template v-else-if="device.capabilities.includes('execute')">

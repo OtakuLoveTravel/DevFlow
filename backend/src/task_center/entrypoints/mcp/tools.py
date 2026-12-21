@@ -49,6 +49,15 @@ TASK_FIELDS = {
 TASK_INPUT = schema(TASK_FIELDS, ['title', 'project_id', 'owner_team_id', 'type'])
 DEVICE_KEY = {'type':'string', 'minLength':32, 'maxLength':128}
 DEVICE_TEXT = {'type':'string', 'minLength':1, 'maxLength':96}
+DELIVERY_FIELDS = {
+    **CHANGE, 'summary': {'type': 'string', 'minLength': 1},
+    'file_ids': {'type': 'array', 'items': TASK_ID}, 'links': {'type': 'array', 'items': {'type': 'object'}},
+    'test_evidence': STRING, 'worklog_ids': {'type': 'array', 'items': TASK_ID},
+    'quality_warnings': {'type':'array','maxItems':10,'items':{'type':'string','minLength':1,'maxLength':150},
+                         'description':'本机审校提示，禁止回传材料原文、文件名、设备路径与凭据。'},
+    'delivery_review': {'type':'string','minLength':1,'maxLength':500,
+                        'description':'记录本轮交付前实际审校的内容、调整和未核实项，不得虚构通过。'},
+}
 TOOL_SCHEMAS = {
     'review_delivery': schema({**CHANGE, 'summary':{'type':'string','minLength':1,'maxLength':20000},
                                'file_ids':{'type':'array','maxItems':20,'items':TASK_ID,'uniqueItems':True}},
@@ -109,11 +118,18 @@ TOOL_SCHEMAS = {
     'get_file_text': schema({'file_id': TASK_ID, 'cursor': STRING, 'limit': {'type': 'integer', 'minimum': 1, 'maximum': 50000}}, ['file_id']),
     'prepare_upload': write({**LEASE, 'filename': {'type': 'string', 'minLength': 1, 'maxLength': 255}, 'size': {'type': 'integer', 'minimum': 1}, 'sha256': {'type': 'string', 'pattern': '^[0-9a-fA-F]{64}$'}, 'content_type': STRING}, ['task_id', 'lease_id', 'filename', 'size', 'sha256', 'content_type']),
     'complete_upload': write({'upload_id': TASK_ID, 'lease_id': TASK_ID}, ['upload_id', 'lease_id']),
-    'submit_result': write({**CHANGE, 'summary': {'type': 'string', 'minLength': 1}, 'file_ids': {'type': 'array', 'items': TASK_ID}, 'links': {'type': 'array', 'items': {'type': 'object'}}, 'test_evidence': STRING, 'quality_warnings': {'type':'array','maxItems':10,'items':{'type':'string','minLength':1,'maxLength':150},'description':'本机审校提示，禁止回传材料原文、文件名、设备路径与凭据。'}, 'delivery_review': {'type':'string','minLength':1,'maxLength':500,'description':'记录本轮交付前实际审校的内容、调整和未核实项，不得虚构通过。'}, 'worklog_ids': {'type': 'array', 'items': TASK_ID}}, ['task_id', 'expected_version', 'lease_id', 'summary']),
+    'submit_result': write(DELIVERY_FIELDS, ['task_id', 'expected_version', 'lease_id', 'summary']),
+    'claim_task_direct': write({**TASK, 'expected_version': VERSION}, ['task_id', 'expected_version']),
+    'submit_results_batch': write({'items': {'type':'array', 'minItems':1, 'maxItems':20,
+        'items':schema({**DELIVERY_FIELDS, 'summary':{'type':'string','minLength':1,'maxLength':20000},
+                        'file_ids':{'type':'array','maxItems':20,'items':TASK_ID,'uniqueItems':True}},
+                       ['task_id','expected_version','summary','test_evidence','delivery_review'])}}, ['items']),
 }
 
 TOOL_DESCRIPTIONS = {
-    'review_delivery': '送验前按当前租约检查说明和本人获权的产出附件。仅返回需核对的位置和原因，不改写、不送验。人工核对后才可调用 submit_result。',
+    'claim_task_direct': '本人已委托直接领取。仅对用户明确指定且已允许 AI 执行的普通任务，按最新版本领取 15 分钟租约，无需 start_here 或逐项确认。不要用于接力或交接。',
+    'submit_results_batch': '按用户指定的清单批量送验，每批最多 20 项，无需逐项确认。逐项核实成果、验证证据和审校记录。无租约时按版本直接领取并送验，已有租约必须传自己的 lease_id。附件先领取并用 review_delivery 审校。逐项核对 items 回执，成功仅到待验收。',
+    'review_delivery': '送验前按当前租约检查说明和本人获权的产出附件。仅返回需核对的位置和原因，不改写、不送验。核实提示后再单项或批量送验。',
     'device_heartbeat': '仅客户端自动登记设备及上报心跳，不能由对话伪造设备或开启执行。',
     'list_devices': '查询本人设备在线、启停及定向请求状态。不返回凭证密钥。',
     'request_run': '对已授权给本人的任务发起指定设备执行，等待本机预检，不能代为领取。',
@@ -128,7 +144,7 @@ TOOL_DESCRIPTIONS = {
     'reserve_codex_successor': '仅原会话停机后用原租约号申请启动一次。仅当 launch=true 才在同一本机项目用宿主 create_thread 新开一次会话。不得重复启动或转交租约。',
     'get_task_confirmation': '读取本连接发起的本人确认回执。pending 仍未授权，confirmed 才代表已确认；此工具从不执行操作。',
     'apply_task_decision': '仅在用户明确指定任务和操作时直接验收 accept 或确认 AI 执行 authorize。优先于确认链接，无需再次点击或输入。先查工作台最新版本，验收传 delivery_id，AI 说明可省略。批量逐条执行并跳过排除项。仅报告成功回执，不自动领取任务。',
-    'create_task_intent': 'Codex 明确要求无人值守时选 authorize_relay，附已核对的 workspace，展示链接后立即循环 get_codex_relay 等待授权。生成十分钟有效的本人确认链接，不执行操作。接力用 resume_here 和 handoff 对象，须先核对 get_handoff、当前项目、干净工作区和已同步提交。start_here 仅限允许交互执行的工作台，登录确认后用 get_task 获取本凭证的 15 分钟租约。验收、退回、已验收退回必须给出最新 delivery_id，历史已验收任务确无交付时留空。请用户自行登录确认。',
+    'create_task_intent': 'Codex 明确要求无人值守时选 authorize_relay，附已核对的 workspace，展示链接后立即循环 get_codex_relay 等待授权。生成十分钟有效的本人确认链接，不执行操作。接力用 resume_here 和 handoff 对象，须先核对 get_handoff、当前项目、干净工作区和已同步提交。已委托普通任务直接领取时优先用 claim_task_direct。未委托时用 start_here，登录确认后用 get_task 获取本凭证的 15 分钟租约。验收、退回、已验收退回必须给出最新 delivery_id，历史已验收任务确无交付时留空。请用户自行登录确认。',
     'list_tasks': '需要tasks:manage；按当前成员真实可见权限及Key项目/类型范围列任务，含未确认草稿。自动开发扫描仍用list_my_tasks。',
     'publish_task': '本人明确要求发布且具有发布权限时调用。需 Codex 直接发布和修改授权或 tasks:manage；发布草稿但不确认AI执行。',
     'edit_task': '本人明确要求修改且具有编辑权限时调用。需 Codex 直接发布和修改授权或 tasks:manage；复用平台字段、版本和状态规则。范围改变会撤销AI确认及旧租约。',

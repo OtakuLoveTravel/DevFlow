@@ -64,6 +64,7 @@ def public_device(device, credential):
     return dict(id=device.id, name=device.name, client=device.client, version=device.version,
                 capabilities=device.capabilities, credential_id=device.credential_id, paused=device.paused,
                 mode=device.mode, last_seen_at=device.last_seen_at, revoked=revoked,
+                can_claim=not revoked and 'workbench:claim' in credential.scopes,
                 can_work=not revoked and 'workbench:execute' in credential.scopes,
                 enabled=device.enabled and not revoked and 'workbench:execute' not in credential.scopes
                 and EXECUTE.issubset(credential.scopes),

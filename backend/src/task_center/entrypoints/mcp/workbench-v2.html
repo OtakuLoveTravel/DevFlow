@@ -344,6 +344,7 @@ function drawConnection(out,data){
   const version=v=>typeof v==='string'&&/^[0-9]{1,5}(?:[.][0-9]{1,5}){1,3}$/.test(v)?'v'+v:''
   const text=(...parts)=>parts.filter(Boolean).join(' · ')
   const mode=device?.paused?ui('设备已暂停','Device paused'):
+    work&&can('claim_task_direct')&&can('submit_results_batch')?ui('已委托直接领取和批量送验','Direct claims and batch submissions enabled'):
     work?ui('本人确认后可在对话中处理任务','Work in chat after your approval'):
     can('claim_task')?ui('独立执行连接','Independent worker connection'):
     ui('可查询，不能在对话中执行','You can look up tasks but cannot run them in chat.')
@@ -1038,6 +1039,15 @@ function history(task){
   }
   return box
 }
+async function directTask(task,tool){
+  const receipt=await write(tool,{task_id:task.id,expected_version:task.version})
+  const claim=tool==='claim_task_direct'
+  if(receipt.task_id!==task.id||!Number.isInteger(receipt.version)||receipt.version<task.version||
+     (claim?receipt.status!=='in_progress'||!receipt.lease_id:receipt.status!=='todo'||receipt.version===task.version))
+    throw Error(ui('未收到匹配的操作回执，请刷新核对。','Unexpected receipt. Refresh to verify.'))
+  await load(query)
+  report(task.number+' · '+(claim?ui('已直接领取','Claimed'):ui('已发布','Published')))
+}
 async function intent(task,action,box){
   const args={task_id:task.id,expected_version:task.version,action}
   if(['accept','reject','return_accepted'].includes(action))args.delivery_id=task.delivery_id||null
@@ -1151,10 +1161,11 @@ function draw(){
     if(t.relay){
       row.append(node('p',ui('Codex 自动接力 · ','Codex auto handoff · ')+(relayStatus(t.relay)||ui('状态待核对','Check status'))+ui(' · 剩余 ',' · ')+t.relay.remaining_handoffs+ui(' 次 · ',' remaining · ')+timestamp(t.relay.expires_at)+ui(' 到期',' expiry'),'stage'))
     }
+    const delegatedClaim=config.work&&config.tools?.includes('claim_task_direct')&&t.allowed_actions?.includes('claim_task_direct')
     if(t.gaps?.length){
       const direct=config.work&&advertised('create_task_intent')&&(t.allowed_actions?.includes('start_here')||t.lease_expires_at)
       row.append(node('p',(direct?ui('后台执行缺项 · ','Background execution needs · '):'')+t.gaps.join('，'),'quiet'))
-      if(direct&&!t.lease_expires_at)row.append(node('p',ui('本人确认后，可在此对话处理。','Confirm to work in this chat.'),'quiet'))
+      if(direct&&!delegatedClaim&&!t.lease_expires_at)row.append(node('p',ui('本人确认后，可在此对话处理。','Confirm to work in this chat.'),'quiet'))
     }
     if(t.phase==='running'||t.status==='in_progress')row.append(node('p',ui('进度 ','Progress ')+t.progress+'%','quiet'))
     if(t.lease_expires_at)row.append(node('p',ui('当前对话可处理至 ','This chat can work until ')+timestamp(t.lease_expires_at),'quiet'))
@@ -1169,6 +1180,14 @@ function draw(){
       for(const action of t.allowed_actions||[]){
         if(config.work&&advertised(action)&&advertised('get_task')&&(action!=='submit_result'||advertised('review_delivery'))&&['update_progress','submit_result','renew_claim','release_claim'].includes(action))
           actions.append(button(verbs[action],()=>workForm(t,action,box)))
+        if(action==='start_here'&&delegatedClaim){
+          actions.append(button(ui('直接领取','Claim now'),()=>directTask(t,'claim_task_direct')))
+          continue
+        }
+        if(action==='publish'&&config.work&&config.tools?.includes('publish_task')){
+          actions.append(button(ui('直接发布','Publish now'),()=>directTask(t,'publish_task')))
+          continue
+        }
         if(advertised('create_task_intent')&&(action!=='start_here'||config.work)&&['authorize','revoke','publish','accept','reject','return_accepted','start_here'].includes(action))
           actions.append(button(config.tools?.includes('apply_task_decision')&&['accept','authorize'].includes(action)
             ? (action==='accept'?ui('直接验收通过','Accept now'):ui('直接确认 AI 执行','Authorize AI now')):verbs[action],()=>intent(t,action,box),['reject','return_accepted'].includes(action)?'warn':''))
@@ -1374,7 +1393,7 @@ window.addEventListener('message',e=>{
   }
   if(m.method==='ui/resource-teardown'){closePanel();++generation;send({id:m.id,result:{}})}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.9'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.10'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   localize(result.hostContext?.locale||config.locale)
   cap=result.hostCapabilities||{}
   canCall=Boolean(cap.serverTools)

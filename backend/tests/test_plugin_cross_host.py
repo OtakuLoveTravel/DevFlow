@@ -44,9 +44,9 @@ async def test_discovery_matches_connection(client, mcp_db, host, execute):
         assert ('reserve_codex_successor' in tools) == relay
         assert 'authorize_relay' in TOOL_SCHEMAS['create_task_intent']['properties']['action']['enum']
         uri = str(tools['get_workbench'].meta['ui']['resourceUri'])
-        assert uri.endswith('-r219')
-        for suffix in ('', '-r211', '-r212', '-r213', '-r214', '-r215', '-r216', '-r217', '-r218', '-r219'):
-            html = (await session.read_resource(uri.removesuffix('-r219') + suffix)).contents[0].text
+        assert uri.endswith('-r2110')
+        for suffix in ('', '-r211', '-r212', '-r213', '-r214', '-r215', '-r216', '-r217', '-r218', '-r219', '-r2110'):
+            html = (await session.read_resource(uri.removesuffix('-r2110') + suffix)).contents[0].text
             assert "version:'" + VERSION + "'" in html
             config = json.loads(html.split('const config=', 1)[1].splitlines()[0])
             assert ('claim_codex_relay' in config['tools']) == relay
@@ -173,6 +173,9 @@ const interactive=read(data)
 assert(interactive.includes('可建草稿')&&interactive.includes('可派给本人设备'))
 assert(interactive.includes('可申请 Codex 单任务接力')&&interactive.includes('本人确认后'))
 assert(!interactive.includes('device_heartbeat'))
+data.tools.push('claim_task_direct','submit_results_batch')
+assert(read(data).includes('直接领取和批量送验')&&!read(data).includes('本人确认后'))
+assert(!read({...data,connection:{paused:true}}).includes('直接领取和批量送验'))
 english=true
 assert(read(data).includes('/help?lang=en-US#feedback'))
 const partial=read({...data,tools:['get_workbench','submit_result','claim_codex_relay'],connection:null,
@@ -180,5 +183,45 @@ const partial=read({...data,tools:['get_workbench','submit_result','claim_codex_
 assert(!partial.includes('wrong.invalid')&&!partial.includes('Request a Codex handoff'))
 assert(partial.includes('Draft creation unavailable')&&partial.includes('cannot run them in chat'))
 assert(!partial.includes('Last reported'))
+"""
+    subprocess.run(['node', '-'], input=script, text=True, check=True, cwd=tmp_path, timeout=10)
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node required')
+def test_workbench_delegated_claim_and_publish_use_direct_tools(tmp_path):
+    from pathlib import Path
+    source = (Path(__file__).parents[1]/'src/task_center/entrypoints/mcp/workbench-v2.html').read_text()
+    direct = source[source.index('async function directTask('):source.index('async function intent(')]
+    draw = source[source.index('function draw(){'):source.index('function apply(page,')]
+    script = """
+const assert=require('node:assert/strict')
+const config={work:true,tools:['claim_task_direct','publish_task','create_task_intent']}
+const calls=[],buttons=new Map(),ui=zh=>zh,advertised=n=>config.tools.includes(n)
+const node=()=>({append(){},replaceChildren(){}}),list=node(),$=node,link=node,history=node
+const button=(label,fn)=>buttons.set(label,fn),canCall=true,verbs={start_here:'开始'}
+const query={},names={},kinds={},cursor=null,batchChosen=new Map(),batchAvailable=()=>false
+const drawFilters=()=>{},drawBatch=()=>{},load=async()=>{},report=()=>{}
+const write=async(tool,args)=>{
+  calls.push([tool,args])
+  return {task_id:args.task_id,version:4,lease_id:'opaque',status:tool==='publish_task'?'todo':'in_progress'}
+}
+const items=[
+  {id:'a',status:'in_progress',version:4,allowed_actions:['start_here','claim_task_direct','submit_results_batch']},
+  {id:'b',status:'draft',version:3,allowed_actions:['publish']}
+]
+""" + direct + draw + """
+;(async()=>{
+  draw()
+  assert.deepEqual(calls,[])
+  assert(!buttons.has('开始'))
+  await buttons.get('直接领取')()
+  await buttons.get('直接发布')()
+  assert.deepEqual(calls,[['claim_task_direct',{task_id:'a',expected_version:4}],
+                          ['publish_task',{task_id:'b',expected_version:3}]])
+  config.tools=['create_task_intent']
+  buttons.clear()
+  draw()
+  assert(buttons.has('开始')&&!buttons.has('直接领取')&&!buttons.has('直接发布'))
+})().catch(e=>{console.error(e);process.exitCode=1})
 """
     subprocess.run(['node', '-'], input=script, text=True, check=True, cwd=tmp_path, timeout=10)

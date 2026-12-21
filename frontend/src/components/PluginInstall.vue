@@ -33,6 +33,7 @@ function versionLabel(device:Row){
 function connectionStatus(device:Row){
   if(device.paused)return t('已暂停')
   if(connectionKind(device)==='worker')return device.enabled?t('后台执行已启用'):t('后台执行未启用')
+  if(device.can_claim)return t('直接领取和批量送验')
   if(device.can_work)return device.client==='codex'?t('对话处理 · 可按任务授权自动接力'):t('对话处理 · 逐次确认')
   if(connectionKind(device)==='plugin')return en.value?'In-chat execution unavailable':'未开通对话处理'
   return en.value?'Capabilities not reported':'未上报可用功能'
@@ -111,7 +112,7 @@ async function copy(text:string){
       <p>{{ t('打开插件后，浏览器会显示授权页。只授权刚刚发起连接且核对码一致的设备，选择允许访问的项目。无需手动创建密钥。') }}</p>
       <p v-if="client==='cursor'">{{t('试验版 · 本地 MCP。仅支持查询与可选的草稿创建。宿主兼容性待验证，无法显示卡片时请打开网页工作台。')}}</p>
       <p v-else>{{t('默认只读。创建草稿、指定设备和在此对话处理任务需分别授权。查询结果可能进入对话，请遵守组织的数据使用要求。')}}</p>
-      <p v-if="client==='codex'">{{t('一般任务需要逐次确认。开启自动接力后，只对这一个任务确认一次，由接手会话继续完成并送验。')}}</p>
+      <p v-if="client==='codex'">{{t('配对时可单独授权直接领取和批量送验。已有对话处理权限的 Codex 可在「在线 MCP」中调整此项。自动接力另行授权。')}}</p>
       <p v-else-if="client!=='cursor'">{{ t('在对话中处理本人已授权的执行任务，每次都需先在网页确认。后台执行需在智能订阅中另行启用。') }}</p>
     </div>
     <details>

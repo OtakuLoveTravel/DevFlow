@@ -28,6 +28,7 @@
 | worklogs:write | 记录代表成员的实际工时，保留 Agent 操作者 |
 | files:read / files:write | 读取已授权文件/上传任务产出 |
 | results:submit | 创建交付版本并送验 |
+| workbench:claim | 本人 Codex 交互配对专用，允许直接领取和批量送验。独立 Key 和 OAuth 不可申请 |
 | recommendations:read | 对授权项目推荐责任人 |
 
 scope 与对象授权同时成立才允许操作。任务 ID、文件 ID、lease_id 都不是授权凭证。普通执行scope不授予发布或验收权；独立tasks:manage仅委托成员已有的操作权，不增加成员角色或跨项目权限。
@@ -49,6 +50,8 @@ scope 与对象授权同时成立才允许操作。任务 ID、文件 ID、lease
 | draft_tasks | request_id、project_id、drafts[] | 每条带 client_item_id；批次校验后原子创建，重复请求返回相同映射 |
 | update_task | request_id、task_id、expected_version、patch、lease_id（发布后必填） | 草稿可更新获准字段；发布后只准执行说明、证据等白名单，禁止改负责人/计划/标准 |
 | recommend_assignees | project_id、task_id 或需求字段 | 仅返回获准项目候选、原因、并列标记；不派发 |
+| claim_task_direct | request_id、task_id、expected_version | 委托领取普通任务，固定 15 分钟，不支持指定设备、接力或接手交接 |
+| submit_results_batch | request_id、items[] | 已授权的普通任务，每批 1 到 20 项，按输入顺序返回每项送验回执 |
 | claim_task | request_id、task_id、expected_version、lease_seconds | 原子获取执行租约；必须是已分配给代表成员且允许 Agent 执行的任务 |
 | renew_claim | request_id、task_id、lease_id、lease_version、lease_seconds | 仅当前持有人续租，返回新 lease_version 与到期时间 |
 | release_claim | request_id、task_id、lease_id、lease_version | 释放租约，任务不因此变成未开始 |
@@ -211,11 +214,19 @@ prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upl
 
 - 持有 `workbench:read` 时，`get_workbench` 返回按权限区分的 `ui://devflow/workbench/v2/{mode}` 工作台。支持执行、创建和验收视图。新建草稿仍检查创建权限。
 - `create_task_intent` 生成短期请求。网页端核对登录身份、任务版本与相关交付版本，由本人提交 `POST /api/v1/workbench/intents/{id}/confirm`。仅打开链接不会执行。已验收退回使用 `return_accepted`，要求有权管理任务或为原验收人，且填写原因。
-- `workbench:execute` 配合执行权限和本次人工确认使用。交互工作台可在租约内检查交付、回报与送验。审校提示 `quality_warnings` 可省略，至多 10 条，每条至多 150 字符。旧客户端仍可按原字段送验。
+- `workbench:execute` 配合执行权限使用。未委托直接领取时须由本人确认本轮领取。交互工作台可在租约内检查交付、回报与送验。审校提示 `quality_warnings` 可省略，至多 10 条，每条至多 150 字符。旧客户端仍可按原字段送验。
 
 没有工作台权限时，`list_my_tasks` 的 `_meta.ui.resourceUri` 指向按权限区分的 `ui://devflow/workbench/v1/read` 或 `ui://devflow/workbench/v1/drafts`。通过 `resources/list` 和 `resources/read` 获取 HTML。读取时重新校验凭证范围。UI 不能替代工具的权限校验，密钥不进入页面。
 
 `submit_result` 新增可选的 `delivery_review`，提供时应为 1 至 500 个字符的非空白字符串。描述本轮实际审校内容、改动和未核实项。迁移 0026 按交付版本保存自述及系统生成的 `delivery_review_hints` 提示列表。旧版记录不推断已审校。该字段不替代验证证据，不增加验收权限。
+
+## Codex 直接领取和批量送验
+
+- 新配对通过 `can_work=true` 和 `can_claim=true` 单独启用。已有 Codex 交互配对仅本人可在网页通过 `PATCH /api/v1/agent-credentials/{credential_id}/scopes` 更新，传 `expected_scopes` 及 `scopes`。允许调整 `tasks:create`、`tasks:dispatch`、`workspace:read`、`workbench:author`、`workbench:decide` 和 `workbench:claim`，保留原执行权限和项目限制。操作审计记录权限变化，撤销直接领取时结束对应的有效租约。
+- `workbench:claim` 不包含确认 AI 或验收。本人已委托 `workbench:decide` 并指定 AI 处理任务时，可先调用 `apply_task_decision(action=authorize)` 并核对返回的新版本。领取仍检查任务归属、AI 授权、当前版本、设备状态、依赖、派单、接力、交接与租约冲突。
+- `submit_results_batch` 每项传 `task_id`、`expected_version`、`summary`、`test_evidence` 和 `delivery_review`，可附 `links`、`worklog_ids` 和 `quality_warnings`。已有本轮普通租约须传 `lease_id`。含附件时先领取，上传并用只读 `review_delivery` 审校，再传 `lease_id` 和 `file_ids`。无租约且无附件时在该项事务内领取，用领取后的新版本送验。批次写入期间只复查交付说明，避免锁内解析附件。
+- 参数结构错误或重复任务 ID 整批拒绝。业务校验逐项处理，失败回滚该项新领取和送验，原来持有的有效租约保留。返回 `submitted`、`failed` 和 `items`。成功项含 `task_id`、`ok=true`、`version`、`status=pending_review`、`delivery_id` 和 `delivery_version`。失败项含 `ok=false`、`code` 和 `message`，`REVIEW_REQUIRED` 还带 `quality_warnings`，须按提示核实。
+- 同一批网络重试复用相同 `request_id` 和参数。重放前复核当前凭证及成功项访问权。修正失败项后仅对这些任务使用新编号发起新批次。单项送验和接力送验仍使用 `submit_result`。
 
 ## 2026-12-16 办公室与扩展工具联调
 

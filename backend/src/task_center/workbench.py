@@ -17,7 +17,7 @@ from task_center.core.database import get_db
 from task_center.core.errors import AppError
 from task_center.core.security import get_principal, principal_for_user, Principal
 from task_center.entrypoints.mcp.models import AgentCredential, TaskLease
-from task_center.entrypoints.mcp.service import (_credential_projects, credential_expired, _execute, lease_is_current,
+from task_center.entrypoints.mcp.service import (_credential_projects, credential_expired, _execute, lease_is_current, tool_visible,
                                                   validate_arguments,
                                                   validate_request_id)
 from task_center.models import (AuditEvent, TaskEvent, Customer, Delivery, TaskDependency, ProjectCustomer, ProjectMember, ProjectTeam, Task, TaskReview, Team,
@@ -195,6 +195,7 @@ def _interactive_page(db, credential, page, stages):
     reserved = set(db.scalars(select(devices.RunRequest.task_id).where(
         devices.RunRequest.task_id.in_(ids), devices.RunRequest.status.in_(['pending','failed']))))
     blocked = _blocked_dependencies(db, ids)
+    direct = tool_visible('claim_task_direct', credential)
     from task_center.execution_records import Handoff
     transfers = {r.task_id:r for r in db.execute(select(
         Handoff.task_id, Handoff.state, Handoff.user_id, Handoff.version
@@ -213,9 +214,15 @@ def _interactive_page(db, credential, page, stages):
             continue
         if stage['lease_expires_at']:
             if ident in owned:
-                result[ident] = (['update_progress','submit_result','renew_claim','release_claim'],stage['lease_expires_at'])
+                actions = ['update_progress','submit_result','renew_claim','release_claim']
+                if direct:
+                    actions.append('submit_results_batch')
+                result[ident] = (actions,stage['lease_expires_at'])
         elif not stage['blocked_reason'] and ident not in reserved and ident not in blocked:
-            result[ident] = (['resume_here' if transfer else 'start_here'],None)
+            actions = ['resume_here' if transfer else 'start_here']
+            if direct and not transfer:
+                actions.extend(['claim_task_direct', 'submit_results_batch'])
+            result[ident] = (actions, None)
     return result
 
 

@@ -888,6 +888,59 @@ it('自动执行入口只读预览，选择且生成后才有启用指令，变�
  app.unmount()
 })
 
+it('本人可以给已有 Codex 配对增减直接领取和批量送验权限，其他授权保持原样',async()=>{
+ const scopes=['tasks:read','workbench:execute','workbench:decide']
+ const credential={id:'pair_abc',name:'DevFlow · codex',user_id:'u',active:true,scopes}
+ expect(agentScopes).not.toContain('workbench:claim')
+ for(const [i,owner] of ['u','v'].entries()){
+  const {state,app}=mount(AgentCredentialPermissions,{credential:{...credential,user_id:owner}})
+  state.open()
+  expect(state.canDelegate).toBe(i===0)
+  state.selected=[...scopes,'workbench:claim']
+  await state.save()
+  app.unmount()
+ }
+ expect(writes()).toHaveLength(1)
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({expected_scopes:scopes,scopes:[...scopes,'workbench:claim']})
+ const {state,app}=mount(AgentCredentialPermissions,{credential:{...credential,scopes:[...scopes,'workbench:claim']}})
+ state.open()
+ expect(state.selected).toContain('workbench:claim')
+ state.selected=[...scopes]
+ await state.save()
+ expect(JSON.parse(String(writes()[1]![1]?.body))).toEqual({expected_scopes:[...scopes,'workbench:claim'],scopes})
+ app.unmount()
+})
+
+it('已有 Codex 一次开通全部任务权限，保留原项目和现有权限',async()=>{
+ const scopes=['tasks:read','workbench:execute','workbench:author']
+ const credential={id:'pair_mine',name:'DevFlow · codex',active:true,user_id:'u',scopes}
+ const {state,app}=mount(AgentCredentialPermissions,{credential})
+ state.open()
+ state.selectAll()
+ await state.save()
+ const payload=JSON.parse(String(writes()[0]![1]?.body))
+ expect(payload.expected_scopes).toEqual(scopes)
+ expect(payload.scopes.sort()).toEqual([...scopes,'tasks:create','tasks:dispatch','workspace:read','workbench:decide','workbench:claim'].sort())
+ app.unmount()
+})
+
+it('Codex 配对时单独选择直接领取和批量送验，不附带验收授权',async()=>{
+ vi.stubGlobal('location',new URL('https://tasks.example.org'))
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json(pairing))
+ const {state,app}=mount(PluginPairing,{device:'test'},'member',store=>{store.projectId='p'})
+ await flush()
+ expect(state.canClaim).toBe(false)
+ state.canWork=true
+ state.canClaim=true
+ state.confirmed=true
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json({status:'approved'}))
+ await state.decide('approve')
+ const payload=JSON.parse(String(writes()[0]![1]?.body))
+ expect(payload.can_claim).toBe(true)
+ expect(payload.can_decide).toBeUndefined()
+ app.unmount()
+})
+
 it('Codex 单独勾选直接发布和编辑权限',async()=>{
  vi.stubGlobal('location',new URL('http://192.168.0.12:18016'))
  vi.mocked(fetch).mockResolvedValueOnce(Response.json(pairing))
@@ -923,6 +976,6 @@ it('Codex 全选动态覆盖新增项目，保留本人核对和手工选择',as
  state.trustHttp=true
  vi.mocked(fetch).mockResolvedValueOnce(Response.json({status:'approved'}))
  await state.decide('approve')
- expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({all_projects:true,project_ids:[],can_create:true,can_dispatch:true,can_work:true,can_decide:true,can_read_workspace:false,can_confirm_natively:false,trust_http:true})
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({all_projects:true,project_ids:[],can_create:true,can_dispatch:true,can_work:true,can_decide:true,can_author:true,can_claim:true,can_read_workspace:true,can_confirm_natively:false,trust_http:true})
  app.unmount()
 })
