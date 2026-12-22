@@ -22,6 +22,7 @@ from task_center.agent_subscription import public_base
 from task_center.core.database import get_db
 from task_center.core.errors import AppError
 from task_center.core.security import Principal, get_principal, session_cookie
+from task_center.entrypoints.mcp.tools import PLATFORM_SCOPE
 from task_center.entrypoints.mcp.service import WORKSPACE_READ, human_credential_actor, issue_credential
 from task_center.models import WebSession
 from task_center.services import TaskService
@@ -54,6 +55,7 @@ class Approval(Body):
     can_claim: bool = False
     can_decide: bool = False
     can_author: bool = False
+    can_platform: bool = False
     can_read_workspace: bool = False
     can_confirm_natively: bool = False
     native_approval_fingerprint: str | None = Field(default=None,pattern=r'^[a-f0-9]{24}$')
@@ -63,6 +65,14 @@ class Approval(Body):
     def validate_selection(self):
         if (self.can_decide or self.can_author or self.can_claim) and not self.can_work:
             raise ValueError('直接操作需同时授权对话处理')
+        if self.can_platform:
+            if not self.all_projects or self.project_ids:
+                raise ValueError('平台操作必须单独选择本人全部可见范围')
+            if not self.can_work and any((self.can_create,self.can_dispatch,self.can_read_workspace,
+                                         self.can_confirm_natively)):
+                raise ValueError('独立平台授权不能混用任务权限')
+            if not self.can_work:
+                return self
         if self.all_projects:
             if self.project_ids or not (self.can_create and self.can_dispatch and self.can_work):
                 raise ValueError('全部项目需选择全部插件功能并留空项目列表')
@@ -95,6 +105,7 @@ class Grant:
     can_claim: bool = False
     can_decide: bool = False
     can_author: bool = False
+    can_platform: bool = False
     can_read_workspace: bool = False
     native_approval_key: str | None = None
     can_confirm_natively: bool = False
@@ -190,7 +201,7 @@ def _pending(ident, actor):
 @router.post('/{ident}/approve')
 def approve(ident: str, data: Approval, request: Request, actor=Depends(get_principal), db=Depends(get_db)):
     base = _origin(data.trust_http)
-    actor = human_credential_actor(db, actor)
+    actor = human_credential_actor(db, actor, allow_viewer=data.can_platform and not data.can_work)
     projects = tuple(dict.fromkeys(data.project_ids))
     if not set(projects) <= {p['id'] for p in TaskService(db, actor).get_visible_projects()}:
         raise AppError('FORBIDDEN', '请选择本人获准访问的项目', 403)
@@ -212,8 +223,9 @@ def approve(ident: str, data: Approval, request: Request, actor=Depends(get_prin
         grant.can_confirm_natively=data.can_confirm_natively
         grant.user_id = actor.id
         grant.session_hash = hashlib.sha256(request.cookies[session_cookie()].encode()).hexdigest()
-        if data.all_projects and grant.client != 'codex':
+        if data.all_projects and grant.client != 'codex' and not (data.can_platform and not data.can_work):
             raise AppError('FORBIDDEN', '仅 Codex 支持动态项目授权', 403)
+        grant.can_platform = data.can_platform
         grant.all_projects = data.all_projects
         grant.projects = projects
         grant.base = base
@@ -246,7 +258,8 @@ def _redeem(db, grant):
     if (not session or session.user_id != grant.user_id or
             session.expires_at <= datetime.now(timezone.utc).isoformat() or grant.base != public_base()):
         return {'status':'denied'}
-    actor = human_credential_actor(db, Principal(grant.user_id, '', ''))
+    actor = human_credential_actor(db, Principal(grant.user_id, '', ''),
+                                   allow_viewer=grant.can_platform and not grant.can_work)
     scopes = ['tasks:read', 'workbench:read'] + (['tasks:create'] if grant.can_create else [])
     if grant.can_dispatch:
         scopes.append('tasks:dispatch')
@@ -260,7 +273,9 @@ def _redeem(db, grant):
         scopes.append('workbench:claim')
     if grant.can_work:
         scopes.extend(['workbench:execute', 'tasks:claim', 'tasks:write', 'results:submit', 'files:read', 'files:write'])
-    credential = issue_credential(db, actor, dict(name=f'DevFlow · {grant.client}', user_id=actor.id,
+    if grant.can_platform:
+        scopes = [*scopes, PLATFORM_SCOPE] if grant.can_work else [PLATFORM_SCOPE]
+    credential = issue_credential(db, actor, dict(account_access=grant.can_platform, name=f'DevFlow · {grant.client}', user_id=actor.id,
                                                  project_ids=list(grant.projects), scopes=scopes, expires_in_days=90),
                                   interactive=grant.can_work, all_projects=grant.all_projects,
                                   workspace_read=grant.can_read_workspace, paired=True)

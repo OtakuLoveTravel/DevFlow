@@ -23,6 +23,8 @@ from .service import authorized_file, authenticate, credential_public, ensure_sc
 from task_center.feature09 import router as workspace_change_router
 from task_center.native_approval import router as native_approval_router
 
+from .tools import PLATFORM_SCOPE
+
 router = APIRouter(prefix='/api/v1', tags=['Agent MCP'])
 router.include_router(workspace_change_router)
 router.include_router(native_approval_router)
@@ -30,11 +32,12 @@ router.include_router(native_approval_router)
 
 @router.get('/agent-credentials')
 def list_credentials(db=Depends(get_db), actor=Depends(get_principal)):
-    actor=human_credential_actor(db,actor)
+    actor=human_credential_actor(db,actor,allow_viewer=True)
     query = select(AgentCredential)
     if actor.role != 'admin':
         query = query.where(AgentCredential.user_id == actor.id)
-    return [credential_public(row) for row in db.scalars(query).all()]
+    return [credential_public(row) for row in db.scalars(query).all()
+            if actor.role!='viewer' or row.scopes==[PLATFORM_SCOPE]]
 
 
 @router.post('/agent-credentials')
@@ -44,8 +47,10 @@ def create_credential(data: dict, db=Depends(get_db), actor=Depends(get_principa
 
 @router.delete('/agent-credentials/{credential_id}')
 def revoke_credential(credential_id: str, db=Depends(get_db), actor=Depends(get_principal)):
-    actor=human_credential_actor(db,actor)
+    actor=human_credential_actor(db,actor,allow_viewer=True)
     credential = db.get(AgentCredential, credential_id)
+    if actor.role=='viewer' and (not credential or credential.scopes!=[PLATFORM_SCOPE]):
+        raise AppError('FORBIDDEN','只读成员只能撤销本人的平台连接',403)
     if not credential or (actor.role != 'admin' and credential.user_id != actor.id):
         raise AppError('NOT_FOUND', '凭证不存在', 404)
     credential.active = False
@@ -137,6 +142,8 @@ def rotate_credential(credential_id: str, data: dict | None = None, db=Depends(g
     credential = db.get(AgentCredential, credential_id)
     if not credential or (actor.role != 'admin' and credential.user_id != actor.id):
         raise AppError('NOT_FOUND', '凭证不存在', 404)
+    if PLATFORM_SCOPE in credential.scopes:
+        raise AppError('FORBIDDEN','平台连接须由本人撤销后重新连接',403)
     if 'workbench:execute' in credential.scopes:
         raise AppError('FORBIDDEN', '交互插件请撤销后重新配对', 403)
     if credential.id.startswith('oauth_'):

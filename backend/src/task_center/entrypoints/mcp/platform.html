@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DevFlow</title>
+<style>
+:root{color-scheme:light dark;--accent:light-dark(#146852,#91dfc9);--line:color-mix(in srgb,currentColor 16%,transparent)}
+*{box-sizing:border-box}
+body{font:14px/1.5 system-ui,sans-serif;color:CanvasText;background:transparent;margin:8px;overflow-wrap:anywhere}
+header,nav,footer{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+header{justify-content:space-between;padding:4px 0 8px}
+nav{border-block-end:1px solid var(--line)}
+button{font:inherit;cursor:pointer;text-align:start;background:none;color:inherit;border:0;padding:7px 9px;min-height:34px}
+button:hover,button:focus-visible{background:color-mix(in srgb,var(--accent) 9%,transparent)}
+button[aria-pressed=true]{box-shadow:inset 0 -2px var(--accent);color:var(--accent);font-weight:600}
+#items>*{padding:8px 4px;border-block-end:1px solid var(--line);width:100%}
+#items.pages{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(130px,100%),1fr));gap:0 12px}
+#items button{color:var(--accent)}
+small{display:block;color:CanvasText;opacity:.76}
+footer{justify-content:center;padding-top:6px}
+#message:empty{display:none}
+</style>
+<header><strong id="who">DevFlow</strong><button id="refresh"></button></header>
+<nav></nav><p role="status" id="message"></p><main id="items"></main><footer></footer>
+<script>
+'use strict'
+const config=__DEVFLOW_HOST__
+const el=selector=>document.querySelector(selector)
+const labels={'/':'Overview','/mine':'My tasks','/tasks':'Task center','/feature-02':'Today','/feature-03':'Notifications',
+  '/feature-05':'Execution','/feature-06':'Batch drafts','/timeline':'Timeline','/office':'Office','/leave':'Team leave',
+  '/organization':'Teams & projects','/documents':'Documents','/reports':'Reports','/deployments':'Deployments',
+  '/customers':'Customers','/branches':'Git branches','/settings':'Settings','/assistant':'Task assistant',
+  '/automation':'Subscriptions','/feature-01':'Plugins & devices'}
+let english=false, seq=0, version=0, section='pages', offset=0
+const ui=(zh,en)=>english?en:zh
+const pending=new Map()
+function send(data){parent.postMessage({jsonrpc:'2.0',...data},'*')}
+function rpc(method,params){
+  return new Promise((resolve,reject)=>{
+    const id=++seq
+    const timer=setTimeout(()=>{pending.delete(id);reject()},25000)
+    pending.set(id,msg=>{clearTimeout(timer);msg.error||msg.result?.isError?reject():resolve(msg.result)})
+    send({id,method,params})
+  })
+}
+function button(title,run){
+  const node=document.createElement('button')
+  node.type='button';node.textContent=title;node.onclick=run
+  return node
+}
+function link(path,title){
+  const node=button(title,async()=>{
+    try{await rpc('ui/open-link',{url:config.base+path})}
+    catch{el('#message').textContent=ui('请在 DevFlow 中打开此页面。','Open this page in DevFlow.')}
+  })
+  return node
+}
+function renderTabs(){
+  const nav=el('nav')
+  nav.replaceChildren()
+  const tabs={pages:ui('应用','Pages'),pending:ui('待处理','Pending'),completed:ui('已完成','Completed')}
+  for(const [key,name] of Object.entries(tabs)){
+    const node=button(name,()=>load(key))
+    node.setAttribute('aria-pressed',String(key===section))
+    nav.append(node)
+  }
+  el('#refresh').textContent=ui('刷新','Refresh')
+}
+function render(result){
+  const data=result?.structuredContent?.data
+  if(!data)throw Error()
+  if(data.account)el('#who').textContent=data.account.name
+  const list=el('#items'),footer=el('footer')
+  list.replaceChildren();footer.replaceChildren()
+  list.classList.toggle('pages',section==='pages')
+  el('#message').textContent=''
+  if(section==='pages'){
+    for(const [path,title] of Object.entries(data.pages||{})){
+      if(config.paths.includes(path))list.append(link(path,english?labels[path]||title:title))
+    }
+  }else{
+    for(const task of data.items){
+      if(!/^[A-Za-z0-9_-]{1,128}$/.test(task.id))continue
+      const node=link('/tasks/'+task.id,task.title)
+      const fields=document.createElement('small')
+      fields.textContent=[task.number,task.project_name,section==='completed'?
+        (task.accepted_at||task.completed_at||'').slice(0,10):task.due_date].filter(Boolean).join(' · ')
+      node.append(fields);list.append(node)
+    }
+    if(offset>0)footer.append(button(ui('上一页','Previous'),()=>load(section,offset-10)))
+    if(data.next_offset!=null)footer.append(button(ui('下一页','Next'),()=>load(section,data.next_offset)))
+  }
+  if(!list.childElementCount)el('#message').textContent=ui('暂无记录','No records')
+}
+async function load(view,skip=0,initial){
+  const current=++version
+  section=view;offset=skip;renderTabs()
+  el('#items').replaceChildren();el('footer').replaceChildren()
+  el('#message').textContent=ui('加载中…','Loading…')
+  try{
+    const catalog=initial?.structuredContent?.data?.pages
+    const result=catalog&&!Array.isArray(catalog)?initial:await rpc('tools/call',view==='pages'
+      ?{name:'platform_catalog',arguments:{}}
+      :{name:'platform_query',arguments:{action:'tasks.list',limit:10,offset,query:{mine_view:view}}})
+    if(current===version)render(result)
+  }catch{
+    if(current===version)el('#message').textContent=ui('读取失败，请刷新或检查连接。','Refresh or check your connection.')
+  }
+}
+el('#refresh').onclick=()=>load(section,offset)
+window.addEventListener('message',event=>{
+  const m=event.data
+  if(event.source!==parent||m?.jsonrpc!=='2.0')return
+  if(m.method==='ui/notifications/tool-result'){load('pages',0,m.params);return}
+  const done=pending.get(m.id)
+  if(done){pending.delete(m.id);done(m)}
+})
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.12'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+  const locale=result.hostContext?.locale||config.locale||'zh-CN'
+  english=/^en/i.test(locale);document.documentElement.lang=english?'en':'zh-CN'
+  renderTabs()
+  send({method:'ui/notifications/initialized',params:{}})
+}).catch(()=>{el('#message').textContent='DevFlow · '+ui('连接失败','Connection failed')})
+</script>
+</html>

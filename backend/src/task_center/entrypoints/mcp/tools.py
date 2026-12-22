@@ -167,3 +167,33 @@ TOOL_DESCRIPTIONS = {
     'complete_upload': '校验上传内容并登记文件，返回可供送验使用的 file_id。',
     'submit_result': '送验前检查文风、事实及验证范围，用 delivery_review 记录实际审校情况。保存新的交付版本和证据并送验；只进入待验收，不自行验收。',
 }
+
+# 仅选择已经登记的动作。ids 只接受该动作列出的标识，不接收任意路径或请求头。
+PLATFORM_SCOPE = 'platform:account'
+_PLAT_NAME = {'type': 'string', 'pattern': r'^[a-z0-9_]+\.[a-z0-9_]+$', 'maxLength': 100}
+_PLAT_PARAMS = {
+    'action': _PLAT_NAME,
+    'ids': {'type': 'object', 'additionalProperties': {'type': 'string', 'minLength': 1, 'maxLength': 512}},
+    'query': {'type': 'object', 'additionalProperties': {'type': ['string', 'integer', 'boolean']}},
+    'language': {'enum': ['zh-CN', 'en-US']},
+}
+_PLAT_FILE = schema({'name': REQUEST, 'content_type': REQUEST,
+                     'base64': {'type': 'string', 'minLength': 1}}, ['name', 'base64'])
+_PLAT_OFFSET = {'type': 'integer', 'minimum': 0}
+PLATFORM_SCHEMAS = {
+    'platform_catalog': schema({'page': REQUEST, 'module': REQUEST, 'keyword': REQUEST, 'action': _PLAT_NAME,
+                                'offset': _PLAT_OFFSET, 'limit': PAGE['limit']}),
+    'platform_query': schema({**_PLAT_PARAMS, 'offset': _PLAT_OFFSET, 'limit': PAGE['limit'],
+                              'byte_offset': _PLAT_OFFSET}, ['action']),
+    'platform_execute': write({**_PLAT_PARAMS, 'body': {'type': 'object'}, 'file': _PLAT_FILE,
+                               'private_fields': {'type': 'array', 'items': REQUEST, 'uniqueItems': True}},
+                              ['action']),
+    'platform_receipt': schema({'request_id': REQUEST}, ['request_id']),
+}
+TOOL_SCHEMAS.update(PLATFORM_SCHEMAS)
+TOOL_DESCRIPTIONS.update({
+    'platform_catalog': '按本人实时权限发现平台功能。按网页路径 page、模块 module 或关键词 keyword 查操作，传 action 看 ids、query、body 和本人确认要求。',
+    'platform_query': '查询本人有权访问的业务记录。先用 platform_catalog 查 action。列表支持 offset、limit，文件按 byte_offset 分块返回。',
+    'platform_execute': '执行已明确委托的平台动作。先按目录核对 action、对象和版本，用唯一 request_id。密码和验证码由本人在安全页填写，勿写入参数。pending 仅代表待确认。',
+    'platform_receipt': '按本连接的 request_id 查看操作状态。回执不包含密钥或业务正文。',
+})

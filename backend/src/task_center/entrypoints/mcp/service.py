@@ -23,7 +23,7 @@ from task_center.core.security import Principal
 from task_center.models import AuditEvent, File, Milestone, PlanVersion, Project, ProjectMember, ProjectTeam, Task, TaskCollaborator, TaskEvent, TaskFile, Team, User, Customer, ProjectCustomer
 from task_center.services import TYPES, TaskService, serialize, agent_executable, ai_execution_ready
 from .models import AgentCredential, AgentUpload, IdempotencyRecord, TaskLease, new_id, now
-from .tools import TOOL_SCHEMAS, TOOL_DESCRIPTIONS
+from .tools import TOOL_SCHEMAS, TOOL_DESCRIPTIONS, PLATFORM_SCOPE, PLATFORM_SCHEMAS
 
 INTERACTIVE_BLOCKED = {'receive_handoff', 'claim_task', 'update_task', 'change_task_status', 'report_preflight'}
 DIRECT_DELIVERY = {'claim_task_direct', 'submit_results_batch'}
@@ -36,6 +36,7 @@ MEMBER_TOOLS = {'publish_task':'publish','edit_task':'edit','start_task':'start'
 DEVICE_TOOLS = {'device_heartbeat':'tasks:read', 'list_devices':'tasks:read', 'request_run':'tasks:dispatch',
                 'cancel_run':'tasks:dispatch', 'report_preflight':'tasks:claim'}
 TOOL_SCOPE = {
+    **dict.fromkeys(PLATFORM_SCHEMAS, PLATFORM_SCOPE),
     **DEVICE_TOOLS, **dict.fromkeys(codex_relay.TOOLS,'workbench:execute'),
     **dict.fromkeys(DIRECT_DELIVERY, 'workbench:claim'),
     'apply_task_decision':'workbench:decide',
@@ -53,6 +54,7 @@ TOOL_SCOPE = {
     'list_tasks':'tasks:manage', 'publish_task':'tasks:manage', 'edit_task':'tasks:manage', 'start_task':'tasks:manage', 'complete_task':'tasks:manage',
 }
 WRITE_TOOLS = {'apply_task_decision', 'create_task_intent', 'create_task', 'draft_tasks', 'update_task', 'claim_task', 'renew_claim', 'release_claim', 'update_progress', 'change_task_status', 'prepare_upload', 'complete_upload', 'submit_result'}
+WRITE_TOOLS.add('platform_execute')
 WRITE_TOOLS.update(codex_relay.TOOLS - {'get_codex_relay'})
 WRITE_TOOLS.update(MEMBER_TOOLS)
 WRITE_TOOLS.update(DIRECT_DELIVERY)
@@ -119,8 +121,18 @@ def _author_read(db, key, actor, task_id):
                 TaskService(db, actor, member_operations='author').manages(task))
 
 
+def account_grant(credential):
+    return (PLATFORM_SCOPE in credential.scopes and credential.all_projects
+            and credential.user_id == credential.created_by and not credential.id.startswith('oauth_')
+            and not credential.task_types and not credential.source_file_ids)
+
+
 def tool_visible(name, credential):
     scopes = credential.scopes
+    if name == 'get_task_confirmation' and credential.id.startswith('oauth_'):
+        return False
+    if name in PLATFORM_SCHEMAS:
+        return account_grant(credential)
     if name in DIRECT_DELIVERY:
         return _codex_pair(credential) and 'workbench:claim' in scopes
     if name in AUTHOR_TOOLS and _author(credential):
@@ -231,14 +243,15 @@ def authenticate(db, token: str, *, mcp=False) -> tuple[AgentCredential, Princip
     user = db.get(User, credential.user_id)
     if not user:
         raise AppError('UNAUTHENTICATED', '代表成员不存在', 401)
-    if (credential.id.startswith('pair_') or {'workbench:execute', WORKSPACE_READ}.intersection(credential.scopes)) and not user.active:
+    if (credential.id.startswith('pair_') or {'workbench:execute', WORKSPACE_READ, PLATFORM_SCOPE}.intersection(credential.scopes)) and not user.active:
         raise AppError('UNAUTHENTICATED', '交互插件需要有效的成员账号', 401)
     if credential.id.startswith('oauth_'):
         from task_center.agent_oauth import validate_grant
         if not mcp or not user.active:
             raise AppError('UNAUTHENTICATED', 'OAuth 令牌仅限本人授权的 MCP 服务', 401)
         validate_grant(db, credential)
-    if user.role=='viewer':raise AppError('FORBIDDEN','只读成员不能使用代理凭证',403)
+    if user.role == 'viewer' and not (mcp and account_grant(credential) and credential.scopes == [PLATFORM_SCOPE]):
+        raise AppError('FORBIDDEN', '只读成员不能使用任务执行代理凭证', 403)
     if user.must_change_password:raise AppError('PASSWORD_CHANGE_REQUIRED','请先登录网页修改初始密码',428)
     live_projects = _credential_projects(db,credential,user)
     if credential.all_projects:
@@ -292,12 +305,12 @@ def _visible_file_contexts(db, file, actor, projects, credential=None, require_r
     return visible
 
 
-def human_credential_actor(db, actor: Principal) -> Principal:
+def human_credential_actor(db, actor: Principal, *, allow_viewer=False) -> Principal:
     if actor.agent_id:
         raise AppError('FORBIDDEN', 'Agent 不能管理凭证', 403)
     current=db.get(User,actor.id,populate_existing=True)
     if not current or not current.active:raise AppError('FORBIDDEN','当前成员不存在或已禁用',403)
-    if current.role=='viewer':raise AppError('FORBIDDEN','只读成员不能管理代理凭证',403)
+    if current.role=='viewer' and not allow_viewer:raise AppError('FORBIDDEN','只读成员不能管理代理凭证',403)
     if current.must_change_password:raise AppError('PASSWORD_CHANGE_REQUIRED','请先修改初始密码',428)
     return Principal(id=current.id,role=current.role,name=current.name)
 
@@ -308,12 +321,18 @@ def active_scopes(scopes):
 
 
 def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, interactive=False, all_projects=False, workspace_read=False, paired=False) -> dict:
-    actor=human_credential_actor(db,actor)
+    platform = data.get('account_access') is True
+    platform_only = platform and data.get('scopes') == [PLATFORM_SCOPE]
+    actor=human_credential_actor(db, actor, allow_viewer=paired and platform_only)
+    if platform and (oauth_expiry or actor.id != data.get('user_id') or data.get('project_ids')
+                     or data.get('task_types') or data.get('source_file_ids')
+                     or not (platform_only or (paired and interactive and all_projects))):
+        raise AppError('FORBIDDEN', '平台操作须本人单独授权，不可代签或混用项目限制', 403)
     if actor.role!='admin' and data.get('user_id')!=actor.id:raise AppError('FORBIDDEN','仅可为本人创建Agent凭证',403)
     user = db.get(User, data.get('user_id'))
     if not user:
         raise AppError('VALIDATION_ERROR', '代表成员不存在')
-    if user.role=='viewer':raise AppError('FORBIDDEN','只读成员不能使用代理凭证',403)
+    if user.role=='viewer' and not (paired and platform_only):raise AppError('FORBIDDEN','只读成员不能使用代理凭证',403)
     if not isinstance(data.get('name'), str):
         raise AppError('VALIDATION_ERROR', '请填写凭证名称')
     name = data['name'].strip()
@@ -323,7 +342,7 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
             raise AppError('VALIDATION_ERROR', f'{key} 必须为字符串列表')
     projects = list(dict.fromkeys(data.get('project_ids', [])))
     scopes = active_scopes(data.get('scopes', []))
-    if all_projects and (not interactive or projects or user.id != actor.id):
+    if all_projects and not platform and (not interactive or projects or user.id != actor.id):
         raise AppError('FORBIDDEN', '全部项目须由本人在插件配对时选择', 403)
     # This capability is a server-issued restriction, never a checkbox on a generic Key.
     allowed_scopes = SCOPES - {WORKSPACE_READ}
@@ -336,6 +355,11 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
         allowed_scopes = allowed_scopes | {'workbench:decide', 'workbench:author', 'workbench:claim'}
     if workspace_read and actor.id == user.id and oauth_expiry is None:
         allowed_scopes = allowed_scopes | {WORKSPACE_READ}
+    if platform:
+        all_projects = True
+        if PLATFORM_SCOPE not in scopes:
+            raise AppError('VALIDATION_ERROR','缺少平台操作授权')
+        allowed_scopes = allowed_scopes | {PLATFORM_SCOPE}
     if not name or len(name) > 100 or not scopes or not set(scopes) <= allowed_scopes:
         raise AppError('VALIDATION_ERROR', '请填写名称及有效 scope')
     allowed = {p['id'] for p in TaskService(db, actor).get_visible_projects()}
@@ -350,7 +374,7 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
         if standalone:
             all_projects = True
         projects = sorted(allowed if user.role in ('admin','organization_admin') else allowed & memberships)
-        if not projects and not standalone:
+        if not projects and not standalone and not platform:
             raise AppError('FORBIDDEN', '代表成员暂无可授权的项目', 403)
     if user.role not in ('admin', 'organization_admin') and not set(projects) <= memberships:
         raise AppError('FORBIDDEN', '代表成员没有所选项目权限', 403)
@@ -436,6 +460,8 @@ def update_credential_scopes(db, actor, credential_id, data):
     key=db.get(AgentCredential,credential_id,populate_existing=True)
     if not key or actor.role!='admin' and key.user_id!=actor.id:
         raise AppError('NOT_FOUND','凭证不存在或无管理权限',404)
+    if PLATFORM_SCOPE in key.scopes:
+        raise AppError('FORBIDDEN', '平台授权变更须由本人撤销后重新连接', 403)
     interactive = 'workbench:execute' in key.scopes
     if interactive and (key.user_id != actor.id or not _codex_pair(key)):
         raise AppError('FORBIDDEN', '交互插件调整权限须重新配对', 403)
@@ -668,6 +694,9 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
     if name not in TOOL_SCHEMAS:
         raise AppError('VALIDATION_ERROR', '未知 MCP 工具')
     validate_arguments(name, args)
+    if name in PLATFORM_SCHEMAS:
+        from .platform import dispatch_platform
+        return dispatch_platform(token, name, args)
     write = name in WRITE_TOOLS
     with database.SessionLocal() as db:
         try:
@@ -675,6 +704,8 @@ def dispatch(token: str, name: str, args: dict | None = None) -> dict:
                 db.connection().exec_driver_sql('BEGIN IMMEDIATE')
                 db.info['defer_commit'] = True
             credential, actor = authenticate(db, token, mcp=True)
+            if name == 'get_task_confirmation' and not tool_visible(name, credential):
+                raise AppError('FORBIDDEN','此连接没有确认回执权限',403)
             if name in DIRECT_DELIVERY and not tool_visible(name, credential):
                 raise AppError('FORBIDDEN', '未委托此 Codex 连接直接领取和批量送验', 403)
             if not has_tool_scope(credential, name):

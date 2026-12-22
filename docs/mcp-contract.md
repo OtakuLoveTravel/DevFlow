@@ -2,6 +2,8 @@
 
 日期：2026-12-11。状态：已实现并通过官方SDK及实际HTTP验证，详见 [验收记录](acceptance.md)。关联：[项目架构](architecture.md)。
 
+本页记录任务订阅和执行接口。要操作团队、项目、客户、实施配置等网页业务，请参考[按本人账号授权和调用](plugin-frontend-actions.md)。旧凭证不会自动增加这些权限。平台操作通过 `platform_catalog`、`platform_query`、`platform_execute`、`platform_receipt` 四个工具提供，[验证范围](parallel/verification-member-ux.md)单独记录。
+
 ## 1. 目标与接入
 
 第三方 Agent 不需要操作网页，即可在线发现任务、读取要求和模板、领取执行、回填进展与产出、提交验收、新增后续任务。以 `https://<内网域名>/mcp` 提供真正的 MCP Streamable HTTP，不把普通 REST 接口命名为 MCP。
@@ -25,7 +27,7 @@
 | tasks:manage | 按代表成员当前权限发布、开始、修改、验收完成；须同时有tasks:read |
 | tasks:claim | 领取、续租和释放自己的可执行任务 |
 | tasks:write | 更新执行字段、进度和阻塞，开始执行 |
-| worklogs:write | 记录代表成员的实际工时，保留 Agent 操作者 |
+| platform:account | 本人单独授权，按当前账号使用[平台操作目录](plugin-frontend-actions.md)，不能给他人代签 |
 | files:read / files:write | 读取已授权文件/上传任务产出 |
 | results:submit | 创建交付版本并送验 |
 | workbench:claim | 本人 Codex 交互配对专用，允许直接领取和批量送验。独立 Key 和 OAuth 不可申请 |
@@ -57,7 +59,6 @@ scope 与对象授权同时成立才允许操作。任务 ID、文件 ID、lease
 | release_claim | request_id、task_id、lease_id、lease_version | 释放租约，任务不因此变成未开始 |
 | update_progress | request_id、task_id、expected_version、lease_id、progress、note、blocked_reason、blocked_until | 原子更新；进度范围 0–100，阻塞不改变主状态 |
 | change_task_status | request_id、task_id、expected_version、lease_id、target_status | 只准 todo→in_progress；pending_review 必须用 submit_result，accepted 必须由有验收权的成员或其显式委托的complete_task完成 |
-| log_work | request_id、task_id、lease_id、work_date、minutes、note | 独立工时记录，代表成员为填报人，重复请求不重复计时 |
 | get_file_text | file_id、cursor、limit | 按权限返回有界文本、证据定位和解析状态；敏感策略仍生效 |
 | prepare_upload | request_id、task_id、lease_id、filename、size、sha256、content_type | 创建短期 upload_id 与同源受控上传路径，不返回服务器磁盘路径 |
 | complete_upload | request_id、upload_id、lease_id | 校验实际文件和指纹后返回 ready 的 file_id；不能伪造完成 |
@@ -71,9 +72,9 @@ scope 与对象授权同时成立才允许操作。任务 ID、文件 ID、lease
 - 每个写工具必须传 request_id，建议 UUID；不可用自然语言标题代替。
 - 修改任务必须传 expected_version；当前版本由 get_task 或上次写响应获得。
 - claim 之后，执行性任务变更和送验必须带有效 lease_id；人类主管操作不被 Agent 租约阻挡，但会使旧任务版本失效。
-- 草稿新增与编辑不要求租约。已发布任务的 update_task、log_work、产出上传全流程、进度及送验均要求当前执行租约；上传 ID 绑定 lease_id，失效后不得登记文件。首期 MCP 上传仅用于已发布任务的产出，计划材料由主管 Web 上传并显式授权 Agent 读取。
+- 草稿新增与编辑不要求租约。已发布任务的 update_task、产出上传全流程、进度及送验均要求当前执行租约；上传 ID 绑定 lease_id，失效后不得登记文件。首期 MCP 上传仅用于已发布任务的产出，计划材料由主管 Web 上传并显式授权 Agent 读取。
 - MCP create_task/draft_tasks 创建真实任务草稿；内置助手的建议先独立暂存，人工确认后才创建真实任务草稿。普通草稿留在任务列表，发布只改变状态，不另建任务。
-- 精简任务发布不要求补填验收人、交付要求或验收标准。验收人未设置时采用首位任务负责人，缺少负责人时采用创建人。任务日期输入仅保留due_date（截止时间）；开始日期由创建时间确定，旧预计测试/验收/上线及手填预计工时不再向Agent暴露为任务输入。历史字段保留供报表和审计使用。
+- 精简任务发布不要求补填验收人、交付要求或验收标准。验收人未设置时采用首位任务负责人，缺少负责人时采用创建人。录入任务可设置 `due_date`，开始日期默认取创建日期。交付与验收沿用实际业务时间。
 - 租约默认 15 分钟，允许 1–30 分钟；建议到期前 5 分钟续租。租约维护只更新租约版本，不无故改变任务内容版本。
 - limit 默认 50，上限 100；游标含稳定排序位置，更新同步采用时间戳与 ID 组合，避免相同时间丢记录。
 - 成功返回结构化 data、request_id，任务写操作同时返回新 version、状态和相关事件 ID；读取只返回白名单字段。
@@ -140,7 +141,7 @@ prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upl
   → get_task，读取标准与获准附件
   → claim_task，获得租约和新任务版本
   → 在 Agent 自身授权工作区执行，定期续租/回填进度
-  → log_work，上传文件、登记提交链接和测试证据
+  → 上传文件、登记提交链接和测试证据
   → submit_result，状态进入待验收，租约结束
   → 主管退回时读取原因并重新领取、生成下一交付版本
 ```
@@ -167,13 +168,13 @@ prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upl
 
 - 用支持自定义 Bearer Header 的真实第三方 MCP 客户端完成发现、读取、新建、领取、进度、上传、送验闭环。
 - 分别验证约定的新旧协议客户端；未验证版本不声称兼容。
-- 并发两次领取/送验只成功一次；超时重放不重复新增任务、工时、交付或通知。
+- 并发两次领取/送验只成功一次；超时重放不重复新增任务、交付或通知。
 - 过期租约、旧 version、吊销凭证、跨团队任务、未分享附件、外任务 file_id 均拒绝。
 - 新建默认 draft；Agent 无法把 accepted 作为任意状态写入，也不能借 update_task 改验收标准。
 - 服务重启后任务、租约、幂等结果、交付与审计仍可读取；客户端按已有状态恢复。
 - 以上均为后续实施验收要求，当前未执行接入测试。
 
-## 9. 永久令牌与精确工时
+## 9. 永久令牌与执行范围
 
 关闭成员的网页登录不会吊销独立的 MCP 凭据，也不会自动释放现有任务租约。签发人和代表成员的项目授权仍会复核。停止外部自动执行时请显式吊销凭据或撤回授权。只读成员不能使用代理执行。[查看登录和交接说明](organization-and-login.md#停用登录后会发生什么)
 
@@ -181,7 +182,7 @@ prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upl
 
 轮换接口不传有效期字段时保留原截止时间或永久模式，不静默延长有限令牌。可显式传 `permanent:true` 切换永久，或传 `permanent:false, expires_in_days:7` 切回有限。永久令牌没有日历到期日。手动吊销、改为只读角色、首次改密限制、成员或发行人项目授权撤销均继续生效。执行租约和上传凭证仍按原期限失效。
 
-`log_work` 支持可选 `started_at`、`ended_at`（带时区ISO时间，须成对提供），`work_date` 为开始的北京时间日期。提供起止后分钟由服务端计算，允许跨午夜，单条为1分钟至24小时；旧 `work_date + minutes` 仍兼容。同一成员的精确区间按并集合并，再分摊到并行任务。只有日期或分钟的旧记录按其明确口径处理，不冒充精确时间。
+工时登记接口和相关工具已移除。早期令牌里的 `worklogs:write` 不再授予操作能力。
 
 `list_my_tasks` 仅返回代表成员本人作为主执行人、共同执行人的任务，以及本人创建的草稿；不按管理员、主管、项目负责人或任务负责人身份扩大范围。所有角色的自动执行权限遵循同一限制，不返回项目公共待认领池。独立tasks:manage的管理读取按文末成员任务管理规则处理。支持状态筛选读取本人执行历史。远程人工任务可读，Agent仍不能领取和执行写入。
 
@@ -192,7 +193,7 @@ prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upl
 
 `list_my_tasks` 和 `get_task` 包含：`assignee_id` 为本人的任务、`collaborator_ids` 包含本人的共同执行任务，以及本人创建的草稿。不能因为“主执行人不是本人”而遗漏已明确分配的共同执行任务，管理员也遵循同一执行归属规则；项目和scope限制仍生效。
 
-主执行人和共同执行人均可按 `allowed_actions` 领取、续租、回填进度、登记本人实际工时和送验。领取不改动已有主执行人。租约表的 `assignee_id` 表示本次实际执行租约持有人，可能是共同执行人；后续操作校验该持有人、凭证和任务实时执行成员关系。同一任务仍只有一个有效租约，其他执行人的Agent须等待或报告冲突，不能同时重复领取/送验。
+主执行人和共同执行人均可按 `allowed_actions` 领取、续租、回填进度和送验。领取不改动已有主执行人。租约表的 `assignee_id` 表示本次实际执行租约持有人，可能是共同执行人；后续操作校验该持有人、凭证和任务实时执行成员关系。同一任务仍只有一个有效租约，其他执行人的Agent须等待或报告冲突，不能同时重复领取/送验。
 
 移除共同执行关系、改派、取消、停用凭据或撤销授权后，详情、事件、附件及执行写入立即按当前权限检查，旧租约和幂等重放不能绕过。自动客户端也须识别 `collaborator_ids`，不能仅筛 `assignee_id`。没有新增业务表或迁移。
 

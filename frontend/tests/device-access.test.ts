@@ -32,12 +32,12 @@ beforeEach(()=>{
 })
 afterEach(()=>{locale.value='zh-CN';vi.unstubAllGlobals();vi.clearAllMocks()})
 
-it.each(['zh-CN','en-US'] as const)('只读账号不请求设备、入口不显示管理、重连或断开操作 %s',async lang=>{
+it.each(['zh-CN','en-US'] as const)('只读账号可查看本人插件连接，不能管理任务执行设备 %s',async lang=>{
  locale.value=lang
  const {pinia}=account('viewer')
  const plugin=await renderToString(createSSRApp(Feature01).use(pinia))
  const progress=await renderToString(createSSRApp(Feature05).use(pinia))
- expect(plugin).toContain(lang==='zh-CN'?'无法连接插件或管理设备':'cannot connect plugins or manage devices')
+ expect(plugin).toContain(lang==='zh-CN'?'我的连接':'My connections')
  expect(plugin).not.toMatch(/断开设备|重连和卸载|Disconnect|Reconnect or uninstall|role="alert"/)
  expect(progress).not.toMatch(/管理设备|Manage devices/)
  expect(vi.mocked(fetch).mock.calls.map(([url])=>url)).toEqual(['/api/v1/integrations'])

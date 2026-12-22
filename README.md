@@ -28,6 +28,8 @@ Open [localhost](http://127.0.0.1:8000) and choose **Try the sample review**. Re
 | --- | --- | --- |
 | 今天先做哪件事？ | 我的任务 → 今日计划 | 从待办中选出最多三项重点，记下等待对象、提醒和私人速记 |
 | 哪些交付等我验收？ | 工作总览 → 我验收 | 查看送验版本，核对附件和完成要求，写明通过或退回的理由 |
+| 这周完成了哪些任务？ | [我的任务 → 已完成](docs/member-task-authoring.md#任务范围和日期筛选) | 展开「筛选与排序」，按实际完成时间选本周。需要测试的任务可直接派发测试工单 |
+| 派单前怎么查假期？ | [团队休假](docs/calendar-and-leave.md) | 查看同事的请休假日期。分派时也会标出假期，是否指派由你决定 |
 | 跨部门的工作卡在哪里？ | 虚拟办公室 | 按项目、部门或人员定位工位，从阻塞任务找到需要协调的人 |
 | 计划还有没有余量？ | 计划与甘特 | 展开项目，对照开发与测试的起止日期，切换到看板与日历 |
 | AI 上次做到哪一步？ | 任务中心 → 执行进度 | 查看执行设备和已上报的步骤，核对换设备前的停止状态与交接材料 |
@@ -41,7 +43,7 @@ Open [localhost](http://127.0.0.1:8000) and choose **Try the sample review**. Re
 
 客户反馈「导出表格的列顺序和页面不一致」。产品、研发和测试可以围绕同一份样表完成下面四步。
 
-1. **从材料建单。** 把纪要交给右上角的智能助手（小智），或在「任务中心 → 批量建单」逐行整理待办。核对建议后保存草稿，补上负责人和验收人，再决定何时发布。
+1. **从材料建单。** 把纪要交给右上角的任务助手，或在「任务中心 → 批量建单」逐行整理待办。核对建议后保存草稿，补上负责人和验收人，再决定何时发布。
 2. **写清通过条件。** 例如，单次和批量导出都要按“客户名称、订单号、金额”的顺序生成文件。送验时附两份脱敏样表和回归结果。负责人可以在甘特图里给回归预留时间。
 3. **协调阻塞。** 测试缺一份批量样表时，在任务里记录原因。主管从虚拟办公室打开相应工位，查看当前工作和排队事项，再联系能提供样表的人。
 4. **逐版验收。** 第一版只修好了单次导出，验收人附上批量导出的失败样例并退回。第二版提交后，按原条件复核两个文件。后续需要说明修复范围时，直接查看交付版本和验收意见。
@@ -60,8 +62,9 @@ Open [localhost](http://127.0.0.1:8000) and choose **Try the sample review**. Re
 
 | 场景 | 入口 | 操作边界 |
 | --- | --- | --- |
-| 想把对话整理成任务 | 智能助手（小智） | 选择项目和材料，检查任务建议。确认创建后得到草稿，发布另行确认 |
+| 想把对话整理成任务 | 任务助手 | 选择项目和材料，检查任务建议。确认创建后得到草稿，发布另行确认 |
 | 在对话里查任务 | 插件与订阅 → 插件与设备 | 选客户端、安装插件、核对设备码和项目。默认只读，查任务无需配置代码目录 |
+| 在插件里维护项目、客户或实施记录 | 插件与设备 → 按本人账号使用平台 | 本人单独授权后按当前账号权限操作，见[页面与操作对照](docs/plugin-frontend-actions.md) |
 | 让本机定时领任务 | 插件与订阅 → 任务订阅 → 订阅设置 | 先登记目录、准备独立的个人凭证，确认任务允许 AI 执行。勾选说明后复制指令，交给所选客户端配置 |
 | 让 Codex 接续一张任务 | 插件与订阅 → Codex 自动接力 | 在项目对话发起，核对任务、设备、有效期和次数后确认，可在同一页撤销 |
 | 想换会话或设备继续 | 任务中心 → 执行进度 | 保存分支、提交、已做的验证和剩余步骤，确认原端停止，再核对接手环境 |
@@ -82,7 +85,7 @@ DevFlow 提供 Codex、Claude Desktop、CodeBuddy IDE 和 CodeBuddy Code CLI 的
 
 Start with **My tasks → Today** to choose up to three priorities. A team lead can open **Overview** to find overdue work, then select a desk in the **Virtual office** to see what is blocked and who can help. The floor plan uses visible accounts and team memberships. It supports layouts for 1–100 people, department filters and zoom.
 
-Suppose a customer reports that an exported spreadsheet has the wrong column order. Ask the **AI assistant** to draft follow-up tasks, or use **Tasks → Batch drafts** to split the notes by line. Specify that both single and batch exports must match the screen. If the first delivery fixes only one case, the reviewer can attach the failing sample and request changes. The next review starts with the same criteria and the earlier delivery still available.
+Suppose a customer reports that an exported spreadsheet has the wrong column order. Ask the **Task assistant** to draft follow-up tasks, or use **Tasks → Batch drafts** to split the notes by line. Specify that both single and batch exports must match the screen. If the first delivery fixes only one case, the reviewer can attach the failing sample and request changes. The next review starts with the same criteria and the earlier delivery still available.
 
 Use the web app for team administration or connect a desktop client to the same service for daily work. The desktop project supports local macOS builds and trial builds for Windows. A paired client can read or act on tasks within its granted scope. Before resuming elsewhere, check the last reported step, the Git revision and confirmation that the previous executor stopped. In **Reports**, switch between personal and team results, then use **Work log** to check the commits and evidence behind a claim.
 

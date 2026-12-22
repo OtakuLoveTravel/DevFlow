@@ -22,7 +22,6 @@
   "让每一项工作，": "Every task has",
   "都有清晰的下一步。": "a clear next step.",
   "从需求到交付，从个人执行到团队协作。": "From the first request to final delivery.",
-  "统一任务、计划、工时和 Agent 工作流。": "Plan work, track time and collaborate with AI agents.",
   "一个团队，一处工作空间。": "One team, one workspace.",
   "登录工作空间": "Sign in to DevFlow",
   "使用组织账号，继续你的工作。": "Use your organization account to continue.",
@@ -43,8 +42,6 @@
   "工作区筛选与操作": "Workspace filters and actions",
   "筛选项目": "Filter projects",
   "筛选客户": "Filter customers",
-  "打开智能助手": "Open AI assistant",
-  "智能助手": "AI assistant",
   "当前账号无权查看此页面": "You do not have access to this page",
   "返回工作总览": "Back to overview",
   "无法连接服务，请检查网络后重试": "Unable to connect. Check your network and try again.",
@@ -62,5 +59,7 @@
   "已恢复到删除前的状态": "Restored to its previous state",
   "已移入任务回收站": "Moved to trash",
   "语言": "Language",
-  "语言偏好保存失败": "Could not save language preference"
+  "语言偏好保存失败": "Could not save language preference",
+  "任务助手": "Task assistant",
+  "打开任务助手": "Open task assistant"
 }

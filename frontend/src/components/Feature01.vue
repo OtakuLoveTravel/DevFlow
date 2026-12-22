@@ -2,7 +2,7 @@
 import {fmtDate} from '../domain'
 import DeviceManager from './DeviceManager.vue'
 import FeatureWorkspace from './FeatureWorkspace.vue'
-import {computed, ref, watch} from 'vue'
+import {computed, onMounted, ref, watch} from 'vue'
 import {api} from '../api/client'
 import {useAutomationData} from '../automation'
 import {locale} from '../i18n'
@@ -23,11 +23,29 @@ const busy = ref(false)
 const message = ref('')
 const choice = ref<Option>()
 const downloads = ref(false)
+const connections=ref<{id:string;name:string;active:boolean}[]>([])
+async function myConnections(){
+  if(!readOnly.value||!user())return
+  try{
+    const rows=await api('/agent-credentials')
+    connections.value=rows.filter((row:{active:boolean})=>row.active)
+  }catch(e){message.value=(e as Error).message}
+}
+async function disconnect(id:string){
+  if(busy.value||!window.confirm(en.value?'Disconnect this plugin?':'断开这个插件连接？'))return
+  busy.value=true
+  try{
+    await api('/agent-credentials/'+encodeURIComponent(id),'DELETE')
+    await myConnections()
+  }catch(e){message.value=(e as Error).message}
+  finally{busy.value=false}
+}
+onMounted(myConnections)
 const origin = typeof window==='undefined'?'':window.location.origin
 const same = (a:Pair,b:Pair) => a.credential_id === b.credential_id && a.project_id === b.project_id
 const available = computed(()=>info.value?.options.filter(o=>!info.value?.subscriptions.some(s=>same(o,s))) || [])
 watch(available, options=>{choice.value=options[0]}, {immediate:true})
-watch(user, ()=>{message.value=''})
+watch(user, ()=>{message.value='';connections.value=[];void myConnections()})
 function title(sub:Subscription){
   const option=info.value?.options.find(o=>same(o,sub))
   return option ? option.name+' / '+option.project : en.value?'Access unavailable':'授权不可用'
@@ -58,8 +76,8 @@ function remove(sub:Subscription){
 <FeatureWorkspace :page="1" :show-guide="!readOnly">
 
 <main class="connections">
-  <header v-if="!readOnly||(!desktop&&info?.desktop_releases?.length)">
-    <h2 v-if="!readOnly">{{en?'Install a plugin':'安装插件'}}</h2>
+  <header>
+    <h2>{{en?'Install a plugin':'安装插件'}}</h2>
     <button v-if="!desktop&&info?.desktop_releases?.length" :aria-expanded="downloads" @click="downloads=!downloads">{{en?'Download desktop app':'下载桌面端'}}</button>
   </header>
   <section class="downloads" v-if="!desktop&&downloads&&info?.desktop_releases?.length">
@@ -77,16 +95,21 @@ function remove(sub:Subscription){
     </article>
     <p>{{en?'Windows · Unsigned internal build. Requires Microsoft Edge WebView2 Runtime.':'Windows 内部试用包未签名，需要 Microsoft Edge WebView2 运行时。'}}</p>
   </section>
-  <p v-if="!readOnly">{{en?'To use DevFlow in a chat, install the plugin and pair your device. For scheduled pickup, go to ':'在对话里查任务，安装插件并配对即可。要定时领取任务，请到'}} <RouterLink to="/automation">{{en?'Task subscriptions':'任务订阅'}}</RouterLink>{{en?'.':'。'}}</p>
-  <nav v-if="!readOnly" :aria-label="en?'Install a plugin':'安装插件'">
+  <nav :aria-label="en?'Install a plugin':'安装插件'">
     <RouterLink v-for="(label,id) in pluginNames" :key="id" :to="{path:'/automation',query:{install:id}}">
       {{label}} <small v-if="id==='cursor'">{{en?'Experimental':'试验'}}</small>
     </RouterLink>
   </nav>
   <p v-if="message||error" role="alert">{{message||error}}</p>
   <section>
-    <h2 v-if="readOnly">{{en?'My devices':'我的设备'}}</h2>
-    <p v-if="readOnly">{{en?'With read-only access, you cannot connect plugins or manage devices. Contact your administrator if you need access.':'只读账号无法连接插件或管理设备。如需使用，请联系管理员。'}}</p>
+    <template v-if="readOnly">
+      <h2>{{en?'My connections':'我的连接'}}</h2>
+      <p v-if="!connections.length">{{en?'No active connections':'暂无连接'}}</p>
+      <div v-for="connection in connections" :key="connection.id" class="actions">
+        <span>{{connection.name}} · {{connection.id.slice(0,8)}}</span>
+        <button :disabled="busy" @click="disconnect(connection.id)">{{en?'Disconnect':'断开连接'}}</button>
+      </div>
+    </template>
     <template v-else>
       <DeviceManager embedded @changed="refresh"/>
       <details><summary>{{en?'Reconnect or uninstall':'重连和卸载'}}</summary>
@@ -116,6 +139,7 @@ function remove(sub:Subscription){
     </article>
   </details>
   <footer v-if="!readOnly" class="actions">
+    <RouterLink to="/automation">{{en?'Task subscriptions':'任务订阅'}}</RouterLink>
     <RouterLink to="/settings?tab=mcp">{{en?'Manage credentials and approvals':'管理凭证与授权'}}</RouterLink>
     <a :href="'/api/v1/integrations/help?lang='+locale">{{en?'Help and feedback':'帮助与反馈'}}</a>
   </footer>

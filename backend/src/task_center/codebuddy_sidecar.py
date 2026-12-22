@@ -43,6 +43,8 @@ ICON = """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox
 
 
 def build(root: Path, base: str, version: str, template: str) -> bytes:
+    from .entrypoints.mcp.platform_catalog import PAGES
+
     package = dict(name='workbench', publisher='devflow', version=version,
                    displayName='DevFlow 工作台', description='在侧栏查看、新建和处理本人获授权的任务。',
                    main='./sidecar.cjs', engines={'vscode':'^1.100.0'}, extensionKind=['ui'],
@@ -60,10 +62,11 @@ def build(root: Path, base: str, version: str, template: str) -> bytes:
         'extension/package.json':json.dumps(package,ensure_ascii=False),
         'extension/icon.svg':ICON,
         'extension/sidecar.cjs':(root/'sidecar.cjs').read_text(encoding='utf-8'),
-        'extension/platform.json':json.dumps({'client':'codebuddy-ide','base_url':base}),
+        'extension/platform.json':json.dumps({'client':'codebuddy-ide','base_url':base,'paths':list(PAGES)}),
         'extension/pairing.cjs':(root/'pairing.cjs').read_text(encoding='utf-8'),
         'extension/upload.cjs':(root/'upload.cjs').read_text(encoding='utf-8'),
         'extension/workbench.html':template,
+        'extension/platform.html':(Path(__file__).parent/'entrypoints/mcp/platform.html').read_text(encoding='utf-8'),
     }
     output = io.BytesIO()
     with zipfile.ZipFile(output,'w') as archive:

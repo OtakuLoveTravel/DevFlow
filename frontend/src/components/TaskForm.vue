@@ -73,7 +73,7 @@ const defaultReviewer=computed(()=> {
  }
  return activeManager.value
 })
-const defaultAcceptor=computed(()=>defaultReviewer.value?.name||tr('请选择验收人'))
+const defaultAcceptor=computed(()=>defaultReviewer.value?store.assignmentLabel(defaultReviewer.value,form):tr('请选择验收人'))
 watch(()=>form.project_id,(projectId,previousProjectId)=>{
  if(previousProjectId!==undefined&&projectId!==previousProjectId){
   applyRecommendationBatch(form,[])
@@ -100,10 +100,10 @@ function submit(){if(props.busy)return;if(!store.projects.length)return;if(!form
   <el-form-item :label="tr('主责团队 *')"><el-select filterable v-model="form.owner_team_id" :disabled="!!(savedDraftId||initial?.id)"><el-option v-for="t in projectTeams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item>
   <el-form-item :label="tr('所属客户')" :required="customerRequired"><span v-if="noCustomers" class="muted small">{{tr('暂无可选客户，请联系管理员添加。')}}</span><el-select v-else filterable v-model="form.customer_id" clearable :placeholder="githubInternalTask?tr('内部任务可不选择客户'):tr('请选择所属客户')"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
   <el-form-item :label="tr('优先级')"><PrioritySelect v-model="form.priority"/></el-form-item>
-  <el-form-item :label="tr('任务负责人')"><el-select v-model="form.owner_ids" multiple filterable><el-option v-for="u in projectOwners" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
-  <el-form-item :label="tr('执行人（可多选）')"><el-select v-model="executorIds" multiple clearable filterable :placeholder="tr('留空待认领')"><el-option v-for="u in projectUsers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
-  <el-form-item :label="tr('验收人')"><el-select v-model="form.acceptor_id" filterable clearable :placeholder="defaultReviewer?tr('默认 · ')+defaultAcceptor:defaultAcceptor"><el-option v-for="u in acceptors" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
-  <el-form-item :label="tr('截止时间')"><el-date-picker v-model="form.due_date" type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" :placeholder="tr('最晚完成日期')"/></el-form-item>
+  <el-form-item :label="tr('任务负责人')"><el-select v-model="form.owner_ids" multiple filterable><el-option v-for="u in projectOwners" :key="u.id" :label="store.assignmentLabel(u,form)" :value="u.id"/></el-select></el-form-item>
+  <el-form-item :label="tr('执行人（可多选）')"><el-select v-model="executorIds" multiple clearable filterable :placeholder="tr('留空待认领')"><el-option v-for="u in projectUsers" :key="u.id" :label="store.assignmentLabel(u,form)" :value="u.id"/></el-select></el-form-item>
+  <el-form-item :label="tr('验收人')"><el-select v-model="form.acceptor_id" filterable clearable :placeholder="defaultReviewer?tr('默认 · ')+defaultAcceptor:defaultAcceptor"><el-option v-for="u in acceptors" :key="u.id" :label="store.assignmentLabel(u,form)" :value="u.id"/></el-select></el-form-item>
+  <el-form-item :label="tr('截止时间')"><el-date-picker :calendar-project="form.project_id" v-model="form.due_date" type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" :placeholder="tr('最晚完成日期')"/></el-form-item>
  </div>
  <TaskSuggestions v-if="!initial?.id" :project="form.project_id" :customer="form.customer_id||''" :title="form.title"/>
  <div class="form-grid">

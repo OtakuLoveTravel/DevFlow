@@ -14,7 +14,7 @@ const channels=ref<string[]>([]), prefs=ref<Row>(), tasks=ref<Row[]>([]), saved=
 const kinds=computed<Record<string,string>>(()=>({
  all:l('全部待处理','All pending'),unread:l('未读','Unread'),later:l('稍后','Later'),assigned:l('新分配给我','Assigned to me'),
  returned:l('退回修改','Changes requested'),review:l('待验收','Review'),blocked:l('遇到困难，需协助','Needs help'),
- authorization:l('待确认是否交给 AI','Decide whether AI can work on this'),due:l('已到期','Due'),stale:l('七天未更新','Inactive for 7 days'),
+ due:l('已到期','Due'),stale:l('七天未更新','Inactive for 7 days'),
  failed:l('执行失败','Run failed'),unknown:l('发送结果待核对','Check delivery'),following:l('关注','Following'),reminder:l('提醒','Reminder')
 }))
 const actions=computed<Record<string,string>>(()=>({start:l('查看任务','View task'),submit:l('修改后送验','Revise'),verify:l('核对','Verify'),

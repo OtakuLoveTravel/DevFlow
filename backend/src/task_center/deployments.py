@@ -77,7 +77,7 @@ class DeploymentService:
     def detail(self,ident):
         """授权人员打开单条实施档案时直接显示可读凭据，不向列表扩散。"""
         row=self.load(ident);data=self.view(row)
-        if self.actor.role == 'viewer':return data
+        if self.actor.role == 'viewer' or self.actor.delegated_by:return data
         data['server_password']=decrypt(row.server_secret)
         data['database_password']=decrypt(row.database_secret)
         source=self.source_data(row)

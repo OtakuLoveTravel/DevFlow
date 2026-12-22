@@ -26,6 +26,10 @@ const labels:Record<string,string> = {
   "task.accept": "验收通过",
   "task.return_accepted": "验收后退回",
   "task.reject": "验收退回",
+  "leave.create": "登记假期",
+  "leave.update": "修改假期",
+  "leave.delete": "撤销假期",
+  "task.dispatch_test": "派发测试工单",
   "task.record_test": "登记测试",
   "task.release": "发布上线",
   "project.status": "更新项目状态",
@@ -74,5 +78,6 @@ const labels:Record<string,string> = {
   "project.mail.configure": "设置项目发件人"
 }
 export function actionLabel(code:string){
+ if(code.startsWith('platform.')) return t('插件操作 · {action}',{action:code.slice('platform.'.length)})
  return Object.hasOwn(labels,code) ? t(labels[code]!) : code
 }

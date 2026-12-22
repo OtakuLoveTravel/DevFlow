@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {useAssignmentLabel} from '../composables/useAssignmentLabel'
 import SimilarTaskPreview from "./SimilarTaskPreview.vue"
 import {ref, watch, computed, onBeforeUnmount} from 'vue'
 import {api as client} from '../api/client'
@@ -7,6 +8,7 @@ import {applyTaskTemplate,isManager,priorities,taskFieldDefinitions,types,type R
 import {newRequestId} from '../browserCrypto'
 import {syncDesktopDraft} from '../desktop'
 import {draftPreset,projectMatch,tr} from '../personal'
+const assignmentLabel=useAssignmentLabel()
 const props=defineProps<{source?:Row,purpose?:string}>()
 const emit=defineEmits<{saved:[],close:[]}>()
 const store=useWorkspace()
@@ -155,19 +157,19 @@ async function saveDrafts(){
           <label>{{tr('类型','Type')}} *<select v-model="row.type" :class="{missing:!row.type}" required @change="row.fields={};template(row,'')"><option v-for="t in options.types" :key="t.id" :value="t.id">{{types[t.id]}}</option></select></label>
           <label>{{tr('优先级','Priority')}}<select v-model="row.priority"><option v-for="(v,k) in priorities" :key="k" :value="k">{{v}}</option></select></label>
           <label>{{tr('团队','Team')}} *<select v-model="row.owner_team_id" :class="{missing:!row.owner_team_id}" @change="candidates.delete(row)" required><option v-for="t in options.teams" :key="t.id" :value="t.id">{{t.name}}</option></select></label>
-          <label>{{tr('截止日期','Due date')}}<el-date-picker v-model="row.due_date" @change="candidates.delete(row)" value-format="YYYY-MM-DD" :teleported="false" style="width:100%"/></label>
+          <label>{{tr('截止日期','Due date')}}<el-date-picker :calendar-project="project" v-model="row.due_date" @change="candidates.delete(row)" value-format="YYYY-MM-DD" :teleported="false" style="width:100%"/></label>
           <label v-for="field in ['assignee_id','acceptor_id']" :key="field">{{field==='assignee_id'?tr('执行人','Assignee'):tr('验收人','Reviewer')}}
             <small v-if="!row[field]&&choices(i,field).length">{{tr('匹配到多人，请选择','Multiple matches. Choose a person.')}}</small>
             <select v-model="row[field]" ><option value="">—</option>
               <optgroup v-if="choices(i,field).length" :label="tr('与原文匹配','Matches in text')">
-                <option v-for="m in choices(i,field)" :key="m.id" :value="m.id">{{m.name}} · {{m.id}}</option>
+                <option v-for="m in choices(i,field)" :key="m.id" :value="m.id">{{assignmentLabel(m,row)}} · {{m.id}}</option>
               </optgroup>
-              <option v-for="m in options.members.filter((item:Row)=>!hints[i]?.candidates[field]?.includes(item.id))" :key="m.id" :value="m.id">{{m.name}}{{options.members.some((other:Row)=>other.id!==m.id&&other.name===m.name)?' · '+m.id:''}}</option></select>
+              <option v-for="m in options.members.filter((item:Row)=>!hints[i]?.candidates[field]?.includes(item.id))" :key="m.id" :value="m.id">{{assignmentLabel(m,row)}}{{options.members.some((other:Row)=>other.id!==m.id&&other.name===m.name)?' · '+m.id:''}}</option></select>
           </label>
         </div>
         <template v-if="store.user && isManager(store.user) && !preview">
           <button type="button" @click="recommend(row)">{{tr('推荐执行人','Recommend assignees')}}</button>
-          <button v-for="c in candidates.get(row)" :key="c.user_id" type="button" @click="row.assignee_id=c.user_id">{{c.name}}<template v-if="c.date_conflicts"> · {{tr('同日到期','Due same day')}} {{c.date_conflicts}}</template></button>
+          <button v-for="c in candidates.get(row)" :key="c.user_id" type="button" @click="row.assignee_id=c.user_id">{{assignmentLabel({id:c.user_id,name:c.name},row)}}<template v-if="c.date_conflicts"> · {{tr('同日到期','Due same day')}} {{c.date_conflicts}}</template></button>
         </template>
         <label>{{tr('验收标准','Acceptance criteria')}}<textarea v-model="row.acceptance_criteria" /></label>
         <details v-if="row.type" :open="preview&&!!(row.template_id||Object.values(row.fields).some(Boolean))">

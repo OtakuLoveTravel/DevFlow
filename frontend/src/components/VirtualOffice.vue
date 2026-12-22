@@ -3,9 +3,11 @@ import {computed,nextTick,onMounted,onUnmounted,ref,shallowRef,watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {api,query} from '../api/client'
 import {locale,t} from '../i18n'
+import {leaveLabel,overlapsLeave} from '../leave'
+import {calendarDay} from '../workCalendar'
 import {statusLabel} from '../domain'
 import {useWorkspace} from '../stores/workspace'
-import {decisionSince,type OfficeDesk,type OfficeNode,officeControlActions,focusRunningSession,historicalDesks,newHandoffs,type OfficeSnapshot,type OfficeHandoff} from '../office'
+import {type OfficeDesk,officeControlActions,focusRunningSession,historicalDesks,newHandoffs,type OfficeSnapshot,type OfficeHandoff} from '../office'
 import OfficeDecisions from './OfficeDecisions.vue'
 import {downstreamLabels} from '../officeNext'
 import OfficeDirectory from './OfficeDirectory.vue'
@@ -89,6 +91,11 @@ const timeline=computed(()=>(linkedNode.value?[linkedNode.value]:snapshot.value?
 const point=computed(()=>timeline.value.findIndex(s=>s.id===replayId.value))
 const event=computed(()=>timeline.value[point.value<0?timeline.value.length-1:point.value])
 const all=computed(()=>(point.value>=0&&snapshot.value?historicalDesks(snapshot.value,replayId.value):snapshot.value?.desks??[]).map(d=>{
+ if(!screen.value&&point.value<0){
+  const today=calendarDay(new Date())
+  const leave=store.leaveByUser.get(d.id)?.find(period=>overlapsLeave(period,today,today))
+  if(leave)d={...d,leave:leaveLabel(leave.kind)}
+ }
  const active=d.parallel?.find(item=>item.id===focused.value)
  if(!active||!d.current)return focusRunningSession(d)
  // 直达并行任务只切换本地显示焦点，不调整排队顺序。
@@ -98,33 +105,6 @@ const roster=computed(()=>all.value.filter(d=>d.profile?.active!==false||d.curre
 const departments=computed(()=>teamList(roster.value))
 function clearFilters(){
  department.value='';role.value='';filter.value='';mode.value='all'
-}
-// 不把任务最后更新时间、设备心跳或断联时间当成当前等待的开始时间。
-const waitingMinutes=computed(()=>{
- const minutes=new Map<string,number>()
- const data=snapshot.value
- if(!data)return minutes
- const cutoff=point.value>=0?timeline.value[point.value]:undefined
- const end=Date.parse(cutoff?.at??data.as_of)
- const nodes=new Map(data.nodes.map(n=>[n.id,n]))
- for(const desk of all.value)for(const item of desk.waiting){
-  const node=nodes.get(item.id)
-  if(!node||minutes.has(item.id))continue
-  const at:OfficeNode=cutoff?{...node,status:item.status,transfer:item.transfer,needs_claim:!!item.needs_claim,
-    blocked:item.blocked||item.status==='paused',sessions:[],steps:node.steps.filter(s=>s.at<cutoff.at||(s.at===cutoff.at&&s.id<=cutoff.id))}:node
-  if(!at.blocked&&!at.transfer&&!at.needs_claim&&at.status!=='pending_review')continue
-  const since=decisionSince(at)
-  if(!since)continue
-  const duration=end-Date.parse(since)
-  if(duration>=0)minutes.set(item.id,duration/60000)
- }
- return minutes
-})
-function waitLabel(id:string){
- const value=waitingMinutes.value.get(id)
- if(value===undefined)return tr('等待起点未记录','Wait start not recorded')
- const minutes=Math.floor(value)
- return minutes<1?tr('等待不足 1 分钟','Waiting < 1 min'):tr('已等待 '+minutes+' 分钟','Waiting '+minutes+' min')
 }
 const desks=computed(()=>(view.value==='scene'&&!screen.value?all.value:roster.value).filter(d=>{
  if(!inDepartment(d,department.value))return false
@@ -137,7 +117,7 @@ const desks=computed(()=>(view.value==='scene'&&!screen.value?all.value:roster.v
  return mode.value==='all'||mode.value==='blocked'&&d.waiting.some(i=>i.blocked)||
   mode.value==='review'&&items.some(i=>i?.role==='review')||mode.value==='working'&&d.current||
   mode.value==='lost'&&items.some(i=>i?.sessions?.some(s=>s.current&&s.state==='unknown'))||
-  mode.value==='waiting'&&d.waiting.some(i=>(waitingMinutes.value.get(i.id)??0)>60)
+  mode.value==='waiting'&&d.waiting.length>0
 }))
 const visible=computed(()=>screen.value?all.value.map((d,i)=>({
  ...d,queue:d.queue.map(i=>({...i,number:''})),waiting:d.waiting.map(i=>({...i,number:''})),name:t('工位')+' '+(i+1),current:d.current?{...d.current,title:'',position:null,number:t('进行中')}:null
@@ -175,7 +155,7 @@ const chosen=computed(()=>{
 const names=computed(()=>new Map<string,string>([['@inbox',t('公共收件位')],...all.value.map(d=>[d.id,d.name] as const)]))
 const recent=computed(()=>snapshot.value?.handoffs.slice().reverse()??[])
 const history=computed(()=>recent.value.filter(e=>e.to_id===chosen.value?.id||e.from_id===chosen.value?.id))
-const actions:Record<string,string>={...officeControlActions,session_signal:'会话上报',claim:'认领',set_owners:'负责人',publish:'分派',reassign:'改派',start:'开始',submit:'提交验收',reject:'退回',accept:'验收通过',return_accepted:'验收后退回',progress:'更新进度',pause:'暂停',resume:'继续',cancel:'终止',record_test:'登记测试',authorize_relay:'授权自动接力',claim_codex_relay:'自动领取',reserve_codex_successor:'申请启动后继会话',revoke_relay:'撤销接力',save_handoff:'保存交接',confirm_handoff_stop:'确认停机',receive_handoff:'接力领取',release:'上线'}
+const actions:Record<string,string>={...officeControlActions,session_signal:'会话上报',claim:'认领',set_owners:'负责人',publish:'分派',reassign:'改派',start:'开始',submit:'提交验收',reject:'退回',accept:'验收通过',return_accepted:'验收后退回',progress:'更新进度',pause:'暂停',resume:'继续',cancel:'终止',dispatch_test:'派发测试工单',record_test:'登记测试',authorize_relay:'授权自动接力',claim_codex_relay:'自动领取',reserve_codex_successor:'申请启动后继会话',revoke_relay:'撤销接力',save_handoff:'保存交接',confirm_handoff_stop:'确认停机',receive_handoff:'接力领取',release:'上线'}
 const handover=computed(()=>event.value?snapshot.value?.handoffs.find(h=>h.step_id===event.value?.id):undefined)
 const rechecks=computed(()=>new Set(snapshot.value?.nodes.filter(n=>n.needs_review).map(n=>n.id)))
 const liveRecheck=computed(()=>point.value<0&&event.value?.node.needs_review===true)
@@ -354,7 +334,7 @@ onUnmounted(()=>{
      <option value="blocked">{{t('阻塞')}}</option>
      <option value="review">{{t('待验收')}}</option>
      <option value="lost">{{t('信号未知')}}</option>
-     <option value="waiting">{{tr('已等待超过一小时','Waiting over one hour')}}</option>
+     <option value="waiting">{{tr('等待处理','Waiting')}}</option>
     </select>
     <small v-if="!screen&&view==='members'">{{t('工作工位')}} {{counts.running}} · {{t('排队项')}} {{counts.queue}} · {{t('等待项')}} {{counts.waiting}}</small>
     <button v-if="!screen&&memberView&&(department||role||filter||mode!=='all')&&desks.length" @click="clearFilters">{{t('清除筛选')}}</button>
@@ -402,7 +382,7 @@ onUnmounted(()=>{
     </div>
    </OfficeScene>
    <template v-if="!screen&&point<0">
-   <el-drawer v-if="chosen&&drawer" v-model="drawer" size="min(620px,96vw)" :title="chosen.name">
+   <el-drawer v-if="chosen&&drawer" v-model="drawer" size="min(620px,96vw)" :title="store.assignmentLabel(chosen)">
     <header class="tabs">
      <button v-for="key in focused?['步骤回放','会话与尝试','交付版本']:['工作队列','步骤回放','会话与尝试','交付版本','交接记录']" :key="key" :aria-pressed="tab===key" @click="tab=key">{{t(key)}}</button>
     </header>
@@ -414,7 +394,6 @@ onUnmounted(()=>{
        <span>{{item.number}} · {{item.title}}</span>
        <small>{{rechecks.has(item.id)?tr('交付待复核','Recheck delivery'):item.transfer?t(item.transfer==='ready'?'已停机，等待接力':'交接冻结，等待停机'):item.needs_claim?t('待认领'):item.blocked?t('阻塞'):item.role==='review'?t('待验收'):statusLabel(item.status)}}
         <span v-if="item.execution && executionLabels[item.execution.state]"> · {{t(executionLabels[item.execution.state])}}</span>
-        <template v-if="group.items===chosen.waiting"> · {{waitLabel(item.id)}}</template>
         · {{clock(item.updated_at)}}
        </small>
       </button>

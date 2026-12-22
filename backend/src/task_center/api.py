@@ -11,7 +11,7 @@ from task_center.core.errors import AppError
 from task_center.models import *
 from task_center.services import TYPES,TaskService,serialize,check_date,invalidate_task_leases
 from task_center.files import save_upload,public_file
-from task_center import identity, organization
+from task_center import identity, organization, leave
 
 router=APIRouter(prefix='/api/v1')
 
@@ -45,6 +45,9 @@ def login(data:dict,response:Response,request:Request,db=Depends(get_db)):
 
 @router.get('/auth/me')
 def me(request:Request,actor=Depends(get_principal),db=Depends(get_db)):
+    if actor.delegated_by:
+        user = db.get(User,actor.id)
+        return {**user_public(user), 'locale':user.locale}
     token=request.cookies.get(session_cookie(),'');session=db.scalar(select(WebSession).where(WebSession.token_hash==hashlib.sha256(token.encode()).hexdigest()))
     user = db.get(User, actor.id)
     return {**user_public(user), 'locale': user.locale, 'csrf_token': session.csrf}
@@ -133,7 +136,8 @@ def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
     customer_query = select(Customer)
     if not reads_organization(actor):
         customer_query = customer_query.where(Customer.id.in_([link['customer_id'] for link in links]))
-    account = db.get(User, actor.id)
+    people = allowed_users(db, actor, ids)
+    account = next(person for person in people if person.id == actor.id)
     user = {**user_public(account), 'locale': account.locale}
     user['managed_project_ids'] = [p['id'] for p in projects
                                    if actor.role == 'admin' or (actor.role != 'viewer' and actor.id in p['manager_ids'])]
@@ -144,8 +148,9 @@ def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
         'customers': customers,
         'recent_task_choices': recent_task_choices(db, actor, ids, {c['id'] for c in customers}),
         'project_customers': links, 'user': user, 'teams': teams, 'projects': projects,
-        'users': [user_public(u) for u in allowed_users(db, actor, ids)],
+        'users': [user_public(u) for u in people],
         'templates': [serialize(t) for t in db.scalars(select(FieldTemplate))],
+        'leave_periods': leave.periods(db, actor, compact=True),
         'milestones': [serialize(x) for x in db.scalars(select(Milestone).where(Milestone.project_id.in_(ids)))],
     }
 
@@ -178,7 +183,7 @@ def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_d
         managed_teams=select(TeamMember.team_id).where(TeamMember.user_id==actor.id,TeamMember.role=='manager')
         target_in_project=db.scalar(select(ProjectMember.id).where(ProjectMember.user_id==ident,ProjectMember.project_id.in_(managed_projects)))
         target_in_team=db.scalar(select(TeamMember.id).where(TeamMember.user_id==ident,TeamMember.team_id.in_(managed_teams)))
-        if (ident!=actor.id and not (target_in_project or target_in_team)) or set(data)-profile:raise AppError('FORBIDDEN','仅可维护获授权成员的职责、技能、容量和可用性',403)
+        if (ident!=actor.id and not (target_in_project or target_in_team)) or set(data)-profile:raise AppError('FORBIDDEN','仅可维护获授权成员的职责、技能和可用性',403)
     if 'email' in data:
         incoming_email=identity.normalize_email(data['email'],optional=True)
         if incoming_email!=identity.normalize_email(user.email,optional=True):raise AppError('VALIDATION_ERROR','邮箱须由本人通过验证码绑定')
@@ -366,23 +371,29 @@ def project_team(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get
     db.commit();return serialize(row)
 
 @router.get('/availability')
-def availability(actor=Depends(get_principal),db=Depends(get_db)):
-    ids=[u.id for u in allowed_users(db,actor)];return [serialize(a) for a in db.scalars(select(Availability).where(Availability.user_id.in_(ids)))]
+def availability(actor=Depends(get_principal), db=Depends(get_db)):
+    return leave.periods(db, actor)
+
+
+@router.get('/availability/members')
+def availability_members(actor=Depends(get_principal), db=Depends(get_db)):
+    return leave.members(db, actor)
+
 
 @router.post('/availability')
-def create_availability(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    user_id=data.get('user_id',actor.id)
-    if user_id!=actor.id and actor.role!='admin':
-        managed_projects=select(ProjectMember.project_id).where(ProjectMember.user_id==actor.id,ProjectMember.role=='manager')
-        managed_teams=select(TeamMember.team_id).where(TeamMember.user_id==actor.id,TeamMember.role=='manager')
-        authorized=db.scalar(select(ProjectMember.id).where(ProjectMember.user_id==user_id,ProjectMember.project_id.in_(managed_projects))) or db.scalar(select(TeamMember.id).where(TeamMember.user_id==user_id,TeamMember.team_id.in_(managed_teams)))
-        if not authorized:raise AppError('FORBIDDEN','无权维护该成员请假',403)
-    if not db.get(User,user_id):raise AppError('VALIDATION_ERROR','用户不存在')
-    for k in ('start_date','end_date'):
-        if not data.get(k):raise AppError('VALIDATION_ERROR','缺少请假日期')
-        check_date(data[k],k)
-    if data['end_date']<data['start_date']:raise AppError('VALIDATION_ERROR','日期区间错误')
-    a=Availability(user_id=user_id,start_date=data['start_date'],end_date=data['end_date'],reason=data.get('reason',''));db.add(a);db.commit();return serialize(a)
+def create_availability(data: dict, actor=Depends(get_principal), db=Depends(get_db)):
+    return leave.maintain(db, actor, data)
+
+
+@router.patch('/availability/{ident}')
+def update_availability(ident: str, data: dict, actor=Depends(get_principal), db=Depends(get_db)):
+    return leave.maintain(db, actor, data, ident)
+
+
+@router.delete('/availability/{ident}')
+def delete_availability(ident: str, expected_version: int, actor=Depends(get_principal), db=Depends(get_db)):
+    return leave.maintain(db, actor, {'expected_version': expected_version}, ident, remove=True)
+
 
 @router.get('/templates')
 def templates(actor=Depends(get_principal),db=Depends(get_db)):return [serialize(t) for t in db.scalars(select(FieldTemplate))]
@@ -453,6 +464,12 @@ def plans(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
 
 @router.get('/tasks/{ident}/deliveries')
 def deliveries(ident:str,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).list_deliveries(ident)
+
+@router.post('/tasks/{ident}/dispatch-test')
+def dispatch_test(ident: str, data: dict, actor=Depends(get_principal), db=Depends(get_db)):
+    from task_center.task_testing import dispatch
+    return dispatch(db, actor, ident, data)
+
 
 @router.post('/tasks/{ident}/{action}')
 def task_action(ident:str,action:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).action(ident,action,data)

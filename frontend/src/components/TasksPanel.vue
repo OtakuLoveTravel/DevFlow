@@ -11,6 +11,7 @@ import {Filter} from '@element-plus/icons-vue'
 const expandActions=ref(false),allColumns=ref(false),showFilters=ref(false)
 
 import {computed,nextTick,onMounted,ref,watch} from 'vue';import {useRoute,useRouter} from 'vue-router';import {ElMessage,ElMessageBox} from 'element-plus';import {Search,Download,Plus,Refresh} from '@element-plus/icons-vue';import {api,query,download} from '../api/client';import {useWorkspace} from '../stores/workspace';import {editableTaskPatch,sortTasks,type Row,types,statuses,statusLabel,nameOf,isOverdue,canCreateTasks,fmtDate} from '../domain';import StatusBadge from './StatusBadge.vue';import TaskForm from './TaskForm.vue';import TaskDetail from './TaskDetail.vue'
+import TestTicketButton from './TestTicketButton.vue'
 import TaskSecondaryActions from './TaskSecondaryActions.vue'
 import PriorityBadge from './PriorityBadge.vue'
 import {uploadDraftAttachments,exceedsAttachmentLimit,type PendingAttachment} from '../composables/useDraftAttachments'
@@ -197,8 +198,9 @@ function primaryRowAction(row:Row){
  if(row.blocked_reason&&row.status==='in_progress')return ''
  return ['resume','accept','claim','start','submit'].find(name=>row.allowed_actions?.includes(name))||''}
 const rowActionLabels:Record<string,string>={get deliveries(){return tr('查看交付')},get discard_draft(){return tr('删除草稿')},get discard_task(){return tr('删除任务')},get resume(){return tr('继续任务')},get pause(){return tr('暂停任务')},get cancel(){return tr('终止任务')},get accept(){return tr('验收')},get return_accepted(){return tr('验收后退回')},get reject(){return tr('退回')},get claim(){return tr('认领')},get start(){return tr('开始')},get submit(){return tr('送验')},get publish(){return tr('发布')},get set_ai_execution(){return tr('AI 确认')},get reschedule(){return tr('调整截止')},get reassign(){return tr('改派')},get set_owners(){return tr('负责人')}}
+function testingAction(row:Row){return !!(row.test_dispatched||row.allowed_actions?.includes('dispatch_test'))}
 function directActionCount(row:Row){
- return Number(!!primaryRowAction(row))+Number(!!row.allowed_actions?.includes('edit'))+Number(!!row.allowed_actions?.includes('progress'))
+ return Number(testingAction(row))+Number(!!primaryRowAction(row))+Number(!!row.allowed_actions?.includes('edit'))+Number(!!row.allowed_actions?.includes('progress'))
 }
 function moreRowActions(row:Row){
  return [...(row.blocked_reason?['submit']:[]),'reject','return_accepted','publish','set_ai_execution','reschedule','reassign','set_owners','pause','cancel','discard_draft','discard_task']
@@ -403,6 +405,7 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
    <el-button text @click="open(row)">{{ tr('详情') }}</el-button>
   </div>
   <div class="task-row-actions" role="group" :aria-label="row.title+tr('的操作')" @click.stop>
+   <TestTicketButton v-if="testingAction(row)" :key="'test-'+row.id" compact :task="row" :disabled="!!rowBusy||batchBusy" @changed="load(false)" @open="(id:string)=>open({id})"/>
    <el-button v-if="primaryRowAction(row)" text type="primary" :loading="rowBusy===row.id" :disabled="!!rowBusy" @click.stop="rowAction(row,primaryRowAction(row))">{{rowActionLabels[primaryRowAction(row)]}}</el-button>
    <el-button v-if="row.allowed_actions?.includes('progress')" text type="primary" @click.stop="openTaskAction(row,'progress')">{{ tr('进度') }}</el-button>
    <el-button v-if="row.allowed_actions?.includes('edit')" text type="primary" @click.stop="openEdit(row)">{{ tr('编辑') }}</el-button>
@@ -480,7 +483,8 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 <el-table-column :label="tr('操作')" :width="locale==='en-US'?282:217" fixed="right">
 <template #default="{row}">
 <div class="task-row-actions" role="group" :aria-label="row.title+tr('的操作')" @click.stop>
-<el-button v-if="primaryRowAction(row)" text type="primary" :loading="rowBusy===row.id" :disabled="!!rowBusy" @click.stop="rowAction(row,primaryRowAction(row))">{{rowActionLabels[primaryRowAction(row)]}}</el-button>
+<TestTicketButton v-if="testingAction(row)" :key="'test-'+row.id" compact :task="row" :disabled="!!rowBusy||batchBusy" @changed="load(false)" @open="(id:string)=>open({id})"/>
+   <el-button v-if="primaryRowAction(row)" text type="primary" :loading="rowBusy===row.id" :disabled="!!rowBusy" @click.stop="rowAction(row,primaryRowAction(row))">{{rowActionLabels[primaryRowAction(row)]}}</el-button>
 <el-popover v-if="row.allowed_actions?.includes('progress')" :visible="progressTask?.id===row.id" trigger="click" placement="left" :width="310">
 <template #reference>
 <el-button text type="primary" @click.stop="openProgress(row)">{{ tr('进度') }}</el-button>
@@ -499,7 +503,7 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 <el-button v-if="row.allowed_actions?.includes('edit')" text type="primary" @click.stop="openEdit(row)">{{ tr('编辑') }}</el-button>
 <TaskSecondaryActions :key="row.id" :actions="moreRowActions(row)" :label="name=>actionLabel(row,name)"
     :direct-count="directActionCount(row)" :expanded="expandActions" :tone="actionType" @select="name=>rowAction(row,name)"/>
-<span v-if="!primaryRowAction(row)&&!row.allowed_actions?.includes('edit')&&!row.allowed_actions?.includes('progress')&&!moreRowActions(row).length" class="muted">—</span>
+<span v-if="!testingAction(row)&&!primaryRowAction(row)&&!row.allowed_actions?.includes('edit')&&!row.allowed_actions?.includes('progress')&&!moreRowActions(row).length" class="muted">—</span>
 </div>
 </template>
 </el-table-column>
@@ -550,7 +554,7 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 </el-table>
 <el-pagination v-model:current-page="recyclePage" v-model:page-size="recycleSize" :total="filteredRecycled.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next"/>
 </el-dialog>
-<TaskDetail v-if="selected" :key="selected" :id="selected" :initial-edit="selectedEdit" :initial-action="selectedAction" @close="close" @changed="load(false)"/>
+<TaskDetail v-if="selected" :key="selected" :id="selected" :initial-edit="selectedEdit" :initial-action="selectedAction" @close="close" @changed="load(false)" @related="(id:string)=>open({id})"/>
 </template>
 
 <style scoped>

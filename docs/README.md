@@ -8,6 +8,10 @@
 
 ## 快速找到要做的事
 
+- 在[任务中心和我的任务](member-task-authoring.md)按日期筛选，或从已完成任务派发测试工单。
+- [查看节假日、登记和撤销团队休假](calendar-and-leave.md)。
+- [按本人账号授权插件和查找平台操作](plugin-frontend-actions.md)。
+- [本轮验证记录](parallel/verification-member-ux.md)。
 - 日常工作可先读[六页操作图解（Word）](DevFlow-日常工作与自动接力指南-v1.1.5.docx)和[桌面版安装与常见问题](desktop.md)。
 - 在智能体里办事请看[插件接入](agent-plugins.md)、[一次授权与逐步确认的实测](parallel/codex-native.md)。
 - 主管可看[虚拟办公室使用说明](office-floor.md)和[权限与离职交接](parallel/offboarding.md)。

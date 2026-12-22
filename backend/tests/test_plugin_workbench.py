@@ -324,3 +324,14 @@ def test_delivery_history_queries_are_batched_and_roles_match(mcp_db):
     masked=board(key(mcp_db),view='review',limit=100)
     assert masked['counts']==large['counts']
     assert all(not r['deliveries'] and r['delivery_id'] for r in masked['items'])
+
+def test_form_options_include_dates_only_for_members_of_the_selected_project(mcp_db):
+    from task_center.models import Availability
+    with mcp_db['factory']() as db:
+        for member in ('alice','bob'):
+            db.add(Availability(user_id=member,kind='vacation',start_date='2099-01-01',end_date='2099-01-07',reason='不公开'))
+        db.commit()
+    token = key(mcp_db, ('workbench:read','tasks:create'))
+    opts = dispatch(token,'get_task_form_options',{'project_id':'p1'})['data']
+    assert opts['leave_periods']==[dict(user_id='alice',kind='vacation',start_date='2099-01-01',end_date='2099-01-07')]
+    assert 'alice' in {m['id'] for m in opts['members']}

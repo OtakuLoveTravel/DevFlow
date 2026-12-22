@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {useAssignmentLabel} from '../composables/useAssignmentLabel'
+const assignmentLabel=useAssignmentLabel()
 import SimilarTaskPreview from "./SimilarTaskPreview.vue"
 import {encodeRecording} from '../audio06'
 import {fmtDate} from '../domain'
@@ -357,11 +359,11 @@ async function changeSharing(){
         <div v-if="scene!=='personal'" class="people">
           <label>{{tr('执行人','Assignee')}} <select v-model="row.assignee_id">
             <option :value="undefined">{{tr('待定','Unassigned')}}</option>
-            <option v-for="m in ctx.members" :key="m.id" :value="m.id" :disabled="m.id===row.acceptor_id">{{m.name}}</option>
+            <option v-for="m in ctx.members" :key="m.id" :value="m.id" :disabled="m.id===row.acceptor_id">{{assignmentLabel(m)}}</option>
           </select></label>
           <label>{{tr('验收人','Reviewer')}} <select v-model="row.acceptor_id">
             <option :value="undefined">{{tr('待定','Unassigned')}}</option>
-            <option v-for="m in ctx.members" :key="m.id" :value="m.id" :disabled="m.id===row.assignee_id">{{m.name}}</option>
+            <option v-for="m in ctx.members" :key="m.id" :value="m.id" :disabled="m.id===row.assignee_id">{{assignmentLabel(m)}}</option>
           </select></label>
         </div>
         <div class="row-options">

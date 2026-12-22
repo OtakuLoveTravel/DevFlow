@@ -26,6 +26,7 @@ from task_center.github_reference import router as github_reference_router
 from task_center.dashboard_analysis import router as dashboard_router
 from task_center.file_preview import router as file_preview_router
 from task_center.entrypoints.mcp.api import router as mcp_router
+from task_center.entrypoints.mcp.platform_review import router as platform_review_router
 from task_center.entrypoints.mcp.server import create_mcp_app
 from task_center.agent_subscription import router as subscription_router
 from task_center.plugin_pairing import router as pairing_router
@@ -111,6 +112,7 @@ async def storage_error(request,exc):
     return JSONResponse({'code':'STORAGE_BUSY' if busy else 'STORAGE_ERROR','message':message('存储忙，请稍后重试' if busy else '存储暂不可用'),'request_id':getattr(request.state,'request_id','')},status_code=503)
 
 app.include_router(router);app.include_router(extended_router);app.include_router(mcp_router)
+app.include_router(platform_review_router)
 app.include_router(subscription_router)
 app.include_router(pairing_router)
 app.include_router(workbench_router)

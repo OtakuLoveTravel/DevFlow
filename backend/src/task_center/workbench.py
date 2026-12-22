@@ -20,7 +20,7 @@ from task_center.entrypoints.mcp.models import AgentCredential, TaskLease
 from task_center.entrypoints.mcp.service import (_credential_projects, credential_expired, _execute, lease_is_current, tool_visible,
                                                   validate_arguments,
                                                   validate_request_id)
-from task_center.models import (AuditEvent, TaskEvent, Customer, Delivery, TaskDependency, ProjectCustomer, ProjectMember, ProjectTeam, Task, TaskReview, Team,
+from task_center.models import (AuditEvent, Availability, TaskEvent, Customer, Delivery, TaskDependency, ProjectCustomer, ProjectMember, ProjectTeam, Task, TaskReview, Team,
                                 User, now)
 from task_center.services import TaskService, recycled, serialize
 from task_center.task_types import TASK_TYPES
@@ -46,9 +46,14 @@ def form_options(db, credential, actor, project_id):
             query = query.where(User.role != 'viewer')
         return [dict(id=i,name=n) for i,n in db.execute(query)]
 
+    members=options(User, ProjectMember, ProjectMember.user_id)
+    earliest=(datetime.now(timezone.utc).date()-timedelta(days=1)).isoformat()
+    periods=select(Availability.user_id, Availability.kind, Availability.start_date, Availability.end_date).where(
+        Availability.user_id.in_([m['id'] for m in members]), Availability.end_date>=earliest
+    ).order_by(Availability.start_date, Availability.end_date)
     return dict(project_id=project_id, customers=options(Customer, ProjectCustomer, ProjectCustomer.customer_id),
                 teams=options(Team, ProjectTeam, ProjectTeam.team_id),
-                members=options(User, ProjectMember, ProjectMember.user_id),
+                members=members, leave_periods=[dict(row) for row in db.execute(periods).mappings()],
                 types=[dict(id=k,name=v) for k,v in TASK_TYPES.items()
                        if not credential.task_types or k in credential.task_types])
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {dayType,dayLabel,dayMark} from '../workCalendar'
+import {dayMark} from '../workCalendar'
+import {useWorkCalendar} from '../composables/useWorkCalendar'
 import {locale} from '../i18n'
 import {fmtDate} from '../domain'
 import {computed,onUnmounted,ref,watch} from 'vue'
@@ -33,13 +34,14 @@ function drop(day:string){
  days.value=delta
  reason.value=''
 }
+const {describe}=useWorkCalendar(project)
 const calendar=computed(()=>{
  const [year,m]=month.value.split('-').map(Number)
  if(!year||!m)return []
  const offset=(new Date(Date.UTC(year,m-1,1)).getUTCDay()+6)%7
  return Array.from({length:new Date(Date.UTC(year,m,0)).getUTCDate()},(_,i)=>{
   const day=month.value+'-'+String(i+1).padStart(2,'0')
-  return {day,kind:dayType(day),offset:i===0?offset+1:undefined,tasks:rows.value.filter(t=>t.due_date===day)}
+  return {day,...describe(day),offset:i===0?offset+1:undefined,tasks:rows.value.filter(t=>t.due_date===day)}
  })
 })
 const groups=computed(()=>{
@@ -137,7 +139,7 @@ onUnmounted(()=>{epoch++;clearTimeout(timer)})
    <div class="calendar">
     <b v-for="day in l('一 二 三 四 五 六 日','Mon Tue Wed Thu Fri Sat Sun').split(' ')" :key="day">{{day}}</b>
     <section v-for="cell in calendar" :key="cell.day" @dragover.prevent @drop.prevent="drop(cell.day)" :style="{gridColumnStart:cell.offset}">
-     <small :class="cell.kind" :title="dayLabel(cell.kind,locale==='en-US')">{{cell.day.slice(-2)}}<sup v-if="cell.kind!=='work'">{{dayMark(cell.kind,locale==='en-US')}}</sup></small>
+     <small :class="cell.kind" :title="cell.title">{{cell.day.slice(-2)}}<sup v-if="cell.kind!=='work'">{{dayMark(cell.kind,locale==='en-US')}}</sup> {{cell.caption}}</small>
      <p v-for="task in cell.tasks" :key="task.id" :draggable="task.editable&&!busy"
         @dragstart="dragging={id:task.id,version:task.version}" @dragend="dragging=undefined">
       <input v-if="task.editable" v-model="selection" type="checkbox" :value="task.id" :aria-label="task.number">

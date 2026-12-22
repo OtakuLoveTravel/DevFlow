@@ -54,7 +54,7 @@ export function messageTerm(code:string){
 
 // The backend returns the newest notice first. Keep its date even when another notice
 // has a more useful task action, and retain every ID for independent read/snooze state.
-const order = ['review','returned','failed','blocked','assigned','authorization','due','stale','unknown','reminder','following']
+const order = ['review','returned','failed','blocked','assigned','due','stale','unknown','reminder','following']
 const rank = (kind:string) => order.includes(kind) ? order.indexOf(kind) : order.length
 export function groupNotices(items:Row[]){
  const groups=new Map<string,Row[]>()

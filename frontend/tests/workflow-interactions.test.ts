@@ -301,6 +301,53 @@ it('没有可用模型时输入回车不创建空会话或发送消息',async()=
  expect(state.input).toBe('整理需求')
  app.unmount()
 })
+
+import PlatformReview from '../src/components/PlatformReview.vue'
+it('确认页只提交本人输入，不重传业务参数，提交后清空密码',async()=>{
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json({action:'users.update',private_fields:['password'],ids:{ident:'other'},body:{role:'member'}}))
+ const {state,app}=mount(PlatformReview,{id:'r1'})
+ await flush()
+ expect(state.ready).toBe(false)
+ state.secrets.password='LocalExample123'
+ expect(state.ready).toBe(true)
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json({status:'done',result:{name:'王五'}}))
+ await state.decide('approve')
+ expect(state.secrets).toEqual({})
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({decision:'approve',secrets:{password:'LocalExample123'}})
+ await state.decide('approve')
+ expect(writes()).toHaveLength(1)
+ app.unmount()
+})
+
+it.each([['member','codex'],['viewer','cursor'],['member','claude']])('本人平台权限由 %s 单独勾选，%s 无项目也能按本人身份连接',async(role,client)=>{
+ vi.stubGlobal('location',new URL('https://devflow.example.test'))
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json({...pairing,client}))
+ const {state,app}=mount(PluginPairing,{device:'test'},role,store=>{store.projects=[];store.projectId=''})
+ await flush()
+ expect(state.canPlatform).toBe(false)
+ state.confirmed=true
+ expect(state.allowed).toBe(false)
+ state.canPlatform=true
+ expect(state.confirmed).toBe(false)
+ state.confirmed=true
+ expect(state.allowed).toBe(true)
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json({status:'approved'}))
+ await state.decide('approve')
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({can_platform:true,all_projects:true,project_ids:[],can_create:false,can_dispatch:false,can_work:false,can_read_workspace:false,can_confirm_natively:false,trust_http:false})
+ app.unmount()
+})
+
+it('平台凭证不带旧的成员和项目限制，不能在任务权限中轮换',async()=>{
+ const {state,app}=mount(SettingsPanel,{},'admin')
+ await flush()
+ state.openCredential()
+ Object.assign(state.credential,{name:'本人连接',project_ids:['p'],task_types:['test'],source_file_ids_text:'f'})
+ state.accountAccess=true
+ await state.saveCredential()
+ expect(JSON.parse(String(writes()[0]![1]?.body))).toEqual({name:'本人连接',account_access:true,scopes:['platform:account'],project_ids:[],user_id:'u',permanent:false,expires_in_days:7})
+ expect(state.canRotate({active:true,id:'personal',scopes:['platform:account']})).toBe(false)
+ app.unmount()
+})
 it('智能助手创建会话携带客户，读取无客户历史不会沿用上一次客户',async()=>{
  const {state,app,store}=mount(AssistantPanel);await flush();store.customers=[{id:'c',name:'客户甲'}];state.project='p';state.team='t';state.customer='c';state.input='客户需求';vi.mocked(fetch).mockImplementation(async(path,options)=>new Response(JSON.stringify(options?.method==='POST'?{id:'conv',project_id:'p',owner_team_id:'t',customer_id:JSON.parse(String(options.body)).customer_id}:String(path).includes('/conversations/old')?{id:'old',project_id:'p',owner_team_id:'t',customer_id:null,messages:[],runs:[]}:[])));await state.ensureConversation();expect(JSON.parse(String(writes().at(-1)![1]!.body))).toMatchObject({project_id:'p',owner_team_id:'t',customer_id:'c'});await state.select('old');expect(state.customer).toBeNull();state.newConversation();state.customer='';await state.ensureConversation();expect(JSON.parse(String(writes().at(-1)![1]!.body)).customer_id).toBeNull();app.unmount()
 })

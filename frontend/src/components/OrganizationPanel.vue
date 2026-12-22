@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {t} from '../i18n'
+import LeavePanel from './LeavePanel.vue'
 import Offboarding from './Offboarding.vue'
 import Dashboard from './Dashboard.vue'
 import OrganizationMemberDialog from './OrganizationMemberDialog.vue'
@@ -12,12 +13,12 @@ import {computed,onMounted,reactive,ref,watch} from 'vue';import {ElMessage,ElMe
 import {usePagination} from '../composables/usePagination'
 import {matchesKeyword} from '../composables/useKeywordFilter'
 import {sortedTableRows} from '../composables/tableSort'
-const store=useWorkspace(),tab=ref('users'),dialog=ref(''),saving=ref(false),form=reactive<Row>({}),editing=ref(''),availability=ref<Row[]>([]),relation=ref(''),related=ref<Row|null>(null)
+const store=useWorkspace(),tab=ref('users'),dialog=ref(''),saving=ref(false),form=reactive<Row>({}),editing=ref(''),relation=ref(''),related=ref<Row|null>(null)
 const readOnly=computed(()=>!store.user||store.user.role==='viewer')
 const admin=computed(()=>store.user?.role==='admin')
 const sections=computed(()=>[
  ['overview',t('协作概览')],['users',t('成员档案')],...(admin.value?[['offboarding',t('权限与离职')]]:[]),
- ['teams',t('团队')],['projects',t('项目与授权')],['templates',t('字段模板')],['milestones',t('里程碑')],['availability',t('可用性')]
+ ['teams',t('团队')],['projects',t('项目与授权')],['templates',t('字段模板')],['milestones',t('里程碑')],['availability',t('团队休假')]
 ])
 watch(admin,allowed=>{if(!allowed&&tab.value==='offboarding')tab.value='users'})
 const originalEntity=ref<Row|null>(null)
@@ -64,7 +65,7 @@ function canCreate(kind:string){
  if(kind==='templates')return admin.value||store.user?.role==='manager'
  if(kind==='projects')return admin.value||store.user?.role==='manager'||managedProjects.value.length>0
  if(kind==='milestones')return managedProjects.value.length>0
- return kind==='availability'
+ return false
 }
 const teamManagers=computed(()=>store.users.filter(u=>['admin','manager'].includes(u.role)||u.id===originalEntity.value?.manager_id))
 const projectManagers=computed(()=>store.users.filter(u=>u.role!=='viewer'||originalEntity.value?.manager_ids?.includes(u.id)))
@@ -97,7 +98,7 @@ function toggleProjectSort(){
  projectNewestFirst.value=!projectNewestFirst.value
  page.value=1
 }
-const activeRows=computed(()=>tab.value==='users'?store.users:tab.value==='projects'?projectCards.value:tab.value==='teams'?store.teams:tab.value==='templates'?store.templates:tab.value==='milestones'?store.milestones:availability.value)
+const activeRows=computed(()=>tab.value==='users'?store.users:tab.value==='projects'?projectCards.value:tab.value==='teams'?store.teams:tab.value==='templates'?store.templates:tab.value==='milestones'?store.milestones:[])
 const keyword=ref('')
 const visibleProjects=computed(()=>store.projects.filter(project=>(!store.projectId||project.id===store.projectId)&&(!store.customerId||store.projectCustomers.some(link=>link.project_id===project.id&&link.customer_id===store.customerId))))
 function scopeMatches(row:Row){
@@ -107,7 +108,7 @@ function scopeMatches(row:Row){
  if(tab.value==='projects')return scopedProjects.some(project=>project.id===row.id)
  if(tab.value==='milestones')return scopedProjects.some(project=>project.id===row.project_id)
  if(tab.value==='teams'){const known=scopedProjects.filter(project=>Array.isArray(project.team_ids));return !known.length||known.some(project=>project.team_ids.includes(row.id))}
- if(['users','availability'].includes(tab.value)){const known=scopedProjects.filter(project=>Array.isArray(project.members));return !known.length||known.some(project=>project.members.some((member:Row)=>member.user_id===(tab.value==='users'?row.id:row.user_id)))}
+ if(tab.value==='users'){const known=scopedProjects.filter(project=>Array.isArray(project.members));return !known.length||known.some(project=>project.members.some((member:Row)=>member.user_id===row.id))}
  return true
 }
 function searchFields(row:Row){
@@ -116,7 +117,7 @@ function searchFields(row:Row){
  if(tab.value==='teams')return [row.name,nameOf(store.users,row.manager_id),(row.members||[]).map((member:Row)=>member.name||nameOf(store.users,member.user_id))]
  if(tab.value==='templates')return [row.name,types[row.type],JSON.stringify(row.fields||[])]
  if(tab.value==='milestones')return [row.name,nameOf(store.projects,row.project_id),row.due_date]
- return [nameOf(store.users,row.user_id),row.start_date,row.end_date,row.reason]
+ return []
 }
 const keywordRows=computed(()=>activeRows.value.filter(row=>scopeMatches(row)&&matchesKeyword(keyword.value,...searchFields(row))))
 const {quick,quickOptions,filteredRows}=useQuickFilter(keywordRows,()=>{
@@ -125,7 +126,7 @@ const {quick,quickOptions,filteredRows}=useQuickFilter(keywordRows,()=>{
  if(tab.value==='teams')return [{value:'managed',get label(){return t('我负责')},matches:(row:Row)=>row.manager_id===store.user?.id},{value:'joined',get label(){return t('我加入')},matches:(row:Row)=>row.manager_id===store.user?.id||(row.members||[]).some((member:Row)=>member.user_id===store.user?.id)}]
  if(tab.value==='templates')return [{value:'development',get label(){return t('开发任务')},matches:(row:Row)=>row.type==='development'},{value:'document',get label(){return t('文件任务')},matches:(row:Row)=>['document','file'].includes(row.type)}]
  if(tab.value==='milestones')return [{value:'overdue',get label(){return t('日期已过')},matches:(row:Row)=>!!row.due_date&&row.due_date<today()},{value:'upcoming',get label(){return t('未到期')},matches:(row:Row)=>!!row.due_date&&row.due_date>=today()}]
- return [{value:'mine',get label(){return t('本人')},matches:(row:Row)=>row.user_id===store.user?.id},{value:'current',get label(){return t('当前生效')},matches:(row:Row)=>row.start_date<=today()&&row.end_date>=today()}]
+ return []
 })
 const {page,pageSize,pagedRows,tableSort,onSortChange,resetSort}=usePagination(filteredRows)
 watch(tab,()=>{keyword.value='';projectNewestFirst.value=true;resetSort()})
@@ -141,14 +142,14 @@ async function updateUserFlag(row:Row,key:'active'|'available',value:boolean){
 }
 const resetSecret=ref(''),resetName=ref('')
 async function resetPassword(row:Row){if(!admin.value||saving.value)return;try{await ElMessageBox.confirm(t('重置后该成员须使用新临时密码登录并修改密码。'),t('重置密码'),{confirmButtonText:t('确认重置'),cancelButtonText:t('取消')});saving.value=true;const result=await api('/users/'+row.id+'/reset-password','POST');resetSecret.value=result.temp_password;resetName.value=row.name;await refresh()}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error((e as Error).message)}finally{saving.value=false}}
-const titles:Record<string,string>={get customers(){return t('客户与分支')},get users(){return t('成员档案')},get teams(){return t('团队')},get projects(){return t('项目')},get templates(){return t('字段模板')},get milestones(){return t('里程碑')},get availability(){return t('请假与不可用时段')}}
+const titles:Record<string,string>={get customers(){return t('客户与分支')},get users(){return t('成员档案')},get teams(){return t('团队')},get projects(){return t('项目')},get templates(){return t('字段模板')},get milestones(){return t('里程碑')}}
 function open(kind:string,row?:Row){
  if(readOnly.value||saving.value||(!row&&!canCreate(kind)))return
  if(row&&['teams','projects'].includes(kind)&&!mayManage(row,kind==='projects'))return
  if(kind==='projects'&&statusBusy.value)return
  senderInvalid.value=false
  originalEntity.value=row?JSON.parse(JSON.stringify(row)):null
- dialog.value=kind;editing.value=row?.id||'';Object.keys(form).forEach(k=>delete form[k]);Object.assign(form,{status:'active',name:'',username:'',git_url:'',email:'',password:'',role:'member',active:true,email_verified:false,skills:[],skills_text:'',available:true,responsibilities:'',manager_id:store.user?.id,description:'',team_ids:[],manager_ids:[],type:'development',fields_text:'[]',version:1,project_id:managedProjects.value[0]?.id||'',user_id:editableUsers.value[0]?.id||'',start_date:'',end_date:'',due_date:'',reason:''},row?JSON.parse(JSON.stringify(row)):{});form.skills_text=(form.skills||[]).join(', ');form.fields_text=JSON.stringify(form.fields||[],null,2)}
+ dialog.value=kind;editing.value=row?.id||'';Object.keys(form).forEach(k=>delete form[k]);Object.assign(form,{status:'active',name:'',username:'',git_url:'',email:'',password:'',role:'member',active:true,email_verified:false,skills:[],skills_text:'',available:true,responsibilities:'',manager_id:store.user?.id,description:'',team_ids:[],manager_ids:[],type:'development',fields_text:'[]',version:1,project_id:managedProjects.value[0]?.id||'',due_date:''},row?JSON.parse(JSON.stringify(row)):{});form.skills_text=(form.skills||[]).join(', ');form.fields_text=JSON.stringify(form.fields||[],null,2)}
 async function save(){
  if(saving.value||readOnly.value||!dialog.value)return
  if(senderInvalid.value){ElMessage.warning(t('请重新选择发件人或使用默认发件人'));return}
@@ -158,7 +159,7 @@ async function save(){
   const current=(project?store.projects:store.teams).find(item=>item.id===editing.value)
   if(!current||!mayManage(current,project)){ElMessage.warning(t('当前已没有管理权限，请刷新后重试'));return}
  }
- if(['users','teams','projects','templates','milestones'].includes(dialog.value)&&!String(form.name||'').trim()){ElMessage.warning(t('请填写名称'));return}if(dialog.value==='projects'&&!form.manager_ids?.some((id:string)=>people.value.get(id)?.role!=='viewer')){ElMessage.warning(t('请选择至少一位项目负责人'));return}if(dialog.value==='availability'&&(!form.user_id||!form.start_date||!form.end_date||form.end_date<form.start_date)){ElMessage.warning(t('请选择成员并填写有效起止日期'));return}if(dialog.value==='milestones'&&!form.project_id){ElMessage.warning(t('请选择所属项目'));return}saving.value=true;try{let data:Row
+ if(['users','teams','projects','templates','milestones'].includes(dialog.value)&&!String(form.name||'').trim()){ElMessage.warning(t('请填写名称'));return}if(dialog.value==='projects'&&!form.manager_ids?.some((id:string)=>people.value.get(id)?.role!=='viewer')){ElMessage.warning(t('请选择至少一位项目负责人'));return}if(dialog.value==='milestones'&&!form.project_id){ElMessage.warning(t('请选择所属项目'));return}saving.value=true;try{let data:Row
  if(dialog.value==='users'){
   const profileKeys=['skills','available','responsibilities']
   const keys=store.user?.role==='admin'?['name','username','role','active',...profileKeys]:profileKeys
@@ -198,7 +199,7 @@ async function save(){
  }
  }catch(e){ElMessage.error((e as Error).message)}finally{saving.value=false}}
 
-async function refresh(){await store.refresh();try{availability.value=await api('/availability')}catch{availability.value=[]}}
+async function refresh(){await store.refresh()}
 const relationRow=computed(()=>{
  const rows=relation.value==='team_member'?store.teams:store.projects
  return rows.find(r=>r.id===related.value?.id)
@@ -232,12 +233,12 @@ onMounted(refresh)
  <select class="org-sections" v-model="tab" :aria-label="t('团队与项目')">
   <option v-for="[key,label] in sections" :key="key" :value="key">{{label}}</option>
  </select>
- <div v-if="tab==='overview'" style="min-height:0;overflow:auto;flex:1"><Dashboard organization/></div><Offboarding v-else-if="tab==='offboarding'&&admin" :key="store.user?.id"/><template v-else><div v-if="tab!=='customers'" class="section-toolbar" :class="{'project-toolbar':tab==='projects'}"><div><h3>{{titles[tab]}}
+ <LeavePanel v-if="tab==='availability'"/><div v-else-if="tab==='overview'" style="min-height:0;overflow:auto;flex:1"><Dashboard organization/></div><Offboarding v-else-if="tab==='offboarding'&&admin" :key="store.user?.id"/><template v-else><div v-if="tab!=='customers'" class="section-toolbar" :class="{'project-toolbar':tab==='projects'}"><div><h3>{{titles[tab]}}
  <button v-if="tab==='projects'" class="creation-sort" type="button" @click="toggleProjectSort"
   :aria-label="projectNewestFirst?t('创建时间降序，切换为升序'):t('创建时间升序，切换为降序')">
   {{ t('创建时间') }} <span aria-hidden="true">{{projectNewestFirst?'↓':'↑'}}</span>
  </button>
-</h3><p class="muted small">{{{users:admin?t('停用只限制登录，仍可分配任务，也会保留项目负责人身份。'):t('查看成员的职责、技能和可用时间。'),teams:t('团队决定主责归属，项目权限决定协作边界。'),projects:hasLegacyProjects?t('旧项目未记录创建时间，排在新项目之后，按入库')+(projectNewestFirst?t('倒序'):t('正序'))+t('排列。'):t('一个项目可邀请多个团队和成员，授权后方可参与。'),templates:t('按任务类型维护结构化填报字段。'),milestones:t('用关键日期汇总项目目标。'),availability:t('不可用时段将影响成员推荐。')}[tab as string]}}</p></div><div class="inline-controls"><el-input class="list-keyword-input" v-model="keyword" :placeholder="t('搜索{section}关键词',{section:titles[tab]||t('列表')})" :aria-label="t('搜索组织列表')" clearable/><el-button v-if="canCreate(tab)" type="primary" :icon="Plus" @click="open(tab)">{{ t('新增{section}',{section:titles[tab]}) }}</el-button></div></div><QuickFilters v-model="quick" :options="quickOptions" :label="t('组织快捷筛选')"/><CustomersPanel v-if="tab==='customers'"/><el-table v-else-if="tab==='users'" key="users" :data="pagedRows" :default-sort="tableSort" @sort-change="onSortChange" height="100%"><el-table-column :label="t('成员')" min-width="180"><template #default="{row}"><div class="person-cell"><span class="person-dot">{{row.name.slice(0,1)}}</span><div><b>{{row.name}}</b><div class="muted small">{{row.username||t('未设置用户名')}} · {{row.email||t('未绑定邮箱')}}</div></div></div></template></el-table-column><el-table-column :label="t('角色')" width="105"><template #default="{row}">{{roleLabels[row.role]||row.role}}</template></el-table-column><el-table-column prop="responsibilities" :label="t('职责')" min-width="150" show-overflow-tooltip/><el-table-column :label="t('技能')" min-width="180"><template #default="{row}"><el-tag v-for="s in row.skills||[]" :key="s" class="tag-gap" size="small" effect="plain">{{s}}</el-tag></template></el-table-column><el-table-column :label="t('登录 / 可用性')" width="148">
+</h3><p class="muted small">{{{users:admin?t('停用只限制登录，仍可分配任务，也会保留项目负责人身份。'):t('查看成员的职责、技能和可用时间。'),teams:t('团队决定主责归属，项目权限决定协作边界。'),projects:hasLegacyProjects?t('旧项目未记录创建时间，排在新项目之后，按入库')+(projectNewestFirst?t('倒序'):t('正序'))+t('排列。'):t('一个项目可邀请多个团队和成员，授权后方可参与。'),templates:t('按任务类型维护结构化填报字段。'),milestones:t('用关键日期汇总项目目标。')}[tab as string]}}</p></div><div class="inline-controls"><el-input class="list-keyword-input" v-model="keyword" :placeholder="t('搜索{section}关键词',{section:titles[tab]||t('列表')})" :aria-label="t('搜索组织列表')" clearable/><el-button v-if="canCreate(tab)" type="primary" :icon="Plus" @click="open(tab)">{{ t('新增{section}',{section:titles[tab]}) }}</el-button></div></div><QuickFilters v-model="quick" :options="quickOptions" :label="t('组织快捷筛选')"/><CustomersPanel v-if="tab==='customers'"/><el-table v-else-if="tab==='users'" key="users" :data="pagedRows" :default-sort="tableSort" @sort-change="onSortChange" height="100%"><el-table-column :label="t('成员')" min-width="180"><template #default="{row}"><div class="person-cell"><span class="person-dot">{{row.name.slice(0,1)}}</span><div><b>{{row.name}}</b><div class="muted small">{{row.username||t('未设置用户名')}} · {{row.email||t('未绑定邮箱')}}</div></div></div></template></el-table-column><el-table-column :label="t('角色')" width="105"><template #default="{row}">{{roleLabels[row.role]||row.role}}</template></el-table-column><el-table-column prop="responsibilities" :label="t('职责')" min-width="150" show-overflow-tooltip/><el-table-column :label="t('技能')" min-width="180"><template #default="{row}"><el-tag v-for="s in row.skills||[]" :key="s" class="tag-gap" size="small" effect="plain">{{s}}</el-tag></template></el-table-column><el-table-column :label="t('登录 / 可用性')" width="148">
 <template #default="{row}">
  <el-tag v-if="row.active===false" type="info" size="small">{{ t('登录已停用') }}</el-tag>
  <el-tag :type="row.available!==false?'success':'warning'" size="small">{{row.available!==false?t('可接任务'):t('暂不可用')}}</el-tag>
@@ -260,7 +261,7 @@ onMounted(refresh)
    {{p.status==='paused'?t('恢复进行'):t('暂停项目')}}
   </el-button>
  </template>
-</div></article></div><el-table v-else-if="tab==='templates'" :data="pagedRows" height="100%"><el-table-column prop="name" :label="t('模板名称')"/><el-table-column :label="t('类型')"><template #default="{row}">{{types[row.type]||row.type}}</template></el-table-column><el-table-column prop="version" :label="t('版本')"/><el-table-column :label="t('字段')"><template #default="{row}">{{JSON.stringify(row.fields)}}</template></el-table-column><el-table-column v-if="canCreate('templates')" :label="t('操作')" width="90"><template #default="{row}"><el-button text type="primary" @click="open('templates',row)">{{ t('编辑') }}</el-button></template></el-table-column></el-table><el-table v-else-if="tab==='milestones'" key="milestones" :data="pagedRows" :default-sort="tableSort" @sort-change="onSortChange" height="100%"><el-table-column prop="name" :label="t('里程碑')"/><el-table-column :label="t('项目')"><template #default="{row}">{{nameOf(store.projects,row.project_id)}}</template></el-table-column><el-table-column prop="due_date" :label="t('目标日期')" sortable="custom" min-width="128"/></el-table><el-table v-else key="availability" :data="pagedRows" :default-sort="tableSort" @sort-change="onSortChange" height="100%"><el-table-column :label="t('成员')"><template #default="{row}">{{nameOf(store.users,row.user_id)}}</template></el-table-column><el-table-column prop="start_date" :label="t('开始')" sortable="custom" min-width="120"/><el-table-column prop="end_date" :label="t('结束')" sortable="custom" min-width="120"/><el-table-column prop="reason" :label="t('原因')"/></el-table><el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="filteredRows.length" :page-sizes="[10,20,50,100]" :pager-count="5" layout="total, sizes, prev, pager, next, jumper"/></template></div>
+</div></article></div><el-table v-else-if="tab==='templates'" :data="pagedRows" height="100%"><el-table-column prop="name" :label="t('模板名称')"/><el-table-column :label="t('类型')"><template #default="{row}">{{types[row.type]||row.type}}</template></el-table-column><el-table-column prop="version" :label="t('版本')"/><el-table-column :label="t('字段')"><template #default="{row}">{{JSON.stringify(row.fields)}}</template></el-table-column><el-table-column v-if="canCreate('templates')" :label="t('操作')" width="90"><template #default="{row}"><el-button text type="primary" @click="open('templates',row)">{{ t('编辑') }}</el-button></template></el-table-column></el-table><el-table v-else-if="tab==='milestones'" key="milestones" :data="pagedRows" :default-sort="tableSort" @sort-change="onSortChange" height="100%"><el-table-column prop="name" :label="t('里程碑')"/><el-table-column :label="t('项目')"><template #default="{row}">{{nameOf(store.projects,row.project_id)}}</template></el-table-column><el-table-column prop="due_date" :label="t('目标日期')" sortable="custom" min-width="128"/></el-table><el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="filteredRows.length" :page-sizes="[10,20,50,100]" :pager-count="5" layout="total, sizes, prev, pager, next, jumper"/></template></div>
 <el-dialog :model-value="!!dialog&&!readOnly" :title="t(editing?'编辑{section}':'新增{section}',{section:titles[dialog]})" width="min(940px,96vw)" class="compact-editor-dialog organization-editor" align-center :close-on-press-escape="!saving" :show-close="!saving" @close="!saving&&(dialog='')" :close-on-click-modal="false"><el-form label-position="top" :disabled="saving" @submit.prevent="save"><template v-if="dialog==='users'"><div class="form-grid"><el-form-item :label="t('姓名 *')"><el-input v-model="form.name" :disabled="store.user?.role!=='admin'"/></el-form-item><el-form-item :label="t('用户名')"><el-input v-model="form.username" :disabled="store.user?.role!=='admin'"/></el-form-item><el-form-item :label="t('邮箱（可空，由本人绑定）')"><el-input v-model="form.email" type="email" :disabled="!!editing||store.user?.role!=='admin'"/></el-form-item><el-form-item v-if="store.user?.role==='admin'" :label="editing?t('新密码（留空保持）'):t('初始密码（默认123456）')"><el-input v-model="form.password" type="password" show-password autocomplete="new-password"/></el-form-item><el-form-item v-if="store.user?.role==='admin'" :label="t('系统角色')"><el-select filterable v-model="form.role"><el-option :label="t('成员')" value="member"/>
 <el-option :label="t('只读成员')" value="viewer"/><el-option :label="t('主管')" value="manager"/><el-option :label="t('组织管理员')" value="admin"/></el-select>
 <p v-if="form.role==='viewer'" class="muted small">{{ t('可查看全组织业务数据，只能新建和维护自己创建的任务。') }}</p></el-form-item></div><el-form-item :label="t('职责说明')"><el-input v-model="form.responsibilities" type="textarea" :rows="2"/></el-form-item><el-form-item :label="t('技能标签（逗号分隔）')"><el-input v-model="form.skills_text" :placeholder="t('Python, Vue, 数据治理')"/></el-form-item>
@@ -309,7 +310,7 @@ onMounted(refresh)
   <el-input v-model="form.description" type="textarea" :rows="4"/>
  </el-form-item>
 </template>
-<template v-else-if="dialog==='templates'"><el-form-item :label="t('模板名称')"><el-input v-model="form.name"/></el-form-item><el-form-item :label="t('任务类型')"><el-select filterable v-model="form.type"><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select></el-form-item><el-form-item :label="t('字段定义（JSON 数组）')"><el-input v-model="form.fields_text" type="textarea" :rows="8" :placeholder="t('[{&quot;key&quot;:&quot;scope&quot;,&quot;label&quot;:&quot;工作范围&quot;,&quot;required&quot;:true}]')"/></el-form-item></template><template v-else-if="dialog==='milestones'"><el-form-item :label="t('里程碑名称')"><el-input v-model="form.name"/></el-form-item><el-form-item :label="t('所属项目')"><el-select filterable v-model="form.project_id"><el-option v-for="p in managedProjects" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item><el-form-item :label="t('目标日期')"><el-date-picker v-model="form.due_date" value-format="YYYY-MM-DD"/></el-form-item></template><template v-else-if="dialog==='availability'"><el-form-item :label="t('成员')"><el-select filterable v-model="form.user_id"><el-option v-for="u in editableUsers" :key="u.id" :label="userLabel(u)" :value="u.id"/></el-select></el-form-item><div class="form-grid"><el-form-item :label="t('开始日期')"><el-date-picker v-model="form.start_date" value-format="YYYY-MM-DD"/></el-form-item><el-form-item :label="t('结束日期')"><el-date-picker v-model="form.end_date" value-format="YYYY-MM-DD"/></el-form-item></div><el-form-item :label="t('说明')"><el-input v-model="form.reason"/></el-form-item></template><div class="dialog-actions"><el-button :disabled="saving" @click="dialog=''">{{ t('取消') }}</el-button><el-button native-type="submit" type="primary" :loading="saving">{{ t('保存') }}</el-button></div></el-form></el-dialog>
+<template v-else-if="dialog==='templates'"><el-form-item :label="t('模板名称')"><el-input v-model="form.name"/></el-form-item><el-form-item :label="t('任务类型')"><el-select filterable v-model="form.type"><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select></el-form-item><el-form-item :label="t('字段定义（JSON 数组）')"><el-input v-model="form.fields_text" type="textarea" :rows="8" :placeholder="t('[{&quot;key&quot;:&quot;scope&quot;,&quot;label&quot;:&quot;工作范围&quot;,&quot;required&quot;:true}]')"/></el-form-item></template><template v-else-if="dialog==='milestones'"><el-form-item :label="t('里程碑名称')"><el-input v-model="form.name"/></el-form-item><el-form-item :label="t('所属项目')"><el-select filterable v-model="form.project_id"><el-option v-for="p in managedProjects" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item><el-form-item :label="t('目标日期')"><el-date-picker v-model="form.due_date" value-format="YYYY-MM-DD"/></el-form-item></template><div class="dialog-actions"><el-button :disabled="saving" @click="dialog=''">{{ t('取消') }}</el-button><el-button native-type="submit" type="primary" :loading="saving">{{ t('保存') }}</el-button></div></el-form></el-dialog>
 
 <OrganizationMemberDialog v-if="relation&&relation!=='project_team'&&relationRow"
  :key="relation+relationRow.id" :row="relationRow" :project="relation==='project_member'"

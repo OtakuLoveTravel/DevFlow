@@ -2,6 +2,7 @@ import {afterEach,expect,it,vi} from 'vitest'
 import {createSSRApp} from 'vue'
 import {renderToString} from 'vue/server-renderer'
 import {locale} from '../src/i18n'
+import WorkDatePicker from '../src/components/WorkDatePicker.vue'
 import QuickDraft from '../src/components/QuickDraft.vue'
 import {api} from '../src/api/client'
 
@@ -27,6 +28,7 @@ it.each(['zh-CN','en-US'] as const)('快速建单先核对原文、日期、重�
   await vi.waitFor(()=>expect(state.rows.value).toHaveLength(1))
   return state
  }})
+ app.component('el-date-picker',WorkDatePicker)
  const html=await renderToString(app)
  for(const label of [raw,'2027-01-01','张三 · a','张三 · b','TC-12','修复导出列顺序错误',lang==='zh-CN'?'匹配到多人，请选择':'Multiple matches. Choose a person.'])expect(html).toContain(label)
  expect(state.rows.value[0].assignee_id).toBeUndefined()

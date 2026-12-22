@@ -1306,7 +1306,15 @@ async function formOptions(){
     if(o.customers.some(c=>c.id===query.customer_id))$('customer').value=query.customer_id
     options($('team'),o.teams,ui('选择团队','Select team'),true)
     options($('kind'),o.types.map(t=>({...t,name:kinds[t.id]||t.name})),ui('选择类型','Select type'),true)
-    for(const k of ['assignee','acceptor'])options($(k),o.members,ui('待指定','Unassigned'))
+    const local=new Date()
+    const today=new Date(local.getTime()-local.getTimezoneOffset()*60000).toISOString().slice(0,10)
+    const members=o.members.map(m=>{
+      const p=o.leave_periods?.find(v=>v.user_id===m.id&&v.end_date>=today)
+      if(!p)return m
+      const dates=p.start_date===p.end_date?p.start_date:p.start_date+' – '+p.end_date
+      return {...m,name:[m.name,p.kind==='vacation'?ui('休假','Vacation'):ui('请假','Leave'),dates].join(' · ')}
+    })
+    for(const k of ['assignee','acceptor'])options($(k),members,ui('待指定','Unassigned'))
     $('save').disabled=false
     report(o.teams.length?'':ui('本项目未设置团队。','No team is configured for this project.'),!o.teams.length)
   }catch(e){report(e.message,true)}
@@ -1390,7 +1398,7 @@ window.addEventListener('message',e=>{
   }
   if(m.method==='ui/resource-teardown'){closePanel();++generation;send({id:m.id,result:{}})}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.11'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.12'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   localize(result.hostContext?.locale||config.locale)
   cap=result.hostCapabilities||{}
   canCall=Boolean(cap.serverTools)

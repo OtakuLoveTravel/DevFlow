@@ -1,5 +1,7 @@
 # 并行实施接口契约
 
+> 本文保留当时的设计约定。当前版本已取消任务工时填报和统计，现行行为见[任务范围和日期筛选](member-task-authoring.md#任务范围和日期筛选)。
+
 所有路径相对仓库根。Python 包 backend/src/task_center。主 Agent 拥有 core、models.py、services.py、api.py、main.py；其他 Agent 不改这些文件，有需求发消息。
 
 ## 共享基础

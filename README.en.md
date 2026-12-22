@@ -30,7 +30,7 @@ Choose an entry point based on how much work remains to define the task.
 | --- | --- | --- |
 | A specific defect | New task | Reproduction steps, impact, expected result and sample files |
 | A list of agreed actions | Tasks → Batch drafts | One action per line, duplicates removed, owner and date checked |
-| A long discussion | AI assistant | Correct project and customer, supporting material and any uncertain details |
+| A long discussion | Task assistant | Correct project and customer, supporting material and any uncertain details |
 
 ![Batch drafts extracted from sample notes for support, engineering and QA](docs/assets/ui/drafts-en-1b91da8ae5.png)
 
@@ -67,6 +67,8 @@ Open **Virtual office** to see who needs help now. The office builds a floor pla
 
 ## Review a delivery
 
+Filter tasks by due, creation, update, submission or completion date. From [completed tasks](docs/member-task-authoring.md), send an accepted item to testing. Leave the ticket open for pickup or select a tester. [Team leave](docs/calendar-and-leave.md) is visible when assigning work.
+
 In this example, the developer tested a date filter for a single day. The reviewer asked for a range spanning two months. The developer checked that case and cleared the filter, then submitted a second version.
 
 ![Step history for TC-DEMO-002 with the first submission, a request for changes and a second submission](docs/assets/ui/office-steps-en-c27198bb8d.png)
@@ -82,6 +84,7 @@ Use the web app for project administration, assignment and acceptance. The deskt
 | Goal | What to do |
 | --- | --- |
 | Check assigned work | Open **Plugins & subscriptions → Plugins & devices**. Pair the client with read access and verify which projects it can see. |
+| Manage teams, customers, Git branches and deployments | Choose **Use my account permissions** when pairing. The [action catalog](docs/plugin-frontend-actions.md) follows your current permissions. |
 | Prepare tasks | Grant draft access if needed. Review suggestions, owners and acceptance criteria before publishing. |
 | Set up scheduled pickup | Under **Task subscriptions**, check task approval, the local directory and a separate personal credential. Open **Subscription settings**, acknowledge the first scan and copy the instructions into your client. |
 | Continue one task in Codex | Give the task number in the project chat. Open **Codex handoff** to review the device, time limit and handoff count before approving. |
@@ -112,7 +115,7 @@ Use **Reports** for personal and team results. To verify an item in a weekly rep
 
 A commit records a code change. A submission identifies the revision offered for review. Acceptance records the reviewer’s decision. Check **Deployments** separately when you need to establish what reached a customer environment.
 
-Open a [team daily report](docs/assets/ui/daily-en-d247900e53.png) to inspect the tasks and time recorded for a day. Use [Period analysis](docs/assets/ui/analysis-en-14cc3e16c0.png) to compare completion and workload across a date range.
+Open a [team daily report](docs/assets/ui/daily-en-d247900e53.png) to review work completed or advanced that day. Use [Period analysis](docs/assets/ui/analysis-en-14cc3e16c0.png) to compare completed tasks and assignments across a date range.
 
 [Reports and email](docs/weekly-mail-and-manual-refresh.md) · [Setup and backups](docs/getting-started.md) · [Access controls](docs/organization-and-login.md) · [Contributing](CONTRIBUTING.md)
 

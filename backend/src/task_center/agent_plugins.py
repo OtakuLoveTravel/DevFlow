@@ -14,7 +14,7 @@ CLIENTS = {'codex.zip': 'codex', 'claude.mcpb': 'claude',
            'codebuddy-ide.zip': 'codebuddy-ide', 'codebuddy.zip': 'codebuddy', 'cursor.zip': 'cursor'}
 LABELS = {'codex': 'Codex', 'claude': 'Claude Desktop', 'codebuddy-ide': 'CodeBuddy IDE',
           'codebuddy': 'CodeBuddy Code CLI', 'cursor': 'Cursor（实验性本地 MCP）'}
-VERSION = '2.1.11'
+VERSION = '2.1.12'
 
 
 def plugin_origin(base_url: str) -> str:
@@ -56,14 +56,14 @@ def _package(client: str, base: str) -> dict[str, str]:
         prefix + 'upload.cjs': _source('upload.cjs'),
         prefix + 'instructions.md': instructions,
     }
-    manifest = dict(name='devflow', version=VERSION, description='查询、创建和处理 DevFlow 任务',
+    manifest = dict(name='devflow', version=VERSION, description='按账号权限管理 DevFlow 任务、团队、项目、客户、Git 和实施',
                     author={'name': 'DevFlow'})
     if client != 'codex':
         manifest['description'] += ' · View and manage your DevFlow tasks'
     if client == 'claude':
         files['manifest.json'] = {
             **manifest, 'manifest_version': '0.3', 'display_name': 'DevFlow',
-            'long_description': f'连接 {base}。首次启用会打开 DevFlow 授权页。核对设备码并选择项目，不需要输入密钥。 Verify the device code and choose projects in the browser. No key is needed.',
+            'long_description': f'连接 {base}。首次启用会打开 DevFlow 授权页。核对设备码并选择授权范围，无需输入密钥。 Verify the device code and choose permissions in the browser. No key is needed.',
             'tools_generated': True,
             'server': {'type': 'node', 'entry_point': 'bridge.cjs', 'mcp_config': {
                 'command': 'node', 'args': ['${__dirname}/bridge.cjs']}},
@@ -78,12 +78,12 @@ def _package(client: str, base: str) -> dict[str, str]:
             files[prefix + f'.{client}-plugin/plugin.json'] = {
                 **manifest, 'skills': './skills/', 'mcpServers': './.mcp.json'}
             files[prefix + 'skills/devflow/SKILL.md'] = (
-                '---\nname: devflow\ndescription: 查询、创建和处理 DevFlow 任务，打开工作台。\n---\n\n' + instructions)
+                '---\nname: devflow\ndescription: 按账号权限管理 DevFlow 任务、团队、项目、客户、Git 和实施，打开工作台。\n---\n\n' + instructions)
             if codex:
                 files[prefix + '.codex-plugin/plugin.json']['interface'] = {
                     'displayName':'DevFlow', 'developerName':'DevFlow', 'category':'Productivity',
-                    'shortDescription':'我的任务、虚拟办公室与 Codex 自动接力',
-                    'longDescription':'查看任务和工位状态，按单授权 Codex 跨会话执行和送验。可在「Codex 自动接力」撤销。',
+                    'shortDescription':'任务、项目、团队和实施管理',
+                    'longDescription':'按账号权限操作 DevFlow，查看任务和工位，管理项目、客户、分支与实施。自动接力按任务授权。',
                     'websiteURL':base + '/automation?relay=1', 'brandColor':'#176955',
                     'defaultPrompt':['用 DevFlow 打开虚拟办公室和效率工具入口',
                                      '用 DevFlow 查看我的任务和正在执行的会话',
@@ -119,7 +119,7 @@ def _package(client: str, base: str) -> dict[str, str]:
 
 {install}
 
-首次打开时在浏览器核对本机发起的请求，选择允许访问的项目。只读为默认权限，创建草稿可选。凭证有效期 90 天。无需手工创建或粘贴密钥。
+首次连接时核对设备码。按项目授权默认只读。勾选「按本人账号使用平台」后，插件可按你的当前权限操作所有业务模块。授权有效期 90 天，无需粘贴密钥。
 
 连接后可询问「打开我的任务」，或访问 {base}/automation 。{relay_note}断开时在平台吊销对应凭证，并在宿主卸载插件。
 '''

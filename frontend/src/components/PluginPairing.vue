@@ -11,6 +11,8 @@ const store=useWorkspace()
 type Grant={client:PluginClient;user_code:string;status:'pending'|'approved'|'denied'|'expired'|'connected';expires_in:number;native_approval?:boolean;native_approval_fingerprint?:string}
 const grant=ref<Grant>()
 const projects=ref<string[]>(store.projectId?[store.projectId]:[])
+const canPlatform=ref(false)
+const viewer=computed(()=>store.user?.role==='viewer')
 const allAccess=ref(false),canDecide=ref(false),canAuthor=ref(false),canClaim=ref(false)
 const canDispatch=ref(false),canWork=ref(false),canReadWorkspace=ref(false)
 const canCreate=ref(false),confirmed=ref(false),trustHttp=ref(false),canConfirmNatively=ref(false)
@@ -21,9 +23,11 @@ const http=location.protocol==='http:'&&!['127.0.0.1','localhost','[::1]'].inclu
 const busy=ref(false),error=ref(''),remaining=ref(0)
 const path='/plugin-pairing/'+encodeURIComponent(props.device)
 const currentIds=computed(()=>new Set(store.projects.map(p=>p.id)))
-const projectScope=computed(()=>allAccess.value
+const canUseTasks=computed(()=>!viewer.value&&currentIds.value.size>0)
+const accountOnly=computed(()=>canPlatform.value&&!(allAccess.value&&canUseTasks.value&&grant.value?.client==='codex'))
+const projectScope=computed(()=>accountOnly.value||canUseTasks.value&&(allAccess.value
   ? grant.value?.client==='codex' && currentIds.value.size>0
-  : projects.value.length>0 && projects.value.length<=500 && projects.value.every(id=>currentIds.value.has(id)))
+  : projects.value.length>0 && projects.value.length<=500 && projects.value.every(id=>currentIds.value.has(id))))
 const selectedAll=computed(()=>projectScope.value&&projects.value.length===currentIds.value.size)
 function toggleProjects(){
   projects.value=selectedAll.value?[]:[...currentIds.value]
@@ -31,11 +35,11 @@ function toggleProjects(){
 watch(canWork,enabled=>{
   if(!enabled)canDecide.value=canAuthor.value=canClaim.value=false
 },{flush:'sync'})
-watch([projects,allAccess,canCreate,canDispatch,canReadWorkspace,canWork,canDecide,canAuthor,canClaim,canConfirmNatively,localFingerprint],
+watch([projects,canPlatform,viewer,allAccess,canCreate,canDispatch,canReadWorkspace,canWork,canDecide,canAuthor,canClaim,canConfirmNatively,localFingerprint],
   ()=>{confirmed.value=false},{flush:'sync'})
 const pending=computed(()=>grant.value?.status==='pending' && !busy.value && !error.value && remaining.value>0)
 const fingerprint=computed(()=>localFingerprint.value.trim().toLowerCase().replace(/[\s-]/g,''))
-const nativeMatched=computed(()=>!canConfirmNatively.value||!nativeHttp||
+const nativeMatched=computed(()=>accountOnly.value||!canConfirmNatively.value||!nativeHttp||
   /^[a-f0-9]{24}$/.test(fingerprint.value)&&fingerprint.value===grant.value?.native_approval_fingerprint)
 const allowed=computed(()=>pending.value && projectScope.value && confirmed.value && (!http||trustHttp.value) && nativeMatched.value)
 let poll:ReturnType<typeof setTimeout>,clock:ReturnType<typeof setTimeout>
@@ -76,17 +80,20 @@ async function decide(action:'approve'|'deny'){
   if(!pending.value || Date.now()>=deadline || (action==='approve'&&!allowed.value))return
   busy.value=true
   clearTimeout(clock)
-  const selection=allAccess.value
+  const selection=accountOnly.value
+    ? {all_projects:true,project_ids:[],can_create:false,can_dispatch:false,can_work:false}
+    : allAccess.value
     ? {all_projects:true,project_ids:[],can_create:true,can_dispatch:true,can_work:true}
     : {project_ids:[...projects.value],can_create:canCreate.value,can_dispatch:canDispatch.value,can_work:canWork.value}
-  const native=grant.value?.native_approval===true&&canConfirmNatively.value
+  const native=!accountOnly.value&&grant.value?.native_approval===true&&canConfirmNatively.value
   const codexWork=grant.value?.client==='codex' && selection.can_work
   const payload=action==='approve'?{
     ...selection,
+    ...(canPlatform.value?{can_platform:true}:{}),
     ...(codexWork&&(allAccess.value||canAuthor.value)?{can_author:true}:{}),
     ...(codexWork&&(allAccess.value||canDecide.value)?{can_decide:true}:{}),
     ...(codexWork&&(allAccess.value||canClaim.value)?{can_claim:true}:{}),
-    can_read_workspace:allAccess.value||canReadWorkspace.value,
+    can_read_workspace:!accountOnly.value&&(allAccess.value||canReadWorkspace.value),
     can_confirm_natively:native,
     trust_http:http?trustHttp.value:native&&nativeHttp,
     ...(native&&nativeHttp?{native_approval_fingerprint:fingerprint.value}:{})}:{}
@@ -118,9 +125,13 @@ onMounted(inspect)
       <p v-if="grant.status==='pending'||grant.status==='approved'">{{ t('剩余 {n} 秒',{n:remaining}) }}</p>
     </div>
     <template v-if="grant.status==='pending'">
-      <p role="alert">{{ t('仅授权刚刚由本人发起的设备。核对码不一致或来源不明时，请拒绝。') }}</p>
+      <p role="alert">{{ t('核对码不一致或不是你发起的连接，请拒绝。') }}</p>
       <fieldset :disabled="busy">
-        <template v-if="!allAccess">
+        <div class="notice">
+          <label><input type="checkbox" v-model="canPlatform"><strong>{{agentScopeNames['platform:account']}}</strong></label>
+          <p v-if="canPlatform">{{t('插件可以按你的当前权限查看和修改平台数据，范围随账号变化。密码和验证码由本人填写。')}}</p>
+        </div>
+        <template v-if="!canPlatform&&!allAccess&&!viewer">
           <div class="project-heading">
             <h3>{{t('授权项目')}} · {{projects.length}} / {{store.projects.length}}</h3>
             <button v-if="currentIds.size>1&&currentIds.size<=500" type="button" @click="toggleProjects">
@@ -145,7 +156,7 @@ onMounted(inspect)
               <label><input type="checkbox" v-model="canWork">{{agentScopeNames['workbench:execute']}}</label>
             </template>
           </div>
-          <p v-if="grant.client==='cursor'">{{t('试验版 · 本地 MCP。仅支持查询与可选的草稿创建。宿主兼容性待验证，无法显示卡片时请打开网页工作台。')}}</p>
+          <p v-if="grant.client==='cursor'">{{t('Cursor 项目授权支持查询和新增草稿。')}}</p>
           <p v-if="canReadWorkspace">{{t('可查看项目排期、团队、虚拟办公室、报告、文档目录、实施状态、客户和 Git 分支。')}}</p>
           <p v-if="canDispatch">{{t('派发前需授权任务，并在目标设备上启用后台订阅。')}}</p>
           <template v-if="canWork">
@@ -159,31 +170,31 @@ onMounted(inspect)
                 <label><input type="checkbox" v-model="canDecide">{{agentScopeNames['workbench:decide']}}</label>
               </div>
             </template>
-            <p v-if="canDecide">{{ t('允许 Codex 直接验收和确认 AI 执行，无需逐次点击或输入。仅限本人有权操作的任务，未提供执行说明时沿用已有说明或按任务要求生成。') }}</p>
+            <p v-if="canDecide">{{ t('未填写执行说明时，沿用原说明或根据任务要求生成。') }}</p>
             <p v-if="canClaim">{{t('仅限本人已允许 AI 执行的任务。Codex 可按指令领取并送验，无需逐项确认。')}}</p>
             <p v-else>{{t('每次领取任务前需本人确认。')}}</p>
           </template>
         </template>
-        <div v-if="grant.client==='codex'" class="notice">
-          <label><input type="checkbox" v-model="allAccess"><strong>{{t('全部委托给 Codex（含以后加入的项目）')}}</strong></label>
-          <p v-if="allAccess" role="alert">{{t('允许读取工作区、建单、编辑、发布、派发、确认 AI 执行、直接领取、批量送验和验收。涵盖以后加入的项目，失去项目权限后立即停止访问。')}}</p>
+        <div v-if="canUseTasks&&grant.client==='codex'" class="notice">
+          <label><input type="checkbox" v-model="allAccess"><strong>{{t('委托 Codex 处理全部项目的任务')}}</strong></label>
+          <p v-if="allAccess" role="alert">{{t('可直接建单、编辑、发布、派发、授权执行、领取、送验和验收，含以后加入的项目。')}}</p>
           <p v-if="allAccess">{{t('勾选的操作无需逐项确认。自动接力需单独授权。')}}</p>
         </div>
-        <label v-if="grant.native_approval"><input type="checkbox" v-model="canConfirmNatively">{{t('允许使用此 Mac 的系统身份验证在 Codex 插件内确认操作。未委托直接操作的事项仍须逐次验证。')}}</label>
-        <div v-if="grant.native_approval&&canConfirmNatively&&nativeHttp" class="notice">
+        <label v-if="!accountOnly&&grant.native_approval"><input type="checkbox" v-model="canConfirmNatively">{{t('允许使用此 Mac 的系统身份验证在 Codex 插件内确认操作。未委托直接操作的事项仍须逐次验证。')}}</label>
+        <div v-if="!accountOnly&&grant.native_approval&&canConfirmNatively&&nativeHttp" class="notice">
           <p>{{ t('内网 HTTP 不加密。只在可信内网继续，把 Codex 显示的本机公钥指纹输入下方，不要从这个网页复制。') }}</p>
           <label>{{ t('Codex 显示的本机公钥指纹') }}<input v-model="localFingerprint" maxlength="40"
             spellcheck="false" autocomplete="off"></label>
         </div>
         <label v-if="http" role="alert"><input type="checkbox" v-model="trustHttp">{{ t('我信任当前内网站点 {site}，了解 HTTP 明文传输可能泄露凭证和任务内容。',{site}) }}</label>
-        <p>{{t('凭证有效期为 90 天，可在「在线 MCP」中吊销。')}}</p>
+        <p>{{viewer?t('有效期 90 天，可在「我的连接」断开。'):t('凭证有效期为 90 天，可在「在线 MCP」中吊销。')}}</p>
         <label><input type="checkbox" v-model="confirmed">{{ t('已核对设备与核对码，确认是我发起的连接。') }}</label>
       </fieldset>
-      <button type="button" class="primary" :disabled="!allowed" @click="decide('approve')">{{allAccess?t('确认全部委托'):t('授权所选项目')}}</button>
+      <button type="button" class="primary" :disabled="!allowed" @click="decide('approve')">{{canPlatform?t('授权本人账号'):allAccess?t('确认全部委托'):t('授权所选项目')}}</button>
       <button type="button" :disabled="!pending" @click="decide('deny')">{{ t('拒绝授权') }}</button>
     </template>
-    <p v-else-if="grant.status==='approved'" role="status">{{ t('已授权，正在等待本机插件领取凭证。请保持客户端运行。') }}</p>
-    <p v-else-if="grant.status==='connected'" role="status">{{ t('本机插件已领取凭证。请返回客户端查询任务，确认连接是否正常。') }}</p>
+    <p v-else-if="grant.status==='approved'" role="status">{{ t('等待客户端连接…') }}</p>
+    <p v-else-if="grant.status==='connected'" role="status">{{ t('已连接，可返回客户端。') }}</p>
     <p v-else role="status">{{ t('配对已拒绝，未发放凭证。') }}</p>
   </template>
 </section>

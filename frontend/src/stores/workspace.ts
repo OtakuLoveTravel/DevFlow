@@ -1,4 +1,5 @@
 import {locale,setLocale,type Locale} from '../i18n'
+import {memberLabel} from '../leave'
 import {draftKey} from '../personal'
 import { defineStore } from 'pinia'
 import { api, setCsrfToken } from '../api/client'
@@ -24,12 +25,22 @@ export const useWorkspace=defineStore('workspace',{
  state:()=>({
    user:null as Row|null,teams:[] as Row[],projects:[] as Row[],users:[] as Row[],
    templates:[] as Row[],milestones:[] as Row[],customers:[] as Row[],projectCustomers:[] as Row[],
+   leavePeriods:[] as Row[],
    recentTaskChoices:[] as Choice[],
    projectId:'',customerId:'',teamId:'',ready:false,requestId:0,languageRevision:0,languageSaving:false
  }),
  getters:{
   projectOptions:state=>rankedOptions(state.projects,state.recentTaskChoices,'project_id'),
   customerOptions:state=>rankedOptions(state.customers,state.recentTaskChoices,'customer_id'),
+  leaveByUser(state){
+    const grouped=new Map<string,Row[]>()
+    for(const period of state.leavePeriods){
+      const items=grouped.get(period.user_id)||[]
+      items.push(period)
+      grouped.set(period.user_id,items)
+    }
+    return grouped
+  },
   taskDefaults(state){
     const project=state.projects.find(p=>p.id===state.projectId)
     const customer=state.customers.find(c=>c.id===state.customerId)
@@ -43,6 +54,9 @@ export const useWorkspace=defineStore('workspace',{
   }
  },
  actions:{
+  assignmentLabel(person:Row,task?:Row){
+    return memberLabel(person,this.leaveByUser.get(person.id)||[],task)
+  },
   rememberTask(task:Row){
     if(!task?.id||!task.project_id||!this.user||task.created_by!==this.user.id)return
     const choice={id:task.id,project_id:task.project_id,customer_id:task.customer_id||null}
@@ -95,6 +109,7 @@ export const useWorkspace=defineStore('workspace',{
     this.$patch({
       user:data.user,teams,projects,users:data.users||[],templates:data.templates||[],
       milestones:data.milestones||[],customers:data.customers||[],projectCustomers:data.project_customers||[],
+      leavePeriods:data.leave_periods||[],
       recentTaskChoices:data.recent_task_choices||[],ready:true
     })
     if(data.csrf_token)setCsrfToken(data.csrf_token)

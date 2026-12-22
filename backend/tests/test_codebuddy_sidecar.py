@@ -59,7 +59,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const base = 'https://tasks.example.org'
 const calls = [], replies = [], links = []
-let provider, refresh, receive, work=false
+let provider, refresh, receive, work=false, account=false
 globalThis.testHost = {
   window:{registerWebviewViewProvider(id,p) {provider=p}},
   commands:{registerCommand(id,f) {refresh=f}},
@@ -74,6 +74,8 @@ globalThis.fetch=async(url,opts)=>{
   calls.push(params.name||method)
   const workNames=['get_task','update_progress','submit_result','renew_claim','release_claim',
     'prepare_upload','complete_upload','claim_task','device_heartbeat']
+  if(account && method==='tools/list')return {ok:true,json:async()=>({id,jsonrpc:'2.0',
+    result:{tools:['platform_catalog','platform_query','platform_execute','platform_receipt'].map(name=>({name}))}})}
   if(work && method==='tools/list')return {ok:true,json:async()=>({id,jsonrpc:'2.0',
     result:{tools:[{name:'get_workbench',_meta:{'devflow/workbenchMode':'interactive'}},
       ...workNames.map(name=>({name}))]}})}
@@ -129,6 +131,28 @@ const send=(method,params={})=>receive({jsonrpc:'2.0',id:42,method,params})
   }
   await send('tools/call',{name:'upload_output',arguments:{path:'/tmp/x'}})
   assert.equal(replies.at(-1).result.structuredContent.code,'INVALID_CHUNK')
+  account=true
+  await refresh()
+  assert.ok(web.html.includes('platform_catalog') && !web.html.includes('platform_execute'))
+  assert.ok(web.html.includes('acquireVsCodeApi()') && !web.html.includes('parent.postMessage('))
+  assert.ok(!web.html.includes('local-test-only') && !web.html.includes('__DEVFLOW_HOST__'))
+  assert.equal((web.html.match(/<script nonce=/g)||[]).length,1)
+  await send('ui/initialize')
+  await send('ui/notifications/initialized')
+  assert.equal(calls.at(-1),'platform_catalog')
+  await send('tools/call',{name:'platform_query',arguments:{action:'tasks.list',limit:10,offset:0,query:{mine_view:'pending'}}})
+  assert.equal(calls.at(-1),'platform_query')
+  const before=calls.length
+  for(const params of [{name:'platform_execute'},{name:'claim_task'},{name:'platform_query',arguments:{action:'users.list'}},
+    {name:'platform_query',arguments:{action:'tasks.list',limit:10,offset:0,query:{mine_view:'all',user_id:'other'}}}]){
+    await send('tools/call',params)
+    assert.equal(replies.at(-1).error.code,-32601)
+  }
+  assert.equal(calls.length,before)
+  links.length=0
+  for(const path of ['/mine','/leave','/tasks/T1','/tasks/..','/tasks/a%2Fb','/mine?user=other','/api/v1/users'])
+    await send('ui/open-link',{url:base+path})
+  assert.deepEqual(links,[base+'/mine',base+'/leave',base+'/tasks/T1'])
   fs.unlinkSync(require('path').join(require('os').homedir(),'secret.key'))
   await refresh()
   assert.ok(!web.html.includes('acquireVsCodeApi()'))

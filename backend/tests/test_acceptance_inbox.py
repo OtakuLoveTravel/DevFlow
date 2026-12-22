@@ -64,3 +64,11 @@ def test_report_and_export_filters_match_task_center_and_my_history(ext_ctx):
     assert {r['id'] for r in report['tasks']}=={row.id,history.id}
     report=summary(db,actor,{'mine':True,'mine_history':True})
     assert [r['id'] for r in report['tasks']]==[history.id]
+
+def test_personal_assignment_does_not_require_an_agent_decision(mcp_db):
+    from task_center.inbox import get_notifications
+    task=published_task(mcp_db,title='普通任务',human_confirm=False,due_date='2099-12-31')
+    with mcp_db['factory']() as db:
+        data=get_notifications(db,mcp_db['alice'])
+        assert {row['kind'] for row in data['items'] if row.get('task_id')==task['id']}=={'assigned'}
+        assert 'set_ai_execution' in TaskService(db,mcp_db['alice']).get_task(task['id'])['allowed_actions']

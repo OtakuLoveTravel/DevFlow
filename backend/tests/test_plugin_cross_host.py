@@ -43,10 +43,12 @@ async def test_discovery_matches_connection(client, mcp_db, host, execute):
         assert ('get_codex_relay' in tools) == relay
         assert ('reserve_codex_successor' in tools) == relay
         assert 'authorize_relay' in TOOL_SCHEMAS['create_task_intent']['properties']['action']['enum']
+        assert 'platform_catalog' not in tools
+        assert all('/platform/' not in str(r.uri) for r in (await session.list_resources()).resources)
         uri = str(tools['get_workbench'].meta['ui']['resourceUri'])
-        assert uri.endswith('-r2110')
-        for suffix in ('', '-r211', '-r212', '-r213', '-r214', '-r215', '-r216', '-r217', '-r218', '-r219', '-r2110'):
-            html = (await session.read_resource(uri.removesuffix('-r2110') + suffix)).contents[0].text
+        assert uri.endswith('-r2112')
+        for suffix in ('', '-r211', '-r212', '-r213', '-r214', '-r215', '-r216', '-r217', '-r218', '-r219', '-r2110', '-r2111', '-r2112'):
+            html = (await session.read_resource(uri.removesuffix('-r2112') + suffix)).contents[0].text
             assert "version:'" + VERSION + "'" in html
             config = json.loads(html.split('const config=', 1)[1].splitlines()[0])
             assert ('claim_codex_relay' in config['tools']) == relay
@@ -185,6 +187,36 @@ assert(partial.includes('Draft creation unavailable')&&partial.includes('cannot 
 assert(!partial.includes('Last reported'))
 """
     subprocess.run(['node', '-'], input=script, text=True, check=True, cwd=tmp_path, timeout=10)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('host', sorted(CLIENTS.values()))
+async def test_account_only_mcp_tools_use_current_account(client, mcp_db, host):
+    path, payload, _ = start(client, host)
+    client.post(path + '/approve', headers=login(client), json=dict(
+        project_ids=[], all_projects=True, can_create=False, can_work=False, can_platform=True,
+        trust_http=False)).raise_for_status()
+    async with session_for(poll(client, payload)['token']) as session:
+        tools = {tool.name:tool for tool in (await session.list_tools()).tools}
+        assert set(tools) == {'platform_catalog','platform_query','platform_execute','platform_receipt'}
+        assert tools['platform_execute'].annotations.destructive_hint
+        uri = tools['platform_catalog'].meta['ui']['resourceUri']
+        assert [str(r.uri) for r in (await session.list_resources()).resources] == [uri]
+        html = (await session.read_resource(uri)).contents[0].text
+        assert 'platform_catalog' in html and 'platform_execute' not in html
+        assert 'tasks.list' in html and '__DEVFLOW_HOST__' not in html
+        assert 'local-test-only' not in html
+        result = await session.call_tool('platform_catalog', {'module':'leave'})
+        assert not result.is_error
+        assert result.structured_content['data']['account']['id']=='alice'
+        create = await session.call_tool('platform_execute', dict(action='leave.create',request_id='trip',
+            body=dict(user_id='alice',kind='vacation',start_date='2027-01-05',end_date='2027-01-06')))
+        assert not create.is_error
+        periods = await session.call_tool('platform_query', dict(action='leave.list'))
+        assert periods.structured_content['data'][0]['user_id']=='alice'
+        receipt = await session.call_tool('platform_receipt', dict(request_id='trip'))
+        assert receipt.structured_content['data']['status']=='done'
+        denied = await session.call_tool('platform_execute',dict(action='users.create',request_id='admin',body={'name':'illegal'}))
+        assert denied.is_error
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='Node required')

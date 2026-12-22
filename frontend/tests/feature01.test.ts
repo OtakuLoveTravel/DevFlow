@@ -49,17 +49,18 @@ it.each(['zh-CN','en-US'] as const)('接入状态、订阅地址与五个安装�
 })
 
 
-it.each(['zh-CN','en-US'] as const)('只读模式不提供安装及管理凭证入口 %s',async language=>{
+it.each(['zh-CN','en-US'] as const)('只读成员可配对及断开本人连接，不能管理执行设备 %s',async language=>{
   locale.value=language
   user.role='viewer'
   try {
     const app=createSSRApp(Feature01)
-    app.component('RouterLink',defineComponent({setup:()=>()=>h('a',{href:'/automation'})}))
+    app.component('RouterLink',defineComponent({props:['to'],setup:p=>()=>h('a',{href:p.to?.query?.install||p.to})}))
     const html=await renderToString(app)
     expect(html).not.toContain('href="/automation"')
+    expect(html).toContain('href="cursor"')
     expect(html).not.toContain('href="/api/v1/integrations/help')
     expect(html).not.toContain(language==='zh-CN'?'管理凭证与授权':'Manage credentials and approvals')
     expect(html).not.toContain(language==='zh-CN'?'选择你用的软件':'Select your app')
-    expect(html).toContain(language==='zh-CN'?'我的设备':'My devices')
+    expect(html).toContain(language==='zh-CN'?'我的连接':'My connections')
   }finally{user.role='member'}
 })

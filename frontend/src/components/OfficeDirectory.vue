@@ -86,7 +86,7 @@ const date=(stamp:string)=>new Date(stamp).toLocaleString(locale.value,{timeZone
    <thead><tr><th v-for="label in en?['Member','Active','Queue','Review','Blocked','Lost signal','Sent today','Updated (Beijing)']:['成员','在做','排队','待确认','阻塞','信号未知','今日已交付','最近更新时间（北京）']" :key="label">{{label}}</th></tr></thead>
    <tbody v-for="r in rows" :key="r.d.id">
     <tr>
-     <td><button @click="$emit('select',r.d.id)">{{r.d.name}}</button></td>
+     <td><button @click="$emit('select',r.d.id)">{{r.d.name}}<template v-if="r.d.leave"> · {{r.d.leave}}</template></button></td>
      <td v-for="(group,i) in r.groups" :key="i">
       <button :disabled="!group.length" :aria-expanded="expanded===r.d.id+'/'+i" @click="expanded=expanded===r.d.id+'/'+i?'':r.d.id+'/'+i">{{group.length}}</button>
      </td>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {useAssignmentLabel} from '../composables/useAssignmentLabel'
+const assignmentLabel=useAssignmentLabel()
 import {computed,ref,watch} from 'vue'
 import {locale} from '../i18n'
 import {tr,type Item} from '../content06'
@@ -39,7 +41,7 @@ const order=(id:string)=>scene.value.steps.findIndex(s=>s.id===id)+1
     <label v-for="r in roles" :key="r">{{roleNames[r][locale]}}
      <select v-model="owners[r]">
       <option :value="undefined">{{tr('暂不指定','Unassigned')}}</option>
-      <option v-for="m in members" :key="m.id" :value="m.id">{{m.name}}</option>
+      <option v-for="m in members" :key="m.id" :value="m.id">{{assignmentLabel(m)}}</option>
      </select>
     </label>
    </div>

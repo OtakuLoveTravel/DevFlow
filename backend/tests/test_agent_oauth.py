@@ -196,6 +196,9 @@ async def test_mcp_sdk_discovery_and_minimal_scope(client):
                     tools=await session.list_tools()
                     names={tool.name for tool in tools.tools}
                     assert names=={'get_workbench','get_task_form_options','create_task_intent'}
+                    for name,args in [('get_task_confirmation',{'intent_id':'a'*64}), ('platform_catalog',{})]:
+                        denied=await session.call_tool(name,args)
+                        assert denied.is_error and denied.structured_content['code']=='FORBIDDEN'
                     denied=await session.call_tool('get_today_plan',{})
                     assert denied.is_error and denied.structured_content['code']=='FORBIDDEN'
                     workbench=await session.call_tool('get_workbench',{'view':'execute'})
@@ -219,7 +222,7 @@ def test_downgrade_disables_oauth_keys_only(tmp_path):
     from pathlib import Path
     from alembic import command
     from alembic.config import Config
-    from sqlalchemy import create_engine
+    from sqlalchemy import MetaData, Table, create_engine, select
     from sqlalchemy.orm import Session
     from task_center.models import User
     root=Path(__file__).resolve().parents[1]
@@ -228,12 +231,15 @@ def test_downgrade_disables_oauth_keys_only(tmp_path):
     cfg.set_main_option('sqlalchemy.url',f'sqlite:///{tmp_path}/oauth-migration.sqlite3')
     command.upgrade(cfg,'0029')
     engine=create_engine(cfg.get_main_option('sqlalchemy.url'))
+    # 0029 尚未引入 0038 的 all_projects，按该版本真实表结构构造和核对凭证。
+    credentials=Table('agent_credentials',MetaData(),autoload_with=engine)
     with Session(engine) as db:
         db.add(User(id='u',name='用户',password_hash='hash',role='member',active=True))
         db.flush()
         for kid in ('oauth_test','regular'):
-            db.add(AgentCredential(id=kid,name='测试',user_id='u',token_hash=kid,project_ids=[],
-                                   scopes=['workbench:read'],created_by='u',active=True))
+            db.execute(credentials.insert().values(id=kid,name='测试',user_id='u',token_hash=kid,project_ids=[],
+                scopes=['workbench:read'],created_by='u',active=True,task_types=[],source_file_ids=[],
+                created_at='2026-01-01',expires_at='2099-01-01'))
         db.flush()
         db.add(OAuthGrant(code_hash='digest',client_id='demo',redirect_uri=CALLBACK,resource=RESOURCE,
                           challenge='challenge',user_id='u',session_hash='hash',scopes=['workbench:read'],
@@ -242,8 +248,8 @@ def test_downgrade_disables_oauth_keys_only(tmp_path):
     command.downgrade(cfg,'0028')
     command.upgrade(cfg,'0029')
     with Session(engine) as db:
-        assert not db.get(AgentCredential,'oauth_test').active
-        assert db.get(AgentCredential,'regular').active
+        assert dict(db.execute(select(credentials.c.id,credentials.c.active)).all())=={
+            'oauth_test':False, 'regular':True}
     engine.dispose()
 
 

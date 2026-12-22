@@ -104,12 +104,12 @@ it('以任务编号归组，标题相同和无任务的消息互不合并',async
 it.each(['zh-CN','en-US'] as const)('首屏单行任务与展开后的逐条操作 %s',async lang=>{
  locale.value=lang
  const en=lang==='en-US'
- const items=['due','authorization','assigned'].map((kind,i)=>({
+ const items=['due','stale','assigned'].map((kind,i)=>({
   task_id:'t',title:'Demo task',id:'id-'+i,kind,read:i===0,source:'task',
   updated_at:'2026-12-15T16:08:47Z',next_action:['open','verify','start'][i]
  }))
  const requests=vi.fn(async(path:string,init:RequestInit)=>Response.json(init.method==='POST'
-  ? {ok:true}:{items,total:3,summary:{tasks:1,unread:2,by_kind:{due:1,assigned:1,authorization:1}}}))
+  ? {ok:true}:{items,total:3,summary:{tasks:1,unread:2,by_kind:{due:1,assigned:1,stale:1}}}))
  vi.stubGlobal('fetch',requests)
  let instance:any
  const render=(expanded=false)=>{
@@ -125,10 +125,11 @@ it.each(['zh-CN','en-US'] as const)('首屏单行任务与展开后的逐条操�
   return renderToString(createSSRApp(probe).use(fakeRouter()))
  }
  const collapsed=await render()
+ expect(collapsed).not.toContain(en?'Decide whether AI can work on this':'待确认是否交给 AI')
  expect(collapsed).not.toContain(en?'Browse by category':'按类型查看')
  expect(collapsed).toContain(en?'Assigned to me · 2':'新分配给我 · 2')
  expect(collapsed.match(/Demo task/g)).toHaveLength(1)
- expect(collapsed).toContain(en?'Assigned to me · Decide whether AI can work on this · Due':'新分配给我 · 待确认是否交给 AI · 已到期')
+ expect(collapsed).toContain(en?'Assigned to me · Due · Inactive for 7 days':'新分配给我 · 已到期 · 七天未更新')
  expect(collapsed).toContain(en?'1 task':'1 个任务')
  expect(collapsed).toContain(en?'3 messages':'3 条消息')
  expect(collapsed).toContain('12-16 00:08<')

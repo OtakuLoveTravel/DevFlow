@@ -89,10 +89,10 @@ onUnmounted(()=>{alive=false;taskController?.abort();cancelAnalysis()})
   </el-alert>
   <RoleWorkbench v-else :key="actorScope" :tasks="authorizedTasks" :as-of="asOf" :loading="loading" :organization="organization" @refresh="load">
    <template v-if="!organization" #tools>
-    <el-button class="analysis-trigger" :icon="TrendCharts" :disabled="loading" @click="openAnalysis">{{viewer?tr('趋势分析'):tr('趋势与 AI 分析')}}</el-button>
+    <el-button class="analysis-trigger" :icon="TrendCharts" :disabled="loading" @click="openAnalysis">{{tr('趋势分析')}}</el-button>
    </template>
   </RoleWorkbench>
-  <el-drawer v-if="!organization" v-model="analysisOpen" :title="viewer?tr('趋势分析'):tr('趋势与 AI 分析')" size="min(850px, 100vw)" destroy-on-close append-to-body>
+  <el-drawer v-if="!organization" v-model="analysisOpen" :title="tr('趋势分析')" size="min(850px, 100vw)" destroy-on-close append-to-body>
    <div class="analysis-sheet">
     <p class="range">{{analysisScope}} {{ tr('· 当前账号可见的全部任务，排除暂停任务和暂停项目。') }}</p>
     <QuickFilters v-model="overviewScope" :options="overviewOptions" :label="tr('分析范围')"/>
@@ -120,23 +120,23 @@ onUnmounted(()=>{alive=false;taskController?.abort();cancelAnalysis()})
        {{week.week_start.slice(5)}}
       </div>
      </div>
-     <small>{{ tr('按北京时间统计。本周截至当前，点柱形可核对任务。') }}</small>
+     <small>{{ tr('按北京时间统计，本周截至现在。') }}</small>
     </section>
     <section v-if="!viewer" class="analysis-note">
-     <div class="analysis-title"><h3>{{ tr('AI 总结') }}</h3>
+     <div class="analysis-title"><h3>{{ tr('进展摘要') }}</h3>
       <div v-if="overviewScope==='all'">
        <el-button v-if="aiLoading" text @click="cancelAnalysis">{{ tr('取消') }}</el-button>
        <el-button size="small" :loading="aiLoading" :disabled="!authorizedTasks.length" @click="generateAnalysis">{{aiResult?tr('重新分析'):tr('生成分析')}}</el-button>
       </div>
       <el-button v-else text type="primary" @click="overviewScope='all'">{{ tr('切换至全部') }}</el-button>
      </div>
-     <p v-if="overviewScope!=='all'">{{ tr('AI 总结只分析当前项目和客户范围下的全部可见任务。') }}</p>
+     <p v-if="overviewScope!=='all'">{{ tr('汇总范围为当前项目和客户下的全部可见任务。') }}</p>
      <p v-else-if="aiError" class="error" role="alert">{{aiError}}</p>
      <div v-else-if="aiResult" aria-live="polite">
       <p v-for="(text,i) in aiResult.text.split(/\n+/).filter(Boolean)" :key="i">{{text}}</p>
       <small>{{aiResult.source==='llm'?tr('由已配置的模型生成'):tr('根据任务数据汇总')}}</small>
      </div>
-     <p v-else>{{ tr('按需分析交付进展和风险。只向已配置的模型发送汇总数字。') }}</p>
+     <p v-else>{{ tr('分析时只向模型发送汇总数字。') }}</p>
     </section>
     <TaskClosureStats :tasks="businessTasks" :projects="store.projects" :user-id="store.user?.id" :as-of="asOf.toISOString()" :scope-label="tr('当前筛选任务闭环')"/>
     <div class="stat-row" :aria-label="tr('按状态查看明细')">

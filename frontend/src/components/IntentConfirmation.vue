@@ -19,7 +19,7 @@ const {value:item,error,loading}=useAutomationData<Row>(()=>path.value,()=>store
 const {value:files}=useAutomationData<Row[]>(()=>item.value?.delivery?.file_ids?.length?
   '/files'+query({task_id:item.value.task_id}):'',()=>store.user?.id)
 const labels=computed<Record<string,string>>(()=>({
-  authorize_relay:t('授权 Codex 自动接力'),resume_here:t('确认接力'),start_here:t('在此对话处理'),publish:t('确认发布'),authorize:t('确认AI自主完成'),revoke:t('撤销AI自主执行'),
+  authorize_relay:t('授权 Codex 自动接力'),resume_here:t('确认接力'),start_here:t('在此对话处理'),publish:t('确认发布'),authorize:t('允许智能体执行'),revoke:t('撤销执行授权'),
   accept:t('验收通过'),reject:t('退回修改'),return_accepted:t('验收后退回')
 }))
 const action=computed(()=>item.value?.action)
@@ -79,7 +79,7 @@ async function saveFile(file:Row){
         <p>{{ item.task.description }}</p>
         <p v-if="item.task.deliverable">{{t('完成要求')}}　{{item.task.deliverable}}</p>
         <p v-if="item.task.acceptance_criteria">{{t('验收标准')}}　{{item.task.acceptance_criteria}}</p>
-        <p v-if="(['start_here','resume_here'].includes(action)||automatic&&!needsInstructions)&&item.task.ai_instructions">{{t('第三方Agent执行说明')}}　{{ item.task.ai_instructions }}</p>
+        <p v-if="(['start_here','resume_here'].includes(action)||automatic&&!needsInstructions)&&item.task.ai_instructions">{{t('执行说明')}}　{{ item.task.ai_instructions }}</p>
       </div>
       <fieldset v-if="automatic" class="relay-settings">
         <legend>{{t('仅授权此任务和当前配对设备')}}</legend>
@@ -100,7 +100,7 @@ async function saveFile(file:Row){
       <p v-if="action==='revoke'" role="alert">{{t('撤销后，本人在此任务上的 AI 执行授权失效。')}}</p>
       <p v-if="action==='publish'">{{ t('发布会通知相应成员，不会自动确认 AI 执行。') }}</p>
       <label v-if="needsInstructions||needsReason||action==='accept'">
-        {{needsInstructions?t('给第三方Agent的详细说明 *'):needsReason?t('退回原因 *'):t('验收意见')}}
+        {{needsInstructions?t('执行说明 *'):needsReason?t('退回原因 *'):t('验收意见')}}
         <textarea v-model="input" rows="5" :disabled="busy" :maxlength="needsInstructions?20000:2000"
           :placeholder="needsInstructions?t('请写清目标、允许修改的范围和验证方式。'):''"/>
       </label>

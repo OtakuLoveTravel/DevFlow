@@ -49,7 +49,7 @@ const sessions=computed(()=>[...node.value?.sessions??[]].sort((a,b)=>sequence.v
 const stepTitle=(s:OfficeNode['steps'][number])=>s.signal?[sessionName(s.signal),stepName(s.signal.step_id),t(labels[s.signal.state]??s.signal.state)].join(' · '):
  [t(labels[s.action]??s.action),s.delivery_version?'v'+s.delivery_version:''].filter(Boolean).join(' · ')
 const fmt=(date:string)=>new Date(date).toLocaleString(locale.value,{timeZone:'Asia/Shanghai'})
-const labels:Record<string,string>={...officeControlActions,claim:'认领',set_owners:'负责人',session_signal:'会话上报',start:'开始',submit:'提交验收',reject:'退回',return_accepted:'验收后退回',publish:'分派',reassign:'改派',accept:'验收通过',progress:'更新进度',pause:'暂停',resume:'继续',authorize_relay:'授权自动接力',claim_codex_relay:'自动领取',reserve_codex_successor:'申请启动后继会话',revoke_relay:'撤销接力',save_handoff:'保存交接',confirm_handoff_stop:'确认停机',receive_handoff:'接力领取',release:'上线',record_test:'登记测试',cancel:'终止',running:'运行中',waiting:'等待中',unknown:'信号未知',stopping:'停止中',stopped:'已停止',succeeded:'成功',failed:'失败',starting:'启动中'}
+const labels:Record<string,string>={...officeControlActions,claim:'认领',set_owners:'负责人',session_signal:'会话上报',start:'开始',submit:'提交验收',reject:'退回',return_accepted:'验收后退回',publish:'分派',reassign:'改派',accept:'验收通过',progress:'更新进度',pause:'暂停',resume:'继续',authorize_relay:'授权自动接力',claim_codex_relay:'自动领取',reserve_codex_successor:'申请启动后继会话',revoke_relay:'撤销接力',save_handoff:'保存交接',confirm_handoff_stop:'确认停机',receive_handoff:'接力领取',release:'上线',dispatch_test:'派发测试工单',record_test:'登记测试',cancel:'终止',running:'运行中',waiting:'等待中',unknown:'信号未知',stopping:'停止中',stopped:'已停止',succeeded:'成功',failed:'失败',starting:'启动中'}
 function jump(i:number){if(steps.value[i])point.value=steps.value[i].id}
 </script>
 <template>

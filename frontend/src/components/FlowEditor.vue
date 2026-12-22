@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {useAssignmentLabel} from '../composables/useAssignmentLabel'
+const assignmentLabel=useAssignmentLabel()
 import {computed,onMounted,ref,watch} from 'vue'
 import {api} from '../api/client'
 import {types,priorities,statuses} from '../domain'
@@ -177,7 +179,7 @@ function skills(n:any,e:Event){n.skills=(e.target as HTMLInputElement).value.spl
         <label>{{tr('岗位职责','Role')}}<input v-model="n.role"></label>
         <label>{{tr('执行方式','Mode')}}<select v-model="n.mode"><option v-for="(label,m) in modes" :key="m" :value="m">{{label}}</option></select></label>
         <label v-for="(label,k) in {owner_id:tr('责任人','Owner'),fallback_id:tr('兜底人','Fallback')}" :key="k">{{label}}
-          <select v-model="n[k]" :aria-label="label"><option value="">—</option><option v-for="u in ctx.members" :key="u.id" :value="u.id">{{u.name}}</option></select>
+          <select v-model="n[k]" :aria-label="label"><option value="">—</option><option v-for="u in ctx.members" :key="u.id" :value="u.id">{{assignmentLabel(u)}}</option></select>
         </label>
         <label>{{tr('接单队列','Queue')}}<input v-model="n.queue"></label>
         <label>{{tr('技能，逗号分隔','Skills, comma separated')}}<input :value="n.skills.join(', ')" @change="skills(n,$event)"></label>

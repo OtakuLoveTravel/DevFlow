@@ -150,9 +150,9 @@ function role(d:Seat,teamId:string){
       <div class="pod" v-for="(pod,i) in room.pods" :key="i" :style="{width:pod.width+'px'}">
        <div class="bench" v-for="(members,j) in pod.rows" :key="j">
         <button v-for="d in members" :key="d.id" class="station" :data-uid="d.id" :class="d.state" @click="$emit('select',d.id)"
-         :title="[d.name,role(d,room.id),status(d),d.current?.title,...d.profile?.teams.map(team=>team.name)??[]].filter(Boolean).join(' · ')">
+         :title="[d.name,d.leave,role(d,room.id),status(d),d.current?.title,...d.profile?.teams.map(team=>team.name)??[]].filter(Boolean).join(' · ')">
          <OfficePortrait :mood="deskMood(d)" :away="!!sending(d.id)" :uid="d.id" :name="d.name" :theme="settings.theme" :portrait="settings.portrait" :working="!!d.current"/>
-         <span class="plate"><strong>{{d.name}}</strong><small>{{role(d,room.id)}}</small></span>
+         <span class="plate"><strong>{{d.name}}</strong><small :class="{'on-leave':d.leave}">{{d.leave||role(d,room.id)}}</small></span>
          <span class="status">{{status(d)}}</span>
         </button>
        </div>
@@ -268,4 +268,5 @@ small{color:var(--muted);font-size:12px}
  .map-tools span{width:100%}
  .map-tools button{padding:4px 7px;min-height:36px}
 }
+.station .plate .on-leave{font-weight:700;color:#a34025;background:#fff3d8;border-radius:4px;padding:0 4px}
 </style>

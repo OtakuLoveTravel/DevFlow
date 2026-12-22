@@ -62,15 +62,14 @@ it('同页切换待验收、待认领和失效编号，不将待认领误归给�
  expect(vi.mocked(fetch).mock.calls.every(([,o])=>o?.method==='GET')).toBe(true)
  app.unmount()
 })
-it('等待时长基于送验开始时间而非最近更新，时间缺失不计超时',async()=>{
+it('等待筛选按实际状态显示，包含没有起点的历史工单',async()=>{
  const review={...node,status:'pending_review',steps:[{at:'2026-12-16T04:00:00Z',action:'submit'},{at,action:'reply'}]}
  const legacy={...review,id:'old',steps:[],updated_at:'2020-01-01T00:00:00Z'}
  const {state,app}=await office({...base,desks:[{...worker,waiting:[legacy]},{...manager,waiting:[review]}],nodes:[review,legacy]},'/office')
  expect(state.view).toBe('floor')
  state.mode='waiting';await nextTick()
- expect(state.desks.map((d:any)=>d.id)).toEqual(['m'])
- expect(state.waitLabel('t')).toContain('120')
- expect(state.waitLabel('old')).toContain('未记录')
+ expect(state.desks.map((d:any)=>d.id).sort()).toEqual(['m','u'])
+ expect(state.waitingMinutes).toBeUndefined()
  app.unmount()
 })
 it('今日已交付的每个版本按钮都传入本任务对应交付标识',async()=>{
@@ -103,7 +102,7 @@ it('任务直达聚焦正在并行的目标和对应步骤，关闭后切回标�
  app.unmount()
 })
 
-it('阻塞解除后再次阻塞从新起点计时，整一小时不列为超过一小时',async()=>{
+it('阻塞状态不再按等待小时数排除工位',async()=>{
  const blocked={...node,status:'in_progress',blocked:true,steps:[
   {at:'2026-12-16T01:00:00Z',after:{blocked:true}},
   {at:'2026-12-16T02:00:00Z',after:{blocked:false}},
@@ -113,8 +112,7 @@ it('阻塞解除后再次阻塞从新起点计时，整一小时不列为超过�
  const payload={...base,nodes:[blocked],desks:[{...worker,waiting:[blocked]}]}
  const {state,app}=await office(payload,'/office')
  state.mode='waiting'
- expect(state.waitingMinutes.get('t')).toBe(60)
- expect(state.desks).toHaveLength(0)
+ expect(state.desks.map((d:any)=>d.id)).toEqual(['u'])
  state.snapshot={...payload,as_of:'2026-12-16T06:01:00Z'}
  expect(state.desks.map((d:any)=>d.id)).toEqual(['u'])
  app.unmount()

@@ -16,6 +16,7 @@ export interface OfficeTask {
 }
 export interface OfficeTeam {id:string;name:string;role:string}
 export interface OfficeDesk {
+ leave?:string
  profile?:{role:string;active:boolean;teams:OfficeTeam[];position?:'owner'|'general'|'manager'|'lead'|'reception'}
  id:string
  name:string

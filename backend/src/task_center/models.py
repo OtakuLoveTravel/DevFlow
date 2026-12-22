@@ -90,7 +90,10 @@ class AssigneeRecommendation(Base):
 
 class Availability(Base):
     __tablename__ = "availability_periods"
+    __table_args__ = (Index("ix_availability_user_dates", "user_id", "end_date", "start_date"),)
     id = pk(); user_id = fk("users"); start_date = Column(String); end_date = Column(String); reason = Column(String, default="")
+    kind = Column(String, nullable=False, default="leave", server_default="leave")
+    version = Column(Integer, nullable=False, default=1, server_default="1")
 
 class Task(Base):
     __tablename__ = "tasks"
@@ -132,6 +135,7 @@ class TaskLink(Base):
     __tablename__ = "task_links"
     task_id = Column(String, ForeignKey("tasks.id"), primary_key=True)
     source_task_id = Column(String, ForeignKey("tasks.id"), nullable=False, index=True)
+    test_round = Column(String, nullable=True)
 
 
 class TaskDependency(Base):

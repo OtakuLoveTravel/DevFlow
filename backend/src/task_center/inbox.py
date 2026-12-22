@@ -117,8 +117,6 @@ def _items(db, actor, project_id=None, task_types=None):
             add('stale', 'progress')
         if execution.get(key, {}).get('state') == 'failed':
             add('failed', 'verify', 'execution')
-        if task['agent_execution_reason'] == 'ai_confirmation_required' and 'set_ai_execution' in task['allowed_actions']:
-            add('authorization', 'verify')
     # 仅对通过任务授权、验收人和流程判断的消息定位最新版。旧台账归档不算送验。
     reviews = {row['task_id']:row for row in results if row['kind']=='review'}
     if reviews:

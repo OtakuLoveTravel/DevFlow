@@ -32,6 +32,6 @@ describe('只读成员导航与工作总览',()=>{
   app.component('RouterLink',{template:'<a><slot/></a>'})
   const html=await renderToString(app)
   for(const label of ['只读成员','团队与项目','客户档案','Git 分支','我的账号'])expect(html).toContain(label)
-  for(const label of ['智能助手','在线 MCP','个人工作区','插件与订阅','运行与备份'])expect(html).not.toContain(label)
+  for(const label of ['任务助手','在线 MCP','个人工作区','插件与订阅','运行与备份'])expect(html).not.toContain(label)
  })
 })

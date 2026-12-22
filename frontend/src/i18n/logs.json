@@ -63,5 +63,6 @@
   "添加项目成员": "Add project member",
   "移除项目成员": "Remove project member",
   "修改项目成员角色": "Change project member role",
-  "设置项目发件人": "Set project sender"
+  "设置项目发件人": "Set project sender",
+  "插件操作 · {action}": "Plugin · {action}"
 }

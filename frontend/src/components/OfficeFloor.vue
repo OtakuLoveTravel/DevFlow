@@ -56,7 +56,7 @@ const stats=computed(()=>[
     <button v-for="d in group.people" :key="d.id" type="button" :disabled="masked" @click="$emit('select',d.id)">
       <div class="avatar"><OfficePortrait :mood="masked?undefined:deskMood(d)" :uid="masked?d.name:d.id" :name="d.name" :theme="settings.theme" :portrait="masked?'pixel':settings.portrait" :working="!!d.current"/></div>
       <div class="person">
-       <div class="name"><strong>{{d.name}}</strong><span :class="d.state">{{d.label}}</span></div>
+       <div class="name"><strong>{{d.name}}<template v-if="!masked&&d.leave"> · {{d.leave}}</template></strong><span :class="d.state">{{d.label}}</span></div>
        <small v-if="!masked">{{assignment(d,layout==='teams'?group.id:department)}}</small>
        <div class="work" v-if="!masked&&d.item" :title="d.item.title">{{d.item.position?d.item.position+' · ':''}}{{d.item.title}}</div>
        <small v-if="d.queue.length||d.parallel?.length">{{tr('在做','Active')}} {{d.current?1+(d.parallel?.length??0):0}} · {{tr('排队','Queued')}} {{d.queue.length}}</small>

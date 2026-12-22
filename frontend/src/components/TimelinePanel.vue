@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {dayType,dayLabel,dayMark} from '../workCalendar'
+import {dayMark} from '../workCalendar'
+import {useWorkCalendar} from '../composables/useWorkCalendar'
 import { t as tr, locale } from '../i18n'
 
 import {computed,onMounted,ref,watch} from 'vue'
@@ -15,6 +16,7 @@ import {useQuickFilter} from '../composables/useQuickFilters'
 const props=defineProps<{embeddedProject?:string}>()
 const activeProject=computed(()=>props.embeddedProject||store.projectId)
 const store=useWorkspace(),rows=ref<Row[]>([]),loading=ref(false),selected=ref(''),scale=ref(36),team=ref(''),keyword=ref(''),dimension=ref('projects'),expanded=ref(new Set<string>()),collaborationMode=ref(!isManager(store.user!))
+const {describe}=useWorkCalendar(activeProject)
 const range=ref<[string,string]>([new Date(Date.now()-7*86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'}),new Date(Date.now()+35*86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})])
 const DAY=86400000
 function validDay(value?:string){const day=businessDate(value);if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return '';const stamp=new Date(day+'T00:00:00+08:00');return Number.isFinite(stamp.getTime())&&stamp.toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})===day?day:''}
@@ -65,9 +67,9 @@ const days=computed(()=>Math.min(366,Math.max(1,Math.round((dayStamp(validDay(ra
 const dates=computed(()=>Array.from({length:days.value},(_,index)=>{
  const date=new Date(start.value+index*DAY)
  const key=date.toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})
- const kind=dayType(key)
+ const {kind,title,caption}=describe(key)
  return {key,day:Number(key.slice(-2)),label:date.toLocaleDateString(locale.value,{timeZone:'Asia/Shanghai',month:'short',day:'numeric'}),
-  kind,weekend:kind==='rest'||kind==='holiday'}
+  kind,title,caption,weekend:kind==='rest'||kind==='holiday'}
 }))
 function bar(entry:Row){
  if(!entry.scheduled)return {left:'0px',width:'0px'}
@@ -98,7 +100,7 @@ watch(()=>[activeProject.value,store.customerId,team.value,collaborationMode.val
  </ListPageHeader>
  <div class="gantt-legend"><span><i class="dot blue"></i>{{ tr('待开始') }}</span><span><i class="dot green"></i>{{ tr('进行中') }}</span><span><i class="dot amber"></i>{{ tr('待验收') }}</span><span><i class="dot gray"></i>{{ tr('已完成') }}</span><span class="muted">{{projectRows.length}} {{ tr('个项目 ·') }} {{planned.length}} {{ tr('项已排期 ·') }} {{unplanned}} {{ tr('项未排期或日期待核对') }}</span></div>
  <div v-if="displayRows.length" class="gantt-chart" :aria-label="tr('项目任务甘特图')"><div class="gantt-matrix" :style="{gridTemplateColumns:`var(--gantt-label-width) ${days*scale}px`,width:`calc(var(--gantt-label-width) + ${days*scale}px)`}">
- <div class="gantt-label-head">{{dimension==='projects'?tr('项目 / 任务'):tr('任务 / 执行人')}}</div><div class="gantt-date-head"><div v-for="date in dates" :key="date.key" :title="date.key+' '+dayLabel(date.kind,locale==='en-US')" :class="{weekend:date.weekend,makeup:date.kind==='makeup',current:date.key===today()}" :style="{width:scale+'px'}"><span>{{scale>=60?date.label:date.day}}<sup v-if="date.kind!=='work'&&scale>=36">{{dayMark(date.kind,locale==='en-US')}}</sup></span></div></div>
+ <div class="gantt-label-head">{{dimension==='projects'?tr('项目 / 任务'):tr('任务 / 执行人')}}</div><div class="gantt-date-head"><div v-for="date in dates" :key="date.key" :title="date.key+' '+date.title" :class="{weekend:date.weekend,makeup:date.kind==='makeup',current:date.key===today()}" :style="{width:scale+'px'}"><span>{{scale>=60?date.label:date.day}}<sup v-if="date.kind!=='work'&&scale>=36">{{dayMark(date.kind,locale==='en-US')}}</sup><small v-if="date.caption&&scale>=36" class="gantt-event">{{date.caption}}</small></span></div></div>
  <template v-for="entry in displayRows" :key="entry.key">
  <div class="gantt-entry-label" :class="{'project-entry':entry.kind==='project','nested-task':dimension==='projects'&&entry.kind==='task'}">
  <button v-if="entry.kind==='project'" class="project-toggle" :aria-expanded="expanded.has(entry.project_id)" :aria-label="(expanded.has(entry.project_id)?tr('收起'):tr('展开'))+entry.title" @click="toggleProject(entry.project_id)"><span class="expand-indicator">{{expanded.has(entry.project_id)?'▾':'▸'}}</span><span class="entry-copy"><b :title="entry.title">{{entry.title}}</b><small>{{entry.completed}} / {{entry.total}} {{ tr('已完成 ·') }} {{entry.progress}}%<template v-if="entry.unplanned"> · {{entry.unplanned}} {{ tr('项未排期') }}</template></small></span></button>
@@ -108,7 +110,7 @@ watch(()=>[activeProject.value,store.customerId,team.value,collaborationMode.val
  </template>
  </div></div>
  <el-empty v-else-if="!loading" :description="keyword?tr('没有匹配的项目或任务'):tr('当前筛选下没有有效项目任务')" :image-size="70"/>
- </div><TaskDetail v-if="selected" :id="selected" @close="selected=''" @changed="load"/></template>
+ </div><TaskDetail v-if="selected" @related="id=>selected=id" :id="selected" @close="selected=''" @changed="load"/></template>
 <style scoped>
 .timeline-workspace{--gantt-row:44px;--gantt-label-width:280px;display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden}
 .timeline-scale{display:flex;align-items:center;gap:8px}
@@ -124,4 +126,5 @@ watch(()=>[activeProject.value,store.customerId,team.value,collaborationMode.val
  .timeline-filters .el-select{flex:1 1 130px}
 }
 .gantt-chart{flex:1;min-height:0;min-width:0;overflow:auto;position:relative;overscroll-behavior:contain;border-top:1px solid #e2e8df}.gantt-matrix{display:grid;min-width:100%;grid-auto-rows:var(--gantt-row);align-content:start;isolation:isolate}.gantt-label-head,.gantt-date-head{position:sticky;top:0;height:var(--gantt-row);background:#f4f7f1;border-bottom:1px solid #e0e7dc;z-index:3}.gantt-label-head{left:0;z-index:4;display:flex;align-items:center;padding:0 10px;font-size:12px;color:#657a5a}.gantt-date-head{display:flex}.gantt-date-head>div{height:var(--gantt-row);display:grid;place-items:center;flex-shrink:0;border-right:1px solid #e8ede3;font-size:11px;color:#7c8f72}.gantt-date-head .weekend{background:#fff5f0;color:#a44536}.gantt-date-head .makeup{color:#146957}.gantt-date-head .current{background:#dfead5;color:#3e6b39;font-weight:600}.gantt-entry-label{position:sticky;left:0;z-index:2;height:var(--gantt-row);min-width:0;background:#fff;border-right:1px solid #e1e8dc;border-bottom:1px solid #e9eee5;padding:0 12px;display:flex;align-items:center}.gantt-entry-label.project-entry,.gantt-entry-track.project-entry{background-color:#f1f5ec}.project-toggle,.task-label-button{width:100%;height:100%;border:0;background:transparent;color:#48633f;text-align:left;display:flex;align-items:center;gap:7px;padding:0;min-width:0;cursor:pointer}.task-label-button{flex-direction:column;align-items:stretch;justify-content:center;gap:3px}.entry-copy{min-width:0;display:flex;flex-direction:column;gap:3px}.expand-indicator{width:14px;flex-shrink:0;color:#5c7d4b}.gantt-entry-label b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600;line-height:17px}.gantt-entry-label small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;line-height:14px;color:#829378}.nested-task{padding-left:30px}.task-label-button[aria-disabled=true]{cursor:default}.gantt-entry-track{height:var(--gantt-row);min-width:0;position:relative;border-bottom:1px solid #e9eee5;background-image:linear-gradient(to right,transparent calc(100% - 1px),#eaf0e5 calc(100% - 1px))}.gantt-entry-track .gantt-bar{top:calc((var(--gantt-row) - 24px) / 2);height:24px;min-height:24px;line-height:20px;padding:0 7px;box-shadow:none;white-space:nowrap}.gantt-entry-track .gantt-bar span{font-size:10px}.gantt-entry-track .project-bar{background:#90b576;color:#fff;border-radius:4px}.gantt-date-note{display:inline-block;padding:15px 12px;font-size:11px;line-height:18px;color:#9aa58e}.timeline-workspace>.el-empty{flex:1;min-height:0;overflow:auto}@media(max-width:700px){.timeline-workspace{--gantt-label-width:210px}.gantt-legend{gap:9px}}@media(max-width:480px){.timeline-workspace{--gantt-label-width:165px}.gantt-entry-label{padding:0 8px}.nested-task{padding-left:21px}.gantt-entry-label small{font-size:9px}}
+.gantt-date-head .gantt-event{display:block;overflow:hidden;white-space:nowrap;max-width:100%;text-overflow:ellipsis;font-size:10px;line-height:13px}
 </style>

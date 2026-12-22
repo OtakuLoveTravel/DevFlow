@@ -603,6 +603,13 @@ def add_message(conversation_id:str,body:dict,db=Depends(get_db),actor=Depends(g
 @router.get('/conversations/{conversation_id}/runs/{run_id}/events')
 async def stream_events(conversation_id:str,run_id:str,request:Request,after:int=0,db=Depends(get_db),actor=Depends(get_principal)):
     run_for(db,actor,conversation_id,run_id)
+    if actor.delegated_by:
+        # MCP 请求按序号追读，避免在工具调用中保持浏览器 SSE 长连接。
+        events = db.scalars(select(GenerationEvent).where(
+            GenerationEvent.run_id==run_id, GenerationEvent.sequence>after
+        ).order_by(GenerationEvent.sequence).limit(100)).all()
+        return {'events':[{'sequence':e.sequence,'type':e.type,'data':e.data} for e in events],
+                'after':events[-1].sequence if events else after, 'status':db.get(GenerationRun,run_id).status}
     header=request.headers.get('last-event-id','')
     if header.isdigit(): after=max(after,int(header))
     db.commit()

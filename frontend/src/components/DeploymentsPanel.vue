@@ -118,8 +118,8 @@ onMounted(load)
  <el-form-item :label="t('实施名称 *')"><el-input v-model="form.name"/></el-form-item>
  <el-form-item :label="t('环境')"><el-select filterable v-model="form.environment"><el-option v-for="(label,key) in environments" :key="key" :label="label" :value="key"/></el-select></el-form-item>
  <el-form-item :label="t('部署状态')"><el-select filterable v-model="form.status"><el-option v-for="(label,key) in states" :key="key" :label="label" :value="key"/></el-select></el-form-item>
- <el-form-item :label="t('客户实施负责人')"><el-select v-model="form.implementation_owner_ids" multiple filterable :disabled="assignmentsLocked"><el-option v-for="u in projectMembers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
- <el-form-item :label="t('部署完成人员')"><el-select v-model="form.deployer_ids" multiple filterable :disabled="assignmentsLocked"><el-option v-for="u in projectMembers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
+ <el-form-item :label="t('客户实施负责人')"><el-select v-model="form.implementation_owner_ids" multiple filterable :disabled="assignmentsLocked"><el-option v-for="u in projectMembers" :key="u.id" :label="store.assignmentLabel(u)" :value="u.id"/></el-select></el-form-item>
+ <el-form-item :label="t('部署完成人员')"><el-select v-model="form.deployer_ids" multiple filterable :disabled="assignmentsLocked"><el-option v-for="u in projectMembers" :key="u.id" :label="store.assignmentLabel(u)" :value="u.id"/></el-select></el-form-item>
  </div></el-tab-pane>
  <el-tab-pane :label="t('服务器与数据库')" name="connection"><div class="implementation-grid">
  <el-form-item :label="t('服务器 IP')"><el-input v-model="form.server_ip"/></el-form-item>

@@ -14,9 +14,11 @@ def test_fresh_and_existing_volume_upgrade_preserve_data(tmp_path):
     engine=create_engine(cfg.get_main_option('sqlalchemy.url'))
     with engine.begin() as c:
         c.exec_driver_sql("INSERT INTO users (id,email,name,password_hash,role,active) VALUES ('kept','kept@example.local','保留用户','hash','member',1)")
+        c.exec_driver_sql("INSERT INTO availability_periods (id,user_id,start_date,end_date,reason) VALUES ('leave1','kept','2025-06-01','2025-06-02','假期')")
     command.upgrade(cfg,'head')
     with engine.connect() as c:
         assert c.exec_driver_sql('SELECT name FROM users WHERE id="kept"').scalar()=='保留用户'
+        assert c.exec_driver_sql("SELECT kind,version,reason FROM availability_periods WHERE id='leave1'").one() == ('leave', 1, '假期')
         differences=compare_metadata(MigrationContext.configure(c),Base.metadata)
         assert not differences,differences
         assert c.exec_driver_sql('PRAGMA integrity_check').scalar()=='ok'

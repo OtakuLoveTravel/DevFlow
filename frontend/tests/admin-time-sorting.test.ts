@@ -5,6 +5,7 @@ import {useWorkspace} from '../src/stores/workspace'
 import DeploymentsPanel from '../src/components/DeploymentsPanel.vue'
 import ImportsPanel from '../src/components/ImportsPanel.vue'
 import OrganizationPanel from '../src/components/OrganizationPanel.vue'
+import LeavePanel from '../src/components/LeavePanel.vue'
 import SettingsPanel from '../src/components/SettingsPanel.vue'
 
 vi.mock('element-plus',()=>({ElMessage:{error:vi.fn(),warning:vi.fn(),success:vi.fn()},ElMessageBox:{}}))
@@ -103,7 +104,7 @@ describe('管理页面的时间排序',()=>{
   expect(state.batchRows[0].id).toBe('0')
   app.unmount()
  })
- it('里程碑、可用性切换时排序复位，起止日期独立排序',async()=>{
+ it('里程碑按截止日期排序',async()=>{
   const {state,store,app}=await mount(OrganizationPanel)
   store.milestones=[{id:'a',due_date:null},{id:'b',due_date:'2026-12-12'}]
   state.tab='milestones'
@@ -111,8 +112,16 @@ describe('管理页面的时间排序',()=>{
   expect(state.tableSort).toBeUndefined()
   state.onSortChange({prop:'due_date',order:'descending'})
   expect(ids(state.pagedRows)).toEqual(['b','a'])
-  state.availability=[{id:'a',start_date:'2026-12-10',end_date:'2026-12-14'},{id:'b',start_date:'2026-12-11',end_date:'2026-12-13'}]
-  state.tab='availability'
+  app.unmount()
+ })
+ it('团队休假按日期排序、按姓名搜索，切换筛选时正确分页',async()=>{
+  const {state,app}=await mount(LeavePanel)
+  state.period='all'
+  state.records=[{id:'a',start_date:'2026-12-10',end_date:'2026-12-14'},{id:'b',start_date:'2026-12-11',end_date:'2026-12-13'}]
+  state.records[0].user_name='张三'
+  state.keyword='张三'
+  expect(ids(state.filteredRows)).toEqual(['a'])
+  state.keyword=''
   await nextTick()
   expect(state.tableSort).toBeUndefined()
   state.onSortChange({prop:'end_date',order:'ascending'})

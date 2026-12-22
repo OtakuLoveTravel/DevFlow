@@ -19,7 +19,7 @@ const {value:devices,refresh,error}=useAutomationData<{devices:Row[]}>(()=>'/dev
 const matches=computed(()=>devices.value?.devices?.filter(d=>d.client===props.client&&!d.revoked)||[])
 const en=computed(()=>locale.value==='en-US')
 const background=computed(()=>{
-  if(!knownClient(props.client)||props.client==='cursor')return
+  if(store.user?.role==='viewer'||!knownClient(props.client)||props.client==='cursor')return
   return props.client==='codebuddy-ide'?'codebuddy':props.client
 })
 function versionLabel(device:Row){
@@ -110,11 +110,8 @@ async function copy(text:string){
     </details>
     <div class="notice">
       <strong>{{ t('首次连接时核对设备') }}</strong>
-      <p>{{ t('打开插件，在浏览器核对设备码，选择项目后授权。只确认自己发起的连接，无需手动创建密钥。') }}</p>
-      <p v-if="client==='cursor'">{{t('试验版 · 本地 MCP。仅支持查询与可选的草稿创建。宿主兼容性待验证，无法显示卡片时请打开网页工作台。')}}</p>
-      <p v-else>{{t('默认只读。草稿、派发和对话处理需另行授权。任务内容可能进入对话，请遵守团队的数据使用要求。')}}</p>
-      <p v-if="client==='codex'">{{t('可单独委托 Codex 直接领取和批量送验。自动接力需按任务授权。')}}</p>
-      <p v-else-if="client!=='cursor'">{{ t('在对话里领取任务前，需逐次在网页确认。') }}</p>
+      <p>{{ t('打开插件，核对设备码，再选择授权范围。只确认自己发起的连接。') }}</p>
+      <p v-if="store.user?.role!=='viewer'">{{t('按项目授权默认只读。选择「按本人账号使用平台」可操作本人有权限的功能。')}}</p>
     </div>
     <details>
       <summary>{{ client==='claude'?t('核对安装包'):t('命令安装与离线安装包') }}</summary>

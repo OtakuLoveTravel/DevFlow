@@ -4,7 +4,7 @@ const vscode = require('vscode')
 const {randomBytes,randomUUID} = require('node:crypto')
 const path = require('node:path')
 const fs = require('node:fs')
-const {base_url:base} = require('./platform.json')
+const {base_url:base,paths} = require('./platform.json')
 const {credential} = require('./pairing.cjs')
 const {uploadTool,interactive,canUpload,uploader} = require('./upload.cjs')
 const english = /^en(?:-|$)/i.test(vscode.env.language || '')
@@ -32,15 +32,23 @@ async function rpc(method,params,signal,key) {
   return body.result
 }
 
-function page(tools,work) {
+// The sidebar can browse the catalog and page through the signed-in user's tasks.
+function ownTasks(args) {
+  return args?.action==='tasks.list' && args.limit===10 && Number.isSafeInteger(args.offset) && args.offset>=0 &&
+    Object.keys(args).length===4 && ['pending','completed'].includes(args.query?.mine_view) &&
+    Object.keys(args.query).length===1
+}
+
+function page(tools,work,account) {
   const nonce = randomBytes(20).toString('hex')
   const policy = "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+
     "'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none';"
-  const config = {base,work,sidebarTools:true,tools:[...tools],locale:english?'en-US':'zh-CN',
+  const config = {base,paths,work,sidebarTools:true,tools:[...tools],locale:english?'en-US':'zh-CN',
     create:tools.has('create_task')&&tools.has('get_task_form_options'),projects:tools.has('list_projects'),
     dispatch:tools.has('request_run') && tools.has('list_devices')}
   // The app expects an MCP Apps iframe. Replace only the transport with a private VS Code API.
-  const source = template.replace('__DEVFLOW_HOST__', JSON.stringify(config))
+  const card = account ? fs.readFileSync(path.join(__dirname,'platform.html'),'utf8') : template
+  const source = card.replace('__DEVFLOW_HOST__', JSON.stringify(config).replaceAll('<','\\u003c'))
     .replace(/parent\.postMessage\(/g,'vscodeTransport.postMessage(')
     .replace('a.href=url', "a.setAttribute('role','link');a.tabIndex=0;a.onkeydown=e=>{if(e.key==='Enter')a.click()}")
     .replace(/(\w+)\.source\s*!==\s*parent/g, '($1.source!==null&&$1.source!==window)')
@@ -75,7 +83,12 @@ function activate(context) {
       const tools = new Set(listed.tools.map(t=>t.name).filter(n=>allowed.has(n) || (work && workTools.has(n))))
       const files = uploader(signal)
       if (canUpload(listed.tools)) tools.add(uploadTool.name)
-      if (!tools.has('get_workbench')) throw Error('missing workbench permission')
+      const account = !tools.has('get_workbench') && listed.tools.some(t=>t.name==='platform_catalog')
+      if (account) {
+        tools.clear()
+        tools.add('platform_catalog')
+        if (listed.tools.some(t=>t.name==='platform_query')) tools.add('platform_query')
+      } else if (!tools.has('get_workbench')) throw Error('missing workbench permission')
       const call = (name,args)=>rpc('tools/call',{name,arguments:args},signal,key)
       let ready = false
       const handler = web.onDidReceiveMessage(async msg=>{
@@ -86,7 +99,7 @@ function activate(context) {
           if (method==='ui/notifications/initialized') {
             if (ready) return
             ready = true
-            const result = await call('get_workbench',{view:'execute',limit:20})
+            const result = account ? await call('platform_catalog',{}) : await call('get_workbench',{view:'execute',limit:20})
             return send({method:'ui/notifications/tool-result',params:result})
           }
           if (!Number.isSafeInteger(id) && typeof id!=='string') return
@@ -98,7 +111,8 @@ function activate(context) {
           }
           if (method==='tools/call' && tools.has(params?.name)) {
             const args = params.arguments || {}
-            if (params.name==='create_task_intent' && args.action==='authorize_relay')
+            if ((params.name==='platform_query' && !ownTasks(args)) ||
+                (params.name==='create_task_intent' && args.action==='authorize_relay'))
               return send({id,error:{code:-32601,message:ui('此操作未开放。','This operation is unavailable.')}})
             if (typeof args!=='object' || Array.isArray(args) || JSON.stringify(args).length>262144)
               throw Error('invalid')
@@ -108,7 +122,9 @@ function activate(context) {
           if (method==='ui/open-link' && typeof params?.url==='string') {
             const url = params.url
             const support = base+'/api/v1/integrations/help?lang='
-            if (url===base+'/automation' || url===base+'/feature-01' ||
+            const accountPage = account && url.startsWith(base+'/') &&
+              (paths.includes(url.slice(base.length)) || /^\/tasks\/[A-Za-z0-9_-]{1,128}$/.test(url.slice(base.length)))
+            if (accountPage || url===base+'/automation' || url===base+'/feature-01' ||
                 ['zh-CN','en-US','zh-CN#feedback','en-US#feedback'].some(value=>url===support+value) ||
                 (url.startsWith(base+'/office?task=') &&
                  /^[A-Za-z0-9_-]{1,128}$/.test(url.slice((base+'/office?task=').length))) ||
@@ -125,7 +141,7 @@ function activate(context) {
         }
       })
       signal.addEventListener('abort',()=>handler.dispose(),{once:true})
-      web.html = page(tools,work)
+      web.html = page(tools,work,account)
     } catch {
       if (!signal.aborted) web.html=fallback()
     }

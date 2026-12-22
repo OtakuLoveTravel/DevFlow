@@ -357,7 +357,7 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
     </section>
    </aside>
   </div>
-  <TaskDetail v-if="selected" :id="selected" :initial-action="action" @close="selected=''" @changed="emit('refresh')"/>
+  <TaskDetail v-if="selected" @related="id=>{selected=id;action=''}" :id="selected" :initial-action="action" @close="selected=''" @changed="emit('refresh')"/>
   <MetricDetails :key="selectionKey" ref="details"/>
  </section>
 </template>

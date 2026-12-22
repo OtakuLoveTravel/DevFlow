@@ -397,6 +397,16 @@ class TaskService:
         data['customer_name']=self._view_cache['customers'].get(task.customer_id,'') if self._view_cache is not None else (self.db.get(Customer,task.customer_id).name if task.customer_id and self.db.get(Customer,task.customer_id) else '')
         data['missing_fields']=[k for k in ('assignee_id',) if not has_value(getattr(task,k))]
         actions=self.task_actions(task,data['collaborator_ids'],data['agent_executable'])
+        from task_center.task_testing import dispatch_index, eligible
+        if eligible(self, task, data['collaborator_ids']):
+            tickets, children = (self._view_cache['dispatch_index'] if self._view_cache is not None
+                                 else dispatch_index(self.db, [task]))
+            if task.id in tickets:
+                data['test_dispatched'] = True
+                if self._view_cache is None and self.can_access(self.db.get(Task, tickets[task.id])):
+                    data['test_ticket_id'] = tickets[task.id]
+            elif task.id not in children:
+                actions.append('dispatch_test')
         data['allowed_actions']=actions
         data['available_actions']=actions
         if self._view_cache is not None:
@@ -550,6 +560,8 @@ class TaskService:
             if statistics:
                 yield [self._statistics_row(t) for t in listed.values()]
             else:
+                from task_center.task_testing import dispatch_index
+                cache['dispatch_index'] = dispatch_index(self.db, listed.values()) if not self.actor.agent_id else ({}, set())
                 cache.update(teams=dict(self.db.execute(select(Team.id,Team.name)).all()),
                              dependencies=deps,plans=plans,delivery_summary=self._delivery_summary(list(listed)))
                 yield [self.task_dict(t) for t in listed.values()]
@@ -940,7 +952,7 @@ class TaskService:
         current=task.status;values={};details={};delivery=None
         if self.actor.agent_id and not self.member_operations and (not ai_execution_ready(task, self.actor.id, self.actor.agent_id) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
         if action=='set_ai_execution':
-            if self.actor.agent_id or self.db.info.get('draft_write_source') in ('model','conversation_context'):raise AppError('FORBIDDEN','AI自主执行必须由本人确认',403)
+            if self.actor.agent_id or self.actor.delegated_by or self.db.info.get('draft_write_source') in ('model','conversation_context'):raise AppError('FORBIDDEN','AI自主执行必须由本人确认',403)
             if set(data)-{'expected_version','ai_execution_confirmed','ai_instructions'}:raise AppError('VALIDATION_ERROR','AI确认包含不支持的字段')
             if task.status in ('accepted','cancelled'):raise AppError('INVALID_TRANSITION','已关闭任务不能调整AI执行确认',409)
             confirmed=data.get('ai_execution_confirmed')
@@ -1229,10 +1241,15 @@ class TaskService:
         sample=Task(project_id=project_id,owner_team_id=data.get('owner_team_id'))
         if not self.manages(sample) and not self.actor.agent_id:raise AppError('FORBIDDEN','无职责推荐权限',403)
         skills=set(data.get('skills',[]));results=[]
-        users=self.db.scalars(select(User).join(ProjectMember,ProjectMember.user_id==User.id).where(ProjectMember.project_id==project_id,User.available.is_(True)))
+        users=list(self.db.scalars(select(User).join(ProjectMember,ProjectMember.user_id==User.id).where(
+            ProjectMember.project_id==project_id, User.available.is_(True))))
+        day = data.get('due_date') or datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+        leave = defaultdict(list)
+        for row in self.db.execute(select(Availability.user_id, Availability.kind, Availability.start_date,
+                Availability.end_date).where(Availability.user_id.in_([user.id for user in users]),
+                Availability.start_date <= day, Availability.end_date >= day)).mappings():
+            leave[row.user_id].append(dict(row))
         for user in users:
-            day=data.get('due_date') or datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
-            if self.db.scalar(select(Availability.id).where(Availability.user_id==user.id,Availability.start_date<=day,Availability.end_date>=day)):continue
             # 只看当前项目内可见任务的到期冲突，不跨项目推断成员负荷。
             active = [task for task in self.db.scalars(select(Task).where(
                 Task.project_id == project_id, Task.assignee_id == user.id,
@@ -1241,7 +1258,7 @@ class TaskService:
             conflicts = sum(1 for task in active if data.get('due_date') and task.due_date==data['due_date'])
             results.append({'user_id':user.id, 'name':user.name, 'skills':user.skills,
                 'score':len(matched)*30-conflicts*5, 'matched_skills':sorted(matched),
-                'date_conflicts':conflicts, 'reason':f'技能匹配{len(matched)}项，到期冲突{conflicts}项'})
+                'date_conflicts':conflicts, 'leave':leave[user.id], 'reason':f'技能匹配{len(matched)}项，到期冲突{conflicts}项'})
         results.sort(key=lambda x:(-x['score'],x['user_id']))
         for item in results:item['tied']=sum(1 for x in results if x['score']==item['score'])>1
         rec=AssigneeRecommendation(id=uid(),actor_id=self.actor.id,project_id=project_id,inputs={k:v for k,v in data.items() if k!='estimated_minutes'},candidates=[dict(r) for r in results])

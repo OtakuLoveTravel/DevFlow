@@ -40,6 +40,7 @@ def bearer(headers):
 
 
 UI_MIME = 'text/html;profile=mcp-app'
+PLATFORM_URI = 'ui://devflow/platform/v1'
 WORKBENCH = Path(__file__).with_name('workbench.html').read_text(encoding='utf-8')
 
 
@@ -49,7 +50,7 @@ def _resource_uri(scopes):
         mode += '-dispatch' if 'tasks:dispatch' in scopes else ''
         mode += '-projects' if 'tasks:read' in scopes else ''
         mode += '-work' if 'workbench:execute' in scopes else ''
-        return f'ui://devflow/workbench/v2/{mode}-r2110'
+        return f'ui://devflow/workbench/v2/{mode}-r2112'
     return f'ui://devflow/workbench/v1/{mode}'
 
 
@@ -68,17 +69,27 @@ async def _list_resources(ctx, params):
     resources = []
     if scopes.intersection({'workbench:read', 'tasks:read'}):
         resources.append(types.Resource(uri=_resource_uri(scopes), name='DevFlow 我的任务', mimeType=UI_MIME))
+    if tool_visible('platform_catalog', credential):
+        resources.append(types.Resource(uri=PLATFORM_URI, name='DevFlow 个人工作台', mimeType=UI_MIME))
     return types.ListResourcesResult(resources=resources)
 
 
 async def _read_resource(ctx, params):
     credential = await _identity(ctx)
     scopes = set(credential.scopes)
+    if str(params.uri) == PLATFORM_URI and tool_visible('platform_catalog', credential):
+        from task_center.agent_subscription import _plugin_base
+        from .platform_catalog import PAGES
+        config = json.dumps({'base': _plugin_base(), 'paths': list(PAGES)}).replace('<', r'\u003c')
+        html = Path(__file__).with_name('platform.html').read_text(encoding='utf-8')
+        return types.ReadResourceResult(contents=[
+            types.TextResourceContents(uri=params.uri, mimeType=UI_MIME, text=html.replace('__DEVFLOW_HOST__', config))
+        ])
     current = _resource_uri(scopes)
     supported = {current}
-    if current.endswith('-r2110'):
-        base = current.removesuffix('-r2110')
-        supported.update({base, *(base + suffix for suffix in ('-r211','-r212','-r213','-r214','-r215','-r216','-r217','-r218','-r219'))})
+    if current.endswith('-r2112'):
+        base = current.removesuffix('-r2112')
+        supported.update({base, *(base + suffix for suffix in ('-r211','-r212','-r213','-r214','-r215','-r216','-r217','-r218','-r219','-r2110','-r2111'))})
     if not scopes.intersection({'workbench:read', 'tasks:read'}) or str(params.uri) not in supported:
         raise MCPError(-32002, '工作台资源不存在')
     if 'workbench:read' in scopes:
@@ -139,12 +150,14 @@ async def _list_tools(ctx, params):
             schema['properties']['lease_seconds']['maximum'] = 900
         app_tool = 'get_workbench' if 'workbench:read' in scopes else 'list_my_tasks'
         meta = {'ui': {'resourceUri': _resource_uri(scopes)}} if name == app_tool else None
+        if name == 'platform_catalog':
+            meta = {'ui': {'resourceUri': PLATFORM_URI}}
         if name == 'get_workbench' and 'workbench:execute' in scopes:
             meta['devflow/workbenchMode'] = 'interactive'
         tools.append(types.Tool(
             name=name, description=description, inputSchema=schema, _meta=meta,
-            annotations=types.ToolAnnotations(readOnlyHint=name not in WRITE_TOOLS, destructiveHint=False,
-                                              idempotentHint=True, openWorldHint=False)))
+            annotations=types.ToolAnnotations(readOnlyHint=name not in WRITE_TOOLS, destructiveHint=name=='platform_execute',
+                                              idempotentHint=True, openWorldHint=name=='platform_execute')))
     return types.ListToolsResult(tools=tools)
 
 
@@ -174,11 +187,13 @@ async def _call_tool(ctx, params):
 def get_mcp_server():
     load_extensions()
     instructions = (
-        '只操作明确授权的任务。更新前读取 version，写入传唯一 request_id。'
+        '仅执行本人明确委托的操作。更新前读取 version，写入传唯一 request_id。'
+        '有 platform_catalog 时可按页面路径、模块或关键词查本人可用操作，再按 action 查参数并用 platform_query 或 platform_execute。'
+        '待确认仅返回原链接，绝不索要密码、凭证或验证码，用 platform_receipt 核对结果。'
         '本人已委托且工具可用时，直接用 claim_task_direct 领取、submit_results_batch 批量送验，不再逐项确认。'
         '单项用 submit_result 送验。新增仅产生草稿。已委托的验收和 AI 执行确认优先使用 apply_task_decision。'
         '已委托直接发布和编辑时，按本人明确指令先用 get_task 核对版本与 allowed_actions，再用 publish_task 或 edit_task。'
-        '其他任务管理需要 tasks:manage，且只能行使代表成员已有权限。自动订阅不发布或验收，不自行改派、合并或部署。')
+        '普通任务凭证的管理操作需要 tasks:manage，范围限本人已有权限。自动订阅不发布或验收，不自行改派、合并或部署。')
     return Server('研发任务中心', version='1.0.0', instructions=instructions, on_list_resources=_list_resources,
                   on_read_resource=_read_resource, on_list_tools=_list_tools, on_call_tool=_call_tool,
                   get_tool_input_schema=TOOL_SCHEMAS.get)
