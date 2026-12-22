@@ -62,7 +62,7 @@ Impact and error code</pre>
 <h2 id="limits">这个客户端能做什么？</h2>
 <p>让客户端调用 <code>get_integration_capabilities</code> 查看本次连接获准使用的工具。服务器提供的安装包可能与设备最近上报的版本不同。
 Cursor 处于试验阶段，只支持查询与可选草稿。自动接力需要受支持的 Codex 会话和本人授权。
-宿主无法显示卡片时，可阅读文本结果或<a href="/automation">打开智能订阅</a>。</p>
+宿主无法显示卡片时，可阅读文本结果或<a href="/automation">打开任务订阅</a>。</p>
 <h2 id="feedback">反馈问题</h2>
 <p>复制以下清单，交给团队管理员。本页不会发送反馈。请去掉密钥、账号、对话原文、工作区路径和客户资料。</p>
 <pre>客户端与版本、操作系统、插件版本

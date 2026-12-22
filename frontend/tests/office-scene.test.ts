@@ -11,7 +11,7 @@ const other={...idle,id:'b',name:'阿拓'}
 const task:OfficeTask={id:'t',number:'DF-1024',title:'<导出>',status:'in_progress',role:'execute',blocked:false,priority:'P1',updated_at:''}
 const event={id:'1',from_id:'a',to_id:'b',task_id:'t',number:'DF-1024',at:''}
 describe('办公室',()=>{
- it('仅完整且清空的工位可摸鱼，待办和阻塞停手',()=>{
+ it('仅完整且清空的工位显示暂无任务，待办和阻塞停手',()=>{
   expect(deskState(idle)).toBe('idle')
   expect(deskState({...idle,complete:false})).toBe('unknown')
   expect(deskState({...idle,queue:[task]})).toBe('ready')
@@ -58,7 +58,7 @@ describe('办公室',()=>{
    desks:[idle,{...other,current:task,queue:[task],waiting:[task]}],handoffs:[],selected:'b'
   })}))
   const html=await render()
-  expect(html).toContain('摸鱼中')
+  expect(html).toContain('暂无任务')
   expect(html).toMatch(/<button[^>]+aria-pressed="true"/)
   expect(html).toContain('DF-1024')
   expect(html).toContain('排队 1')

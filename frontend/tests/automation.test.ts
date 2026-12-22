@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref } from 'vue'
+import { locale } from '../src/i18n'
 import { useAutomationData, clientSummary, dispatchLabel, subscriptionPrompt } from '../src/automation'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {vi.unstubAllGlobals();locale.value='zh-CN'})
 
 it('任务确认、手工进展、历史回报都不能证明客户端正在运行', () => {
   expect(clientSummary([{phase:'ready', confirmed:true, progress:80}])).toContain('未知')
@@ -66,4 +67,16 @@ it.each(['codex','claude','codebuddy'] as const)('为 %s 生成独立的订阅�
   expect(prompt).toContain(client==='codex'?'项目 ID':'--home ~/.'+client+'/skills')
   expect(prompt).toContain('https://devflow.test/agent-subscription')
   expect(subscriptionPrompt(null,client)).toBe('')
+})
+
+it.each(['zh-CN','en-US'] as const)('复制的指令区分首次和更新，写明客户端、独立文件与密钥边界 %s',lang=>{
+  locale.value=lang
+  for(const client of ['codex','claude','codebuddy'] as const){
+    const text=subscriptionPrompt('https://tasks.example/agent-subscription',client)
+    expect(text).toContain('--update')
+    expect(text).toContain('--client '+client)
+    expect(text).toContain(lang==='zh-CN'?'不要在对话中发送密钥':'Keep the key out of chat')
+    expect(text.match(/https:\/\/tasks.example\/agent-subscription/g)).toHaveLength(1)
+    if(lang==='en-US')expect(text).not.toMatch(/[一-龥]/)
+  }
 })

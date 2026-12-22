@@ -12,7 +12,8 @@ def personal_sample():
     r=sample();r.update(report_type='personal',subject_user_id='alice',subject_user_name='小罗',team_name='研发团队')
     t=next(t for t in r['tasks'] if t['id']=='done')
     t.update(title='修复扫码登录失败',project_name='业务平台',customer_name='甲医院',progress=100,description='扫码成功后登录状态没有刷新',deliveries=[{'created_at':'2026-12-10T02:00:00+00:00','summary':'修复状态同步并通过回归测试'},{'created_at':'2026-12-20T02:00:00+00:00','summary':'未来交付不出现'}],events=[{'action':'progress','created_at':'2026-12-09T02:00:00+00:00','details':{'note':'已定位缓存更新问题'}}])
-    r['worklogs'][0]['note']='完成登录状态修复及真机验证'
+    t['events'].append(dict(actor_id='alice',action='progress',created_at='2026-12-10T01:00:00Z',
+                            details={'note':'完成登录状态修复及真机验证'}))
     next(t for t in r['tasks'] if t['id']=='carry').update(progress=40,project_name='业务平台')
     return r
 
@@ -40,7 +41,7 @@ def test_empty_week_and_missing_efficiency_are_honest():
     from task_center.integrations.weekly_mail import render_weekly_email
     r=personal_sample();r['tasks']=[];r['worklogs']=[]
     body=render_weekly_email(r)
-    assert '暂无' in body and '暂不计算' in body
+    assert '暂无' in body and '工时' not in body
     assert 'nan' not in body.lower() and 'inf%' not in body.lower()
 
 
@@ -61,7 +62,8 @@ def test_real_enqueue_uses_detailed_snapshot_and_keeps_dedup(ext_ctx,kind):
     db,admin,alice,bob,_,_=ext_ctx
     task=ext_draft(db,admin,title='邮件中的真实任务')
     row=db.get(Task,task['id']);row.status='in_progress';row.progress=60;row.start_date='2026-12-07';row.due_date='2026-12-12'
-    db.add(WorkLog(task_id=row.id,user_id='alice',minutes=60,work_date='2026-12-09',note='已完成接口适配，继续做兼容测试'));db.commit()
+    db.add(TaskEvent(task_id=row.id,actor_id='alice',action='progress',created_at='2026-12-09T01:00:00Z',
+                     details={'note':'已完成接口适配，继续做兼容测试'}));db.commit()
     if kind=='personal':
         result=add_subscription({'team_id':'team'},db,principal_for_user(alice));sub=db.get(ReportSubscription,result['id'])
         deliver_subscription(db,sub,'2026-12-07');deliver_subscription(db,sub,'2026-12-07')
@@ -88,7 +90,11 @@ def test_actual_outbox_payload_upgrades_old_body_without_resending_or_using_live
     account=MailAccount(owner_id='admin',email='sender@test',smtp_host='smtp.qq.com',status='active',verified_at='2026-12-11',team_ids=['team'])
     db.add(account);db.flush();db.get(Team,'team').default_mail_account_id=account.id
     t=ext_draft(db,admin,title='快照里的接口改造');row=db.get(Task,t['id']);row.status='in_progress';row.progress=65;row.start_date='2026-12-07'
-    db.add_all([WorkLog(task_id=row.id,user_id='alice',minutes=60,work_date='2026-12-09',note='完成业务接口改造'),WorkLog(task_id=row.id,user_id='bob',minutes=30,work_date='2026-12-09',note='另一成员的私有工时说明')]);db.commit()
+    db.add_all([
+        TaskEvent(task_id=row.id,actor_id='alice',action='progress',created_at='2026-12-09T01:00:00Z',
+                  details={'note':'完成业务接口改造'}),
+        WorkLog(task_id=row.id,user_id='bob',minutes=30,work_date='2026-12-09',note='另一成员的私有工时说明'),
+    ]);db.commit()
     if kind=='personal':
         result=add_subscription({'team_id':'team'},db,principal_for_user(alice));deliver_subscription(db,db.get(ReportSubscription,result['id']),'2026-12-07')
     else:weekly_snapshot(db,principal_for_user(admin),'team','2026-12-07',['admin@test'],True)

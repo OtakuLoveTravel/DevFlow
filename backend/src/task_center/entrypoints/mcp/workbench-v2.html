@@ -25,16 +25,9 @@ button[aria-pressed=true]{border-color:var(--accent);font-weight:600;color:var(-
 .primary{background:#10654e;color:#fff;padding:5px 10px}
 #search input,#search select{flex:1 1 105px}
 #search{font-size:13px}
-#filters{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;padding:7px 0;gap:4px}
+#filters{padding:7px 0;gap:4px}
 #filters button{white-space:nowrap;padding:4px 7px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 #filters button[aria-pressed=true]{background:var(--subtle);color:var(--accent)}
-#chart{display:flex;gap:2px;height:12px;margin-top:6px}
-#chart button{border-top:4px solid var(--accent);opacity:.75;border-radius:0}
-#chart .missing,#chart .paused{border-color:#a88543}
-#chart .claimed,#chart .draft,#chart .todo{border-color:#80978d}
-#chart .review,#chart .pending_review{border-color:#4679a3}
-#chart .blocked,#chart .cancelled{border-color:var(--warn)}
-#chart button:hover{opacity:1}
 main{border-top:1px solid var(--line)}
 article{padding:13px 0;border-bottom:1px solid var(--line)}
 h2,h3,p,ol{margin:4px 0}
@@ -70,8 +63,9 @@ label>*{color:var(--ink);font-size:14px}
 footer{justify-content:space-between;padding-top:7px}
 [hidden]{display:none!important}
 @media(max-width:430px){body{padding:9px}header nav button{font-size:14px}nav,header{gap:5px 10px}header{padding-bottom:5px}}
-#shortcuts{gap:5px;margin-bottom:10px}
-#shortcuts button{border:1px solid var(--line);padding:3px 8px;border-radius:14px}
+#quick{margin:0 0 10px}
+#shortcuts{gap:5px;margin:8px 0}
+#shortcuts button{border:1px solid var(--line);padding:3px 8px;border-radius:5px}
 #shortcuts button[aria-pressed=true]{background:var(--subtle);border-color:var(--accent)}
 #toolbox{padding:10px 12px;background:var(--subtle);border-radius:8px;margin-bottom:12px}
 #toolbox h2{margin-right:auto}
@@ -91,8 +85,11 @@ footer{justify-content:space-between;padding-top:7px}
   <button id="reload" hidden>刷新</button>
   <button class="primary" id="add" hidden>新增任务</button>
 </header>
-<nav id="shortcuts" aria-label="工作助手" hidden></nav>
-<section id="toolbox" aria-label="工作助手详情" hidden></section>
+<details id="quick" hidden>
+  <summary>更多工具</summary>
+  <nav id="shortcuts" aria-label="工作助手"></nav>
+  <section id="toolbox" aria-label="工作助手详情" hidden></section>
+</details>
 <form id="draft" hidden>
   <h3>新建草稿</h3>
   <fieldset id="fields">
@@ -120,7 +117,6 @@ footer{justify-content:space-between;padding-top:7px}
 <div class="row" id="projectNotice" hidden><span id="projectStatus" role="status" aria-live="polite"></span><button type="button" id="retryProjects">重试加载筛选项</button></div>
 <nav id="filters" aria-label="按状态筛选"></nav>
 <section id="batchPublish" aria-label="批量发布草稿" hidden></section>
-<div id="chart" aria-label="任务分布" hidden></div>
 <div id="notice" role="status" aria-live="polite"></div>
 <div class="quiet" id="fallback"></div>
 <main aria-label="任务列表"><p class="quiet">正在读取任务…</p></main>
@@ -168,7 +164,7 @@ const staticLabels={
   "查询": "Search",
   "重置": "Reset",
   "按状态筛选": "Filter by status",
-  "任务分布": "Task distribution",
+  "更多工具": "More tools",
   "任务列表": "Task list",
   "正在读取任务…": "Loading tasks…",
   "下一页": "Next",
@@ -176,7 +172,7 @@ const staticLabels={
 }
 // Keep references to the original shell only. RPC results are always rendered verbatim.
 const shell=[]
-for(const el of document.querySelectorAll('title,header *,nav,form *,main,main p,footer *,#toolbox,#chart')){
+for(const el of document.querySelectorAll('title,header *,nav,form *,main,main p,footer *,#toolbox,#quick summary')){
   for(const text of el.childNodes)if(text.nodeType===3&&Object.hasOwn(staticLabels,text.data))shell.push([text,text.data])
   for(const key of ['aria-label','placeholder']){
     const attr=el.getAttributeNode(key)
@@ -193,7 +189,7 @@ function localize(language){
 }
 let names,kinds,verbs,shortcuts,relayLabels
 
-const statusNames=()=>({ready:ui('可执行','Ready'),missing:ui('缺条件','Needs setup'),claimed:ui('已领取','Claimed'),running:ui('执行中','Running'),blocked:ui('受阻','Blocked'),review:ui('待验收','Awaiting review'),peer:ui('他人已领','Claimed by another session'),all:ui('全部','All'),draft:ui('草稿','Draft'),todo:ui('待执行','To do'),in_progress:ui('执行中','Running'),pending_review:ui('待验收','Awaiting review'),accepted:ui('已验收','Accepted'),completed:ui('已验收','Accepted'),cancelled:ui('已取消','Cancelled'),paused:ui('已暂停','Paused')})
+const statusNames=()=>({ready:ui('待领取','Awaiting claim'),missing:ui('待补充','Needs setup'),claimed:ui('已领取','Claimed'),running:ui('执行中','Running'),blocked:ui('受阻','Blocked'),review:ui('待验收','Awaiting review'),peer:ui('他人已领取','Claimed by others'),all:ui('全部','All'),draft:ui('草稿','Draft'),todo:ui('待执行','To do'),in_progress:ui('执行中','Running'),pending_review:ui('待验收','Awaiting review'),accepted:ui('已验收','Accepted'),completed:ui('已验收','Accepted'),cancelled:ui('已取消','Cancelled'),paused:ui('已暂停','Paused')})
 const taskKinds=()=>({ticket:ui('工单','Ticket'),bug:ui('缺陷','Bug'),development:ui('开发任务','Development'),document:ui('文件任务','File task'),requirement:ui('需求','Requirement')})
 const actionNames=()=>({start_here:ui('在此对话处理','Start in this chat'),update_progress:ui('回报进度','Update progress'),submit_result:ui('送验','Submit for review'),renew_claim:ui('续期','Extend'),release_claim:ui('释放任务','Release task'),publish:ui('发布','Publish'),authorize:ui('授权执行','Authorize execution'),revoke:ui('撤销授权','Revoke access'),accept:ui('验收通过','Accept'),reject:ui('退回','Return'),return_accepted:ui('退回返工','Return for revision'),create:ui('创建','Create'),start:ui('开始','Start'),progress:ui('进展','Progress'),submit:ui('送验','Submit for review'),pause:ui('暂停','Pause'),resume:ui('恢复','Resume'),reassign:ui('改派','Reassign'),release:ui('上线','Release'),record_test:ui('测试','Test')})
 const pending=new Map(),attempts=new Map()
@@ -328,7 +324,8 @@ function enableShortcuts(tools){
     b.setAttribute('aria-pressed','false')
     menu.append(b)
   }
-  menu.hidden=!menu.childElementCount
+  $('quick').hidden=!menu.childElementCount
+  $('quick').ontoggle=()=>{if(!$('quick').open)closePanel()}
 }
 function drawConnection(out,data){
   // Never use a returned URL as a navigation target. Old servers may omit support fields.
@@ -800,29 +797,22 @@ async function showPanel([tool,title,hint],trigger){
   if(tool!=='extract_material')await readCard()
 }
 function drawFilters(){
-  const filters=$('filters'),chart=$('chart')
-  filters.replaceChildren();chart.replaceChildren()
+  const filters=$('filters')
+  filters.replaceChildren()
   const active=query.phase||(query.view==='review'?'review':'all')
   for(const tab of $('views').children){
     tab.setAttribute('aria-pressed',String(tab.dataset.view===query.view))
     tab.disabled=!canCall
   }
   for(const [phase,count] of Object.entries(counts)){
-    if(phase==='peer'&&!count)continue
+    if(!count&&phase!=='all'&&phase!==active)continue
     const choose=()=>load({...query,phase})
     const label=(names[phase]||phase)+' '+count
     const filter=button(label,choose)
     filter.setAttribute('aria-pressed',String(phase===active))
     filter.disabled=!canCall
     filters.append(filter)
-    if(phase!=='all'&&count>0&&counts.all>0){
-      const segment=button('',choose,phase)
-      segment.title=label;segment.setAttribute('aria-label',label)
-      segment.style.flexGrow=count;segment.disabled=!canCall
-      chart.append(segment)
-    }
   }
-  chart.hidden=chart.children.length<2
 }
 function uniqueId(){
   const bytes=crypto.getRandomValues(new Uint8Array(16))
@@ -1155,17 +1145,23 @@ function draw(){
       check.onchange=()=>{if(check.checked)batchChosen.set(t.id,t.version);else batchChosen.delete(t.id);drawBatch()}
       title.append(check)
     }
-    title.append(node('h2',t.title),node('span',t.status==='paused'?names.paused:names[t.phase]||names[t.status]||t.status,t.phase==='blocked'?'warn':'stage'))
+    const inChat=canCall&&config.work&&advertised('create_task_intent')&&t.allowed_actions?.includes('start_here')
+    const stage=t.status==='paused'?names.paused:
+      inChat&&t.phase==='missing'?ui('可在对话处理','Ready in chat'):names[t.phase]||names[t.status]||t.status
+    title.append(node('h2',t.title),node('span',stage,t.phase==='blocked'?'warn':'stage'))
     const meta=[t.number,[t.project,t.customer].filter(Boolean).join(' / '),kinds[t.type]||t.type,t.due_date?t.due_date+ui(' 截止',' due'):'']
     row.append(title,node('p',meta.filter(Boolean).join(' · '),'quiet'))
     if(t.relay){
       row.append(node('p',ui('Codex 自动接力 · ','Codex auto handoff · ')+(relayStatus(t.relay)||ui('状态待核对','Check status'))+ui(' · 剩余 ',' · ')+t.relay.remaining_handoffs+ui(' 次 · ',' remaining · ')+timestamp(t.relay.expires_at)+ui(' 到期',' expiry'),'stage'))
     }
     const delegatedClaim=config.work&&config.tools?.includes('claim_task_direct')&&t.allowed_actions?.includes('claim_task_direct')
-    if(t.gaps?.length){
-      const direct=config.work&&advertised('create_task_intent')&&(t.allowed_actions?.includes('start_here')||t.lease_expires_at)
-      row.append(node('p',(direct?ui('后台执行缺项 · ','Background execution needs · '):'')+t.gaps.join('，'),'quiet'))
-      if(direct&&!delegatedClaim&&!t.lease_expires_at)row.append(node('p',ui('本人确认后，可在此对话处理。','Confirm to work in this chat.'),'quiet'))
+    if(t.gaps?.length&&t.status!=='paused'&&!['blocked','peer','review'].includes(t.phase)){
+      const needs=node('details')
+      const label=inChat||t.lease_expires_at?ui('后台执行缺项','Background requirements'):ui('待补充','Requirements')
+      needs.append(node('summary',label+' · '+t.gaps.length),node('p',t.gaps.join(english?', ':'、'),'quiet'),
+        link(ui('查看任务订阅','Task subscriptions'),config.base+'/automation'))
+      row.append(needs)
+      if(inChat&&!delegatedClaim&&!t.lease_expires_at)row.append(node('p',ui('本人确认后，可在此对话处理。','Confirm to work in this chat.'),'quiet'))
     }
     if(t.phase==='running'||t.status==='in_progress')row.append(node('p',ui('进度 ','Progress ')+t.progress+'%','quiet'))
     if(t.lease_expires_at)row.append(node('p',ui('当前对话可处理至 ','This chat can work until ')+timestamp(t.lease_expires_at),'quiet'))
@@ -1174,7 +1170,7 @@ function draw(){
     const last=t.delivery?.reviews?.at(-1)
     if(last&&['reject','return_accepted'].includes(last.result))row.append(node('p',verbs[last.result]+' · '+last.reason,'warn'))
     else if(t.return_reason)row.append(node('p',ui('退回原因 · ','Return reason · ')+t.return_reason,'warn'))
-    if(t.status!=='draft')row.append(history(t))
+    if(t.last_report_at||t.delivery_id||t.deliveries?.length)row.append(history(t))
     const actions=node('div',null,'row'),box=node('div')
     if(canCall){
       for(const action of t.allowed_actions||[]){
@@ -1195,7 +1191,8 @@ function draw(){
           actions.append(button(action==='request_run'?ui('指定设备','Assign device'):ui('取消派单','Cancel dispatch'),()=>chooseDevice(t,action,box)))
       }
     }
-    if(t.status!=='draft'&&typeof t.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(t.id)){
+    const validId=typeof t.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(t.id)
+    if(t.status!=='draft'&&validId){
       if(canCall&&advertised('get_team_flow')&&t.project_id){
         actions.append(button(ui('虚拟办公室','Virtual office'),async()=>{
           box.replaceChildren(node('p',ui('正在读取任务工位…','Loading task desk…'),'quiet'))
@@ -1212,7 +1209,7 @@ function draw(){
         }))
       }else actions.append(link(ui('在平台查看虚拟办公室','Open virtual office in DevFlow'),config.base+'/office?task='+t.id))
     }
-    if(t.gaps?.length||t.status==='draft')actions.append(link(t.status==='draft'?ui('在平台编辑','Edit in DevFlow'):ui('查看缺项','Check requirements'),config.base+'/automation'))
+    if(t.status==='draft'&&validId)actions.append(link(ui('在平台编辑','Edit in DevFlow'),config.base+'/tasks/'+t.id))
     row.append(actions,box);list.append(row)
   }
   $('more').hidden=!cursor||!canCall
@@ -1393,7 +1390,7 @@ window.addEventListener('message',e=>{
   }
   if(m.method==='ui/resource-teardown'){closePanel();++generation;send({id:m.id,result:{}})}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.10'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.11'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   localize(result.hostContext?.locale||config.locale)
   cap=result.hostCapabilities||{}
   canCall=Boolean(cap.serverTools)

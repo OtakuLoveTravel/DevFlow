@@ -142,7 +142,7 @@ async function validatePlan(row:any,detail:any,link:NonNullable<typeof workflowL
 }
 async function choose(id:string){
   if(busy.value||!tasks.value.some(t=>t.id===id))return
-  if(selected.value===id&&inResults.value&&view.value){
+  if(selected.value===id&&inResults.value&&view.value&&(!router||requested.value===id)){
     goTo(detailTitle.value)
     return
   }
@@ -152,15 +152,25 @@ async function choose(id:string){
   }
   if(canDiscard())await locate(id,false)
 }
+async function backToList(){
+  if(!router||busy.value)return
+  const location=taskLocation(selected.value)
+  delete location.query.task
+  const failure=await router.replace(location)
+  if(!failure)await nextTick(()=>goTo(listHeader.value))
+}
 async function locate(id:string|undefined,list=true){
   clearForm();note.value='';selected.value=id??'';view.value=null
-  if(!filtered.value.some(t=>t.id===id)){query.value='';exceptions.value=false}
+  if(id&&!filtered.value.some(t=>t.id===id)){query.value='';exceptions.value=false}
   await load(list,true)
   await nextTick()
   if(id&&selected.value===id)goTo(detailTitle.value)
 }
 watch([requested,workflowLink],([id])=>{
- if(router?.currentRoute.value.path==='/feature-05')void locate(id)
+ if(router?.currentRoute.value.path==='/feature-05'){
+   const reload=!!workflowLink.value||!tasks.value.length||!!(id&&!listed.value.has(id))
+   void locate(id,reload)
+ }
 })
 async function load(list=true,align=false){
   const seq=++generation
@@ -168,7 +178,8 @@ async function load(list=true,align=false){
   try{
     const rows=list?(await api('/execution')).items:tasks.value
     if(seq!==generation)return
-    const id=requested.value??(selected.value||rows[0]?.id||'')
+    const narrow=typeof window!=='undefined'&&window.matchMedia?.('(max-width:740px)')?.matches
+    const id=requested.value??(selected.value||(!narrow&&rows[0]?.id)||'')
     if((requested.value!==undefined||id)&&!rows.some((t:any)=>t.id===id)){
       clearForm();tasks.value=rows;selected.value='';view.value=null
       error.value=tr('指定任务不可用或已不在可见范围，请重新选择。','The task is unavailable or outside your access. Choose another task.')
@@ -247,7 +258,7 @@ onUnmounted(()=>{
     <button v-if="canManageDevices" :disabled="busy" @click="openDevices">{{tr('管理设备','Manage devices')}}</button>
   </header>
   <p role="alert" v-if="error">{{error}}</p><p role="status" v-if="note">{{note==='requested'?tr('已发出请求，仍需本人处理。','Request recorded. The executor must respond.'):tr('操作已保存。','Saved.')}}</p>
-  <div class="layout">
+  <div class="layout" :class="{'task-open':requested&&view&&inResults}">
     <aside :aria-label="tr('任务列表','Tasks')">
       <div class="paging" ref="listHeader" tabindex="-1">
         <small>{{tr('任务','Tasks')}} ({{filtered.length}})</small>
@@ -263,7 +274,7 @@ onUnmounted(()=>{
       </button><p v-if="!filtered.length">{{tr('没有可见任务','No visible tasks')}}</p>
     </aside>
     <article v-if="view && current && inResults">
-      <button class="back-list" @click="goTo(listHeader)">{{tr('返回任务列表','Back to tasks')}}</button>
+      <button class="back-list" :disabled="busy" @click="backToList">{{tr('返回任务列表','Back to tasks')}}</button>
       <h3 ref="detailTitle" tabindex="-1">{{current.title}}</h3>
       <ExecutionProgress05 :view="view" :task="current"/>
       <p v-if="current.blocked_reason&&!finished">{{current.blocked_reason}}</p>
@@ -271,7 +282,7 @@ onUnmounted(()=>{
       <p role="alert" v-if="status.policy.route">{{label(status.policy.fault||'stop')}} · {{label(status.policy.route)}} · {{status.policy.acknowledged?tr('停机已核实','Shutdown verified'):tr('等待停机回执','Awaiting stop receipt')}}</p>
       <nav>
         <a :href="'/tasks/'+encodeURIComponent(current.id)">{{finished?tr('查看任务与交付记录','View task and deliveries'):status.phase==='pending_review'?tr('查看成果与验收','Review delivery'):tr('查看任务','View task')}}</a>
-        <a v-if="canManageDevices&&!finished" href="/automation">{{tr('会话与自动订阅','Sessions and automation')}}</a>
+        <a v-if="canManageDevices&&!finished" href="/automation">{{tr('任务订阅','Task subscriptions')}}</a>
         <a v-if="workflowHref&&!finished" :href="workflowHref">{{tr('编辑流程模板','Edit templates')}}</a>
       </nav>
       <section v-if="timeline.length||status.requests?.length">
@@ -305,7 +316,7 @@ onUnmounted(()=>{
           <strong v-if="n.policy?.route">{{label(n.policy.fault||'stop')}} · {{label(n.policy.route)}}</strong>
         </p>
       </section>
-      <details v-if="options.length" :key="'actions-'+current.id" :open="!!ticket||(!finished&&status.phase!=='pending_review')">
+      <details v-if="options.length" :key="'actions-'+current.id" :open="!!ticket||!!action">
         <summary>{{finished?tr('验收后操作','After acceptance'):tr('处理任务','Manage task')}}</summary>
         <form v-if="!ticket" @submit.prevent="send()">
           <select v-model="action" :aria-label="tr('操作','Action')" required><option value="">{{tr('选择操作','Choose an action')}}</option>
@@ -367,7 +378,7 @@ onUnmounted(()=>{
         </p>
       </details>
         <nav v-if="finished">
-          <a v-if="canManageDevices" href="/automation">{{tr('会话与自动订阅','Sessions and automation')}}</a>
+          <a v-if="canManageDevices" href="/automation">{{tr('任务订阅','Task subscriptions')}}</a>
           <a v-if="workflowHref" :href="workflowHref">{{tr('编辑流程模板','Edit templates')}}</a>
         </nav>
       </details>
@@ -414,5 +425,10 @@ article p{margin:7px 0;overflow-wrap:anywhere}
 button,input,select{border:1px solid #bdcfce;border-radius:6px;background:#fff;padding:8px;color:inherit;max-width:100%}
 button{cursor:pointer;text-align:left}button:disabled{opacity:.55}
 section h3{font-size:15px;margin:12px 0 4px}section{margin-top:18px;border-top:1px solid #d6e4df}p,small{font-size:14px}p[role=alert]{color:#9f3217}
-@media(max-width:740px){.layout{grid-template-columns:1fr}.execution{padding:8px}}
+@media(max-width:740px){
+  .layout{grid-template-columns:1fr}
+  .layout.task-open>aside,.layout:not(.task-open)>article,.layout>p{display:none}
+  .execution .layout .back-list{display:inline-block;color:var(--accent);border:none;padding-left:0}
+  .execution{padding:8px}
+}
 </style>

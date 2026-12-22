@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import {dayType,dayLabel,dayMark} from '../workCalendar'
+import {locale} from '../i18n'
 import {fmtDate} from '../domain'
 import {computed,onUnmounted,ref,watch} from 'vue'
 import {useWorkspace} from '../stores/workspace'
@@ -37,7 +39,7 @@ const calendar=computed(()=>{
  const offset=(new Date(Date.UTC(year,m-1,1)).getUTCDay()+6)%7
  return Array.from({length:new Date(Date.UTC(year,m,0)).getUTCDate()},(_,i)=>{
   const day=month.value+'-'+String(i+1).padStart(2,'0')
-  return {day,offset:i===0?offset+1:undefined,tasks:rows.value.filter(t=>t.due_date===day)}
+  return {day,kind:dayType(day),offset:i===0?offset+1:undefined,tasks:rows.value.filter(t=>t.due_date===day)}
  })
 })
 const groups=computed(()=>{
@@ -100,8 +102,8 @@ onUnmounted(()=>{epoch++;clearTimeout(timer)})
    <label>{{l('项目','Project')}}<select v-model="project" :disabled="busy">
     <option v-for="p in store.projects" :key="p.id" :value="p.id">{{p.name}}</option>
    </select></label>
-   <label>{{l('从','From')}}<input v-model="start" type="date" :disabled="busy"></label>
-   <label>{{l('到','Through')}}<input v-model="end" type="date" :disabled="busy"></label>
+   <label>{{l('从','From')}}<el-date-picker v-model="start" value-format="YYYY-MM-DD" :disabled="busy" style="width:156px"/></label>
+   <label>{{l('到','Through')}}<el-date-picker v-model="end" value-format="YYYY-MM-DD" :disabled="busy" style="width:156px"/></label>
    <button v-if="start||end" :disabled="busy" @click="start=end=''">{{l('清除日期','Clear dates')}}</button>
    <button @click="dates=!dates">{{dates?l('切换看板','Board'):l('截止日历','Due calendar')}}</button>
    <label><input v-model="auto" type="checkbox">{{l('自动刷新','Auto refresh')}}</label>
@@ -135,7 +137,7 @@ onUnmounted(()=>{epoch++;clearTimeout(timer)})
    <div class="calendar">
     <b v-for="day in l('一 二 三 四 五 六 日','Mon Tue Wed Thu Fri Sat Sun').split(' ')" :key="day">{{day}}</b>
     <section v-for="cell in calendar" :key="cell.day" @dragover.prevent @drop.prevent="drop(cell.day)" :style="{gridColumnStart:cell.offset}">
-     <small>{{cell.day.slice(-2)}}</small>
+     <small :class="cell.kind" :title="dayLabel(cell.kind,locale==='en-US')">{{cell.day.slice(-2)}}<sup v-if="cell.kind!=='work'">{{dayMark(cell.kind,locale==='en-US')}}</sup></small>
      <p v-for="task in cell.tasks" :key="task.id" :draggable="task.editable&&!busy"
         @dragstart="dragging={id:task.id,version:task.version}" @dragend="dragging=undefined">
       <input v-if="task.editable" v-model="selection" type="checkbox" :value="task.id" :aria-label="task.number">
@@ -159,6 +161,8 @@ onUnmounted(()=>{epoch++;clearTimeout(timer)})
 <style scoped>
 .calendar{display:grid;grid-template-columns:repeat(7,minmax(86px,1fr));gap:4px;overflow:auto;margin-top:12px}
 .calendar section{padding:6px;background:#f4f8fb;min-height:74px}
+.calendar small:is(.rest,.holiday){color:#a44536}
+.calendar small.makeup{color:#146957;font-weight:600}
 .calendar a{color:#145c78;font-size:13px}
 .board{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:14px}
 .board section{background:#f4f8fb;border-radius:10px;padding:14px}

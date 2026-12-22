@@ -63,7 +63,9 @@ export function isLead(d:OfficeDesk,teamId:string){
   (!d.profile?.position&&d.profile?.role==='manager')
 }
 
-export function floorPlan<D extends OfficeDesk>(desks:D[],department:string){
+export function floorPlan<D extends OfficeDesk>(desks:D[],department:string,viewport?:{width:number;height:number}){
+ const narrow=!!viewport&&viewport.width<560
+ const ratio=viewport?Math.max(.4,(viewport.width-24)/Math.max(1,viewport.height-24)):2
  const zones=new Map<string,Zone<D>>()
  const suites=new Map<Area, Zone<D>>()
  for(const desk of desks){
@@ -80,28 +82,34 @@ export function floorPlan<D extends OfficeDesk>(desks:D[],department:string){
   if(!zones.has(id))zones.set(id,{id,name:team?.name??'',people:[],area:'office'})
   zones.get(id)!.people.push(desk)
  }
- function makeRooms(zone:Zone<D>,zoneIndex:number){
+ function makeRooms(zone:Zone<D>,zoneIndex:number,wide=false){
   const normal=zone.area==='office'
   const parts=divide(zone.people,normal?12:4)
   return parts.map((people,index)=>{
    const leads=normal?people.filter(d=>isLead(d,zone.id)):[]
    const others=people.filter(d=>!leads.includes(d))
-   const pods=[...divide(leads,6),...divide(others,6)].map(members=>{
-    const cols=members.length<=3?members.length:Math.ceil(members.length/2)
+   // 窄屏按列阅读。负责人仍排在首位，无需单独占用一侧的桌组和过道。
+   const groups=narrow?divide([...leads,...others],6):[...divide(leads,6),...divide(others,6)]
+   const pods=groups.map(members=>{
+    const count=members.length
+    const cols=narrow?Math.min(2,count):wide||count<=3?count:Math.ceil(count/2)
     return {lead:leads.includes(members[0]),width:cols*seatWidth,rows:divide(members,cols)}
    })
-   const width=Math.max(normal?276:310,pods.reduce((sum,p)=>sum+p.width,0)+passage*(pods.length-1)+106)
-   const height=Math.max(1,...pods.map(p=>p.rows.length))*rowHeight+222
+   const width=narrow?360:Math.max(normal?276:310,pods.reduce((sum,p)=>sum+p.width,0)+passage*(pods.length-1)+106)
+   const height=222+(narrow
+    ?pods.reduce((total,p)=>total+rowHeight*p.rows.length,0)+(pods.length-1)*32
+    :Math.max(...pods.map(p=>p.rows.length))*rowHeight)
    return {...zone,zoneIndex,people,pods,width,height,number:index+1,total:parts.length}
   })
  }
  // 入口靠近来访区。管理办公室在远侧，部门内均分房间和桌组。
- const executive=(['manager','general','owner'] as const).flatMap(area=>suites.get(area)??[]).flatMap(makeRooms)
+ const executive=(['manager','general','owner'] as const).flatMap(area=>suites.get(area)??[]).flatMap((zone,i)=>makeRooms(zone,i))
  const reception=suites.has('reception')?makeRooms(suites.get('reception')!,0):[]
- const rooms=[...zones.values()].sort((a,b)=>b.people.length-a.people.length||a.id.localeCompare(b.id)).flatMap(makeRooms)
+ const teams=[...zones.values()].sort((a,b)=>b.people.length-a.people.length||a.id.localeCompare(b.id))
+ const rooms=teams.flatMap((zone,i)=>makeRooms(zone,i))
  const gap=8
- function arrange(columns:number){
-  const strips=[...divide(executive,Math.max(3,columns)),...divide(rooms,columns),...divide(reception,columns)]
+ function arrange(columns:number,offices=rooms){
+  const strips=[...divide(executive,narrow?1:Math.max(3,columns)),...divide(offices,columns),...divide(reception,columns)]
   const widths=strips.map(strip=>strip.reduce((w,r)=>w+r.width+gap,-gap))
   const breadth=Math.max(0,...widths)
   // 一条横向走道可连接上下两排房间，更多排才需要纵向通道。
@@ -118,7 +126,7 @@ export function floorPlan<D extends OfficeDesk>(desks:D[],department:string){
    const result=row.map((room,j)=>{
     const roomWidth=j===row.length-1?width-x:
      room.width+Math.floor(spare*room.width/(widths[i]-gap*(row.length-1)))
-    const lounge=room.area!=='office'&&roomWidth>=room.width+286
+    const lounge=!narrow&&room.area!=='office'&&roomWidth>=room.width+286
     const result={...room,width:roomWidth,height:stripHeight,x,y:height,reverse,lounge}
     x+=roomWidth+gap
     return result
@@ -128,14 +136,21 @@ export function floorPlan<D extends OfficeDesk>(desks:D[],department:string){
    else if(i<strips.length-1)height+=gap
    return result
   })
-  // 宽屏下同时考虑外框比例和总面积，减少缩放后的空白。
-  const score=Math.max(width/2,height)*.6+Math.sqrt(width*height/2)*.4
-  return {rooms:positioned,width,height,score,corridors,spine,hall,departments:zones.size}
+  // 先让工位在实际可视范围内尽量大，接近时优先占地较小的排法。
+  const score=Math.max(width/ratio,height)*.9+Math.sqrt(width*height/ratio)*.1
+  return {rooms:positioned,width,height,score,corridors,spine,hall,narrow,departments:zones.size}
  }
  let best=arrange(1)
- for(let n=2;n<=Math.max(rooms.length,executive.length,reception.length);n++){
-  const candidate=arrange(n)
-  if(candidate.score<best.score)best=candidate
+ if(narrow)return best
+ const layouts=[rooms]
+ if(ratio>2&&rooms.some(r=>r.pods.some(p=>p.rows.length>1))){
+  layouts.push(teams.flatMap((zone,i)=>makeRooms(zone,i,true)))
+ }
+ for(const layout of layouts){
+  for(let n=layout===rooms?2:1;n<=Math.max(rooms.length,executive.length,reception.length);n++){
+   const candidate=arrange(n,layout)
+   if(candidate.score<best.score)best=candidate
+  }
  }
  return best
 }

@@ -5,7 +5,7 @@
 }
 .feature-workspace :is(.connections,.execution,.f04,.content06)>header,
 .feature-workspace .personal-plan>.bar:first-child{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
-.feature-workspace :is(.connections>header,.execution>header,.personal-plan>.bar,.tool-strip>header)>:is(h1,h2),
+.feature-workspace :is(.execution>header,.personal-plan>.bar,.tool-strip>header)>:is(h1,h2),
 .feature-workspace .feature-heading{
  position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0
 }

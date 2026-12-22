@@ -2,12 +2,6 @@ import {locale} from './i18n'
 import type {Row} from './domain'
 
 export const tr=(zh:string,en:string)=>locale.value==='en-US'?en:zh
-export function entryState(purpose:string,count:number,projects:number,viewer:boolean) {
-  if(viewer)return 'readOnly'
-  if(!projects)return 'noProject'
-  return purpose || (count?'existing':'new')
-}
-
 export function draftPreset(purpose:string|undefined,types:Row[]){
   const kind=purpose==='development'?'development':purpose==='delivery'?'ticket':''
   return types.some(t=>t.id===kind)?kind:''

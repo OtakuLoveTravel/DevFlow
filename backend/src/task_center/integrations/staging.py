@@ -5,7 +5,7 @@ from task_center.models import Task,User,Customer,ProjectMember,File,TaskDepende
 from task_center.services import TaskService
 from task_center.integrations.records import AssistantDraft,AssistantDraftOperation,Conversation,now
 
-FIELDS={'execution_mode','title','type','priority','project_id','owner_team_id','customer_id','assignee_id','acceptor_id','description','acceptance_criteria','deliverable','estimated_minutes','start_date','due_date','test_date','review_date','release_date','require_file','fields','milestone_id','recommendation_id','owner_ids','collaborator_ids','dependency_ids','source_file_ids','template_file_ids'}
+FIELDS={'execution_mode','title','type','priority','project_id','owner_team_id','customer_id','assignee_id','acceptor_id','description','acceptance_criteria','deliverable','start_date','due_date','test_date','review_date','release_date','require_file','fields','milestone_id','recommendation_id','owner_ids','collaborator_ids','dependency_ids','source_file_ids','template_file_ids'}
 
 def authorize(db,actor,conversation):
     if not conversation or conversation.owner_id!=actor.id:raise AppError('NOT_FOUND','未找到会话',404)

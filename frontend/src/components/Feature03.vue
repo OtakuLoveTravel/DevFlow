@@ -38,7 +38,7 @@ const viewer=computed(()=>store.user?.role==='viewer')
 
 nav,.messages :deep(.controls){display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
 nav{border-bottom:1px solid #d7e0ea;padding-bottom:12px}
-nav button,.messages :deep(.module03 :is(button,input:not([type=checkbox]),select)){
+nav button,.messages :deep(.module03 :is(button,input:not([type=checkbox],.el-input__inner),select)){
  border:1px solid #c3cfdd;border-radius:6px;padding:7px 11px;background:white;color:var(--ink);font:inherit;max-width:100%}
 nav button,.messages :deep(.module03 button){cursor:pointer}
 nav button[aria-pressed=true],.messages :deep(.module03 button.primary){background:var(--accent);color:white}
@@ -57,8 +57,8 @@ nav button[aria-pressed=true],.messages :deep(.module03 button.primary){backgrou
 .messages :deep(.module03 .controls>*){min-width:0;max-width:100%;box-sizing:border-box}
 .messages :deep(.module03 label select[multiple]){width:100%;min-height:98px}
 @container (max-width:480px){
- .messages :deep(.module03 .controls>label:has(select,input:not([type=checkbox]))){width:100%;display:grid;grid-template-columns:minmax(0,1fr)}
- .messages :deep(.module03 .controls>label>:is(select,input:not([type=checkbox]))){width:100%}
+ .messages :deep(.module03 .controls>label:has(select,input:not([type=checkbox],.el-input__inner))){width:100%;display:grid;grid-template-columns:minmax(0,1fr)}
+ .messages :deep(.module03 .controls>label>:is(select,input:not([type=checkbox],.el-input__inner))){width:100%}
 }
 .messages nav{justify-content:flex-start}
 </style>

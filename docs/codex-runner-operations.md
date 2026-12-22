@@ -1,6 +1,6 @@
 # Codex 本机任务调度操作说明
 
-先按[个人智能订阅](agent-subscription.md)校验并安装本人订阅。以下以 macOS 或 Linux、Python 3.12 及以上、Git 和默认技能目录为例。接入协议见[第三方智能体对接方案](external-agent-integration.md)和 [MCP 接口契约](mcp-contract.md)。
+先按[个人任务订阅](agent-subscription.md)校验并安装本人订阅。以下以 macOS 或 Linux、Python 3.12 及以上、Git 和默认技能目录为例。接入协议见[第三方智能体对接方案](external-agent-integration.md)和 [MCP 接口契约](mcp-contract.md)。
 
 ## 三个执行角色
 

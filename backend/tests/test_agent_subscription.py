@@ -131,6 +131,9 @@ def test_plugin_manifest_downloads_match_public_hashes(monkeypatch, tmp_path):
     assert manifest['schema_version'] == 2
     assert {p['name'] for p in manifest['plugins']} == {'claude.mcpb', 'codex.zip', 'codebuddy.zip', 'codebuddy-ide.zip', 'cursor.zip'}
     for plugin in manifest['plugins']:
+        assert '订阅安装' not in plugin['prompt']
+        assert '不启用后台执行' in plugin['prompt']
+        assert 'SHA-256' in plugin['prompt'] and '拒绝重定向' in plugin['prompt']
         assert plugin['channel'] == ('experimental' if plugin['client'] == 'cursor' else 'stable')
         proof = client.get('/agent-subscription/plugins/' + plugin['client'] + '/signature.json').json()
         assert proof == plugin['signature']

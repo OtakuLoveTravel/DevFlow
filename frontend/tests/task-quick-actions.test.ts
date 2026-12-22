@@ -18,7 +18,7 @@ afterEach(()=>vi.unstubAllGlobals())
 describe('任务快捷筛选与负责人验收',()=>{
  it('负责人待验收和共同执行分类不混淆，切换快速筛选在分页前生效',async()=>{const {state,app}=mount(TasksPanel,{mine:true,createKey:0});await flush();state.rows=[review,{id:'own',status:'todo',assignee_id:'u'},{id:'collab',status:'in_progress',assignee_id:'v',collaborator_ids:['u']},{id:'manager',status:'pending_review',assignee_id:'v',owner_ids:['other']}];state.page=3;state.setQuickFilter('review');await nextTick();expect(state.page).toBe(1);expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['review']);expect(state.isReviewTask(review)).toBe(true);expect(state.isCollaborating(review)).toBe(false);state.setQuickFilter('execution');expect(new Set(state.filteredRows.map((r:any)=>r.id))).toEqual(new Set(['own','collab']));expect(state.isCollaborating(state.rows[2])).toBe(true);app.unmount()})
  it('指定验收人和多负责人均可筛选，非待验收任务不能误归入',async()=>{const {state,app}=mount(TasksPanel,{mine:true,createKey:0});await flush();state.rows=[{...review,id:'a',owner_ids:['x','u']},{...review,id:'b',owner_ids:[],acceptor_id:'u'},{...review,id:'c',status:'accepted'}];state.setQuickFilter('review');expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['a','b']);app.unmount()})
- it('逾期、阻塞、AI未确认与当前关键词取交集，清除筛选保留全局范围',async()=>{const {state,app,store}=mount(TasksPanel,{createKey:0});await flush();store.projectId='p';store.customerId='c';await flush();state.rows=[{id:'a',title:'登录问题',project_id:'p',customer_id:'c',status:'todo',due_date:'2000-01-01',blocked_reason:'依赖接口',ai_execution_confirmed:false},{id:'done',title:'登录完成',project_id:'p',customer_id:'c',status:'accepted',due_date:'2000-01-01'},{id:'b',title:'其他问题',project_id:'p',customer_id:'c',status:'in_progress',due_date:'2000-01-01'}];state.filters.q='登录';state.setQuickFilter('overdue');expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['a']);state.setQuickFilter('blocked');expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['a']);state.setQuickFilter('ai_unconfirmed');expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['a','done']);await state.resetTaskFilters();expect(store.projectId).toBe('p');expect(store.customerId).toBe('c');expect(state.quickFilter).toBe('all');expect(state.filters.q).toBe('');app.unmount()})
+ it('逾期、阻塞和本人能确认执行的任务与关键词取交集，清除筛选保留全局范围',async()=>{const {state,app,store}=mount(TasksPanel,{createKey:0});await flush();store.projectId='p';store.customerId='c';await flush();state.rows=[{id:'a',title:'登录问题',project_id:'p',customer_id:'c',status:'todo',due_date:'2000-01-01',blocked_reason:'依赖接口',ai_execution_confirmed:false,allowed_actions:['set_ai_execution']},{id:'done',title:'登录完成',project_id:'p',customer_id:'c',status:'accepted',due_date:'2000-01-01'},{id:'b',title:'其他问题',project_id:'p',customer_id:'c',status:'in_progress',due_date:'2000-01-01'}];state.filters.q='登录';state.setQuickFilter('overdue');expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['a']);state.setQuickFilter('blocked');expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['a']);state.setQuickFilter('ai_unconfirmed');expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['a']);await state.resetTaskFilters();expect(store.projectId).toBe('p');expect(store.customerId).toBe('c');expect(state.quickFilter).toBe('all');expect(state.filters.q).toBe('');app.unmount()})
  it('行内验收只打开合法验收弹窗，不写状态；无权限不开放',async()=>{const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.openTaskAction(review,'accept');expect(state.selected).toBe('review');expect(state.selectedAction).toBe('accept');expect(writes()).toHaveLength(0);state.close();state.openTaskAction({...review,id:'forbidden',allowed_actions:[]},'accept');expect(state.selected).toBe('');app.unmount()})
 })
 describe('行内进度与版本状态',()=>{
@@ -46,7 +46,7 @@ describe('任务表单保持精简和保存保护',()=>{
  it('新建任务明确常规任务仍需独立AI确认，不恢复隐藏设置或计划日期',async()=>{
   const {readFileSync}=await import('node:fs');const {resolve}=await import('node:path')
   const content=readFileSync(resolve(__dirname,'../src/components/TaskForm.vue'),'utf8').split('<template>')[1]!
-  expect(content).toContain('常规任务不会自动交给AI');expect(content).not.toContain('更多设置');expect(content).not.toContain('预计开始')
+  expect(content).toContain('常规任务，AI 执行需另行授权');expect(content).not.toContain('更多设置');expect(content).not.toContain('预计开始')
  })
 })
 
@@ -69,6 +69,17 @@ describe('工作列表默认呈现顺序与筛选',()=>{
    state.filters.q='追踪'
    await flush()
    expect(state.pagedRows[0].id).toBe('past')
+   app.unmount()
+ })
+ it('带关键词查过服务端后修改搜索，只恢复一次本地候选集',async()=>{
+   const {app,state}=mount(TasksPanel,{createKey:0})
+   await flush()
+   state.filters.q='用户'
+   await state.load()
+   vi.mocked(fetch).mockClear()
+   for(const q of ['用','用例','用例管理','']){state.filters.q=q;await flush()}
+   const urls=vi.mocked(fetch).mock.calls.map(([url])=>String(url))
+   expect(urls).toEqual(['/api/v1/tasks'])
    app.unmount()
  })
  it('列表详情返回保留当前分页和过滤条件，刷新不清空',async()=>{
@@ -125,9 +136,9 @@ describe('暂停、重新排期与终止任务',()=>{
  })
  it('登出时清除上个账号的范围和工作区',async()=>{
    const {store,app}=mount(TasksPanel,{createKey:0})
-   store.projectId='p';store.customerId='c';store.workspaces=[{id:'private'}]
+   store.projectId='p';store.customerId='c'
    await store.logout()
-   expect([store.projectId,store.customerId,store.workspaces.length,store.projects.length]).toEqual(['','',0,0])
+   expect([store.projectId,store.customerId,store.projects.length]).toEqual(['','',0])
    expect(store.ready).toBe(true)
    app.unmount()
  })

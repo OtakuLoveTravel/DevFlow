@@ -84,7 +84,7 @@ def test_project_narrative_frozen_personal_and_team(api_ctx, cadence):
     assert data['start'] == ('2024-12-30' if cadence == 'weekly' else '2024-12-01')
     stage = data['stage']
     assert stage['totals'] == dict(total=4, completed=1, unfinished=3, progress=25, blocked=1,
-                                   carryover=3, scheduled=1, actual_minutes=30, planned_minutes=0)
+                                   carryover=3, scheduled=1)
     assert [t['id'] for t in stage['completed']] == ['done']
     assert stage['completed'][0]['progress'] == 100
     assert {t['id']: t['plan_kind'] for t in stage['next_plan']} == {
@@ -105,7 +105,7 @@ def test_project_narrative_frozen_personal_and_team(api_ctx, cadence):
     assert all(not key.startswith('_') for key in saved) and 'tasks' not in saved
     login('admin')
     combined = client.post(API + '/generate', json=team).json()
-    assert combined['stage']['totals']['actual_minutes'] == 45 and '其他成员的任务' in str(combined)
+    assert 'actual_minutes' not in combined['stage']['totals'] and '其他成员的任务' in str(combined)
     assert client.get(API, params=dict(team, snapshot_id=saved['snapshot_id'])).status_code == 404
     assert combined['snapshot_id'] != saved['snapshot_id']
     with factory() as db:

@@ -10,7 +10,7 @@ import {
 
 // 仅向浏览器发送页面实际用到的组件。新增 el-* 模板标签时由测试核对。
 export const components = {
-  ElDatePicker: defineAsyncComponent(() => import('element-plus/es/components/date-picker/index.mjs').then(m=>m.ElDatePicker)),
+  ElDatePicker: defineAsyncComponent(() => import('./components/WorkDatePicker.vue')),
   ElTimePicker: defineAsyncComponent(() => import('element-plus/es/components/time-picker/index.mjs').then(m=>m.ElTimePicker)),
   ElAlert, ElButton, ElCheckbox, ElCheckboxGroup, ElDescriptions,
   ElDescriptionsItem, ElDialog, ElDrawer, ElDropdown, ElDropdownItem, ElDropdownMenu,

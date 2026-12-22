@@ -104,8 +104,8 @@ def test_secondary_executor_can_claim_progress_and_submit_without_reassignment(m
     progress=dispatch(token,'update_progress',{'request_id':'shared-progress','task_id':shared['id'],'expected_version':claim['version'],'lease_id':claim['lease_id'],'progress':80,'note':'共同执行人完成开发'})['data']
     renew=dispatch(token,'renew_claim',{'request_id':'shared-renew','task_id':shared['id'],'lease_id':claim['lease_id'],'lease_version':claim['lease_version']})['data']
     assert renew['lease_version']==2
-    work=dispatch(token,'log_work',{'request_id':'shared-work','task_id':shared['id'],'lease_id':claim['lease_id'],'work_date':'2026-12-11','minutes':10})['data']
-    assert work['user_id']=='alice'
+    with pytest.raises(AppError):
+        dispatch(token,'log_work',{'request_id':'retired','task_id':shared['id'],'lease_id':claim['lease_id']})
     result=dispatch(token,'submit_result',{'request_id':'shared-submit','task_id':shared['id'],'expected_version':progress['version'],'lease_id':claim['lease_id'],'summary':'共同执行成果','test_evidence':'验证通过'})['data']
     assert result['status']=='pending_review'
 

@@ -25,6 +25,5 @@
   "上次记录已到期，请刷新确认最新进展。": "The last update has expired. Refresh to check progress.",
   "已领取，等待首次进展。": "Claimed. Waiting for the first progress report.",
   "领取有效期至": "Claim valid until",
-  "管理指定设备": "Manage assignment",
-  "设备在线只说明最近有连接。领取后有进展回报才显示执行中。": "Online means recently connected. Running requires a progress report after pickup."
+  "管理指定设备": "Manage assignment"
 }

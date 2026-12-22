@@ -13,6 +13,7 @@ const sections = {
   '/automation': [
     ['/automation','任务订阅','Task subscriptions'],
     ['/feature-01','插件与设备','Plugins & devices'],
+    ['/automation?relay=1','Codex 自动接力','Codex handoff'],
   ],
 } as const
 

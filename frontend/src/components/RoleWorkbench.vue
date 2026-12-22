@@ -4,8 +4,8 @@ import { t as tr, locale } from '../i18n'
 import {computed,ref,watch} from 'vue'
 import {ArrowRight,Refresh,Search,Warning,Clock,Finished,Flag,Close} from '@element-plus/icons-vue'
 import {ElMessage} from 'element-plus'
-import {api,query} from '../api/client'
-import {businessDate,hours,isOverdue,nameOf,types,weekStartDate,type Row} from '../domain'
+import {api} from '../api/client'
+import {businessDate,isOverdue,nameOf,types,type Row} from '../domain'
 import {scopeFor,viewTasks,focusQueue,teamLoad,nextStep,waitLabel,isOpen,deadlineWeek,deadlineLabel,orderTasks,type QueueOrder,type View} from '../workbench'
 import {taskClosure} from '../taskClosure'
 import {useWorkspace} from '../stores/workspace'
@@ -116,28 +116,22 @@ const portfolio=computed(()=>{
   }).filter(p=>p.rows.length||(!customerId.value && p.milestone)).sort((a,b)=>b.risk.length-a.risk.length||b.open.length-a.open.length)
 })
 const projectRows=computed(()=>allProjects.value?portfolio.value:portfolio.value.slice(0,4))
-const summary=ref<Row|null>(null),error=ref(''),fetching=ref(false)
+const summary=ref<Row|null>(null),error=ref('')
 let revision=0
 async function analytics(){
   const current=++revision
-  summary.value=null;error.value='';fetching.value=false
-  if(!allowed.value||props.loading||!['team','organization'].includes(view.value))return
-  if(view.value==='team'&&!scope.value.groups.has(teamId.value))return
-  const monday=weekStartDate(day.value)
-  const end=new Date(monday+'T00:00:00Z')
-  end.setUTCDate(end.getUTCDate()+7)
-  const url=view.value==='team'?'/dashboard/team-workload'+query({start:monday,end:end.toISOString().slice(0,10),team_id:teamId.value,project_id:projectId.value,customer_id:customerId.value}):'/dashboard/organization-signals'
-  fetching.value=true
+  summary.value=null;error.value=''
+  if(!allowed.value||props.loading||view.value!=='organization')return
+  const url='/dashboard/organization-signals'
   try{const data=await api(url);if(current===revision)summary.value=data}
   catch(e){if(current===revision)error.value=(e as Error).message}
-  finally{if(current===revision)fetching.value=false}
 }
 watch([selectionKey,()=>props.asOf,()=>props.loading],analytics,{immediate:true})
 const members=computed(()=>{
   const team=validTeams.value.find(t=>t.id===teamId.value)
-  const ids=new Set([team?.manager_id,...(team?.members||[]).map((m:Row)=>m.user_id),...(summary.value?.by_member||[]).map((m:Row)=>m.user_id)])
+  const ids=new Set([team?.manager_id,...(team?.members||[]).map((m:Row)=>m.user_id)])
   for(const t of source.value){ids.add(t.assignee_id);for(const id of t.collaborator_ids||[])ids.add(id)}
-  return teamLoad(source.value,summary.value?.by_member||[],store.users.filter(u=>ids.has(u.id)))
+  return teamLoad(source.value,store.users.filter(u=>ids.has(u.id)))
 })
 const notices=computed(()=>view.value==='organization'?[
  {label:tr('邮件失败或待核对'),count:summary.value?.mail_attention,to:'/settings?tab=notifications'},
@@ -322,16 +316,15 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
       <button v-for="g in coordination" :key="g.label" :aria-pressed="filter===g.label" @click="pickGroup(g.label)">{{g.label}} <b>{{g.rows.length}}</b></button>
      </div>
     </section>
-    <section v-if="view==='team'" v-loading="fetching" class="board-card workload">
-     <div class="card-title"><h3>{{ tr('本周成员投入') }}</h3><small>{{ tr('计划 / 实际') }}</small></div>
-     <div ref="insightList" class="insight-list" role="region" tabindex="0" :aria-label="tr('成员投入列表')">
-     <button v-for="u in members" :key="u.id" class="member" @click="drill(u.name+tr(' · 当前待办'),u.tasks)">
-      <b>{{u.name}}</b><span v-if="summary">{{hours(u.planned)}} / {{hours(u.actual)}}</span>
-      <small v-else>{{ tr('投入待获取') }}</small>
-      <small>{{ tr('待办') }} {{u.tasks.length}}<span v-if="u.blocked" class="late"> {{ tr('· 受阻') }} {{u.blocked}}</span></small>
-      <small>{{ tr('周容量') }} {{u.capacity==null?tr('未设置'):hours(u.capacity)}}</small>
+    <section v-if="view==='team'" class="board-card workload">
+     <div class="card-title"><h3>{{tr('成员待办')}}</h3></div>
+     <div ref="insightList" class="insight-list" role="region" tabindex="0" :aria-label="tr('成员待办')">
+     <button v-for="u in members" :key="u.id" class="member" :disabled="!u.tasks.length" @click="drill(u.name+tr(' · 当前待办'),u.tasks)">
+      <b>{{u.name}}</b><span>{{tr('待办')}} {{u.tasks.length}}</span>
+      <small v-if="u.blocked" class="late">{{tr('受阻')}} {{u.blocked}}</small>
+      <small v-if="u.review">{{tr('待验收')}} {{u.review}}</small>
      </button>
-     <p class="note">{{members.length?tr('协作任务计入个人待办，投入含按日期推算的工时。'):tr('当前团队无可见成员。')}}</p>
+     <p v-if="!members.length" class="note">{{tr('当前团队无可见成员。')}}</p>
      </div>
     </section>
     <section v-else-if="['organization','project'].includes(view)&&projectRows.length" class="board-card portfolio">

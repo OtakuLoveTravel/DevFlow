@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import hmac
 import json
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -262,11 +262,16 @@ def _relay_receipts(db, actor, key, args):
     return list(recent.values())
 
 
-def workbench(db, actor, args, credential=None, *, due_first=False):
-    view = args.get('view','execute')
-    phase = args.get('phase') or ('review' if view == 'review' else 'all')
-    if phase != 'all' and phase not in PHASES[view]:
-        raise AppError('VALIDATION_ERROR','当前视图不支持该筛选条件')
+class _Worklist(NamedTuple):
+    human: Principal
+    rows: list[tuple[dict, str]]
+    stages: dict
+    relays: dict
+    signals: dict
+
+
+def _visible_work(db, actor, view, args, credential) -> _Worklist | None:
+    """工作台和今日计划共用本人、项目、任务类型、验收权限及执行状态判断。"""
     human = principal_for_user(db.get(User,actor.id)) if credential else actor
     service = TaskService(db, human)
     projects = set(actor.project_ids if credential else (p['id'] for p in service.get_visible_projects()))
@@ -274,7 +279,7 @@ def workbench(db, actor, args, credential=None, *, due_first=False):
     if pid and pid not in projects:
         raise AppError('FORBIDDEN','无权访问该项目',403)
     if not projects:
-        return dict(view=view, as_of=now(), counts=dict.fromkeys(('all',*PHASES[view]),0), items=[], next_cursor=None)
+        return None
     filters = dict(task_scope='related', project_id=pid or list(projects), customer_id=args.get('customer_id'),
                    team_id=args.get('team_id'), q=args.get('q'), type=credential.task_types if credential else None)
     stages = {}
@@ -314,6 +319,36 @@ def workbench(db, actor, args, credential=None, *, due_first=False):
             group = row['status']
         rows.append((row,group))
     rows.sort(key=lambda item:(item[0]['updated_at'] or '', item[0]['id']),reverse=True)
+    return _Worklist(human, rows, stages, running_relays, signals)
+
+
+def plan_rows(db, actor, view, credential=None):
+    # 计划需要完整清单。一次筛选后直接读取，不重复分页、组装卡片或查询每版交付。
+    work = _visible_work(db, actor, view, {}, credential)
+    if work is None:
+        return
+    for row, phase in work.rows:
+        item = {k: row[k] for k in ('id', 'number', 'title', 'status', 'version', 'due_date')}
+        item.update(phase=phase, project=row['project_name'])
+        if row['project_status'] == 'paused':
+            item['project_status'] = 'paused'
+        elif (not credential and view == 'execute' and row['status'] in ('todo', 'in_progress')
+              and phase != 'peer' and row['id'] not in work.relays
+              and not work.stages[row['id']].get('handoff_state') and 'progress' in row['allowed_actions']):
+            item['can_progress'] = True
+        yield item, row['updated_at']
+
+
+def workbench(db, actor, args, credential=None, *, due_first=False):
+    view = args.get('view','execute')
+    phase = args.get('phase') or ('review' if view == 'review' else 'all')
+    if phase != 'all' and phase not in PHASES[view]:
+        raise AppError('VALIDATION_ERROR','当前视图不支持该筛选条件')
+    work = _visible_work(db, actor, view, args, credential)
+    if work is None:
+        return dict(view=view, as_of=now(), counts=dict.fromkeys(('all', *PHASES[view]), 0),
+                    items=[], next_cursor=None)
+    human, rows, stages, running_relays, signals = work
     # 桌面工作台按截止日取首页。同日沿用最近更新顺序，暂停和无期限任务不挤占近期工作。
     if due_first and not credential and view == 'execute':
         def deadline(item):

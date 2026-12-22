@@ -33,18 +33,28 @@ async function mount(scoped=false){
 }
 afterEach(()=>vi.unstubAllGlobals())
 it('仅有验收任务时直接展示并链接到对应版本，接力异常不影响任务和今日重点',async()=>{
- const {state,app,failures}=await mount()
+ const {state,app,failures,store}=await mount()
  expect(state.reviewMode).toBe(true)
  expect(state.shown.items).toEqual([review])
  expect(state.deliveryPath(review)).toEqual({path:'/tasks/t',query:{delivery:'v1'}})
  expect(state.deliveryPath({id:'a'})).toBe('/tasks/a')
  expect(state.relayFailed).toBe(true)
+ expect(state.showRelayPanel).toBe(true)
+ expect(state.showGuide).toBe(false)
  expect(state.priorities[0].text).toBe('Private')
  expect(state.error).toBe('')
  state.reviewMode=false
  failures.relay=0
  await state.refresh()
  expect(state.relayFailed).toBe(false)
+ expect(state.showRelayPanel).toBe(false)
+ state.plan={focus:[],notes:[],active_count:0}
+ state.review={items:[],counts:{review:0}}
+ expect(state.showGuide).toBe(false)
+ store.projects=[{id:'p'}]
+ expect(state.showGuide).toBe(true)
+ state.work={items:[{id:'active'}],counts:{all:1}}
+ expect(state.showGuide).toBe(false)
  expect(state.reviewMode).toBe(false)
  failures.execute=401
  await state.refresh()

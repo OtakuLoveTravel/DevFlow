@@ -196,7 +196,6 @@ def test_viewer_personal_report_hides_unshared_source_metadata(viewer, view):
     assert shared.status_code == 200
     visible = shared.json()
     _act(client, path, 'publish', draft)
-    assert client.post(path + '/worklogs', json={'work_date': '2026-12-08', 'minutes': 20}).status_code == 200
     params = {'week_start': '2026-12-07', 'team_id': 'team', 'user_id': 'admin'}
     base = '/api/v1/reports/personal'
     if view != 'preview':

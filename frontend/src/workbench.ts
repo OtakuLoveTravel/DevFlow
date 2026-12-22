@@ -1,5 +1,5 @@
 import { t as tr, locale } from './i18n'
-import {isOverdue, statisticalTasks, type Row} from './domain'
+import {fmtDate, isOverdue, statisticalTasks, type Row} from './domain'
 
 export type View = 'mine' | 'owned' | 'review' | 'project' | 'team' | 'organization'
 export function scopeFor(user:Row, projects:Row[], teams:Row[]) {
@@ -14,7 +14,7 @@ export function scopeFor(user:Row, projects:Row[], teams:Row[]) {
     {id:'mine',label:tr('我的工作')}, {id:'owned',label:tr('我提出或负责')}, {id:'review',label:tr('我验收')}
   ]
   if(managed.size) views.push({id:'project',label:tr('项目进展')})
-  if(groups.size) views.push({id:'team',label:tr('团队负荷')})
+  if(groups.size) views.push({id:'team',label:tr('团队任务')})
   if(organization) views.push({id:'organization',label:tr('组织概览')})
   return {id:user.id, visible, managed, groups, admin, organization, views}
 }
@@ -86,9 +86,8 @@ export function focusQueue(tasks:Row[],view:View,day:string) {
 
 export function waitLabel(t:Row,asOf:Date) {
   const label=t.delivery_count>1?tr('再次送验'):tr('待验收')
-  const minutes=Math.floor((asOf.getTime()-Date.parse(t.latest_delivery_at))/60000)
-  if(!Number.isFinite(minutes)||minutes<0)return label
-  return label+tr(' · 已等 ')+(minutes<60?minutes+tr(' 分钟'):minutes<1440?Math.floor(minutes/60)+tr(' 小时'):Math.floor(minutes/1440)+tr(' 天'))
+  if(!(Date.parse(t.latest_delivery_at)<=asOf.getTime()))return label
+  return label+' · '+fmtDate(t.latest_delivery_at).slice(0,16)
 }
 export function nextStep(t:Row) {
   const candidates:Record<string,string[]>={
@@ -101,14 +100,13 @@ export function nextStep(t:Row) {
   return {action,label:labels[action]||tr('查看详情')}
 }
 
-export function teamLoad(tasks:Row[],report:Row[],users:Row[]) {
+export function teamLoad(tasks:Row[],users:Row[]) {
   const active=tasks.filter(isOpen)
-  const members=new Map(report.map(m=>[m.user_id,m]))
   return users.map(user=>{
-    const rows=active.filter(t=>executes(t,user.id)), m=members.get(user.id)
-    return {id:user.id,name:user.name,capacity:user.available===false?0:user.weekly_capacity,
-      actual:m?.actual_minutes??0,planned:m?.planned_minutes??0,tasks:rows,blocked:rows.filter(blocked).length}
-  }).sort((a,b)=>b.blocked-a.blocked || b.tasks.length-a.tasks.length || b.planned-a.planned)
+    const rows=active.filter(task=>executes(task,user.id))
+    return {id:user.id,name:user.name,tasks:rows,blocked:rows.filter(blocked).length,
+      review:rows.filter(task=>task.status==='pending_review').length}
+  }).sort((a,b)=>b.blocked-a.blocked || b.tasks.length-a.tasks.length)
 }
 
 // 所有排期均以传入的北京时间自然日为准，日历计算不受浏览器所在时区影响。

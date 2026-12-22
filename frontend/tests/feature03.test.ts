@@ -46,6 +46,11 @@ describe('收件箱、规则和增量',()=>{
   app.use(router).mount({})
   const state=(app as any)._instance.setupState
   await vi.waitFor(()=>expect(state.items.length).toBe(1))
+  expect(fetch.mock.calls.some(([path])=>path.endsWith('/preferences'))).toBe(false)
+  await state.togglePreferences(true)
+  await state.togglePreferences(false)
+  await state.togglePreferences(true)
+  expect(fetch.mock.calls.filter(([path])=>path.endsWith('/preferences'))).toHaveLength(1)
   expect(state.primaryAction({kind:'review',task_id:'t'})).toBe('查看任务')
   const review={kind:'review',task_id:'t',delivery_id:'v2',delivery_version:2}
   expect(state.primaryAction(review)).toBe('查看交付 v2')
@@ -113,13 +118,15 @@ it.each(['zh-CN','en-US'] as const)('首屏单行任务与展开后的逐条操�
    instance=state
    state.items.value=items
    state.total.value=items.length
-   state.summary.value={tasks:1,unread:2,by_kind:{}}
+   state.summary.value={tasks:1,unread:2,by_kind:{assigned:2,due:1}}
    if(expanded)state.toggle('task:t')
    return state
   }}
   return renderToString(createSSRApp(probe).use(fakeRouter()))
  }
  const collapsed=await render()
+ expect(collapsed).not.toContain(en?'Browse by category':'按类型查看')
+ expect(collapsed).toContain(en?'Assigned to me · 2':'新分配给我 · 2')
  expect(collapsed.match(/Demo task/g)).toHaveLength(1)
  expect(collapsed).toContain(en?'Assigned to me · Decide whether AI can work on this · Due':'新分配给我 · 待确认是否交给 AI · 已到期')
  expect(collapsed).toContain(en?'1 task':'1 个任务')

@@ -46,7 +46,7 @@ def _brief(value, limit=72):
     return text
 
 
-def _evidence(task, logs, report):
+def _evidence(task, report):
     subject = report.get('subject_user_id')
     delivered = [d for d in task.get('deliveries', []) if _recorded(d.get('created_at'), report)
                  and (not subject or d.get('created_by', subject) == subject)]
@@ -56,7 +56,6 @@ def _evidence(task, logs, report):
     events.sort(key=lambda e: e['created_at'], reverse=True)
     records = [d.get('summary') for d in delivered if d.get('summary') != ARCHIVED_DELIVERY]
     records.extend((e.get('details') or {}).get('note') for e in events if e.get('action') == 'progress')
-    records.extend(w.get('note') for w in sorted(logs, key=lambda w: w['work_date'], reverse=True))
     return evidence_excerpt(_task_brief(task.get('title')), records)
 
 
@@ -210,17 +209,11 @@ def _summary(stage, monthly):
 def compose_stage(report: dict) -> dict:
     """只以时间证据归属本期，状态和进度保留快照时的事实。"""
     start, end, next_end = report['start'], report['end'], report['next_end']
-    work = defaultdict(list)
-    subject = report.get('subject_user_id')
-    for log in report.get('worklogs', []):
-        if (not subject or log.get('user_id') == subject) and _recorded(log.get('work_date'), report):
-            work[log['task_id']].append(log)
     done, unfinished, scheduled = [], [], []
     for task in report.get('tasks', []):
         status = task.get('status')
         if status not in ('todo', 'in_progress', 'pending_review', 'accepted') or task.get('project_status') == 'paused':
             continue
-        logs = work[task['id']]
         completion = effective_completion_time(task) if status == 'accepted' else None
         plan_kind = None
         if status == 'accepted':
@@ -228,7 +221,9 @@ def compose_stage(report: dict) -> dict:
                 continue
             target = done
         else:
-            actual = bool(logs) or in_period(task.get('actual_start_at'), None, end)
+            actual = in_period(task.get('actual_start_at'), None, end) or any(
+                e.get('action') in ('start','progress','submit') and _recorded(e.get('created_at'), report)
+                for e in task.get('events', []))
             start_date = task.get('start_date')
             due = task.get('due_date')
             if not actual and (start_date or (status == 'todo' and not task.get('progress') and due)):
@@ -252,9 +247,8 @@ def compose_stage(report: dict) -> dict:
                    progress=100 if completion else progress, reason=_reason(task) if target is unfinished else '',
                    blocked_reason=(task.get('blocked_reason') or '').strip() if target is unfinished else '',
                    plan_kind=plan_kind, start_date=task.get('start_date'), due_date=task.get('due_date'),
-                   completed_at=completion, actual_minutes=sum(w.get('minutes') or 0 for w in logs),
-                   planned_minutes=task.get('period_planned_minutes') or 0)
-        row['summary'] = _work(row, _evidence(task, logs, report)) if target is not scheduled else ''
+                   completed_at=completion)
+        row['summary'] = _work(row, _evidence(task, report)) if target is not scheduled else ''
         row['plan'] = _plan(row) if plan_kind else ''
         target.append(row)
     done.sort(key=lambda t: (display_time(t['completed_at']), t['number']), reverse=True)
@@ -264,15 +258,13 @@ def compose_stage(report: dict) -> dict:
     totals = dict(total=len(current), completed=len(done), unfinished=len(unfinished),
                   progress=round(100 * len(done) / len(current), 1) if current else 0,
                   blocked=sum(bool(t['blocked_reason']) for t in unfinished),
-                  carryover=len(unfinished), scheduled=len(scheduled),
-                  actual_minutes=sum(t['actual_minutes'] for t in current),
-                  planned_minutes=sum(t['planned_minutes'] for t in current))
+                  carryover=len(unfinished), scheduled=len(scheduled))
     stage = dict(completed=done, unfinished=unfinished, next_plan=unfinished + scheduled, totals=totals)
     stage['sections'] = {k: _group(stage[k], k) for k in ('completed', 'unfinished', 'next_plan')}
     stage['summary'] = _summary(stage, report.get('cadence') == 'monthly')
     stage['note'] = ('完成时间按北京时间统计。进度和原因以报告截止时的记录为准。'
                      '下期计划包括本期结转和已排期工作。')
-    if subject and report.get('cadence') == 'weekly':
+    if report.get('subject_user_id') and report.get('cadence') == 'weekly':
         if report.get('execution_scope'):
             stage['note'] = '自然周为周一至周日。仅统计本人执行、共同执行或当周有实际执行记录的任务，仅负责或验收的任务不计入。' + stage['note']
         elif report.get('snapshot'):

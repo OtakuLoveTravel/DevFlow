@@ -59,8 +59,8 @@ def test_mine_summary_inherits_execution_filter_without_owner_history_worklogs(e
     own=add(db,admin);db.commit()
     report=summary(db,principal_for_user(alice),{'mine':True})
     assert [t['id'] for t in report['tasks']]==[own.id]
-    assert report['totals']['total']==1 and report['totals']['actual_minutes']==0
-    assert report['worklogs']==[]
+    assert report['totals']['total']==1
+    assert 'worklogs' not in report and 'actual_minutes' not in report['totals']
 
 
 def test_mine_http_summary_and_exports_match_and_history_is_explicit(api_ctx):

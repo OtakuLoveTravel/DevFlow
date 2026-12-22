@@ -9,8 +9,8 @@ import '../officeScene.css'
 const props=defineProps<{desks:OfficeDesk[],handoffs:OfficeHandoff[],authorized?:OfficeHandoff[],selected:string,matches?:string[],acceptedBy?:string,inboxCount?:number,masked?:boolean,replay?:OfficeHandoff,historyMode?:boolean}>()
 defineEmits<{select:[id:string]}>()
 const labels=computed(()=>locale.value==='en-US'
- ? {idle:'On a break',unknown:'Unknown',waiting:'Waiting',ready:'Ready',typing:'In progress',review:'To review',queue:'Queued',send:'Delivering',back:'Returning',receive:'Receiving',pause:'Pause',play:'Resume',empty:'No visible desks',motion:'Animation'}
- : {idle:'摸鱼中',unknown:'状态未知',waiting:'等待',ready:'待处理',typing:'进行中',review:'待验收',queue:'排队',send:'递送中',back:'回座中',receive:'收件中',pause:'暂停',play:'继续',empty:'暂无可见工位',motion:'动画'})
+ ? {idle:'No tasks',unknown:'Unknown',waiting:'Waiting',ready:'Ready',typing:'In progress',review:'To review',queue:'Queued',send:'Delivering',back:'Returning',receive:'Receiving',pause:'Pause',play:'Resume',empty:'No visible desks',motion:'Animation'}
+ : {idle:'暂无任务',unknown:'状态未知',waiting:'等待',ready:'待处理',typing:'进行中',review:'待验收',queue:'排队',send:'递送中',back:'回座中',receive:'收件中',pause:'暂停',play:'继续',empty:'暂无可见工位',motion:'动画'})
 const queue=deliveryQueue()
 type Trip={event:OfficeHandoff,progress:number}
 const trips=ref<Trip[]>([])

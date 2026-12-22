@@ -57,11 +57,13 @@ def test_reader_sees_unassigned_projects_people_and_work_without_management(view
     assert c.get('/api/v1/customers').json() == boot['customers']
     assert [t['id'] for t in c.get('/api/v1/tasks').json()] == ['other']
     assert c.get('/api/v1/tasks/other').json()['allowed_actions'] == []
-    assert c.get('/api/v1/tasks/other/worklogs').json()[0]['minutes'] == 24
+    assert c.get('/api/v1/tasks/other/worklogs').status_code in (404, 405)
     assert c.get('/api/v1/dashboard/organization-signals').status_code == 200
     query = '?team_id=other&start=2026-12-07&end=2026-12-14'
-    assert c.get('/api/v1/dashboard/team-workload' + query).json()['by_member'][0]['actual_minutes'] == 24
-    assert c.get('/api/v1/reports/summary' + query).json()['totals']['actual_minutes'] == 24
+    assert c.get('/api/v1/dashboard/team-workload'+query).status_code==404
+    summary = c.get('/api/v1/reports/summary' + query).json()
+    assert {t['id'] for t in summary['tasks']} == {'other'}
+    assert 'actual_minutes' not in summary['totals']
     login('alice')
     assert c.get('/api/v1/tasks/other').status_code == 404
 

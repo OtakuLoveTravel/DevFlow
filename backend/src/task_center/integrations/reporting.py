@@ -95,15 +95,36 @@ def checked_period(start, end):
         raise AppError('VALIDATION_ERROR','结束日期必须晚于开始日期（结束日不包含在区间内）')
 
 
-def personal_effort(task, user_id):
-    """成员行与个人快照只展示本人的工时。旧快照可能保留生成者当时可看的团队合计。"""
-    logs = [work for work in task.get('worklogs', []) if work.get('user_id') == user_id]
-    manual = sum((work.get('minutes') or 0) for work in logs if work.get('source', 'manual') == 'manual')
-    derived = sum((work.get('minutes') or 0) for work in logs if work.get('source') == 'date_derived')
-    return dict(task, worklogs=logs, actual_minutes=manual+derived, manual_minutes=manual,
-                date_derived_minutes=derived,
-                raw_minutes=sum(work.get('raw_minutes', work.get('minutes')) or 0 for work in logs),
-                deduplicated_minutes=sum(work.get('deduplicated_minutes') or 0 for work in logs))
+def task_report_view(report):
+    """旧快照通过原权限检查后再去掉已停用的统计字段，原始记录保持不变。"""
+    obsolete = {'worklogs','worklog_ids','effort','effort_entries','effort_basis','effort_reason',
+                'effort_status','allocation_basis','planning_basis','planning_issue','planning_description',
+                'planned_entries','missing_worklogs','completion_efficiency','efficiency_eligible',
+                'efficiency_task_ids','efficiency_covered_tasks','efficiency_excluded_tasks'}
+
+    def fields(row):
+        return {k:v for k,v in row.items() if k not in obsolete and not k.endswith('_minutes')}
+
+    result = fields(report)
+    if 'totals' in report:
+        result['totals'] = fields(report['totals'])
+    # 月报快照只保存成稿和授权引用，无法从 task id 重新组织正文。
+    if report.get('stage'):
+        stage = result['stage'] = fields(report['stage'])
+        if 'totals' in stage:
+            stage['totals'] = fields(stage['totals'])
+        for section in ('completed','unfinished','next_plan'):
+            if section in stage:
+                stage[section] = [fields(row) for row in stage[section]]
+    for group in ('by_member','by_project','by_customer','tasks'):
+        if group in report:
+            result[group] = [fields(row) for row in report[group]]
+    for task in result.get('tasks', []):
+        if 'events' in task:
+            task['events'] = [e for e in task['events'] if e.get('action') not in ('worklog','correct_effort_dates')]
+        if 'deliveries' in task:
+            task['deliveries'] = [fields(delivery) for delivery in task['deliveries']]
+    return result
 
 
 def weekly_executors(task, start, end):
@@ -117,10 +138,6 @@ def weekly_executors(task, start, end):
     for item in task.get('deliveries', []):
         if item.get('summary') != ARCHIVED_DELIVERY and in_period(item.get('created_at'), start, end):
             users.add(item.get('created_by'))
-    for work in task.get('worklogs', []):
-        if (work.get('source','manual') == 'manual' and (work.get('raw_minutes', work.get('minutes')) or 0) > 0
-                and in_period(work.get('work_date'), start, end)):
-            users.add(work.get('user_id'))
     users.discard(None)
     return users
 
@@ -155,9 +172,7 @@ def summary(db, actor, filters=None, *, compact=False):
 
 def _summarize(svc, tasks, filters, selected, compact):
     from task_center.services import serialize
-    from task_center.models import User, Project, WorkLog, TaskEvent, Delivery, Task
-    from task_center.effort import (effective_worklogs, DESCRIPTION, BASIS, planned_worklogs, planning_issue,
-                                    PLANNING_BASIS, PLANNING_DESCRIPTION)
+    from task_center.models import User, Project, TaskEvent, Delivery, Task
 
     db, actor, cache = svc.db, svc.actor, svc._view_cache
     start, end = filters.get('start'), filters.get('end')
@@ -170,8 +185,6 @@ def _summarize(svc, tasks, filters, selected, compact):
     tasks = [t for t in tasks if t.get('status') != 'paused' and t.get('project_status') != 'paused']
     users, projects, customers = cache['users'], cache['projects'], cache['customers']
     task_ids = [t['id'] for t in tasks]
-    models = cache['listed']
-    managed = {tid for tid in task_ids if svc.reads_work(models[tid])} if not personal_id else set()
     events, deliveries = defaultdict(list), defaultdict(list)
     # 个人归属的计算需要执行证据，精简响应也须先判定归属再省略明细。
     needs_evidence = not compact or bool(personal_id)
@@ -182,49 +195,16 @@ def _summarize(svc, tasks, filters, selected, compact):
             event_query = event_query.where(TaskEvent.actor_id == personal_id)
             delivery_query = delivery_query.where(Delivery.created_by == personal_id)
         for event in db.scalars(event_query):
-            if event.action != 'worklog' or event.actor_id == actor.id or event.task_id in managed:
+            if event.action not in ('worklog', 'correct_effort_dates'):
                 events[event.task_id].append(serialize(event))
         for delivery in db.scalars(delivery_query):
             deliveries[delivery.task_id].append(serialize(delivery))
 
-    worklogs = [w for w in svc.listed_worklogs(task_ids) if w.user_id == actor.id or w.task_id in managed]
-    by_task = defaultdict(list)
-    if needs_evidence:
-        for work in worklogs:
-            by_task[work.task_id].append(dict(serialize(work), user_name=users.get(work.user_id, '')))
     if personal_id:
-        # 任务已经转派时，按本人本周执行记录归属。仅验收、管理和代导入不产生个人成果。
         tasks = [t for t in tasks if personal_id in weekly_executors(
-            dict(t, events=events[t['id']], deliveries=deliveries[t['id']], worklogs=by_task[t['id']]), start, end)]
+            dict(t, events=events[t['id']], deliveries=deliveries[t['id']]), start, end)]
         if not compact:
             capture_return_reasons(db, tasks)
-        task_ids = [t['id'] for t in tasks]
-        included = set(task_ids)
-        worklogs = [w for w in worklogs if w.task_id in included]
-    log_tasks = dict(models)
-    if not selected and not filters.get('mine') and not personal_id:
-        # 筛掉或转派的任务只保留本人仍有项目权限的工时，不导出任务详情。
-        history = select(Task).where(Task.id.in_(select(WorkLog.task_id).where(WorkLog.user_id == actor.id)),
-            Task.project_id.in_(projects),Task.status!='paused')
-        for key, column in (('project_id',Task.project_id),('team_id',Task.owner_team_id),('customer_id',Task.customer_id)):
-            if filters.get(key):
-                history = history.where(column == filters[key])
-        known = set(task_ids)
-        extra = {t.id:t for t in db.scalars(history)
-                 if t.id not in known and cache['project_statuses'].get(t.project_id) != 'paused'}
-        if extra:
-            log_tasks.update(extra)
-            worklogs.extend(w for w in effective_worklogs(db, list(extra)) if w.user_id == actor.id)
-    period_logs = [w for w in worklogs if in_period(w.work_date,start,end)]
-    planning = planned_worklogs(db, task_ids, **({'start': start, 'end': end} if compact else {}))
-    planning = [w for w in planning if w.user_id == actor.id or w.task_id in managed]
-    period_plans = [w for w in planning if in_period(w.work_date,start,end)]
-    planning_by_task, period_minutes = defaultdict(list), Counter()
-    if not compact:
-        for work in planning:
-            planning_by_task[work.task_id].append(work)
-    for work in period_plans:
-        period_minutes[work.task_id] += work.minutes
     active = [t for t in tasks if t['status'] not in ('draft','cancelled')]
     accepted = [t for t in active if t['status']=='accepted']
     accepted_period = [t for t in accepted if in_period(effective_completion_time(t),start,end)]
@@ -234,7 +214,7 @@ def _summarize(svc, tasks, filters, selected, compact):
            and in_period(t['due_date'],start,end)]
     ontime = [t for t in due if t['status']=='accepted' and in_period(
         effective_completion_time(t),end=(date.fromisoformat(t['due_date'])+timedelta(days=1)).isoformat())]
-    totals = {'total':len(tasks),'effective':len(active),'accepted':len(accepted),'accepted_in_period':len(accepted_period),'progress':round(len(accepted)/len(active)*100,1) if active else 0,'blocked':sum(bool(t.get('blocked_reason')) for t in active),'overdue':sum(bool(t.get('due_date') and t['due_date'] < today and t['status']!='accepted') for t in active),'pending_review':sum(t['status']=='pending_review' for t in active),'planned_minutes':sum(work.minutes for work in period_plans),'actual_minutes':sum(w.minutes for w in period_logs),'on_time_numerator':len(ontime),'on_time_denominator':len(due),'status_counts':dict(Counter(t['status'] for t in tasks)),'type_counts':dict(Counter(t['type'] for t in tasks))}
+    totals = {'total':len(tasks),'effective':len(active),'accepted':len(accepted),'accepted_in_period':len(accepted_period),'progress':round(len(accepted)/len(active)*100,1) if active else 0,'blocked':sum(bool(t.get('blocked_reason')) for t in active),'overdue':sum(bool(t.get('due_date') and t['due_date'] < today and t['status']!='accepted') for t in active),'pending_review':sum(t['status']=='pending_review' for t in active),'on_time_numerator':len(ontime),'on_time_denominator':len(due),'status_counts':dict(Counter(t['status'] for t in tasks)),'type_counts':dict(Counter(t['type'] for t in tasks))}
     from task_center.task_closure import closure_statistics,closure_percentage
     closure=closure_statistics(tasks,actor.id)
     totals.update({key:value for key,value in closure.items() if key not in ('task_ids','definition','as_of','week_start')})
@@ -242,36 +222,23 @@ def _summarize(svc, tasks, filters, selected, compact):
     totals['on_time_rate']=closure_percentage(len(ontime),len(due)) if due else None
     closure['task_ids']['period_due']=[t['id'] for t in due]
     closure['task_ids']['period_on_time']=[t['id'] for t in ontime]
-    totals.update(manual_minutes=sum(w.minutes for w in period_logs if w.source=='manual'),date_derived_minutes=sum(w.minutes for w in period_logs if w.source=='date_derived'),effort_basis=DESCRIPTION,allocation_basis=BASIS,raw_minutes=sum(getattr(w,'raw_minutes',w.minutes) for w in period_logs),deduplicated_minutes=sum(getattr(w,'deduplicated_minutes',0) for w in period_logs))
-    totals.update(planning_basis=PLANNING_BASIS,planning_description=PLANNING_DESCRIPTION,planned_raw_minutes=sum(work.raw_minutes for work in period_plans),planned_deduplicated_minutes=sum(work.deduplicated_minutes for work in period_plans),planning_unavailable=sum(bool(planning_issue(task)) for task in active))
     members = {}
     for t in active:
         key=t.get('assignee_id')
         if key:
-            row=members.setdefault(key, {'user_id':key,'name':users.get(key,'已停用成员'),'tasks':0,'accepted':0,'actual_minutes':0,'planned_minutes':0,'blocked':0})
+            row=members.setdefault(key, {'user_id':key,'name':users.get(key,'已停用成员'),'tasks':0,'accepted':0,'blocked':0})
             row['tasks']+=1; row['blocked']+=bool(t.get('blocked_reason'))
     for t in accepted_period:
         key=t.get('assignee_id')
         if key in members: members[key]['accepted']+=1
-    for w in period_logs:
-        row=members.setdefault(w.user_id,{'user_id':w.user_id,'name':users.get(w.user_id,'历史成员'),'tasks':0,'accepted':0,'actual_minutes':0,'planned_minutes':0,'blocked':0})
-        row['actual_minutes']+=w.minutes
-    for work in period_plans:
-        member=members.setdefault(work.user_id,{'user_id':work.user_id,'name':users.get(work.user_id,'历史成员'),'tasks':0,'accepted':0,'actual_minutes':0,'planned_minutes':0,'blocked':0})
-        member['planned_minutes']+=work.minutes
     def grouped_totals(key, names, fallback):
-        counts, closed, planned, actual = Counter(), Counter(), Counter(), Counter()
+        counts, closed = Counter(), Counter()
         for task in active:
             counts[task.get(key)] += 1
             closed[task.get(key)] += task['status'] == 'accepted'
-        for work in period_logs:
-            actual[getattr(log_tasks[work.task_id], key)] += work.minutes
-        for tid, minutes in period_minutes.items():
-            planned[getattr(models[tid], key)] += minutes
-        ids = dict.fromkeys([t.get(key) for t in tasks] + list(actual))
+        ids = dict.fromkeys(t.get(key) for t in tasks)
         return [{key:ident, 'name':names.get(ident, fallback), 'tasks':counts[ident], 'accepted':closed[ident],
-                 'progress':closure_percentage(closed[ident],counts[ident]), 'planned_minutes':planned[ident],
-                 'actual_minutes':actual[ident]} for ident in ids]
+                 'progress':closure_percentage(closed[ident],counts[ident])} for ident in ids]
 
     project_rows = grouped_totals('project_id', projects, '')
     customer_rows = grouped_totals('customer_id', customers, '未关联客户')
@@ -279,19 +246,13 @@ def _summarize(svc, tasks, filters, selected, compact):
     for t in tasks:
         tid = t['id']
         row = dict(t, assignee_name=users.get(t.get('assignee_id'),'未分配'),
-                   project_name=projects.get(t['project_id'],''), customer_name=customers.get(t.get('customer_id'),''),
-                   period_planned_minutes=period_minutes[tid])
+                   project_name=projects.get(t['project_id'],''), customer_name=customers.get(t.get('customer_id'),''))
         if not compact:
-            plans = planning_by_task[tid]
-            row.update(worklogs=by_task[tid], events=events[tid], deliveries=deliveries[tid],
-                       planned_entries=[dict(serialize(work),user_name=users.get(work.user_id,'')) for work in plans],
-                       planned_minutes=sum(work.minutes for work in plans), planning_issue=planning_issue(t),
-                       planning_basis=PLANNING_BASIS, plans=t['plan_versions'],
+            row.update(events=events[tid], deliveries=deliveries[tid], plans=t['plan_versions'],
                        attachments=[{k:getattr(f,k) for k in ('id','filename','kind','sha256','size')}
                                     for f in svc.task_files(tid) if svc.file_access(f)])
             if personal_id:
                 row.update(fields={},plans=[],plan_versions=[])
-                row = personal_effort(row, personal_id)
         detailed.append(row)
     roster=[]
     if filters.get('team_id') and not personal_id:
@@ -305,11 +266,12 @@ def _summarize(svc, tasks, filters, selected, compact):
             ids.update(db.scalars(select(TeamMember.user_id).where(TeamMember.team_id==filters['team_id'])))
             if team:ids.add(team.manager_id)
         roster=[{'user_id':user.id,'name':user.name} for user in db.scalars(select(User).where(User.id.in_(ids)).order_by(User.name,User.id))]
-    for person in roster:members.setdefault(person['user_id'],{'user_id':person['user_id'],'name':person['name'],'tasks':0,'accepted':0,'actual_minutes':0,'planned_minutes':0,'blocked':0})
-    return {'closure':closure,'totals':totals,'by_member':list(members.values()),'member_roster':roster,'by_project':project_rows,'by_customer':customer_rows,'tasks':detailed,'planned_entries':[dict(serialize(work),user_name=users.get(work.user_id,'')) for work in period_plans],'worklogs':[dict(serialize(w),user_name=users.get(w.user_id,'')) for w in period_logs],'filters':filters,'generated_at':now(),'timezone':'Asia/Shanghai','interval':'[start, end)'}
+    for person in roster:members.setdefault(person['user_id'],{'user_id':person['user_id'],'name':person['name'],'tasks':0,'accepted':0,'blocked':0})
+    return {'closure':closure,'totals':totals,'by_member':list(members.values()),'member_roster':roster,'by_project':project_rows,'by_customer':customer_rows,'tasks':detailed,'filters':filters,'generated_at':now(),'timezone':'Asia/Shanghai','interval':'[start, end)'}
 
 
-WEEKLY_METRICS = [('total','总计任务'),('completed','本周已完成任务'),('completion_rate','完成率（%）'),('planned_minutes','预计工时（分钟）'),('actual_minutes','本周实际工时（分钟）'),('manual_minutes','本周手工填报（分钟）'),('date_derived_minutes','本周日期推算（分钟）'),('completion_efficiency','完成效率（%）'),('efficiency_numerator_minutes','效率同批任务累计计划分钟'),('efficiency_denominator_minutes','效率同批任务累计实际分钟'),('efficiency_covered_tasks','效率纳入完成任务数'),('efficiency_excluded_tasks','效率资料不全排除数'),('completed_planned_minutes','已完成任务预计工时（分钟）'),('completed_actual_minutes','本周完成任务累计有效投入（分钟）'),('completed_period_actual_minutes','本周完成任务周内有效投入（分钟）'),('blocked','受阻任务'),('overdue','逾期任务'),('unassigned','未分配任务'),('missing_plan','缺计划任务'),('missing_worklogs','本周无工时记录任务')]
+WEEKLY_METRICS = [('total','任务总数'), ('completed','本周已完成任务'), ('completion_rate','完成率（%）'),
+                  ('blocked','受阻任务'), ('overdue','逾期任务'), ('unassigned','未分配任务'), ('missing_plan','未设截止日期')]
 
 
 def _task_brief(title):
@@ -329,125 +291,90 @@ def _task_brief(title):
 def enrich_weekly_report(report):
     """仅从给定快照推导展示字段；不查库、不修改快照，不推测历史状态。"""
     from copy import deepcopy
-    data=deepcopy(report)
+    data=task_report_view(report)
     if not data.get('week_start'):return data
     start=date.fromisoformat(data['week_start']).isoformat()
     end=(date.fromisoformat(start)+timedelta(days=7)).isoformat()
     as_of=(date.fromisoformat(end)-timedelta(days=1)).isoformat()
     cutoff=display_time(data.get('cutoff'))[:10]
     if cutoff and cutoff<as_of:as_of=cutoff
-    from task_center.effort import PLANNING_BASIS,PLANNING_DESCRIPTION
-    new_planning=data.get('totals',{}).get('planning_basis')==PLANNING_BASIS
-    logs=[w for w in data.get('worklogs',[]) if in_period(w.get('work_date'),start,end)]
     tasks=[t for t in data.get('tasks',[]) if t.get('status')!='paused' and t.get('project_status')!='paused']
-    included_ids={t['id'] for t in tasks}
-    logs=[w for w in logs if w.get('task_id') in included_ids]
-    logs_by_task = defaultdict(list)
-    for log in logs:
-        logs_by_task[log['task_id']].append(log)
     details=[]
     for original in tasks:
         task=deepcopy(original);status=task.get('status');completion=effective_completion_time(task)
         completed=status=='accepted' and in_period(completion,start,end)
         reasons=[]
-        own_logs=logs_by_task[task['id']]
         if completed:reasons.append('本周完成')
-        if any((w.get('minutes') or 0)>0 for w in own_logs):reasons.append('本周实际工时')
+        if (any(e.get('action') in ('start','progress','submit') and in_period(e.get('created_at'),start,end)
+                for e in task.get('events',[])) or
+                any(d.get('summary')!=ARCHIVED_DELIVERY and in_period(d.get('created_at'),start,end)
+                    for d in task.get('deliveries',[]))):
+            reasons.append('本周有进展')
         # 导入入库时间不能把早已完成的历史任务当成本周新增。
         old_completed=status=='accepted' and in_period(completion,None,start)
         if in_period(task.get('created_at'),start,end) and not old_completed:reasons.append('本周新建')
-        own_plans=[row for row in task.get('planned_entries',[]) if in_period(row.get('work_date'),start,end)]
-        planned=any(in_period(task.get(key),start,end) for key in ('start_date','due_date','test_date','review_date','release_date')) or (new_planning and any(row.get('minutes',0)>0 for row in own_plans))
+        planned=any(in_period(task.get(key),start,end) for key in ('start_date','due_date','test_date','review_date','release_date'))
         if planned:reasons.append('本周计划节点')
         evidence=[task.get(key) for key in ('created_at','start_date','due_date')]
         if status not in ('draft','cancelled','accepted') and any(in_period(value,None,end) for value in evidence):reasons.append('当前未完成结转')
         if not reasons:continue
-        task.update(inclusion_reasons=reasons,completed_this_week=completed,effective_completion_time=completion,period_actual_minutes=sum(w.get('minutes') or 0 for w in own_logs))
-        if new_planning:task.update(period_planned_minutes=sum(row.get('minutes',0) for row in own_plans),planned_minutes=sum(row.get('minutes',0) for row in task.get('planned_entries',[])))
+        task.update(inclusion_reasons=reasons,completed_this_week=completed,effective_completion_time=completion)
         details.append(task)
 
-    def metrics(selected,selected_logs):
-        done=[t for t in selected if t['completed_this_week']]
-        done_ids={t['id'] for t in done}
-        actual=sum(w.get('minutes') or 0 for w in selected_logs)
-        done_period_actual=sum(w.get('minutes') or 0 for w in selected_logs if w.get('task_id') in done_ids)
-        done_actual=sum(sum(w.get('minutes') or 0 for w in t.get('worklogs',selected_logs) if w.get('task_id',t['id'])==t['id']) for t in done)
-        plan_rows=list({row['id']:row for task in selected for row in task.get('planned_entries',[]) if row.get('id')}.values())
-        period_plan_rows=[row for row in plan_rows if in_period(row.get('work_date'),start,end)]
-        done_plan_rows=[row for row in plan_rows if row.get('task_id') in done_ids]
-        planned_total=sum(row.get('minutes',0) for row in period_plan_rows) if new_planning else sum(task.get('estimated_minutes') or 0 for task in selected)
-        done_planned=sum(row.get('minutes',0) for row in done_plan_rows) if new_planning else sum(t.get('estimated_minutes') or 0 for t in done)
-        task_actual=lambda task:sum(work.get('minutes') or 0 for work in task.get('worklogs',selected_logs) if work.get('task_id',task['id'])==task['id'])
-        task_planned=lambda task:sum(row.get('minutes',0) for row in task.get('planned_entries',[]))
-        eligible=[task for task in done if not task.get('planning_issue') and task_planned(task)>0 and task_actual(task)>0] if new_planning else done
-        numerator=sum(task_planned(task) for task in eligible) if new_planning else done_planned
-        denominator=sum(task_actual(task) for task in eligible) if new_planning else done_actual
-        unfinished=[t for t in selected if t.get('status') not in ('accepted','cancelled')]
-        logged={w.get('task_id') for w in selected_logs if (w.get('minutes') or 0)>0}
-        missing=sum(t['id'] not in logged for t in selected)
-        return {'allocation_basis':data.get('totals',{}).get('allocation_basis'),'raw_minutes':sum(w.get('raw_minutes',w.get('minutes',0)) or 0 for w in selected_logs),'deduplicated_minutes':sum(w.get('deduplicated_minutes',0) or 0 for w in selected_logs),'manual_minutes':sum(w.get('minutes') or 0 for w in selected_logs if w.get('source','manual')=='manual'),'date_derived_minutes':sum(w.get('minutes') or 0 for w in selected_logs if w.get('source')=='date_derived'),'effort_basis':data.get('totals',{}).get('effort_basis','手工填报'),'planning_basis':PLANNING_BASIS if new_planning else None,'planning_description':PLANNING_DESCRIPTION if new_planning else '历史快照保留当时预计口径，请查看最新重算版本。','efficiency_numerator_minutes':numerator,'efficiency_denominator_minutes':denominator,'efficiency_task_ids':[task['id'] for task in eligible],'efficiency_covered_tasks':len(eligible),'efficiency_excluded_tasks':len(done)-len(eligible),'total':len(selected),'completed':len(done),'completion_rate':round(len(done)/len(selected)*100,1) if selected else 0,'planned_minutes':planned_total,'actual_minutes':actual,'completed_planned_minutes':done_planned,'completed_period_planned_minutes':sum(row.get('minutes',0) for row in done_plan_rows if in_period(row.get('work_date'),start,end)) if new_planning else done_planned,'completed_actual_minutes':done_actual,'completed_period_actual_minutes':done_period_actual,'completion_efficiency':round(numerator/denominator*100,1) if eligible and denominator>0 else None,'blocked':sum(bool(t.get('blocked_reason')) for t in unfinished),'overdue':sum(bool(t.get('due_date') and t['due_date']<as_of) for t in unfinished),'unassigned':sum(not t.get('assignee_id') for t in unfinished),'missing_plan':sum(bool(t.get('planning_issue')) if new_planning else not t.get('start_date') or not t.get('due_date') for t in selected),'missing_worklogs':missing}
+    def metrics(selected):
+        completed = sum(t['completed_this_week'] for t in selected)
+        unfinished = [t for t in selected if t.get('status') not in ('accepted','cancelled')]
+        return dict(total=len(selected), completed=completed,
+            completion_rate=round(completed/len(selected)*100,1) if selected else 0,
+            blocked=sum(bool(t.get('blocked_reason')) for t in unfinished),
+            overdue=sum(bool(t.get('due_date') and t['due_date'] < as_of) for t in unfinished),
+            unassigned=sum(not t.get('assignee_id') for t in unfinished),
+            missing_plan=sum(not t.get('due_date') for t in unfinished))
 
     explanations=[
-        '按当前台账和固定快照中已有时间证据回溯；未重建不存在的历史状态，当前状态不代表该周末状态。',
-        '周任务包含本周完成、本周工时、本周新建、本周计划节点，以及有该周以前时间证据的当前未完成结转任务；历史已完成任务不因导入入库时间重复计为每周新增。',
-        '完成时间采用实际完成确认时间 accepted_at，缺失时采用来源完成时间 completed_at；仅当前已完成状态且完成日期落在本周的任务计入本周完成。',
-        '实际工时按同一成员的真实起止区间合并去重，并分摊到重叠任务；只有日期的台账按每天8小时推算并去除并行重复。旧手工日志若无起止时间，保留原分钟并标明无法精确去重。同日推算扣除已登记投入；推算不代表考勤。',
-        '完成效率=本周已完成任务预计分钟÷这些任务全生命周期按成员区间去重后分摊的累计有效投入分钟×100；无对应实际工时返回空值，不能解释为零效率，也不能据此推断成员生产力。',
-        '成员任务按执行、共同执行和本周实际工作记录归属，仅负责或验收不计入。一项任务可关联多人，成员任务数不可直接相加。',
-        '逾期和阻塞按快照当前未完成任务及报告周末（快照早于周末时采用快照日期）核对；不能证明该周当时是否已阻塞。',
-        '个人报告和成员分析只含本人获授权的手工及推算投入；跨项目统一分配后才筛选，其他任务详情不会随分摊信息泄漏。本地目录配置不进入报告。',
+        '统计本周有进展、送验、完成、新建或计划节点的任务，以及此前结转的在办任务。',
+        '按验收时间统计完成数。历史任务缺少验收时间时，采用来源完成日期。',
+        '按执行人、共同执行人和本周执行记录归属。多人参与的同一项任务，团队只计一次。',
+        '受阻和逾期以报告生成时的任务状态为准。'
     ]
-    if new_planning:
-        explanations[4]='完成效率仅比较本周完成且同时有有效计划/实际投入的同一批任务：完整计划周期去重分摊分钟÷完整实际周期去重分摊分钟×100；周内投入另按周裁切，缺失资料的完成任务单列，不按零效率处理。'
-        explanations[5]+='计划投入按成员全局去重分摊，各成员分摊分钟可以加总。'
-        explanations.append(PLANNING_DESCRIPTION)
-    else:explanations.append('历史快照的预计工时按当时保存的估时口径显示，未套用新的计划日期去重算法；请查看最新重算版本。')
-    if data.get('totals',{}).get('allocation_basis')!='person_interval_union_allocation_v2':
-        explanations[3]=data.get('totals',{}).get('effort_basis') or '历史快照按当时保存的工时口径展示，尚未按成员重叠区间去重；请查看最新重算版本。'
     unknown=sum(t.get('status')=='accepted' and not effective_completion_time(t) for t in tasks)
-    if unknown:explanations.append(f'快照有 {unknown} 项已完成任务缺少完成日期，无法归属具体周，未伪造日期。')
+    if unknown:explanations.append(f'{unknown} 项已完成任务缺少完成日期，未计入本周完成数。')
 
-    def observations(selected,selected_logs,counts):
-        logged={w.get('task_id') for w in selected_logs if (w.get('minutes') or 0)>0}
-        unfinished=[t for t in selected if t.get('status') not in ('accepted','cancelled')]
-        rules=[('blocked','受阻任务',[t for t in unfinished if t.get('blocked_reason')],'逐项明确依赖人、解除条件和复查日期。'),('overdue','逾期任务',[t for t in unfinished if t.get('due_date') and t['due_date']<as_of],'核对当前进展和承诺日期，记录延期原因并与相关人确认新计划。'),('unassigned','未分配任务',[t for t in unfinished if not t.get('assignee_id')],'由项目负责人明确执行人，或由有权项目成员认领。'),('missing_plan','计划信息待完善',[t for t in selected if (bool(t.get('planning_issue')) if new_planning else not t.get('start_date') or not t.get('due_date'))],'补充计划开始、截止日期与执行人员，核对逆序日期；未知信息保持为空，不用估时补造。'),('missing_worklogs','本周缺少实际工时记录',[t for t in selected if t['id'] not in logged],'对照实际工作补录真实发生日期、分钟和说明；未发生工作不补造工时。')]
-        analysis=[];improvements=[]
-        for code,title,items,action in rules:
-            if not items:continue
-            ids=[t['id'] for t in items];description={'blocked':f'这周有 {len(items)} 项任务还存在阻塞，具体卡在哪里可以对照下面的任务说明。','overdue':f'有 {len(items)} 项当前未完成的任务已超过报告日期前的承诺时间，需要再确认一下安排。','unassigned':f'还有 {len(items)} 项任务没有安排执行人，可以由负责人分配，也可以让有权限的成员认领。','missing_plan':f'{len(items)} 项任务的计划日期或执行人员还需核对，暂不推算预计投入。','missing_worklogs':f'{len(items)} 项任务这周还没有实际工时记录，暂时看不出这些工作的实际投入。'}[code]
-            analysis.append({'code':code,'title':title,'description':description,'count':len(items),'task_ids':ids})
-            improvements.append({'code':code,'action':action,'reason':{'blocked':'先把依赖和解除条件说清楚，后续才好跟进。','overdue':'让接下来的承诺和当前进展对得上。','unassigned':'明确谁接着做，避免任务一直停在待安排状态。','missing_plan':'计划补齐后，更容易判断优先顺序和到期风险。','missing_worklogs':'有了真实工时，才能比较预计投入和实际投入。'}[code],'task_ids':ids})
-        if counts['completion_efficiency'] is None:
-            analysis.append({'code':'efficiency_unavailable','title':'完成效率暂不可计算','description':('本周完成任务暂时没有同时具备有效计划和实际投入的记录，补齐对应日期或工时后再比较效率。' if new_planning else '这周还没登记对应的实际工时，暂时看不出投入和效率。补记后系统会自动算出来。') if counts['completed'] else '这周还没有带完成日期的已完成任务，完成效率先留空；已登记的实际工时仍单独保留。','count':counts['completed'],'task_ids':[t['id'] for t in selected if t['completed_this_week']]})
-        if not selected:analysis.append({'code':'no_weekly_tasks','title':'本周暂无可归属任务','description':'快照没有符合本周时间证据的任务；不将历史完成任务重复计入。','count':0,'task_ids':[]})
-        if not improvements:improvements.append({'code':'maintain_evidence','action':'持续记录真实进展、完成时间和工时，按约定核验交付。','reason':'当前快照未发现上述待完善事项。','task_ids':[]})
+    def observations(selected):
+        unfinished = [t for t in selected if t.get('status') not in ('accepted','cancelled')]
+        rules = [
+            ('blocked','受阻任务',lambda t:t.get('blocked_reason'),'确认解除条件和跟进人。'),
+            ('overdue','逾期任务',lambda t:t.get('due_date') and t['due_date']<as_of,'核对剩余工作，确认新的截止日期。'),
+            ('unassigned','未分配任务',lambda t:not t.get('assignee_id'),'指定执行人或确认由谁认领。'),
+            ('missing_plan','未设截止日期',lambda t:not t.get('due_date'),'与执行人确认截止日期。')
+        ]
+        analysis,improvements=[],[]
+        for code,title,match,action in rules:
+            ids = [t['id'] for t in unfinished if match(t)]
+            if not ids:continue
+            analysis.append(dict(code=code,title=title,description=f'{title} {len(ids)} 项。',count=len(ids),task_ids=ids))
+            improvements.append(dict(code=code,action=action,reason=title,task_ids=ids))
         return analysis,improvements
 
+
     def narrative(selected,counts):
-        if not selected:return ['这周暂时没有能按日期归属的任务；历史已经完成的工作没有重复算进来。']
+        if not selected:return ['本周暂无任务。']
         titles='和'.join('“'+_task_brief(t.get('title') or t.get('number') or t['id'])+'”' for t in selected[:2])
         lines=[f"这周主要在跟进{titles}{'等工作' if len(selected)>1 else '这项工作'}。",f"共有 {counts['total']} 项任务，{counts['completed']} 项已经完成，完成率 {counts['completion_rate']}%。"]
-        if counts['actual_minutes']:
-            lines.append(f"本周相关任务预计投入 {counts['planned_minutes']} 分钟，有效实际工时 {counts['actual_minutes']} 分钟。")
-        else:lines.append('这周还没登记实际工时，暂时看不出投入和效率。补记后系统会自动算出来。')
         problems=[]
         for key,label in [('blocked','项任务有阻塞'),('overdue','项未完成任务超过承诺日期'),('unassigned','项任务还没有执行人')]:
             if counts[key]:problems.append(f'{counts[key]} {label}')
         if problems:lines.append('接下来需要关注'+ '、'.join(problems)+'，下周先把相关安排和跟进人确认清楚。')
-        elif counts['missing_plan']:lines.append('下周可以先把缺少的计划日期补清楚，再按任务进展调整安排。')
+        elif counts['missing_plan']:lines.append('还有任务未设截止日期。')
         return lines
 
-    counts=metrics(details,logs)
-    if new_planning:
-        for task in details:task['efficiency_eligible']=task['id'] in counts['efficiency_task_ids']
-    analysis,improvements=observations(details,logs,counts)
+    counts=metrics(details)
+    analysis,improvements=observations(details)
     members={m['user_id']:m.get('name') or m['user_id'] for m in data.get('member_roster',[])+data.get('by_member',[]) if m.get('user_id')}
     for task in details:
         for ident,name in zip(task.get('owner_ids',[]),task.get('owner_names',[])):members.setdefault(ident,name or ident)
         if task.get('assignee_id'):members.setdefault(task['assignee_id'],task.get('assignee_name') or task['assignee_id'])
         for ident in task.get('collaborator_ids',[]):members.setdefault(ident,ident)
-    for work in logs:
-        if work.get('user_id'):members.setdefault(work['user_id'],work.get('user_name') or work['user_id'])
     personal=data.get('report_type')=='personal'
     data.setdefault('report_type','personal' if personal else 'team')
     if personal:members={data['subject_user_id']:data.get('subject_user_name') or data['subject_user_id']}
@@ -455,35 +382,18 @@ def enrich_weekly_report(report):
     for task in details:
         for ident in weekly_executors(task, start, end):
             by_executor[ident].append(task)
-    logs_by_member = defaultdict(list)
-    for work in logs:
-        logs_by_member[work.get('user_id')].append(work)
     member_rows=[]
     for ident,name in members.items():
-        member_logs=logs_by_member[ident]
-        member_minutes=Counter()
-        for work in member_logs:
-            member_minutes[work['task_id']] += work.get('minutes') or 0
-        related=details if personal else by_executor[ident]
-        selected=[personal_effort(task,ident) for task in related]
+        selected=[dict(task) for task in (details if personal else by_executor[ident])]
         for task in selected:
-            task['planned_entries']=[row for row in task.get('planned_entries',[]) if row.get('user_id')==ident]
-            if new_planning:task.update(planned_minutes=sum(row.get('minutes',0) for row in task['planned_entries']),period_planned_minutes=sum(row.get('minutes',0) for row in task['planned_entries'] if in_period(row.get('work_date'),start,end)))
             task['events']=[e for e in task.get('events',[]) if e.get('actor_id')==ident]
             task['deliveries']=[d for d in task.get('deliveries',[]) if d.get('created_by')==ident]
             task['fields']={};task['plans']=[];task['plan_versions']=[];task.pop('execution_context',None)
-            task['period_actual_minutes']=member_minutes[task['id']]
-        row_counts=metrics(selected,member_logs);row_analysis,row_improvements=observations(selected,member_logs,row_counts)
-        if new_planning:
-            for task in selected:task['efficiency_eligible']=task['id'] in row_counts['efficiency_task_ids']
+        row_counts=metrics(selected)
+        row_analysis,row_improvements=observations(selected)
         member_rows.append({'user_id':ident,'name':name,'weekly_totals':row_counts,'task_details':selected,'analysis':row_analysis,'explanations':list(explanations),'improvements':row_improvements,'narrative':narrative(selected,row_counts)})
     data.update(weekly_totals=counts,task_details=details,member_analysis=member_rows,analysis=analysis,explanations=explanations,improvements=improvements,narrative=narrative(details,counts))
     return data
-
-
-def report_task_planned_minutes(task,report):
-    from task_center.effort import PLANNING_BASIS
-    return task.get('period_planned_minutes',0) if report.get('totals',{}).get('planning_basis')==PLANNING_BASIS else task.get('estimated_minutes',0)
 
 
 def _deadline_labels(report):
@@ -507,33 +417,27 @@ def build_excel(report):
     overview.append(['研发任务中心统计','数值']); overview.append(['生成时间',display_time(report.get('generated_at'))]); overview.append(['时区','Asia/Shanghai']); overview.append(['筛选条件',str(report.get('filters',{}))]); overview.append(['区间规则','开始日包含，结束日不包含'])
     if report.get('snapshot'): overview.append(['周报固定快照',report.get('snapshot_id','')]); overview.append(['周起始',report.get('week_start','')]); overview.append(['快照截止',display_time(report.get('cutoff'))])
     if report.get('revision'):overview.append(['报告版本',report['revision']]); overview.append(['前版快照',report.get('supersedes_id') or '无'])
-    if report.get('totals',{}).get('effort_basis'):overview.append(['实际工时口径',report['totals']['effort_basis']])
-    if report.get('totals',{}).get('planning_description'):overview.append(['预计工时口径',report['totals']['planning_description']])
-    labels={'total':'工单总数','effective':'有效工单','accepted':'当前已完成','accepted_in_period':'区间完成数','manual_minutes':'手工填报（分钟）','date_derived_minutes':'日期推算（分钟）','planned_minutes':'计划工时（分钟）','actual_minutes':'区间实际工时（分钟）','progress':'项目进度（%）','blocked':'受阻数','overdue':'逾期数','pending_review':'待验收数'}
+    labels={'total':'工单总数','effective':'有效工单','accepted':'当前已完成','accepted_in_period':'区间完成数','progress':'项目进度（%）','blocked':'受阻数','overdue':'逾期数','pending_review':'待验收数'}
     labels.update(_deadline_labels(report))
     if 'closure_rate' in report.get('totals',{}):labels.update(CLOSURE_METRICS)
     for key,label in labels.items(): overview.append([label,_report_stat(report,key)])
-    task_sheet=wb.create_sheet('任务明细'); task_sheet.append(['编号','标题','类型','状态','项目','负责人','计划开始','承诺完成','计划工时（分钟）','进度（%）','完成确认时间','阻塞原因','验收标准','任务说明','交付要求','预计测试','预计验收','预计上线','客户','来源完成时间','类型材料'])
-    for t in report.get('task_details',report.get('tasks',[])): task_sheet.append([t.get('number'),t.get('title'),TYPE_NAMES.get(t.get('type'),t.get('type')),STATUS_NAMES.get(t.get('status'),t.get('status')),t.get('project_name'),t.get('assignee_name'),t.get('start_date'),t.get('due_date'),report_task_planned_minutes(t,report),t.get('progress'),display_time(t.get('accepted_at')),t.get('blocked_reason'),t.get('acceptance_criteria'),t.get('description'),t.get('deliverable'),t.get('test_date'),t.get('review_date'),t.get('release_date'),t.get('customer_name'),display_time(t.get('completed_at')),material_text(t)])
-    ws=wb.create_sheet('工时'); ws.append(['工单ID','执行人','发生日期','分钟','说明','来源','计算依据'])
-    for w in report.get('worklogs',[]): ws.append([w.get('task_id'),w.get('user_name'),w.get('work_date'),w.get('minutes'),w.get('note'),'日期推算' if w.get('source')=='date_derived' else '手工填报',w.get('basis','manual')])
+    task_sheet=wb.create_sheet('任务明细'); task_sheet.append(['编号','标题','类型','状态','项目','负责人','计划开始','承诺完成','进度（%）','完成确认时间','阻塞原因','验收标准','任务说明','交付要求','预计测试','预计验收','预计上线','客户','来源完成时间','类型材料'])
+    for t in report.get('task_details',report.get('tasks',[])): task_sheet.append([t.get('number'),t.get('title'),TYPE_NAMES.get(t.get('type'),t.get('type')),STATUS_NAMES.get(t.get('status'),t.get('status')),t.get('project_name'),t.get('assignee_name'),t.get('start_date'),t.get('due_date'),t.get('progress'),display_time(t.get('accepted_at')),t.get('blocked_reason'),t.get('acceptance_criteria'),t.get('description'),t.get('deliverable'),t.get('test_date'),t.get('review_date'),t.get('release_date'),t.get('customer_name'),display_time(t.get('completed_at')),material_text(t)])
     ws=wb.create_sheet('附件索引'); ws.append(['工单','文件ID','文件名','用途','字节','SHA256'])
     for t in report.get('task_details',report.get('tasks',[])):
         for f in t.get('attachments',[]): ws.append([t.get('number'),f.get('id'),f.get('filename'),f.get('kind'),f.get('size'),f.get('sha256')])
     ws=wb.create_sheet('交付历史'); ws.append(['工单','版本','说明','提交时间','链接','测试证据'])
     for t in report.get('task_details',report.get('tasks',[])):
         for d in t.get('deliveries',[]): ws.append([t.get('number'),d.get('version'),d.get('summary'),display_time(d.get('created_at')),str(d.get('links',[])),d.get('test_evidence')])
-    ws=wb.create_sheet('计划分摊明细');ws.append(['工单ID','投入成员','计划发生日期','去重后分钟','原始分钟','去除重复分钟','计划开始','计划截止','计算依据'])
-    for row in report.get('planned_entries',[]):ws.append([row.get('task_id'),row.get('user_name') or row.get('user_id'),row.get('work_date'),row.get('minutes'),row.get('raw_minutes'),row.get('deduplicated_minutes'),row.get('start_date'),row.get('end_date'),row.get('allocation_basis')])
     ws=wb.create_sheet('计划变更'); ws.append(['工单','版本','开始','完成','预计测试','预计验收','预计上线','原因'])
     for t in report.get('task_details',report.get('tasks',[])):
         for p in t.get('plans',[]): ws.append([t.get('number'),p.get('version'),p.get('start_date'),p.get('due_date'),p.get('test_date'),p.get('review_date'),p.get('release_date'),p.get('reason')])
-    ws=wb.create_sheet('成员汇总'); ws.append(['姓名','当前任务' if report.get('report_type')=='personal' else '当前主执行任务','区间完成','计划分钟','实际分钟','受阻'])
-    for m in report.get('by_member',[]): ws.append([m.get('name'),m.get('tasks'),m.get('accepted'),m.get('planned_minutes'),m.get('actual_minutes'),m.get('blocked')])
-    ws=wb.create_sheet('项目汇总'); ws.append(['项目','有效任务','已完成','计划分钟','实际分钟'])
-    for project in report.get('by_project',[]): ws.append([project.get('name'),project.get('tasks'),project.get('accepted'),project.get('planned_minutes'),project.get('actual_minutes')])
-    ws=wb.create_sheet('客户汇总'); ws.append(['客户','有效任务','已完成','计划分钟','实际分钟'])
-    for customer in report.get('by_customer',[]): ws.append([customer.get('name'),customer.get('tasks'),customer.get('accepted'),customer.get('planned_minutes'),customer.get('actual_minutes')])
+    ws=wb.create_sheet('成员汇总'); ws.append(['姓名','当前任务' if report.get('report_type')=='personal' else '当前主执行任务','区间完成','受阻'])
+    for m in report.get('by_member',[]): ws.append([m.get('name'),m.get('tasks'),m.get('accepted'),m.get('blocked')])
+    ws=wb.create_sheet('项目汇总'); ws.append(['项目','有效任务','已完成'])
+    for project in report.get('by_project',[]): ws.append([project.get('name'),project.get('tasks'),project.get('accepted')])
+    ws=wb.create_sheet('客户汇总'); ws.append(['客户','有效任务','已完成'])
+    for customer in report.get('by_customer',[]): ws.append([customer.get('name'),customer.get('tasks'),customer.get('accepted')])
     if report.get('members') and 'weekly_totals' not in report:
         ws=wb.create_sheet('周报逐人分类'); ws.append(['成员','分类','工单编号','标题','阻塞原因'])
         for member in report['members']:
@@ -543,14 +447,14 @@ def build_excel(report):
         ws=wb.create_sheet('周报完成情况');ws.append(['指标','结果'])
         for key,label in WEEKLY_METRICS:ws.append([label,report['weekly_totals'].get(key)])
         for paragraph in report.get('narrative',[]):ws.append(['本周说明',paragraph])
-        ws=wb.create_sheet('周报任务明细');ws.append(['编号','标题','当前状态','归入本周原因','本周完成','完成时间','预计分钟','本周实际分钟','执行人','开始计划','完成计划','说明','阻塞说明'])
-        for task in report.get('task_details',[]):ws.append([task.get('number'),task.get('title'),STATUS_NAMES.get(task.get('status'),task.get('status')),'、'.join(task.get('inclusion_reasons',[])),'是' if task.get('completed_this_week') else '否',display_time(task.get('effective_completion_time')),report_task_planned_minutes(task,report),task.get('period_actual_minutes'),task.get('assignee_name'),task.get('start_date'),task.get('due_date'),task.get('description'),task.get('blocked_reason')])
+        ws=wb.create_sheet('周报任务明细');ws.append(['编号','标题','当前状态','归入本周原因','本周完成','完成时间','执行人','开始计划','完成计划','说明','阻塞说明'])
+        for task in report.get('task_details',[]):ws.append([task.get('number'),task.get('title'),STATUS_NAMES.get(task.get('status'),task.get('status')),'、'.join(task.get('inclusion_reasons',[])),'是' if task.get('completed_this_week') else '否',display_time(task.get('effective_completion_time')),task.get('assignee_name'),task.get('start_date'),task.get('due_date'),task.get('description'),task.get('blocked_reason')])
         overview.append(['范围说明','统计汇总为全部授权任务的当前台账；本周任务和指标请查看周报完成情况、周报任务明细。'])
         ws=wb.create_sheet('成员任务分析');ws.append(['成员']+[label for key,label in WEEKLY_METRICS]+['本周说明','问题','提升措施'])
         for member in report.get('member_analysis',[]):ws.append([member['name']]+[member['weekly_totals'].get(key) for key,label in WEEKLY_METRICS]+['\n'.join(member.get('narrative',[])),'\n'.join(row['description'] for row in member['analysis']),'\n'.join(row['action'] for row in member['improvements'])])
-        ws=wb.create_sheet('成员周报任务');ws.append(['成员','任务编号','标题','当前状态','本周完成','预计分钟','本人成员本周实际分钟','说明'])
+        ws=wb.create_sheet('成员周报任务');ws.append(['成员','任务编号','标题','当前状态','本周完成','说明'])
         for member in report.get('member_analysis',[]):
-            for task in member['task_details']:ws.append([member['name'],task.get('number'),task.get('title'),STATUS_NAMES.get(task.get('status'),task.get('status')),'是' if task.get('completed_this_week') else '否',report_task_planned_minutes(task,report),task.get('period_actual_minutes'),task.get('description')])
+            for task in member['task_details']:ws.append([member['name'],task.get('number'),task.get('title'),STATUS_NAMES.get(task.get('status'),task.get('status')),'是' if task.get('completed_this_week') else '否',task.get('description')])
         ws=wb.create_sheet('分析与说明');ws.append(['类别','说明'])
         for row in report.get('analysis',[]):ws.append([row['title'],row['description']])
         for text in report.get('explanations',[]):ws.append(['口径说明',text])
@@ -596,11 +500,11 @@ def build_word(report):
             for key,label in WEEKLY_METRICS:
                 cells=member_table.add_row().cells;cells[0].text=label;value=member['weekly_totals'].get(key);cells[1].text='暂不可计算' if value is None else str(value)
             if member['task_details']:
-                task_table=doc.add_table(rows=1,cols=5);task_table.style='Light Shading Accent 1'
-                for cell,label in zip(task_table.rows[0].cells,['任务','当前状态','本周完成','预计分钟','本人本周实际分钟']):cell.text=label
+                task_table=doc.add_table(rows=1,cols=3);task_table.style='Light Shading Accent 1'
+                for cell,label in zip(task_table.rows[0].cells,['任务','当前状态','本周完成']):cell.text=label
                 for task in member['task_details']:
                     cells=task_table.add_row().cells
-                    values=[str(task.get('number') or '')+' '+str(task.get('title') or ''),STATUS_NAMES.get(task.get('status'),task.get('status')),'是' if task.get('completed_this_week') else '否',report_task_planned_minutes(task,report) or 0,task.get('period_actual_minutes') or 0]
+                    values=[str(task.get('number') or '')+' '+str(task.get('title') or ''),STATUS_NAMES.get(task.get('status'),task.get('status')),'是' if task.get('completed_this_week') else '否']
                     for cell,value in zip(cells,values):cell.text=str(value)
 
         doc.add_heading('分析与说明',1)
@@ -610,23 +514,16 @@ def build_word(report):
         for row in report.get('improvements',[]):doc.add_paragraph(row['action']+' '+row['reason'])
     doc.add_heading('当前台账汇总（全部授权任务）' if 'weekly_totals' in report else '工作汇总',1)
     table=doc.add_table(rows=1,cols=2); table.style='Light Shading Accent 1'; table.rows[0].cells[0].text='指标'; table.rows[0].cells[1].text='结果'
-    for key,label in [('effective','有效工单'),('accepted_in_period','区间完成数'),('actual_minutes','实际工时（分钟）'),('manual_minutes','手工填报（分钟）'),('date_derived_minutes','日期推算（分钟）'),('planned_minutes','计划工时（分钟）'),('blocked','受阻'),('overdue','逾期')] + _deadline_labels(report):
+    for key,label in [('effective','有效工单'),('accepted_in_period','区间完成数'),('blocked','受阻'),('overdue','逾期')] + _deadline_labels(report):
         c=table.add_row().cells; c[0].text=label; c[1].text=str(_report_stat(report,key) if key in report.get('totals',{}) else '—')
     for key,label in CLOSURE_METRICS:
         if key not in report.get('totals',{}):continue
         cells=table.add_row().cells;cells[0].text=label;value=report['totals'][key];cells[1].text='暂无' if value is None else str(value)
     doc.add_heading('成员当前台账工作量' if 'weekly_totals' in report else '成员工作量',1)
-    from task_center.effort import DESCRIPTION
-    doc.add_paragraph(report.get('totals',{}).get('effort_basis',DESCRIPTION))
     if report.get('revision'):doc.add_paragraph(f"报告版本：{report['revision']}；前版：{report.get('supersedes_id') or '无'}")
-    if report.get('worklogs'):
-        doc.add_heading('投入明细与来源',level=1)
-        for w in report['worklogs']:
-            source='日期推算' if w.get('source')=='date_derived' else '手工填报'
-            doc.add_paragraph(f"{w.get('work_date')} {w.get('user_name','')} {w.get('minutes',0)}分钟 {source} {w.get('note','')}")
-    for m in report.get('by_member',[]): doc.add_paragraph(f"{m.get('name')}：区间完成 {m.get('accepted',0)}，实际工时 {m.get('actual_minutes',0)} 分钟，当前任务 {m.get('tasks',0)}。")
+    for m in report.get('by_member',[]): doc.add_paragraph(f"{m.get('name')}：区间完成 {m.get('accepted',0)}，当前任务 {m.get('tasks',0)}。")
     doc.add_heading('客户工作量',1)
-    for customer in report.get('by_customer',[]): doc.add_paragraph(f"{customer.get('name')}：有效任务 {customer.get('tasks',0)}，已完成 {customer.get('accepted',0)}，实际工时 {customer.get('actual_minutes',0)} 分钟。")
+    for customer in report.get('by_customer',[]): doc.add_paragraph(f"{customer.get('name')}：有效任务 {customer.get('tasks',0)}，已完成 {customer.get('accepted',0)}。")
     if report.get('members') and 'weekly_totals' not in report:
         doc.add_heading('周报逐人分类',1)
         for member in report['members']:
@@ -640,7 +537,7 @@ def build_word(report):
         if materials := material_text(t):
             doc.add_paragraph(materials)
         doc.add_paragraph(f"项目：{t.get('project_name','')}；客户：{t.get('customer_name') or '未关联客户'}；负责人：{t.get('assignee_name','')}；状态：{STATUS_NAMES.get(t.get('status'),t.get('status',''))}")
-        doc.add_paragraph(f"计划：{t.get('start_date') or '未定'} 至 {t.get('due_date') or '未定'}；计划工时：{report_task_planned_minutes(t,report)} 分钟")
+        doc.add_paragraph(f"计划：{t.get('start_date') or '未定'} 至 {t.get('due_date') or '未定'}")
         doc.add_paragraph('完成确认：'+display_time(t.get('accepted_at'))+'；来源完成：'+display_time(t.get('completed_at')))
         doc.add_paragraph('交付要求：'+str(t.get('deliverable') or '')); doc.add_paragraph('说明：'+str(t.get('description') or '')); doc.add_paragraph('验收标准：'+str(t.get('acceptance_criteria') or ''))
         if t.get('blocked_reason'): doc.add_paragraph('受阻：'+t['blocked_reason'])

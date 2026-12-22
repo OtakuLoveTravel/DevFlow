@@ -42,7 +42,7 @@ def seed_demo():
         for ident, email, name, role, pw, skills in people:
             db.add(User(
                 id=ident, email=email, name=name, role=role, password_hash=hash_password(pw),
-                skills=skills, weekly_capacity=2400, available=True, email_verified=False,
+                skills=skills, available=True, email_verified=False,
                 locale='en-US' if english else None,
                 responsibilities=responsibilities.get(ident, text('产品交付与项目协作', 'Product delivery and coordination')),
             ))
@@ -52,6 +52,7 @@ def seed_demo():
             Team(id='team-product', name=text('产品团队', 'Product'), manager_id='manager'),
         ])
         db.add_all([
+            Customer(id='demo-customer', name=text('演示客户', 'Demo customer')),
             Project(id='project-platform', name=text('研发效能平台', 'Developer productivity platform'),
                     description=text('统一任务、交付与协作入口', 'One place for tasks, deliveries and collaboration')),
             Project(id='project-product', name=text('产品体验改进', 'Product experience'),
@@ -60,6 +61,7 @@ def seed_demo():
                     description=text('研发与产品共同协作', 'A joint project for engineering and product')),
         ])
         db.flush()
+        db.add(ProjectCustomer(project_id='project-platform', customer_id='demo-customer'))
         for team,user,role in [('team-dev','admin','manager'),('team-dev','alice','member'),('team-dev','bob','member'),('team-product','manager','manager'),('team-product','bob','member')]:db.add(TeamMember(team_id=team,user_id=user,role=role))
         for pid,tid in [('project-platform','team-dev'),('project-product','team-product'),('project-shared','team-dev'),('project-shared','team-product')]:db.add(ProjectTeam(project_id=pid,team_id=tid))
         for pid,members in [('project-platform',['admin','alice','bob']),('project-product',['manager','bob']),('project-shared',['admin','manager','alice','bob'])]:
@@ -81,38 +83,38 @@ def seed_demo():
         db.flush()
         # 偏移量相对首次体验当天，避免固定日期导致新版演示任务全部逾期。
         samples = [
-            # 标题、类型、状态、执行人、项目、起止偏移、进度、分钟、工作记录、阻塞
+            # 标题、类型、状态、执行人、项目、起止偏移、进度、工作记录、阻塞
             (text('统一工单字段与验收标准', 'Standardize ticket fields and acceptance criteria'), 'requirement', 'todo', 'alice', 'platform',
-             -3, -1, 0, 480, '', ''),
+             -3, -1, 0, '', ''),
             (text('修复任务列表日期筛选', 'Fix date filters in the task list'), 'bug', 'pending_review', 'alice', 'platform',
-             -1, 0, 100, 180, text('单日、跨月日期筛选和清空筛选均已复测。', 'Retested single-day and cross-month filters plus clearing the filter.'), ''),
+             -1, 0, 100, text('单日、跨月日期筛选和清空筛选均已复测。', 'Retested single-day and cross-month filters plus clearing the filter.'), ''),
             (text('完善任务详情交互', 'Improve task details'), 'development', 'pending_review', 'bob', 'platform',
-             -2, 1, 100, 360, text('交付材料与验收记录已合并到同一页面，可逐版查看', 'Deliverables and review records now appear together for each version.'), ''),
+             -2, 1, 100, text('交付材料与验收记录已合并到同一页面，可逐版查看', 'Deliverables and review records now appear together for each version.'), ''),
             (text('编写项目上线检查表', 'Write a launch checklist'), 'document', 'draft', 'bob', 'shared',
-             1, 2, 0, 120, '', ''),
+             1, 2, 0, '', ''),
             (text('整理产品反馈与改进建议', 'Review product feedback and suggest improvements'), 'requirement', 'todo', 'bob', 'product',
-             1, 3, 0, 240, '', ''),
+             1, 3, 0, '', ''),
             (text('跨团队接口对齐与测试', 'Coordinate API changes and tests across teams'), 'development', 'in_progress', 'alice', 'shared',
-             -2, 4, 40, 300, text('任务状态和成员字段已对齐', 'Agreed on task status and member fields.'), text('等待接口联调窗口', 'Waiting for an API integration test slot')),
+             -2, 4, 40, text('任务状态和成员字段已对齐', 'Agreed on task status and member fields.'), text('等待接口联调窗口', 'Waiting for an API integration test slot')),
             (text('修复导出字段排序', 'Fix column order in exports'), 'bug', 'accepted', 'bob', 'platform',
-             -2, 0, 100, 90, text('导出的表头顺序与列表一致，已验证自定义列与空列', 'Export headers now match the list. Verified custom and empty columns.'), ''),
+             -2, 0, 100, text('导出的表头顺序与列表一致，已验证自定义列与空列', 'Export headers now match the list. Verified custom and empty columns.'), ''),
             (text('合并重复的历史计划', 'Merge duplicate historical plans'), 'development', 'cancelled', 'alice', 'platform',
-             -3, -2, 0, 60, '', ''),
+             -3, -2, 0, '', ''),
             (text('排查项目成员收不到周报的问题', 'Investigate missing weekly reports'), 'ticket', 'in_progress', 'bob', 'shared',
-             0, 0, 60, 90, text('已核对订阅时间，正在确认收件地址', 'Checked the subscription schedule. Verifying recipient addresses.'), ''),
+             0, 0, 60, text('已核对订阅时间，正在确认收件地址', 'Checked the subscription schedule. Verifying recipient addresses.'), ''),
             (text('整理新成员操作指南', 'Write an onboarding guide'), 'document', 'todo', None, 'shared',
-             1, 5, 0, 180, '', ''),
+             1, 5, 0, '', ''),
             (text('补充工单处理记录', 'Add ticket history'), 'development', 'accepted', 'alice', 'platform',
-             -3, 0, 100, 180, text('现在可以按时间查看处理人、回复和验收结论', 'Ticket history now shows handlers, replies and review outcomes in chronological order.'), ''),
+             -3, 0, 100, text('现在可以按时间查看处理人、回复和验收结论', 'Ticket history now shows handlers, replies and review outcomes in chronological order.'), ''),
             (text('核对移动端验收入口', 'Check the review flow on mobile'), 'ticket', 'accepted', 'alice', 'shared',
-             -1, 1, 100, 60, text('已在两种手机尺寸下完成复测，并向反馈人说明操作步骤', 'Retested on two screen sizes and shared instructions with the reporter.'), ''),
+             -1, 1, 100, text('已在两种手机尺寸下完成复测，并向反馈人说明操作步骤', 'Retested on two screen sizes and shared instructions with the reporter.'), ''),
             (text('调整客户自助查询范围', 'Adjust customer self-service access'), 'requirement', 'paused', 'alice', 'platform',
-             -6, -2, 30, 300, text('等待确认可见范围', 'Waiting for confirmation of visibility rules'), ''),
+             -6, -2, 30, text('等待确认可见范围', 'Waiting for confirmation of visibility rules'), ''),
             (text('补齐项目上线后的回访流程', 'Define post-launch follow-up steps'), 'requirement', 'todo', 'alice', 'shared',
-             7, 9, 0, 240, '', ''),
+             7, 9, 0, '', ''),
         ]
         for index, (title, kind, status, assignee, project, start_day, due_day, progress,
-                    minutes, note, blocked) in enumerate(samples, 1):
+                    note, blocked) in enumerate(samples, 1):
             task_id = f'demo-task-{index}'
             team_id, acceptor = ('team-product', 'manager') if project == 'product' else ('team-dev', 'admin')
             start = (today + timedelta(days=start_day)).isoformat()
@@ -129,7 +131,7 @@ def seed_demo():
                 assignee_id=assignee, acceptor_id=acceptor, status=status, version=1,
                 description=title+text('。这是仅供本地体验的合成任务。', '. This sample task is for local testing only.'),
                 acceptance_criteria=text('完成约定范围，记录检查步骤和结果，由验收人复核。', 'Complete the agreed scope and record the verification steps and results for review.'),
-                deliverable=text('工作结果说明及可验证的成果或测试记录', 'A summary of the work with verifiable deliverables or test records'), estimated_minutes=minutes,
+                deliverable=text('工作结果说明及可验证的成果或测试记录', 'A summary of the work with verifiable deliverables or test records'),
                 start_date=start, due_date=due, fields=fields, created_by=acceptor,
                 progress=progress, blocked_reason=blocked,
                 milestone_id='milestone-pilot' if project=='platform' else None,
@@ -144,12 +146,9 @@ def seed_demo():
             db.add(PlanVersion(task_id=task_id, version=1, start_date=start, due_date=due, reason=text('演示初始计划', 'Initial demo plan')))
             if status == 'paused':
                 db.add(TaskEvent(task_id=task_id, actor_id=acceptor, action='pause', details={'reason': note}))
-            if status not in ('in_progress', 'pending_review', 'accepted'):
-                continue
-            log = WorkLog(task_id=task_id, user_id=assignee, work_date=today.isoformat(),
-                          minutes=min(minutes,120), note=note)
-            db.add(log)
-            db.flush()
+            if status == 'in_progress':
+                db.add(TaskEvent(task_id=task_id, actor_id=assignee, action='progress',
+                                 details={'progress':progress, 'note':note}))
             if status in ('pending_review', 'accepted'):
                 version = 1
                 if index == 2:
@@ -163,7 +162,7 @@ def seed_demo():
                     version = 2
                 delivery_id = {'id': 'demo-delivery-filter-v2'} if index == 2 else {}
                 delivery = Delivery(**delivery_id, task_id=task_id, version=version, summary=note, file_ids=[], links=[],
-                                    test_evidence=note, worklog_ids=[log.id], created_by=assignee)
+                                    test_evidence=note, created_by=assignee)
                 db.add(delivery)
                 db.flush()
                 if status == 'accepted':

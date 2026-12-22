@@ -4,7 +4,7 @@ export type TableOrder = {prop:string; order:'ascending'|'descending'}
 export type SortChange = {prop?:string|null; order:TableOrder['order']|null}
 export type SortValues = Record<string,(row:Row)=>unknown>
 
-/** 纯日期按业务日零点，带时区的时间按实际时刻比较。工时使用未格式化的分钟数。 */
+/** 纯日期按业务日零点，带时区的时间按实际时刻比较。 */
 export function timeValue(value:unknown):number|null{
  if(typeof value==='number')return Number.isFinite(value)?value:null
  if(typeof value!=='string')return null

@@ -59,7 +59,7 @@ describe('组织页独立的项目与团队范围',()=>{
   expect(fetch).not.toHaveBeenCalled()
   board.app.unmount();org.app.unmount()
  })
- it('切入团队视角后清单、闭环、投入和成员下钻覆盖该团队所有项目，不继承隐藏筛选',async()=>{
+ it('切入团队视角后清单、闭环和成员下钻覆盖该团队所有项目，不继承隐藏筛选',async()=>{
   const {mount}=setup()
   const {state,app}=mount(RoleWorkbench,{tasks:rows,asOf,loading:false})
   state.chosenProject='b';await flush()
@@ -67,8 +67,8 @@ describe('组织页独立的项目与团队范围',()=>{
   expect(ids(state.queue.rows).sort()).toEqual(['at','bt'])
   expect(ids(state.closure.rows.effective)).toEqual(['at','bt'])
   expect(ids(state.members[0].tasks)).toEqual(['at','bt'])
-  expect(state.members[0].actual).toBe(60)
-  expect(String(vi.mocked(fetch).mock.calls.at(-1)?.[0])).toContain('/dashboard/team-workload?')
+  expect(state.members[0]).not.toHaveProperty('actual')
+  expect(fetch).not.toHaveBeenCalled()
   state.view='project';await flush()
   expect(ids(state.source)).toEqual(['bt','bother'])
   app.unmount()
@@ -83,14 +83,12 @@ describe('组织页独立的项目与团队范围',()=>{
   expect(fetch).not.toHaveBeenCalled()
   app.unmount()
  })
- it('切换团队后迟到的旧投入不能覆盖新团队，撤权不再显示旧数据',async()=>{
+ it('切换团队仅使用当前授权清单，撤权不再显示旧数据',async()=>{
   const {mount,store}=setup()
   const {state,app}=mount(RoleWorkbench,{tasks:rows,asOf,loading:false})
-  let resolve!:(value:Response)=>void
-  vi.mocked(fetch).mockImplementationOnce(()=>new Promise(done=>resolve=done))
   state.view='team';await flush();state.chosenTeam='other';await flush()
-  resolve(answer({by_member:[{user_id:'worker',actual_minutes:999}]}));await flush()
-  expect(state.members[0].actual).toBe(30)
+  expect(ids(state.members[0].tasks)).toEqual(['bother'])
+  expect(fetch).not.toHaveBeenCalled()
   state.selected='bother';store.teams=[];await flush()
   expect(state.summary).toBeNull()
   expect(state.selected).toBe('')

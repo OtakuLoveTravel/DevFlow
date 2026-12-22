@@ -17,7 +17,7 @@ def task_at_cutoff(task, history, later, stop):
         return task
     row = SimpleNamespace(**{key:getattr(task,key) for key in (
         'id','number','title','status','version','created_at','updated_at','accepted_at','completed_at',
-        'assignee_id','acceptor_id','estimated_minutes','progress','start_date','due_date','blocked_until','blocked_reason')})
+        'assignee_id','acceptor_id','progress','start_date','due_date','blocked_until','blocked_reason')})
     row.updated_at = history[-1].created_at if history else row.created_at
     # 逆向恢复日期、归属及验收结论。较老记录不一定带 office_after。
     for event in reversed(later):

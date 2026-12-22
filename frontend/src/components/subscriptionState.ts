@@ -3,10 +3,26 @@ import {activeRelayStates,relayLabel,relayPhase} from '../desktop'
 import type {Row} from '../domain'
 
 export const backgroundDevice=(device:Row)=>!device.revoked&&!device.can_work&&device.mode!=='interactive'&&device.capabilities?.includes('execute')
+export const availableDevice=(device:Row)=>!!(backgroundDevice(device)&&device.enabled&&device.online&&!device.paused)
 export function backgroundMode(device:Row){
   if(device.paused)return t('已暂停')
   if(!device.enabled)return t('未启用执行')
   return device.mode==='directed'?t('仅接收指定任务'):t('自动领取')
+}
+
+// 设备上报的版本可能来自插件，也可能来自独立安装的后台执行器。
+export function connectionKind(device:Row){
+  if(!Array.isArray(device.capabilities))return 'unknown'
+  if(device.capabilities.includes('execute'))return 'worker'
+  return device.capabilities.includes('workbench')?'plugin':'unknown'
+}
+
+export function connectionStatus(device:Row){
+  if(device.paused)return t('已暂停')
+  if(backgroundDevice(device))return backgroundMode(device)
+  if(device.can_claim)return t('直接领取和批量送验')
+  if(device.can_work)return device.client==='codex'?t('对话处理 · 可按任务授权自动接力'):t('对话处理 · 逐次确认')
+  return connectionKind(device)==='plugin'?t('对话插件 · 无执行权限'):t('未上报可用功能')
 }
 
 // 只合并当前任务的有效接力与未解除的设备指定。旧交付、旧接力均不能代替任务状态。

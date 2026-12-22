@@ -8,7 +8,7 @@
   "有效期（分钟）": "Duration (minutes)",
   "最多接力次数": "Maximum handoffs",
   "允许 Codex 自动领取、读取任务材料、执行、上报、创建后继会话、移交和送验。每次接力都要核对停机和代码同步。": "Allow Codex to claim the task, read materials, execute, report, open successor chats, hand off and submit for review. Each handoff requires stopping and verifying Git sync.",
-  "不授权其他任务、自动验收、推送或部署。可在智能订阅中撤销。请保持 Codex 打开。": "Excludes other tasks, automatic acceptance, pushing and deployment. Revoke under Subscriptions. Keep Codex open.",
+  "不授权其他任务、自动验收、推送或部署。可在「Codex 自动接力」中撤销。请保持 Codex 打开。": "Excludes other tasks, automatic acceptance, pushing and deployment. Revoke under Codex handoff. Keep Codex open.",
   "对话处理 · 可按任务授权自动接力": "Interactive · Per-task automatic handoff available",
   "等待自动领取": "Awaiting automatic claim",
   "等待停机": "Waiting for stop",

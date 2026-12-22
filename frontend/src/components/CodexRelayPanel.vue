@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import {computed,ref,watch,onMounted,onUnmounted} from 'vue'
-import {useRoute} from 'vue-router'
-import {ArrowDown,Refresh,Search} from '@element-plus/icons-vue'
+import {Refresh,Search} from '@element-plus/icons-vue'
 import {activeRelayStates,relayPhase,relayLabel,relayNext} from '../desktop'
 import {api} from '../api/client'
 import {fmtDate,nameOf,type Row} from '../domain'
@@ -9,13 +8,8 @@ import {useWorkspace} from '../stores/workspace'
 import {useAutomationData} from '../automation'
 import {t} from '../i18n'
 
-const props=defineProps<{standalone?:boolean}>()
-const emit=defineEmits<{revoked:[]}>()
 const store=useWorkspace()
-const route=useRoute()
-const opened=ref(false)
-watch(()=>route.query.relay,v=>{opened.value=props.standalone||v==='1'},{immediate:true})
-const {value:relays,error,refresh,loading,revalidate}=useAutomationData<Row[]>(()=>opened.value?'/workbench/relays?include_pending=true':'',()=>store.user?.id)
+const {value:relays,error,refresh,loading,revalidate}=useAutomationData<Row[]>(()=>'/workbench/relays?include_pending=true',()=>store.user?.id)
 const busy=ref(''),failure=ref<{id:string;message:string}>(),keyword=ref('')
 const mode=ref<'all'|'pending'|'active'|'history'>('all')
 const active=(row:Row)=>activeRelayStates.includes(row.state)
@@ -37,7 +31,7 @@ const rows=computed(()=>(relays.value??[]).filter(r=>{
 }))
 let generation=0
 function resume(){
- if(opened.value&&!document.hidden&&!busy.value&&!loading.value&&store.user?.id)void revalidate()
+ if(!document.hidden&&!busy.value&&!loading.value&&store.user?.id)void revalidate()
 }
 function retry(){
  failure.value=undefined
@@ -53,8 +47,8 @@ function visibility(){
  visible.value=!document.hidden
  if(visible.value)resume()
 }
-watch([relays,opened,visible,busy,loading,error,()=>store.user?.id],([list,show,seen,writing,reading,problem,user],_,cleanup)=>{
- if(!props.standalone||!show||!seen||!user||writing||reading||(!list&&!problem))return
+watch([relays,visible,busy,loading,error,()=>store.user?.id],([list,seen,writing,reading,problem,user],_,cleanup)=>{
+ if(!seen||!user||writing||reading||(!list&&!problem))return
  const moving=list?.some(row=>row.state==='pending'||active(row))
  const timer=window.setTimeout(resume,problem?30000:moving?5000:12000)
  cleanup(()=>window.clearTimeout(timer))
@@ -80,19 +74,13 @@ async function revoke(id:string){
  try{
   await api('/workbench/relays/'+encodeURIComponent(id)+'/revoke','POST',{})
   if(owner!==generation)return
-  // 撤销已生效。父页和本页独立读取，任一读取失败都不重试撤销。
-  emit('revoked')
   await refresh()
  }catch(e){if(owner===generation)failure.value={id,message:(e as Error).message}}
  finally{if(owner===generation)busy.value=''}
 }
 </script>
 <template>
- <section class="relay-panel" :class="{inline:!standalone}">
-  <button v-if="!standalone" class="toggle" type="button" :aria-expanded="opened" @click="opened=!opened">
-   <el-icon :class="{closed:!opened}"><ArrowDown/></el-icon>{{t('Codex 自动接力')}}
-  </button>
-  <template v-if="opened">
+ <section class="relay-panel">
    <div class="relay-toolbar">
     <nav v-if="canFilter" :aria-label="t('接力记录')">
      <button v-for="tab in tabs" :key="tab.key" type="button" :aria-pressed="mode===tab.key" @click="mode=tab.key">
@@ -135,13 +123,11 @@ async function revoke(id:string){
     </article>
    </div>
    <p v-if="relays?.some(active)" class="caution">{{t('撤销会立即阻止后续平台写入和接力。已启动的本机命令可能仍需在 Codex 停止。')}}</p>
-  </template>
  </section>
 </template>
 <style scoped>
 .relay-panel{container-type:inline-size;color:#1d302c;font:inherit;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
 .row-error{grid-column:1/-1;margin:0;color:#9a3412}
-.inline{border-bottom:1px solid #dfe7e4}
 button{font:inherit;background:none;border:0;padding:0;display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:#415752}
 button:disabled{opacity:.5;cursor:default}
 button:hover,a:hover{color:#125241;text-decoration:underline}
@@ -152,8 +138,6 @@ nav button{border-bottom:2px solid transparent;min-height:32px;white-space:nowra
 nav button[aria-pressed=true]{color:#166553;font-weight:600}
 nav button[aria-pressed=true]{border-bottom-color:currentColor}
 nav span{font-variant-numeric:tabular-nums;font-size:13px}
-.toggle{padding:12px 0;font-weight:600}
-.closed{transform:rotate(-90deg)}
 label,.refresh{height:32px;border:1px solid #cfdcd6;padding:0 9px;border-radius:6px;font-size:13px}
 label{color:#667772;gap:5px;flex:1;min-width:120px}
 label:focus-within{border-color:#166553;box-shadow:0 0 0 2px #e5f3ee}

@@ -7,7 +7,7 @@ import ElementPlus,{ID_INJECTION_KEY,ZINDEX_INJECTION_KEY} from 'element-plus'
 import App from '../src/App.vue'
 import {useWorkspace} from '../src/stores/workspace'
 async function render(path='/tasks',role='manager'){
- const pinia=createPinia(),store=useWorkspace(pinia);store.ready=true;store.user={id:'u',name:'成员',role};store.projects=[{id:'p',name:'项目'}];store.customers=[{id:'c',name:'客户'}];store.projectCustomers=[{project_id:'p',customer_id:'c'}];store.workspaces=[{project_id:'p',local_directory:'/workspace'}]
+ const pinia=createPinia(),store=useWorkspace(pinia);store.ready=true;store.user={id:'u',name:'成员',role};store.projects=[{id:'p',name:'项目'}];store.customers=[{id:'c',name:'客户'}];store.projectCustomers=[{project_id:'p',customer_id:'c'}]
  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/:pathMatch(.*)*',component:{render:()=>h('div')}}]});await router.push(path);await router.isReady()
  const app=createSSRApp(App);app.use(pinia);app.use(router);app.use(ElementPlus);app.provide(ID_INJECTION_KEY,{prefix:4010,current:0});app.provide(ZINDEX_INJECTION_KEY,{current:0});return renderToString(app)
 }
@@ -23,7 +23,7 @@ describe('小团队工作台可操作入口',()=>{
   expect(html).toContain('我提出或负责')
   expect(html).toContain('我验收')
   expect(html).not.toContain('组织概览')
-  expect(html).toContain('智能订阅')
+  expect(html).toContain('插件与订阅')
   expect(html).toContain('打开导航')
  })
  it('管理员工作台首屏先于完整统计，系统设置链接能直接打开本人工作区',async()=>{
@@ -35,6 +35,14 @@ describe('小团队工作台可操作入口',()=>{
   expect(html).toContain('最近更新')
   for(const label of ['最近待办','今天先看这些','待处理类型','运行提醒','完整统计与趋势'])expect(html).not.toContain(label)
   const workspace=await render('/settings?tab=workspace','member')
-  expect(workspace).toContain('查看智能订阅')
+  expect(workspace).toContain('查看任务订阅')
  })
+})
+
+it.each([['/automation','任务订阅'],['/automation?relay=1','Codex 自动接力'],['/feature-01','插件与设备']])('%s 只有一个当前页，接力页面不放无效的项目筛选',async(path,label)=>{
+ const html=await render(path,'member')
+ const links=html.match(/<nav class="workspace-links".*?<\/nav>/)?.[0]||''
+ expect(links.match(/aria-current="page"/g)).toHaveLength(1)
+ expect(links).toMatch(new RegExp('aria-current="page"[^>]*>'+label+'<'))
+ if(path.includes('relay'))expect(html).not.toContain('page-controls')
 })

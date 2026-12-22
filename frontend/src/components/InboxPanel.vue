@@ -45,12 +45,15 @@ async function load(more=false,keepPage=false){
   throw e
  }
 }
-async function refresh(){
- prefs.value=undefined;tasks.value=[]
- await load()
- if(props.viewer)return
- const data=await request('/preferences')
- channels.value=data.channels;prefs.value=data.prefs;tasks.value=data.tasks
+const {busy:loadingPrefs,error:prefsError,run:loadPrefs}=useAction()
+function togglePreferences(open:boolean){
+ if(!open||prefs.value||props.viewer)return
+ return loadPrefs(async()=>{
+  const data=await request('/preferences')
+  channels.value=data.channels
+  prefs.value=data.prefs
+  tasks.value=data.tasks
+ })
 }
 function act(id:string,action:string){
  if(props.viewer){
@@ -66,7 +69,7 @@ function act(id:string,action:string){
    const result=await request('/notifications','POST',{id,action})
    if(action==='open'){await router.push(result.url);return}
   }catch(e){
-   await refresh()
+   await load()
    if((e as {code?:string}).code==='STALE_NOTIFICATION')
     throw Error(l('这条消息已失效，列表已更新。','This message is no longer current. The list has been refreshed.'))
    throw e
@@ -76,18 +79,18 @@ function act(id:string,action:string){
 }
 function save(){
  if(props.viewer)return
- run(async()=>{await request('/preferences','PUT',prefs.value);await refresh();saved.value=true})
+ run(async()=>{await request('/preferences','PUT',prefs.value);await load();saved.value=true})
 }
-onMounted(()=>run(refresh))
+onMounted(()=>run(()=>load()))
 </script>
 <template>
  <div class="module03">
   <div class="controls">
    <select v-model="filter" :disabled="busy" :aria-label="l('分类','Category')" @change="run(()=>load())">
-    <option v-for="(name,id) in kinds" :key="id" :value="id">{{name}}</option>
+    <option v-for="(name,id) in kinds" :key="id" :value="id">{{name}}{{filter==='all'&&summary?.by_kind[id]?' · '+summary.by_kind[id]:''}}</option>
    </select>
    <span aria-live="polite" class="counts"><template v-if="summary">{{summary.tasks}} {{l('个任务',summary.tasks===1?'task':'tasks')}} · </template>{{total}} {{l('条消息',total===1?'message':'messages')}}<template v-if="summary"> · {{summary.unread}} {{l('条未读','unread')}}</template></span>
-   <button :disabled="busy" @click="run(refresh)">{{l('刷新','Refresh')}}</button>
+   <button :disabled="busy" @click="run(()=>load())">{{l('刷新','Refresh')}}</button>
   </div>
   <p v-if="error" role="alert">{{error}}</p>
   <p v-else-if="!busy&&!items.length">{{l('当前分类没有消息','No messages in this view')}}</p>
@@ -116,16 +119,11 @@ onMounted(()=>run(refresh))
    </ul>
   </article>
   <button v-if="cursor" :disabled="busy" @click="run(()=>load(true))">{{l('加载更多','Load more')}}</button>
-  <details v-if="summary&&total">
-   <summary>{{l('按类型查看','Browse by category')}}</summary>
-   <div class="controls">
-    <button v-for="(count,kind) in summary.by_kind" :key="kind" :disabled="busy||filter==='later'"
-            @click="filter=String(kind);run(()=>load())">{{kinds[kind]}} · {{count}}</button>
-   </div>
-  </details>
-  <details v-if="!viewer&&prefs">
+  <details v-if="!viewer" @toggle="togglePreferences(($event.target as HTMLDetailsElement).open)">
    <summary>{{l('关注与免打扰','Following and quiet hours')}}</summary>
-   <div class="controls" @change="saved=false">
+   <p v-if="prefsError" role="alert">{{prefsError}}</p>
+   <p v-else-if="loadingPrefs" role="status">{{l('加载中…','Loading…')}}</p>
+   <div v-else-if="prefs" class="controls" @change="saved=false">
     <label><input v-model="prefs.push" type="checkbox">{{l('允许规则发送企业摘要','Allow channel digests')}}</label>
     <label v-for="c in channels" :key="c"><input v-model="prefs.muted" type="checkbox" :value="c">{{l('停用','Mute')}} {{messageTerm(c)}}</label>
     <label>{{l('免打扰开始（北京时间）','Quiet from (Beijing)')}}<input v-model.number="prefs.quiet_start" type="number" min="0" max="23"></label>

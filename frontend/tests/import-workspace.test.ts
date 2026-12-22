@@ -41,7 +41,7 @@ describe('导入草稿应用模板',()=>{
 
 describe('登录和退出时的请求隔离',()=>{
  beforeEach(()=>{setActivePinia(createPinia());vi.restoreAllMocks()})
- it('初始化已含完整成员与项目关联时，刷新只补读本人工作区',async()=>{
+ it('初始化只读授权范围，不预取本人本地目录',async()=>{
   const data={user:{id:'u'},projects:[{id:'one',created_at:'2026-12-14',members:[],team_ids:[],customer_links:[]}],teams:[{id:'t',members:[]}]}
   const seen:string[]=[]
   vi.spyOn(globalThis,'fetch').mockImplementation(async path=>{
@@ -50,7 +50,7 @@ describe('登录和退出时的请求隔离',()=>{
   })
   const store=useWorkspace()
   await store.refresh()
-  expect(seen).toEqual(['/api/v1/bootstrap','/api/v1/workspaces'])
+  expect(seen).toEqual(['/api/v1/bootstrap'])
   expect(store.projects).toEqual(data.projects)
   expect(store.teams).toEqual(data.teams)
  })
@@ -67,19 +67,18 @@ describe('登录和退出时的请求隔离',()=>{
   expect(store.user).toBeNull()
   expect(store.users).toEqual([])
  })
- it('新账号的范围加载完成前不挂载业务页，失败时不沿用原工作区',async()=>{
+ it('新账号的范围加载完成前不挂载业务页，不缓存本人目录',async()=>{
   const store=useWorkspace()
-  store.ready=true;store.workspaces=[{id:'private'}];store.projectId='old'
+  store.ready=true;store.projectId='old'
   let mounted=false
   vi.spyOn(globalThis,'fetch').mockImplementation(async path=>{
     if(String(path).endsWith('/bootstrap'))mounted=!!store.user&&store.ready
-    if(String(path).endsWith('/workspaces'))return new Response('',{status:503})
     return new Response(JSON.stringify(String(path).endsWith('/login')||String(path).endsWith('/bootstrap')?{user:{id:'new'}}:[]))
   })
   await store.login('new','temporary')
   expect(mounted).toBe(false)
   expect(store.user?.id).toBe('new')
-  expect(store.workspaces).toEqual([])
+  expect(store.$state).not.toHaveProperty('workspaces')
   expect(store.projectId).toBe('')
  })
 })

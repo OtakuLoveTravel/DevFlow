@@ -81,12 +81,15 @@ Use the web app for project administration, assignment and acceptance. The deskt
 
 | Goal | What to do |
 | --- | --- |
-| Check assigned work | Open **Agent subscriptions → Plugins & devices**. Pair the client with read access and verify which projects it can see. |
+| Check assigned work | Open **Plugins & subscriptions → Plugins & devices**. Pair the client with read access and verify which projects it can see. |
 | Prepare tasks | Grant draft access if needed. Review suggestions, owners and acceptance criteria before publishing. |
-| Run an authorized task | Check the subscription scope, execution environment and working directory. Confirm that the task is eligible for that device. |
+| Set up scheduled pickup | Under **Task subscriptions**, check task approval, the local directory and a separate personal credential. Open **Subscription settings**, acknowledge the first scan and copy the instructions into your client. |
+| Continue one task in Codex | Give the task number in the project chat. Open **Codex handoff** to review the device, time limit and handoff count before approving. |
 | Continue in another session | Record the branch, commit, tests and remaining work. Confirm the previous executor stopped, then verify the receiving workspace. |
 
-![A member’s task subscriptions with assigned work, client activity and available actions](docs/assets/ui/subscription-en-fa0080b1be.png)
+The subscription and plugin screenshots below show an earlier version. In the current interface, open **Plugins & subscriptions** and select the tab listed above.
+
+![Earlier member view with assigned work, client activity and available actions](docs/assets/ui/subscription-en-fa0080b1be.png)
 
 Under **Tasks → Execution**, select **Needs attention only** to find blocked, paused or returned tasks, pending handoffs and execution issues. If a device goes offline, inspect the last reported step and confirm whether the process is still running. **A handoff record does not transfer uncommitted local files.**
 
@@ -94,7 +97,7 @@ Under **Tasks → Execution**, select **Needs attention only** to find blocked, 
 
 Codex, Claude Desktop, CodeBuddy IDE and CodeBuddy Code CLI have separate setup paths. Cursor support is experimental. Available actions depend on the client and permissions. Planning, rule-based task capture, human review and standard reports work without an AI model.
 
-[Plugin screen](docs/assets/ui/plugins-en-37021e33a0.png) · [Client setup](docs/agent-plugins.md) · [Task subscriptions](docs/agent-subscription.md) · [Recorded Codex handoff](docs/parallel/codex-native.md)
+[Earlier plugin screen](docs/assets/ui/plugins-en-37021e33a0.png) · [Client setup](docs/agent-plugins.md) · [Task subscriptions](docs/agent-subscription.md) · [Recorded Codex handoff](docs/parallel/codex-native.md)
 
 ## Check a report
 

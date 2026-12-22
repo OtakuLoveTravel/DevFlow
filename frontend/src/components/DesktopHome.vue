@@ -48,7 +48,9 @@ const recent=computed(()=>{
  return relays.value.filter(row=>(!store.projectId||row.project_id===store.projectId)&&
    (!pageOnly.value||listed.has(row.task_id))).slice(0,5)
 })
-const eligible=computed(()=>work.value?.items?.some((row:Row)=>row.codex_prompt_available&&!row.relay&&relayPrompt(row.number)))
+const showGuide=computed(()=>writable.value&&store.projects.length>0&&plan.value&&!plan.value.purpose&&!plan.value.active_count&&
+ !plan.value.focus?.length&&work.value?.items.length===0&&review.value?.items.length===0)
+const showRelayPanel=computed(()=>writable.value&&(relayFailed.value||recent.value.length>0))
 async function refresh(){
  if((document.hidden&&work.value)||busy.value)return
  busy.value=true
@@ -107,8 +109,9 @@ async function copy(row:Row){
   <div class="desk-tools">
    <strong>{{moment}}</strong>
    <RouterLink v-if="writable" to="/feature-02?note=1">{{t('记一件事')}}</RouterLink>
-   <RouterLink v-if="writable&&plan&&!plan.purpose" to="/feature-02?guide=1">{{t('首次使用')}}</RouterLink>
-   <span v-if="store.projectId||store.customerId||store.teamId">{{t('仅显示筛选范围内的任务')}}</span>
+   <RouterLink v-if="showGuide" to="/feature-02?guide=1">{{t('首次使用')}}</RouterLink>
+   <RouterLink v-if="writable&&!showRelayPanel" to="/automation?relay=1">{{t('自动接力')}}</RouterLink>
+   <span v-if="scoped">{{t('仅显示筛选范围内的任务')}}</span>
    <button class="refresh" :disabled="busy" :aria-label="t('刷新工作台')" @click="refresh">
     <el-icon :class="{'is-loading':busy&&!work}"><Refresh/></el-icon>{{t('刷新')}}
    </button>
@@ -150,8 +153,8 @@ async function copy(row:Row){
        {{deadline(row)}}<time v-if="row.due_date" :datetime="row.due_date">{{row.due_date}}</time>
       </div>
       <div class="actions">
-       <RouterLink v-if="reviewMode" :to="deliveryPath(row)">{{row.delivery_id?t('查看交付'):t('查看任务')}}</RouterLink>
-       <RouterLink v-else-if="row.status==='todo'&&!row.relay" :to="detailPath(row.id)">{{t('查看任务')}}</RouterLink>
+       <RouterLink v-if="reviewMode||row.status==='pending_review'" :to="deliveryPath(row)">{{row.delivery_id?t('查看交付'):t('查看任务')}}</RouterLink>
+       <RouterLink v-else-if="['todo','paused'].includes(row.status)&&!row.relay" :to="detailPath(row.id)">{{t('查看任务')}}</RouterLink>
        <RouterLink v-else :to="'/office?task='+row.id">{{t('查看进度')}}</RouterLink>
        <button v-if="writable&&!reviewMode&&row.codex_prompt_available&&!row.relay&&relayPrompt(row.number)"
         :title="t('复制接力提示词')" :aria-label="t('复制接力提示词')+' '+row.number" @click="copy(row)">
@@ -161,16 +164,12 @@ async function copy(row:Row){
      </article>
     </div>
    </section>
-   <aside v-if="writable">
+   <aside v-if="showRelayPanel">
     <header>
      <h2>{{pageOnly?t('本页任务的接力'):t('最近接力')}}</h2>
      <RouterLink to="/automation?relay=1">{{t('自动接力')}} <el-icon><ArrowRight/></el-icon></RouterLink>
     </header>
     <p v-if="relayFailed" role="alert">{{t('暂时无法读取接力记录，请刷新重试。')}}</p>
-    <p v-else-if="!recent.length&&!!work&&!error" class="empty">
-     {{eligible?t('在待办中复制接力提示词，粘贴到 Codex 开始。'):t('暂无接力记录')}}
-     <RouterLink v-if="!eligible" to="/automation?relay=1&guide=1">{{t('如何开始接力')}}</RouterLink>
-    </p>
     <article v-for="r in recent" :key="r.relay_id" class="recent">
      <small>{{r.number}} · {{relayLabel(relayPhase(r),r.task_status)}}</small>
      <RouterLink :to="'/office?task='+r.task_id" class="subject">{{r.title}}</RouterLink>

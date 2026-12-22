@@ -7,7 +7,7 @@ import {useWorkspace} from '../stores/workspace'
 
 const store=useWorkspace()
 const pending=ref<''|'email'|'code'|'password'>('')
-const email=ref(''),token=ref(''),requested=ref('')
+const email=ref(store.user?.email_verified?'':store.user?.email||''),token=ref(''),requested=ref('')
 const password=reactive({current:'',next:'',confirm:''})
 async function request(){
  if(pending.value)return
@@ -53,18 +53,17 @@ async function changePassword(){
 <template>
  <div class="account-body">
   <section>
-   <h3>{{ t('我的账号') }}</h3>
    <el-descriptions :column="1" border>
     <el-descriptions-item :label="t('姓名')">{{store.user?.name}}</el-descriptions-item>
-    <el-descriptions-item :label="t('用户名')">{{store.user?.username||'—'}}</el-descriptions-item>
+    <el-descriptions-item v-if="store.user?.username" :label="t('用户名')">{{store.user.username}}</el-descriptions-item>
     <el-descriptions-item :label="t('邮箱')">
      {{store.user?.email||t('未绑定')}}
      <el-tag v-if="store.user?.email" :type="store.user?.email_verified?'success':'warning'">{{store.user?.email_verified?t('已验证'):t('未验证')}}</el-tag>
     </el-descriptions-item>
    </el-descriptions>
   </section>
-  <section>
-   <h3>{{ t('绑定本人邮箱') }}</h3>
+  <details :open="!store.user?.email_verified">
+   <summary>{{store.user?.email_verified?t('更换邮箱'):t('绑定本人邮箱')}}</summary>
    <p>{{ t('验证后，这个邮箱可接收任务通知和你订阅的报告。') }}</p>
    <el-form label-position="top" :disabled="!!pending" @submit.prevent="confirm" :aria-label="t('绑定本人邮箱')">
     <el-form-item :label="t('待绑定邮箱')">
@@ -81,9 +80,9 @@ async function changePassword(){
     </el-form-item>
     <p v-if="requested" role="status">{{ t('验证码已发送至') }} {{requested}}{{ t('。请使用该邮箱收到的验证码。') }}</p>
    </el-form>
-  </section>
-  <section>
-   <h3>{{ t('修改登录密码') }}</h3>
+  </details>
+  <details>
+   <summary>{{ t('修改登录密码') }}</summary>
    <el-form label-position="top" :disabled="!!pending" @submit.prevent="changePassword">
     <div class="form-grid three">
      <el-form-item :label="t('当前密码')"><el-input v-model="password.current" type="password" show-password autocomplete="current-password"/></el-form-item>
@@ -92,14 +91,14 @@ async function changePassword(){
     </div>
     <el-button native-type="submit" :loading="pending==='password'">{{ t('修改密码') }}</el-button>
    </el-form>
-  </section>
+  </details>
  </div>
 </template>
 
 <style scoped>
 .account-body{max-width:960px;padding:3px 0 12px;overflow-wrap:anywhere}
-.account-body section+section{border-top:1px solid #e6ede8;margin-top:14px;padding-top:12px}
-.account-body h3{font-size:15px;margin:0 0 10px;color:#223d35}
+.account-body details{border-top:1px solid #e6ede8;margin-top:14px;padding-top:12px}
+.account-body summary{cursor:pointer;font-size:15px;font-weight:600;margin:0 0 12px;color:#223d35}
 .account-body p{color:#64766e;font-size:13px;margin:-6px 0 16px;line-height:1.55}
 .account-body :deep(.el-descriptions__label){width:120px}
 .account-body :deep(.el-descriptions__content){word-break:break-word}

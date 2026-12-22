@@ -34,6 +34,11 @@ function expectOnlyEmpty(html:string){
 }
 
 describe('任务中心的空结果与可执行操作',()=>{
+ it.each([true,false])('无授权项目时没有空记录循环或重复建单入口，个人视图 %s',async mine=>{
+  const {html}=await renderPanel(s=>{s.store.projects=[]},mine)
+  expect(html).toContain('联系项目负责人')
+  expect(html).not.toMatch(/查看全部记录|创建第一项任务|筛选与排序/)
+ })
  it('暂停无匹配时只显示一处空状态，清空任务筛选保留顶部项目和客户',async()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>new Response('[]')))
   const {html,state,store}=await renderPanel(s=>{
@@ -136,14 +141,108 @@ describe('任务中心的空结果与可执行操作',()=>{
  })
 })
 
-describe('常驻任务搜索栏',()=>{
- it.each([false,true])('搜索和筛选在首屏同一栏展示，个人视图 %s',async mine=>{
-  const {html}=await renderPanel(s=>{s.sortField.value='due_date'},mine)
-  const bar=html.split('role="search"')[1].split('task-scope-controls')[0]
-  for(const label of ['搜索标题或编号','任务状态','全部类型','全部团队','执行人筛选','任务排序字段','任务排序方向']){
-   expect(bar).toContain(label)
+describe('任务日期筛选',()=>{
+ it('已完成列表清空日期保留原来的范围和任务，不请求待办，不提示 AI 未确认',async()=>{
+  const fetch=vi.fn(async()=>new Response('[]'))
+  vi.stubGlobal('fetch',fetch)
+  const {state:s,html}=await renderPanel(s=>{
+   s.setMineView('completed')
+   s.showFilters.value=true
+   s.rows.value=[{id:'done',status:'accepted',title:'上月任务',accepted_at:'2026-11-15',due_date:'2026-11-17'}]
+   s.applyDates('month','2026-12-17')
+  },true)
+  expect(html).toContain('没有符合筛选条件的任务')
+  await s.emptyState.value.action.run()
+  expect(s.mineView.value).toBe('completed')
+  expect(s.dateField.value).toBe('completed_at')
+  expect(s.filteredRows.value.map((r:any)=>r.id)).toEqual(['done'])
+  expect(s.quickOptions.value.map((r:any)=>r.key)).toEqual(['all'])
+  expect(fetch).not.toHaveBeenCalled()
+ })
+ it('仅在可以操作时展示待确认执行的快捷筛选',async()=>{
+  const {state:s}=await renderPanel(s=>{
+   s.showFilters.value=true
+   s.rows.value=[
+    {id:'a',status:'todo',allowed_actions:['set_ai_execution']},
+    {id:'b',status:'todo',allowed_actions:[]},
+    {id:'c',status:'accepted'},
+    {id:'d',status:'todo',execution_mode:'remote',allowed_actions:['set_ai_execution']}]
+  })
+  expect(s.quickOptions.value.find((r:any)=>r.key==='ai_unconfirmed')?.count).toBe(1)
+  s.rows.value=s.rows.value.slice(0,1)
+  expect(s.quickOptions.value.some((r:any)=>r.key==='ai_unconfirmed')).toBe(false)
+ })
+ it.each([false,true])('筛选范围包含首尾两天，并与项目、团队、快捷计数、导出勾选一致，个人视图 %s',async mine=>{
+  const {state,html}=await renderPanel(s=>{
+   s.showFilters.value=true
+   s.rows.value=[
+    {id:'a',project_id:'project',owner_team_id:'t',status:'todo',created_at:'2026-06-30T16:00:00Z'},
+    {id:'b',project_id:'project',owner_team_id:'t',status:'todo',created_at:'2026-07-02T15:59:59Z'},
+    {id:'c',project_id:'project',owner_team_id:'t',status:'todo',created_at:'2026-07-02T16:00:00Z'},
+    {id:'d',project_id:'project',owner_team_id:'other',status:'todo',created_at:'2026-07-01'},
+    {id:'e',project_id:'project',owner_team_id:'t',status:'todo'}]
+   s.filters.value.team_id='t'
+   s.dateField.value='created_at'
+   s.dateStart.value='2026-07-01'
+   s.dateEnd.value='2026-07-02'
+  },mine)
+  expect(html).toMatch(/时间字段/)
+  expect(html).toMatch(/开始日期/)
+  expect(html).toMatch(/结束日期/)
+  expect(state.filteredRows.value.map((row:any)=>row.id).sort()).toEqual(['a','b'])
+  expect(state.quickOptions.value[0].count).toBe(2)
+  expect(state.activeCriteria.value.join(' ')).toContain('创建时间 2026-07-01 – 2026-07-02')
+  state.clearDates()
+  expect(state.filteredRows.value).toHaveLength(4)
+ })
+ it('范围支持只选开始或结束日期、切换送验与完成时间、跨月和按本周筛选',async()=>{
+  const {state:s}=await renderPanel()
+  s.rows.value=[{id:'a',status:'accepted',due_date:'2026-11-30',latest_delivery_at:'2026-11-25T23:00:00Z',completed_at:'2026-12-02'},
+   {id:'b',status:'in_progress',due_date:'2026-12-04',updated_at:'2026-12-06T15:59:59Z'},
+   {id:'c',status:'accepted',accepted_at:'2026-12-06T16:00:00Z'}]
+  const ids=()=>s.filteredRows.value.map((r:any)=>r.id).sort()
+  s.dateEnd.value='2026-11-30'
+  expect(ids()).toEqual(['a'])
+  s.dateStart.value='2026-12-01'
+  expect(ids()).toEqual([])
+  s.dateEnd.value=''
+  expect(ids()).toEqual(['b'])
+  s.applyDates('week','2026-12-03')
+  expect(ids()).toEqual(['a','b'])
+  s.dateField.value='updated_at'
+  expect(ids()).toEqual(['b'])
+  s.dateField.value='completed_at'
+  expect(ids()).toEqual(['a'])
+  s.applyDates('month','2026-12-09')
+  expect(ids()).toEqual(['a','c'])
+  s.dateField.value='latest_delivery_at'
+  expect(ids()).toEqual([])
+  s.applyDates('today','2026-11-26')
+  expect(ids()).toEqual(['a'])
+ })
+})
+
+describe('任务搜索与按需筛选',()=>{
+ it.each([false,true])('默认保留搜索、常用状态和范围，开关内仍有完整筛选，个人视图 %s',async mine=>{
+  const {html}=await renderPanel(s=>{
+   s.rows.value=[{id:'a',status:'todo',title:'示例',assignee_id:'member'}]
+  },mine)
+  expect(html).toContain('搜索标题或编号')
+  expect(html).toContain('aria-controls="task-filters"')
+  expect(html).not.toMatch(/草稿仅保存|平铺行内操作|显示全部列|清除筛选|AI未确认|待我验收 0|执行人筛选/)
+  const expanded=await renderPanel(s=>{s.showFilters.value=true;s.sortField.value='due_date'},mine)
+  for(const label of ['任务状态','全部类型','全部团队','执行人筛选','任务排序字段','任务排序方向','显示全部列']){
+   expect(expanded.html).toContain(label)
   }
-  expect(bar).not.toContain('task-extra')
-  expect(bar.includes('待认领')).toBe(!mine)
+  expect(expanded.html.includes('待认领')).toBe(!mine)
+ })
+ it('待认领与数量使用同一组数据，收起筛选后仍能看见生效条件并清空',async()=>{
+  const {html,state}=await renderPanel(s=>{
+    s.unassigned.value=true
+    s.rows.value=[{id:'1',title:'未领',status:'todo'},{id:'2',title:'已领',status:'todo',assignee_id:'member'}]
+  })
+  expect(unref(state.quickOptions).find((q:any)=>q.key==='all').count).toBe(1)
+  expect(html).toContain('待认领')
+  expect(html).toContain('清除筛选')
  })
 })

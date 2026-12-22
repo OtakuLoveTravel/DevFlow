@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {fmtDate} from '../domain'
+import DeviceManager from './DeviceManager.vue'
 import FeatureWorkspace from './FeatureWorkspace.vue'
 import {computed, ref, watch} from 'vue'
 import {api} from '../api/client'
@@ -13,18 +14,11 @@ type DesktopRelease = {filename:string; version:string; arch:'x64'|'arm64'; size
 type Pair = {credential_id:string; project_id:string}
 type Option = Pair & {name:string; project:string}
 type Subscription = Pair & {id:string; created_at:string}
-type Device = {id:string; name:string; version:string; online:boolean; revoked:boolean; paused:boolean; capabilities:string[]; last_seen_at:string}
 const store = useWorkspace()
 const user = () => store.user?.id
 const en = computed(() => locale.value === 'en-US')
 const {value:info, error, refresh} = useAutomationData<{options:Option[]; subscriptions:Subscription[]; desktop_releases?:DesktopRelease[]}>(()=>'/integrations', user)
 const readOnly=computed(()=>!store.user?.id||store.user.role==='viewer')
-const devices = useAutomationData<{devices:Device[]}>(()=>readOnly.value?'':'/devices', user)
-function capability(code:string){
-  if(code==='workbench')return en.value?'Workbench':'工作台查询'
-  if(code==='execute')return en.value?'Task execution':'任务执行'
-  return code
-}
 const busy = ref(false)
 const message = ref('')
 const choice = ref<Option>()
@@ -39,13 +33,13 @@ function title(sub:Subscription){
   return option ? option.name+' / '+option.project : en.value?'Access unavailable':'授权不可用'
 }
 async function change(path:string, method:string, body?:Pair){
-  if(busy.value||readOnly.value&&path.startsWith('/devices/'))return
+  if(busy.value)return
   const owner=user()
   busy.value=true
   message.value=''
   try {
     await api(path,method,body)
-    if(owner===user())await Promise.all([refresh(),devices.refresh()])
+    if(owner===user())await refresh()
   } catch(e) {
     if(owner===user())message.value=(e as Error).message
   } finally {busy.value=false}
@@ -58,24 +52,15 @@ function remove(sub:Subscription){
   if(window.confirm(en.value?'Delete the subscription and receipts?':'删除该订阅及其确认记录？'))
     void change('/integrations/'+encodeURIComponent(sub.id),'DELETE')
 }
-function disconnect(d:Device){
-  if(readOnly.value)return
-  if(window.confirm(en.value?'Revoke this credential and stop its active leases?':'确认吊销此设备凭证并停止其有效租约？'))
-    void change('/devices/'+encodeURIComponent(d.id)+'/disconnect','POST')
-}
 </script>
 
 <template>
 <FeatureWorkspace :page="1" :show-guide="!readOnly">
 
 <main class="connections">
-  <header>
+  <header v-if="!readOnly||(!desktop&&info?.desktop_releases?.length)">
     <h2 v-if="!readOnly">{{en?'Install a plugin':'安装插件'}}</h2>
-    <span v-if="!readOnly">{{en?'Select your app, then verify the source before connecting.':'选择你用的软件，安装前核对插件来源。'}}</span>
-    <div class="actions">
-      <button v-if="!desktop&&info?.desktop_releases?.length" :aria-expanded="downloads" @click="downloads=!downloads">{{en?'Download desktop app':'下载桌面端'}}</button>
-      <button v-if="!readOnly" :disabled="busy" @click="refresh(); devices.refresh()">{{en?'Refresh status':'刷新状态'}}</button>
-    </div>
+    <button v-if="!desktop&&info?.desktop_releases?.length" :aria-expanded="downloads" @click="downloads=!downloads">{{en?'Download desktop app':'下载桌面端'}}</button>
   </header>
   <section class="downloads" v-if="!desktop&&downloads&&info?.desktop_releases?.length">
     <h2>{{en?'Desktop apps':'桌面客户端下载'}}</h2>
@@ -92,30 +77,25 @@ function disconnect(d:Device){
     </article>
     <p>{{en?'Windows · Unsigned internal build. Requires Microsoft Edge WebView2 Runtime.':'Windows 内部试用包未签名，需要 Microsoft Edge WebView2 运行时。'}}</p>
   </section>
-  <nav v-if="!readOnly">
+  <p v-if="!readOnly">{{en?'To use DevFlow in a chat, install the plugin and pair your device. For scheduled pickup, go to ':'在对话里查任务，安装插件并配对即可。要定时领取任务，请到'}} <RouterLink to="/automation">{{en?'Task subscriptions':'任务订阅'}}</RouterLink>{{en?'.':'。'}}</p>
+  <nav v-if="!readOnly" :aria-label="en?'Install a plugin':'安装插件'">
     <RouterLink v-for="(label,id) in pluginNames" :key="id" :to="{path:'/automation',query:{install:id}}">
-      {{label}} <small v-if="id==='cursor'">{{en?'Experimental':'试验'}}</small> ↗
+      {{label}} <small v-if="id==='cursor'">{{en?'Experimental':'试验'}}</small>
     </RouterLink>
   </nav>
-  <p v-if="message||error||devices.error.value" role="alert">{{message||error||devices.error.value}}</p>
+  <p v-if="message||error" role="alert">{{message||error}}</p>
   <section>
-    <h2>{{en?'My devices':'我的设备'}}</h2>
+    <h2 v-if="readOnly">{{en?'My devices':'我的设备'}}</h2>
     <p v-if="readOnly">{{en?'With read-only access, you cannot connect plugins or manage devices. Contact your administrator if you need access.':'只读账号无法连接插件或管理设备。如需使用，请联系管理员。'}}</p>
     <template v-else>
-    <p v-if="devices.value.value && !devices.value.value.devices.length">{{en?'No connected devices yet.':'暂无已连接的设备。'}}</p>
-    <article v-for="d in devices.value.value?.devices" :key="d.id">
-      <div><strong>{{d.name}}</strong> <small>{{en?'Last reported version':'最近上报版本'}} · {{d.version||'—'}}</small>
-        <p>{{d.revoked?(en?'Revoked':'已撤销'):d.paused?(en?'Paused':'已暂停'):d.online?(en?'Online':'在线'):(en?'No recent activity':'最近未连接')}} · {{d.capabilities.map(capability).join(' / ')}}</p>
-        <small>{{fmtDate(d.last_seen_at)}}</small>
-      </div>
-      <button v-if="!d.revoked" :disabled="busy" @click="disconnect(d)">{{en?'Disconnect':'断开设备'}}</button>
-    </article>
-    <details><summary>{{en?'Reconnect or uninstall':'重连和卸载'}}</summary>
-    <p>{{en?'To reconnect, ask the app to connect to DevFlow. To uninstall, disconnect here first and then remove the DevFlow plugin in that app.':'要重新连接，请在对应软件的对话里说“连接 DevFlow”。要卸载，先在这里断开设备，再到对应软件里移除 DevFlow 插件。'}}</p></details>
+      <DeviceManager embedded @changed="refresh"/>
+      <details><summary>{{en?'Reconnect or uninstall':'重连和卸载'}}</summary>
+      <p>{{en?'To reconnect, ask the app to connect to DevFlow. To uninstall, disconnect here first and then remove the DevFlow plugin in that app.':'要重新连接，请在对应软件的对话里说“连接 DevFlow”。要卸载，先在这里断开设备，再到对应软件里移除 DevFlow 插件。'}}</p></details>
     </template>
   </section>
   <details v-if="!readOnly||info?.subscriptions.length" class="external-apps">
-    <summary>{{en?'External integrations':'外部系统订阅'}} · v1</summary>
+    <summary>{{en?'External integrations':'外部系统订阅'}}</summary>
+    <button type="button" :disabled="busy" @click="refresh">{{en?'Refresh subscriptions':'刷新订阅'}}</button>
     <details><summary>{{en?'Integration instructions':'外部系统接入说明'}}</summary>
     <p>{{en?'Use an independent read credential. Pull new events with Bearer authentication and acknowledge each after processing. Never copy plugin keys.':'使用独立读取凭证，通过 Bearer 认证拉取订阅后的事件，处理成功再逐条确认。不要复制插件密钥。'}}</p></details>
     <form v-if="!readOnly&&available.length" @submit.prevent="subscribe">
@@ -136,7 +116,7 @@ function disconnect(d:Device){
     </article>
   </details>
   <footer v-if="!readOnly" class="actions">
-    <RouterLink to="/automation">{{en?'Manage credentials and approvals':'管理凭证与授权'}}</RouterLink>
+    <RouterLink to="/settings?tab=mcp">{{en?'Manage credentials and approvals':'管理凭证与授权'}}</RouterLink>
     <a :href="'/api/v1/integrations/help?lang='+locale">{{en?'Help and feedback':'帮助与反馈'}}</a>
   </footer>
 </main>
@@ -148,7 +128,7 @@ function disconnect(d:Device){
 .downloads small{margin-left:12px}
 header,nav,article,form,.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 header,article{justify-content:space-between}
-header span{color:var(--muted);font-size:13px}
+header h2{font-size:16px;font-weight:600;margin:0}
 nav{margin:10px 0 14px}
 p,details{margin:6px 0;color:var(--muted);font-size:13px}
 summary,a{cursor:pointer;color:var(--accent)}

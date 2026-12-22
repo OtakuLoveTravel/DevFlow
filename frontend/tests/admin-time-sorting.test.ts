@@ -6,7 +6,6 @@ import DeploymentsPanel from '../src/components/DeploymentsPanel.vue'
 import ImportsPanel from '../src/components/ImportsPanel.vue'
 import OrganizationPanel from '../src/components/OrganizationPanel.vue'
 import SettingsPanel from '../src/components/SettingsPanel.vue'
-import TaskDetail from '../src/components/TaskDetail.vue'
 
 vi.mock('element-plus',()=>({ElMessage:{error:vi.fn(),warning:vi.fn(),success:vi.fn()},ElMessageBox:{}}))
 vi.mock('vue-router',()=>({useRoute:()=>({params:{}}),useRouter:()=>({push:vi.fn()})}))
@@ -32,7 +31,7 @@ const ids=(rows:{id:string}[])=>rows.map(row=>row.id)
 beforeEach(()=>vi.stubGlobal('fetch',vi.fn(async()=>new Response('[]'))))
 afterEach(()=>vi.unstubAllGlobals())
 
-describe('管理页面和工时表的时间排序',()=>{
+describe('管理页面的时间排序',()=>{
  it('项目默认最新在前，在分页前按创建时间排列，历史项目按原入库顺序倒排',async()=>{
   const {state,store,app}=await mount(OrganizationPanel)
   const current=Array.from({length:23},(_,i)=>({
@@ -104,11 +103,8 @@ describe('管理页面和工时表的时间排序',()=>{
   expect(state.batchRows[0].id).toBe('0')
   app.unmount()
  })
- it('组织容量按分钟比较，里程碑、可用性切换时排序复位，起止日期独立排序',async()=>{
+ it('里程碑、可用性切换时排序复位，起止日期独立排序',async()=>{
   const {state,store,app}=await mount(OrganizationPanel)
-  store.users=[{id:'a',weekly_capacity:1200},{id:'b',weekly_capacity:600}]
-  state.onSortChange({prop:'weekly_capacity',order:'ascending'})
-  expect(ids(state.pagedRows)).toEqual(['b','a'])
   store.milestones=[{id:'a',due_date:null},{id:'b',due_date:'2026-12-12'}]
   state.tab='milestones'
   await nextTick()
@@ -133,16 +129,6 @@ describe('管理页面和工时表的时间排序',()=>{
   state.onCredentialSortChange({prop:'expires_at',order:'descending'})
   expect(ids(state.credentialRows)).toEqual(['late','early','forever'])
   expect(state.credentialSort.prop).toBe('expires_at')
-  app.unmount()
- })
- it('工时按实际分钟与发生日期排序，保留零工时与相同日期的原始顺序',async()=>{
-  const {state,app}=await mount(TaskDetail,{id:'task'})
-  state.logs=[{id:'a',work_date:'2026-12-13',minutes:600},{id:'b',work_date:'2026-12-14',minutes:90},{id:'c',work_date:'2026-12-13',minutes:0}]
-  state.onSortChange({prop:'minutes',order:'ascending'})
-  expect(ids(state.logRows)).toEqual(['c','b','a'])
-  state.onSortChange({prop:'work_date',order:'descending'})
-  expect(ids(state.logRows)).toEqual(['b','a','c'])
-  expect(ids(state.logs)).toEqual(['a','b','c'])
   app.unmount()
  })
 })

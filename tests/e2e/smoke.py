@@ -52,7 +52,7 @@ def run():
         admin = login(browser,'admin','Admin123!',errors)
         worker = login(browser,'alice','Member123!',errors)
         for route, heading in [('/tasks','任务中心'),('/mine','我的任务'),('/timeline','计划与甘特'),
-                               ('/reports','报告中心'),('/automation','智能订阅'),
+                               ('/reports','报告中心'),('/automation','插件与订阅'),
                                ('/organization','团队与项目'),('/settings','系统设置')]:
             admin.goto(BASE+route,wait_until='networkidle')
             expect(admin.locator('.breadcrumb b')).to_have_text(heading)
@@ -107,16 +107,8 @@ def run():
         drawer = worker.locator('.task-drawer')
         button(drawer,'开始执行').click()
         expect(button(drawer,'提交验收')).to_be_visible()
-        drawer.get_by_role('tab',name='工时 0',exact=True).click()
-        button(drawer,'登记工时').click()
-        work = worker.get_by_role('dialog',name='登记实际工时',exact=True)
-        work.get_by_text('按分钟补录',exact=True).click()
-        work.get_by_role('spinbutton').fill('30')
-        work.get_by_label('工作说明',exact=True).fill('检查导出文件')
-        button(work,'保存工时').click()
-        expect(work).to_be_hidden()
-        expect(drawer.get_by_role('tab',name='工时 1',exact=True)).to_be_visible()
-        print('已登记工时')
+        expect(drawer.get_by_role('tab', name='工时')).to_have_count(0)
+        expect(drawer).not_to_contain_text('登记工时')
         for version in (1,2):
             worker.goto(task_url,wait_until='networkidle')
             act(worker,'提交验收',lambda form: form.get_by_placeholder('请写明处理结论、实际回复和反馈记录').fill(

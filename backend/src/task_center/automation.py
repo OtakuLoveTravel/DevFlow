@@ -69,10 +69,13 @@ def _input_check(db, actor, tasks, keys):
     return lambda task, key: key.id in readers and any(visible(key, f) for f in inputs[task.id])
 
 
+def _background_credential(key: AgentCredential) -> bool:
+    # 只读配对也有 tasks:read，但不应引导用户把插件密钥用于后台订阅。
+    return not key.id.startswith(('pair_', 'oauth_')) and 'workbench:execute' not in key.scopes
+
+
 def _credential_issue(task, keys, lease, missing_input_access):
     # 整条执行链必须在同一份授权内，不合并多把 Key 的权限。
-    if not lease:
-        keys = [(key, projects) for key, projects in keys if 'workbench:execute' not in key.scopes]
     if not keys:
         return '缺少有效的本人凭证'
     eligible = [key for key, projects in keys if task.project_id in projects]
@@ -166,7 +169,7 @@ def _latest_deliveries(db, ids):
             for row in rows}
 
 
-def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id, *, stages_only=False):
+def _personal_tasks(db, actor, projects, directories, keys, background_keys, customer_id, team_id, *, stages_only=False):
     collaborations = select(TaskCollaborator.task_id).where(TaskCollaborator.user_id == actor.id)
     query = (select(Task, Customer.name).outerjoin(Customer, Customer.id == Task.customer_id)
              .where(Task.project_id.in_(projects), Task.status.in_(['todo', 'in_progress', 'paused', 'pending_review']),
@@ -179,14 +182,15 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
     tasks = {task.id: task for task, _ in rows}
     if not tasks:
         return []
-    service=TaskService(db,actor)
-    service._view_cache={**service._task_access_cache(list(tasks)), "projects":projects}
+    if not stages_only:
+        service = TaskService(db, actor)
+        service._view_cache = {**service._task_access_cache(list(tasks)), "projects": projects}
     branches = {(pid, cid) for pid, cid in db.execute(
         select(ProjectCustomer.project_id, ProjectCustomer.customer_id).where(
             ProjectCustomer.project_id.in_(projects), ProjectCustomer.git_branch != ''))}
     dependencies = set(db.scalars(select(TaskDependency.task_id).join(
         Task, Task.id == TaskDependency.depends_on_id).where(TaskDependency.task_id.in_(tasks), Task.status != 'accepted')))
-    paused_ids = [t.id for t in tasks.values() if t.status=='paused']
+    paused_ids = [] if stages_only else [t.id for t in tasks.values() if t.status == 'paused']
     pause_reasons = {}
     if paused_ids:
         for event in db.scalars(select(TaskEvent).where(TaskEvent.task_id.in_(paused_ids),TaskEvent.action=='pause')
@@ -195,9 +199,10 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
     reports = _latest_reports(db, tasks, actor.id)
     deliveries = {} if stages_only else _latest_deliveries(db, tasks)
     returns = {} if stages_only else service._delivery_summary([t.id for t in tasks.values() if t.status in ('todo','in_progress')])
-    missing_input_access = _input_check(db, actor, tasks, keys)
     active = db.scalars(select(TaskLease).where(TaskLease.task_id.in_(tasks), TaskLease.active.is_(True)))
     leases = {lease.task_id: lease for lease in active if lease_is_current(db, lease, tasks[lease.task_id])}
+    # 已有租约仍按实际领取凭证核对。尚未领取的任务只检查独立执行凭证。
+    missing_input_access = _input_check(db, actor, tasks, keys if leases else background_keys)
     # A stopped device releases its lease before the next device accepts the transfer.
     # Keep only the latest state, never the handoff evidence, user or lease identifiers.
     from task_center.execution_records import Handoff
@@ -228,8 +233,10 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
         peer = bool(lease and lease.assignee_id != actor.id)
         event = reports.get(task.id)
         configured = ((project.id, task.customer_id or '') in directories or (project.id, '') in directories)
+        own_lease = None if peer else lease
         gaps = [] if task.status == 'pending_review' else _task_gaps(
-            task, actor.id, project, configured, (project.id, task.customer_id) in branches, task.id in dependencies, keys, None if peer else lease, missing_input_access)
+            task, actor.id, project, configured, (project.id, task.customer_id) in branches,
+            task.id in dependencies, keys if own_lease else background_keys, own_lease, missing_input_access)
         phase = _phase(task, gaps, lease, peer, event)
         transfer = transfers.get(task.id)
         if transfer and phase not in ('peer','review'):
@@ -237,20 +244,25 @@ def _personal_tasks(db, actor, projects, directories, keys, customer_id, team_id
             gaps = []
         elif phase in ('claimed','running'):
             phase = relay_phases.get(task.id,phase)
-        items.append(dict(
-            id=task.id, version=task.version, number=task.number, title=task.title, type=task.type, project=project.name, project_id=project.id, customer_id=task.customer_id,
-            customer=customer_name, due_date=task.due_date, status=task.status, progress=task.progress,
-            pause_reason=pause_reasons.get(task.id,''),
+        stage = dict(
+            id=task.id, phase=phase, handoff_state=transfer, gaps=[label for _, label in gaps],
+            blocked_reason=task.blocked_reason, lease_expires_at=own_lease.expires_at if own_lease else None,
+            last_report=dict(created_at=event.created_at) if event else None)
+        items.append(stage)
+        if stages_only:
+            continue
+        if event:
+            stage['last_report'].update(action=event.action, note=event.details.get('note', ''))
+        stage.update(
+            version=task.version, number=task.number, title=task.title, type=task.type, project=project.name,
+            project_id=project.id, customer_id=task.customer_id, customer=customer_name, due_date=task.due_date,
+            status=task.status, progress=task.progress, pause_reason=pause_reasons.get(task.id, ''),
             return_reason=returns[task.id].reason if task.id in returns else '',
-            allowed_actions=service.task_actions(task, service._view_cache['collaborators'].get(task.id,[]),
-                                                 ai_execution_ready(task,actor.id) and project.status!='paused'),
-            can_edit=service.manages(task), confirmed=ai_execution_ready(task, actor.id), blocked_reason=task.blocked_reason,
-            phase=phase, handoff_state=transfer, gaps=[label for _, label in gaps],
-            remedies=[dict(action=action, label=label) for action,label in gaps],
-            lease_expires_at=lease.expires_at if lease and not peer else None,
-            last_report=dict(action=event.action, note=event.details.get('note', ''),
-                             created_at=event.created_at) if event else None,
-            delivery=deliveries.get(task.id)))
+            allowed_actions=service.task_actions(task, service._view_cache['collaborators'].get(task.id, []),
+                                                 ai_execution_ready(task, actor.id) and project.status != 'paused'),
+            can_edit=service.manages(task), confirmed=ai_execution_ready(task, actor.id),
+            remedies=[dict(action=action, label=label) for action, label in gaps],
+            delivery=deliveries.get(task.id))
     return items
 
 
@@ -277,6 +289,11 @@ def subscription_overview(db, actor, project_id, customer_id, team_id, *, projec
     keys = [(key, _credential_projects(db, key, user)) for key in db.scalars(
         select(AgentCredential).where(AgentCredential.user_id == actor.id, AgentCredential.active.is_(True)))
         if not credential_expired(key)]
+    background_keys = [(key, scope) for key, scope in keys if _background_credential(key)]
+    tasks = _personal_tasks(db, actor, projects, directories, keys, background_keys, customer_id, team_id,
+                            stages_only=stages_only)
+    if stages_only:
+        return {'tasks': tasks}
     address = None
     if os.getenv('TASK_CENTER_PUBLIC_URL'):
         try:
@@ -291,6 +308,5 @@ def subscription_overview(db, actor, project_id, customer_id, team_id, *, projec
              paused=p.status == 'paused', repository=bool(p.git_url),
              workspace=(p.id, customer_id or '') in directories or (p.id, '') in directories,
              credentials=[dict(name=key.name, task_types=key.task_types, scopes=key.scopes)
-                          for key, scope in keys if p.id in scope and 'workbench:execute' not in key.scopes])
-        for p in projects.values()],
-        tasks=_personal_tasks(db, actor, projects, directories, keys, customer_id, team_id, stages_only=stages_only))
+                          for key, scope in background_keys if p.id in scope])
+        for p in projects.values()], tasks=tasks)

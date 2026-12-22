@@ -2,7 +2,7 @@
 import { t,locale } from '../i18n'
 import {computed,ref} from 'vue'
 import {Tickets} from '@element-plus/icons-vue'
-import {fmtDate,hours,statusLabel,type Row} from '../domain'
+import {fmtDate,statusLabel,type Row} from '../domain'
 import {periodLabel,type SectionKey,type ProjectSection} from '../reportCenter'
 import {useKeywordPagination} from '../composables/useKeywordFilter'
 
@@ -92,7 +92,6 @@ function viewTasks(key:SectionKey,group:ProjectSection){
    <p v-if="task.start_date||task.due_date">{{t('排期')}} {{task.start_date||t('未定')}} {{t('至')}} {{task.due_date||t('未定')}}</p>
    <p v-if="task.completed_at">{{t('完成于')}} {{fmtDate(task.completed_at)}}</p>
    <p v-if="task.reason||task.blocked_reason">{{task.reason||task.blocked_reason}}</p>
-   <p v-if="task.actual_minutes||task.planned_minutes">{{t('实际投入')}} {{hours(task.actual_minutes)}} {{t('· 预计投入')}} {{hours(task.planned_minutes)}}</p>
   </article>
   <el-empty v-if="!pagedRows.length" :description="t('暂无匹配任务')" :image-size="56"/>
   <el-pagination v-if="filteredRows.length>pageSize" v-model:current-page="page" :page-size="pageSize" :total="filteredRows.length" :pager-count="5" layout="total, prev, pager, next"/>

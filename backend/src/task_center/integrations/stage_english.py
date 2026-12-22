@@ -106,9 +106,7 @@ def english_stage_email(report: dict) -> str:
         if 'stage' not in report:
             report['stage'] = compose_stage(report)
     stage = localized_report(report, 'en-US')['stage']
-    counts = stage['totals']
-    lines = [english_title(report), english_period(report), '', 'Summary', stage['summary'], english_progress(report),
-             f"Planned: {counts['planned_minutes']} min · Actual: {counts['actual_minutes']} min"]
+    lines = [english_title(report), english_period(report), '', 'Summary', stage['summary'], english_progress(report)]
     for key, label in english_headings(report).items():
         lines.extend(['', label])
         for index, group in enumerate(stage['sections'][key], 1):

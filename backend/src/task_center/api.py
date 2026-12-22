@@ -163,9 +163,7 @@ def create_user(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     if role not in ('admin','manager','member','viewer'):raise AppError('VALIDATION_ERROR','角色无效')
     if not isinstance(data.get('skills',[]),list) or not all(isinstance(s,str) for s in data.get('skills',[])):raise AppError('VALIDATION_ERROR','技能必须为字符串列表')
     if not isinstance(data.get('active',True),bool):raise AppError('VALIDATION_ERROR','账号启用状态须为布尔值')
-    capacity=data.get('weekly_capacity',2400)
-    if not isinstance(capacity,int) or isinstance(capacity,bool) or not 0<=capacity<=10080:raise AppError('VALIDATION_ERROR','周容量超出范围')
-    user=User(email=email,username=username,active=data.get('active',True),must_change_password=True if initial else bool(data.get('must_change_password',bool(username))),name=name,password_hash=hash_password(password),role=role,skills=data.get('skills',[]),weekly_capacity=capacity,email_verified=False,responsibilities=str(data.get('responsibilities',''))[:10000],available=bool(data.get('available',True)))
+    user=User(email=email,username=username,active=data.get('active',True),must_change_password=True if initial else bool(data.get('must_change_password',bool(username))),name=name,password_hash=hash_password(password),role=role,skills=data.get('skills',[]),email_verified=False,responsibilities=str(data.get('responsibilities',''))[:10000],available=bool(data.get('available',True)))
     db.add(user);identity.commit_identity(db);return user_public(user)
 
 @router.patch('/users/{ident}')
@@ -175,7 +173,7 @@ def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_d
     user=db.get(User,ident)
     if not user:raise AppError('NOT_FOUND','用户不存在',404)
     if actor.role!='admin':
-        profile={'skills','weekly_capacity','available','responsibilities'}
+        profile={'skills','available','responsibilities'}
         managed_projects=select(ProjectMember.project_id).where(ProjectMember.user_id==actor.id,ProjectMember.role=='manager')
         managed_teams=select(TeamMember.team_id).where(TeamMember.user_id==actor.id,TeamMember.role=='manager')
         target_in_project=db.scalar(select(ProjectMember.id).where(ProjectMember.user_id==ident,ProjectMember.project_id.in_(managed_projects)))
@@ -200,11 +198,10 @@ def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_d
         username=identity.normalize_username(data['username'])
         if not username and not user.email:raise AppError('VALIDATION_ERROR','账号与邮箱不能同时为空')
         identity.identity_available(db,username=username,exclude=ident);user.username=username
-    for k in ('name','role','active','skills','weekly_capacity','available','responsibilities'):
+    for k in ('name','role','active','skills','available','responsibilities'):
         if k in data:
             if k=='role' and data[k] not in ('admin','manager','member','viewer'):raise AppError('VALIDATION_ERROR','角色无效')
             if k=='skills' and (not isinstance(data[k],list) or any(not isinstance(s,str) for s in data[k])):raise AppError('VALIDATION_ERROR','技能须为字符串数组')
-            if k=='weekly_capacity' and (not isinstance(data[k],int) or not 0<=data[k]<=10080):raise AppError('VALIDATION_ERROR','周容量超出范围')
             if k=='active' and ident==actor.id and not data[k]:raise AppError('VALIDATION_ERROR','不能停用当前账户')
             setattr(user,k,data[k])
     if data.get('password'):
@@ -303,7 +300,7 @@ def project_progress(ident:str,actor=Depends(get_principal),db=Depends(get_db),c
     fields=('id','number','title','type','status','progress','project_id','owner_team_id','assignee_id','start_date','due_date','created_at','milestone_id','customer_id','accepted_at','completed_at')
     items=[{**{k:getattr(t,k) for k in fields},'can_open':svc.can_access(t),'assignee_name':names.get(t.assignee_id,'未分配')} for t in rows]
     accepted=sum(t.status=='accepted' for t in rows)
-    return {'project_id':ident,'tasks':items,'totals':{'effective':len(rows),'accepted':accepted,'progress':round(accepted/len(rows)*100,1) if rows else 0,'planned_minutes':sum(t.estimated_minutes for t in rows)}}
+    return {'project_id':ident,'tasks':items,'totals':{'effective':len(rows),'accepted':accepted,'progress':round(accepted/len(rows)*100,1) if rows else 0}}
 
 def project_manage(db,actor,ident):
     return organization.managed_target(db, actor, Project, ident)
@@ -456,12 +453,6 @@ def plans(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
 
 @router.get('/tasks/{ident}/deliveries')
 def deliveries(ident:str,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).list_deliveries(ident)
-
-@router.get('/tasks/{ident}/worklogs')
-def worklogs(ident:str,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).list_worklogs(ident)
-
-@router.post('/tasks/{ident}/worklogs')
-def add_worklog(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).log_work(ident,data)
 
 @router.post('/tasks/{ident}/{action}')
 def task_action(ident:str,action:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).action(ident,action,data)

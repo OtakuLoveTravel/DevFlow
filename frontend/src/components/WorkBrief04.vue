@@ -70,7 +70,7 @@ function result(i:Item){
     <summary>{{tr('查看任务编号和原始记录','View task numbers and sources')}}</summary>
     <article v-for="i in brief.items" :key="i.task_id">
      <strong>{{i.number}} · {{i.title}}</strong>
-     <p v-for="e in i.evidence" :key="e.id">{{fmtDate(e.at)}} · {{label(e.kind)}} {{e.version!=null?'v'+e.version:''}} {{e.outcome?label(e.outcome):''}} {{e.minutes?e.minutes+' min':''}} {{e.source?label(e.source):''}}
+     <p v-for="e in i.evidence" :key="e.id">{{fmtDate(e.at)}} · {{label(e.kind)}} {{e.version!=null?'v'+e.version:''}} {{e.outcome?label(e.outcome):''}} {{e.source?label(e.source):''}}
       <a v-if="e.ref&&evidenceUrl(e.ref)" :href="evidenceUrl(e.ref)" target="_blank" rel="noopener noreferrer">{{e.ref}}</a>
       <code v-else>{{e.ref||e.id}}</code>
      </p>

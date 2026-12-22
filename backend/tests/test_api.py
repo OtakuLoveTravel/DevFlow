@@ -87,8 +87,7 @@ def test_api_workflow_and_detail_history(api_ctx):
     c,login,_,_=api_ctx;login('admin');t=make_task(c)
     t=c.post(f"/api/v1/tasks/{t['id']}/publish",json={'expected_version':t['version']}).json();login('alice')
     t=c.post(f"/api/v1/tasks/{t['id']}/start",json={'expected_version':t['version']}).json()
-    w=c.post(f"/api/v1/tasks/{t['id']}/worklogs",json={'minutes':120,'work_date':'2026-12-11'});assert w.status_code==200
-    t=c.post(f"/api/v1/tasks/{t['id']}/submit",json={'expected_version':t['version'],'summary':'已完成','worklog_ids':[w.json()['id']]}).json();login('admin')
+    t=c.post(f"/api/v1/tasks/{t['id']}/submit",json={'expected_version':t['version'],'summary':'已完成'}).json();login('admin')
     result=c.post(f"/api/v1/tasks/{t['id']}/accept",json={'expected_version':t['version']});assert result.json()['status']=='accepted'
     assert len(c.get(f"/api/v1/tasks/{t['id']}/deliveries").json())==1
     assert len(c.get(f"/api/v1/tasks/{t['id']}/events").json())>=4
@@ -99,7 +98,7 @@ def test_project_manager_can_edit_member_profile_not_identity(api_ctx):
         db.get(User,'bob').role='manager'
         db.scalar(select(ProjectMember).where(ProjectMember.user_id=='bob')).role='manager';db.commit()
     login('bob')
-    result=c.patch('/api/v1/users/alice',json={'skills':['Python'],'weekly_capacity':1800,'available':False,'responsibilities':'接口开发'})
+    result=c.patch('/api/v1/users/alice',json={'skills':['Python'],'available':False,'responsibilities':'接口开发'})
     assert result.status_code==200,result.text
     assert result.json()['responsibilities']=='接口开发'
     assert c.patch('/api/v1/users/alice',json={'role':'admin'}).status_code==403

@@ -30,14 +30,11 @@ def test_completed_wait_multiple_reviews_count_once_and_open_clock_separate(ctx)
                        ('submit','2026-12-10T15:00:00Z'), ('accept',task.accepted_at)]:
         event(db, action, at)
     final = report(ctx)['metrics']
-    assert final['cycle_hours']['value'] == 48
-    assert final['reviewed_hours']['hours'] == {'t':14}
-    assert final['waiting_hours']['value'] is None
+    assert not any(key.endswith('_hours') for key in final)
     assert final['first_pass']['value'] == 0 and final['first_pass']['total'] == 1
     assert final['rework']['value'] == 100 and final['rework']['total'] == 1
     before = report(ctx, date(2026, 12, 10))['metrics']
-    assert before['reviewed_hours']['value'] == 2
-    assert before['waiting_hours']['value'] == 1
+    assert not any(key.endswith('_hours') for key in before)
     assert before['on_time']['value'] == 0
 
 

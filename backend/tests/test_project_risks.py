@@ -25,8 +25,7 @@ def test_rules_samples_and_partial_scope(ctx):
     for metric in ('rework','first_pass','on_time'):
         assert result['metrics'][metric]['value']==50
         assert result['metrics'][metric]['total']==2
-    assert result['metrics']['cycle_hours']['total']==1
-    assert result['metrics']['blocked_hours']['value'] is None
+    assert not any(key.endswith('_hours') for key in result['metrics'])
     assert {r['rule'] for r in result['items']}=={'blocked','failure','overdue'}
     member=risks(db,alice,'project',DAY)
     assert not member['complete'] and member['tasks']=={'t':'DF-42'}
@@ -56,8 +55,7 @@ def test_week_capacity_backlog_and_attempts(ctx):
     assert result['metrics']['ai_completed']['value']==50
     assert result['metrics']['intervention']['value']==50
     assert result['metrics']['case_reuse']['value']==100
-    assert result['metrics']['blocked_hours']['value']==1
-    assert result['items'][0]['rule']=='overload'
+    assert 'overload' not in result['rules'] and 'workloads' not in result
     task.due_date='2026-12-21'
     db.commit()
     assert not risks(db,admin,'project',DAY)['items']
@@ -90,14 +88,12 @@ def test_delay_and_capacity_visibility(ctx):
     delay, = [r for r in result['items'] if r['rule']=='delay']
     assert delay['basis'] == {'blocked_until':'2026-12-19','due_date':'2026-12-18'}
     assert delay['source'] == 'blocked_until' and delay['owner']
-    assert result['workloads'][0]['missing'] == 1 and result['workloads'][0]['task_ids']==['t']
-    assert result['workloads'][0]['utilization'] is None
+    assert 'workloads' not in result and 'missing_estimates' not in result
     task.estimated_minutes = 1200
     task.blocked_until = '2026-12-18'
     db.commit()
-    assert risks(db,admin,'project',DAY)['workloads'][0]['utilization'] == 50
+    assert 'workloads' not in risks(db,admin,'project',DAY)
     assert not [r for r in risks(db,alice,'project',DAY)['items'] if r['rule']=='delay']
-    assert risks(db,alice,'project',DAY)['workloads'][0]['utilization'] is None
 
 
 def test_blocked_clock_from_confirmed_transition(ctx):
@@ -114,4 +110,4 @@ def test_blocked_clock_from_confirmed_transition(ctx):
     db.add(TaskEvent(task_id='t',actor_id='alice',action='progress',created_at='2026-12-10T04:00:00Z',
                      details={'office_after':{'blocked':False}}))
     db.commit()
-    assert risks(db,admin,'project',DAY)['metrics']['blocked_hours']['value']==2
+    assert not any(r['rule']=='blocked' for r in risks(db,admin,'project',DAY)['items'])

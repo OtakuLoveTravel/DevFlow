@@ -58,6 +58,7 @@ it('登录前选择仅保存在本机，重进时优先使用账号偏好',async
 it('切换时重新渲染平台诊断与组合权限名',()=>{
  const gap='单个凭证还需授权读取任务、领取任务、回报进度、送验、上传产出、读取任务材料'
  const view=computed(()=>[phaseNames.ready,gapLabel(gap),gapLabel('任务已暂停')])
+ expect([phaseNames.ready,phaseNames.missing]).toEqual(['待领取','待补充'])
  expect(view.value[1]).toBe(gap)
  setLocale('en-US')
  expect(view.value.join('')).not.toMatch(/[一-龥]/)

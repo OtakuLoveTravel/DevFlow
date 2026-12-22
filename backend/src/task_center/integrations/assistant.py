@@ -106,7 +106,7 @@ def persist_drafts(db,actor,conversation,run,items,namespace="json"):
     intent=explicit_draft_intent(db,conversation,run)
     source_ids=list(dict.fromkeys(fid for message in anchored_conversation_messages(db,conversation,run) for fid in (message.file_ids or [])))
     source_ids=[fid for fid in source_ids if (file:=db.get(File,fid)) and file.kind=='source' and service.file_access(file)]
-    allowed={'execution_mode','title','type','priority','description','acceptance_criteria','deliverable','estimated_minutes','start_date','due_date','require_file','fields','assignee_id','acceptor_id','owner_ids','collaborator_ids'}
+    allowed={'execution_mode','title','type','priority','description','acceptance_criteria','deliverable','start_date','due_date','require_file','fields','assignee_id','acceptor_id','owner_ids','collaborator_ids'}
     for index,item in enumerate(items):
         if not isinstance(item,dict):raise AppError('MODEL_TOOL_INVALID','模型草稿必须是对象')
         target=item.get('draft_id') or item.get('task_id')
@@ -128,7 +128,7 @@ def persist_drafts(db,actor,conversation,run,items,namespace="json"):
 def execute_tool(db,actor,conversation,run,tool):
     from task_center.services import TaskService
     from jsonschema import Draft202012Validator
-    if tool['name'] in ('draft_tasks','update_progress','log_work','submit_result'): write_lock(db)
+    if tool['name'] in ('draft_tasks','update_progress','submit_result'): write_lock(db)
     actor=fresh_actor(db,actor,conversation)
     svc=TaskService(db,actor)
     args=tool['arguments']
@@ -147,7 +147,7 @@ def execute_tool(db,actor,conversation,run,tool):
         task=svc._load(str(args.get('task_id','')))
         check_task_context(conversation,task)
         return svc.get_task(task.id)
-    if tool['name'] in ('update_progress','log_work','submit_result'):
+    if tool['name'] in ('update_progress','submit_result'):
         task_id=str(args.get('task_id',''))
         # Scope and identity are rechecked even for idempotent result replay.
         task=svc._load(task_id,True)
@@ -157,8 +157,7 @@ def execute_tool(db,actor,conversation,run,tool):
         if conversation.project_id and task.project_id!=conversation.project_id: raise AppError('FORBIDDEN','工具目标不在当前会话项目中',403)
         allowed={
             'update_progress':{'task_id','expected_version','progress','note','blocked_reason','blocked_until'},
-            'log_work':{'task_id','work_date','minutes','note','started_at','ended_at'},
-            'submit_result':{'task_id','expected_version','summary','file_ids','links','test_evidence','delivery_review','worklog_ids'},
+            'submit_result':{'task_id','expected_version','summary','file_ids','links','test_evidence','delivery_review'},
         }[tool['name']]
         if set(args)-allowed: raise AppError('MODEL_TOOL_INVALID','工具参数含未允许字段')
         payload={k:v for k,v in args.items() if k!='task_id'}
@@ -170,8 +169,7 @@ def execute_tool(db,actor,conversation,run,tool):
             if existing.actor_id!=actor.id or existing.args_hash!=digest: raise AppError('IDEMPOTENCY_KEY_REUSED','同一消息中此任务的写操作已执行；请用新消息明确新的变更',409)
             return existing.result
         db.info['defer_commit']=True
-        if tool['name']=='log_work': result=svc.log_work(task_id,payload)
-        elif tool['name']=='submit_result': result=svc.action(task_id,'submit',payload,model_submission=True)
+        if tool['name']=='submit_result': result=svc.action(task_id,'submit',payload,model_submission=True)
         else: result=svc.action(task_id,'progress',payload)
         db.add(AssistantToolOperation(source_key=source_key,actor_id=actor.id,tool=tool['name'],args_hash=digest,result=result)); db.flush()
         return result

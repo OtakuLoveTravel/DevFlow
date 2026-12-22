@@ -4,15 +4,16 @@ import {api} from './api/client'
 import type {Row} from './domain'
 
 export const phaseNames:Record<string,string> = {
-  get ready(){return t('可执行')}, get missing(){return t('缺条件')}, get claimed(){return t('已领取')}, get running(){return t('执行中')},
+  get ready(){return t('待领取')}, get missing(){return t('待补充')}, get claimed(){return t('已领取')}, get running(){return t('执行中')},
   get blocked(){return t('受阻')}, get review(){return t('待验收')}, get peer(){return t('他人已领取')},
 }
 
 // 只解析平台生成的缺口。任务正文、退回原因和交付证据原样展示。
+const scopeGapPrefix='单个凭证还需授权'
+export const isScopeGap=(value:string)=>value.startsWith(scopeGapPrefix)
 export function gapLabel(value:string) {
-  const prefix='单个凭证还需授权'
-  if(locale.value==='en-US' && value.startsWith(prefix)){
-    const permissions=value.slice(prefix.length).split('、').map(item=>t(item)).join(', ')
+  if(locale.value==='en-US' && isScopeGap(value)){
+    const permissions=value.slice(scopeGapPrefix.length).split('、').map(item=>t(item)).join(', ')
     return t('单个凭证还需授权{permissions}',{permissions})
   }
   return t(value)
@@ -38,15 +39,19 @@ export function dispatchLabel(note:Row) {
   return names[note.status] || t('状态未知')
 }
 
-export const clients = {codex:'Codex', claude:'Claude Code', codebuddy:'CodeBuddy'} as const
+export const clients = {codex:'Codex', claude:'Claude Code', codebuddy:'CodeBuddy Code CLI'} as const
 export type Client = keyof typeof clients
 
 export function subscriptionPrompt(url:string|null, client:Client='codex') {
   if (!url) return ''
   const setup = client==='codex'
-    ? t('绑定 Codex 项目 ID，复用一个不归属项目的调度会话。请引导我在固定调度会话中单独授权验收退回后向原开发会话发送返工要求。')
+    ? t('核对 Codex 项目 ID，复用项目外的调度会话。如需把退回要求发回原开发会话，请引导我在固定调度会话中单独授权。')
     : t('使用独立目录 --home {v0}，核对 CLI 登录和权限，按 schedule.json 配置单个常驻监督进程。',{v0:'~/.'+client+'/skills'})
-  return t('请订阅 {v0}，校验来源和安装包，使用本人账号和安全文件中的个人 Key 接入。核对授权项目和本机目录，已有订阅请更新并保留启停状态。首次订阅直接启用，自动注册本机服务，执行并核验首轮扫描。',{v0:url}) + ' ' + clients[client] + ' (--client ' + client + ') · ' + setup
+  return [
+    t('请用 {client}（--client {id}）订阅 {url}。校验来源和安装包，核对本人账号、授权项目和本机目录。使用独立的个人凭证文件，不要在对话中发送密钥。',{client:clients[client],id:client,url}),
+    t('首次订阅直接启用，注册本机服务并核验首轮扫描。已有订阅用原目录和 --update 更新，保留启停状态。'),
+    setup
+  ].join('\n')
 }
 
 // 账号、任务版本或全局范围切换时作废上次响应，包括不支持取消请求的传输层。

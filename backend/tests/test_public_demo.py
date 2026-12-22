@@ -5,7 +5,7 @@ from sqlalchemy.orm import sessionmaker
 from task_center import seed
 from task_center.core.database import Base
 from task_center.core.security import principal_for_user
-from task_center.models import Task, User, Delivery
+from task_center.models import Task, User, Delivery, Customer
 from task_center.services import TaskService
 from task_center.task_types import TASK_TYPES
 
@@ -17,6 +17,7 @@ def test_public_demo_exercises_five_types_and_is_safe_to_open_twice(tmp_path, mo
     monkeypatch.setattr(seed, "SessionLocal", factory)
     seed.seed_demo()
     with factory() as db:
+        assert list(db.scalars(select(Customer.id))) == ['demo-customer']
         task_ids = set(db.scalars(select(Task.id)))
         assert set(db.scalars(select(Task.type))) == set(TASK_TYPES)
         assert all(user.email.endswith("@example.local") and not user.email_verified
@@ -68,7 +69,7 @@ def test_demo_locale_only_affects_new_synthetic_data(tmp_path, monkeypatch):
         assert db.get(Task, "demo-task-9").fields["channel"] == "Product feedback"
         fields = {row.id: set(row.fields) for row in db.scalars(select(Task))}
         for model, columns in [
-            (User, ["name", "responsibilities", "skills"]),
+            (Customer, ["name"]), (User, ["name", "responsibilities", "skills"]),
             (Task, ["title", "description", "acceptance_criteria", "deliverable", "blocked_reason"]),
             (Project, ["name", "description"]), (Team, ["name"]), (Milestone, ["name"]),
             (FieldTemplate, ["name"]), (WorkLog, ["note"]), (Delivery, ["summary", "test_evidence"]),

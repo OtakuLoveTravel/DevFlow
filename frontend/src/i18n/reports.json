@@ -288,8 +288,6 @@
   "暂无匹配的报告订阅": "No matching subscriptions",
   "重置筛选": "Clear filters",
   "还没有订阅报告": "No report subscriptions yet",
-  "完成邮箱验证后即可选择周期和发送时间。": "Verify your email to choose a period and delivery time.",
-  "选择上方的周报、月报或日报，设置发送时间。": "Choose a weekly, monthly or daily report above to set delivery time.",
   "编辑报告订阅": "Edit report subscription",
   "订阅当前报告": "Subscribe to this report",
   "报告只发送到本人已验证的邮箱。请先到「我的账号」": "Reports only go to your verified email. Open My account to ",
@@ -338,5 +336,7 @@
   "把“{tasks}”逐项确认下一步和截止时间，优先完成已经快收尾的工作；新需求先排队，避免同时摊开太多事项。": "Confirm the next step and deadline for “{tasks}”. Finish work that is nearly complete before taking on new requests.",
   "分子：本周完成 {done} 项；分母：本周纳入任务 {total} 项（含承接与结转）。以报告保存的统计口径为准。": "Completed this week: {done}. Total including carryovers: {total}. Uses the rules saved with this report.",
   "完成效率 = 同一批可核对的本周完成任务预计投入 {planned} 分钟 ÷ 这些任务全生命周期累计有效投入（同成员重叠区间去重后分摊，含手工登记及日期推算） {actual} 分钟 × 100%。{coverage}没有可核对的投入时无法计算。": "Efficiency = planned effort for eligible completed tasks ({planned} min) ÷ lifetime allocated effort ({actual} min) × 100%. This includes manual and date-based entries with overlaps removed per person. {coverage}Unavailable without comparable effort.",
-  "分子：按期完成 {onTime} 项；分母：区间已完成且计划完成、实际完成日期均已知 {known} 项。未知日期不计分母。": "On time: {onTime}. Completed tasks with both due and completion dates: {known}. Unknown dates are excluded."
+  "分子：按期完成 {onTime} 项；分母：区间已完成且计划完成、实际完成日期均已知 {known} 项。未知日期不计分母。": "On time: {onTime}. Completed tasks with both due and completion dates: {known}. Unknown dates are excluded.",
+  "本周完成数除以本周任务数。": "Tasks completed this week divided by tasks in the weekly report.",
+  "成员任务": "Tasks by member"
 }

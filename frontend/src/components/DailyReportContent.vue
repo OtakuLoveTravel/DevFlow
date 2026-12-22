@@ -32,10 +32,6 @@ const labels=computed(()=>{
     <h2>{{report.subject_user_name||report.team_name}} · {{report.report_type==='personal'?t('个人'):t('团队')}}{{locale==='en-US'?' ':''}}{{t('日报')}}</h2>
     <span>{{report.date}} · {{report.snapshot?t('固定快照 v')+report.revision:t('实时预览')}} {{t('· 截止')}} {{fmtDate(report.cutoff)}}{{t('（北京时间）')}}</span>
    </div>
-   <div class="effort">
-    <strong>{{t('实际投入')}} {{report.totals.actual_minutes}} {{t('分钟')}}</strong>
-    <span>{{t('手工登记')}} {{report.totals.manual_minutes}} {{t('· 日期推算')}} {{report.totals.actual_minutes-report.totals.manual_minutes}} {{t('分钟')}}</span>
-   </div>
   </header>
   <nav :aria-label="t('筛选日报明细')">
    <button type="button" :aria-pressed="!active" @click="active=''">{{t('全部任务')}} <b>{{report.totals.total}}</b></button>
@@ -54,11 +50,9 @@ const labels=computed(()=>{
    <div class="facts"><span>{{labels.get(task.id)?.join(' · ')}}</span>
     <span v-if="task.completed_at">{{t('完成')}} {{fmtDate(task.completed_at)}}</span>
     <span v-if="task.start_date||task.due_date">{{t('计划')}} {{task.start_date||t('未定')}} {{t('至')}} {{task.due_date||t('未定')}}</span>
-    <b v-if="task.actual_minutes">{{t('投入')}} {{task.actual_minutes}} {{t('分钟')}}</b>
    </div>
    <p v-if="task.blocked_reason" class="overdue">{{t('受阻原因')}} {{task.blocked_reason}}</p>
    <p v-for="(event,i) in task.events" :key="'event'+i">{{fmtDate(event.at).slice(11)}} · {{event.actor_name}} {{event.action}} <b v-if="event.delivery_version">v{{event.delivery_version}}</b> {{event.note}}</p>
-   <p v-for="(work,i) in task.effort" :key="'work'+i">{{work.user_name}} · {{work.source==='manual'?t('手工登记'):t('日期推算')}} {{work.minutes}} {{t('分钟')}} {{work.note}}</p>
   </section>
   <el-pagination v-if="filteredRows.length>pageSize" v-model:current-page="page" :page-size="pageSize" :total="filteredRows.length" :pager-count="5" layout="total, prev, pager, next"/>
  </article>
@@ -69,7 +63,6 @@ header,nav,.explain,.facts{display:flex;gap:10px;align-items:center;flex-wrap:wr
 header,.explain{justify-content:space-between}
 h2{font-size:19px;line-height:1.5;margin:0 0 4px}
 span,.explain{color:#637871;font-size:12px;line-height:1.7}
-.effort{display:grid;gap:4px;text-align:right;color:#176955}
 nav{margin:18px 0 10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:6px}
 button{border:1px solid #dae5df;color:#37554b;background:#f8faf9;padding:10px 6px;font-size:13px;cursor:pointer;border-radius:7px}
 button[aria-pressed=true],button:hover{background:#e6f4ee;color:#176955;border-color:#509b81}
@@ -80,5 +73,5 @@ section{padding:13px 0;border-top:1px solid #e2ebe6;font-size:14px;line-height:1
 .daily-task .text-link{display:block;max-width:100%;font-size:13px;color:#176955;white-space:normal;overflow-wrap:anywhere}
 .facts{font-size:12px;gap:4px 12px;margin-top:3px}.facts span:first-child{color:#176955}
 p{margin:3px 0 0;font-size:13px;white-space:pre-wrap}
-@media(max-width:640px){.daily-paper{padding:12px}.effort{text-align:left}nav{grid-template-columns:repeat(2,minmax(0,1fr))}header{align-items:start}.explain .el-input{max-width:none}}
+@media(max-width:640px){.daily-paper{padding:12px}nav{grid-template-columns:repeat(2,minmax(0,1fr))}header{align-items:start}.explain .el-input{max-width:none}}
 </style>

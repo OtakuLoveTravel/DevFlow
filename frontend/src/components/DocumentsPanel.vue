@@ -87,7 +87,7 @@ async function save(doc:Doc){
 
 <template>
  <div class="panel document-browser" v-loading="loading">
-  <aside :aria-label="t('项目列表')">
+  <aside v-if="documents.length" :aria-label="t('项目列表')">
    <h3>{{t('项目列表')}}</h3>
    <el-input v-model="projectSearch" :prefix-icon="Search" clearable :placeholder="t('搜索项目')" :aria-label="t('搜索项目')"/>
    <div class="projects">
@@ -96,19 +96,22 @@ async function save(doc:Doc){
     </button>
    </div>
   </aside>
-  <section :aria-label="t('文档列表')">
+  <section :aria-label="t('文档列表')" :class="{empty:!documents.length}">
    <header>
+    <template v-if="documents.length">
     <h3 :title="current?.name">{{current?.name}}</h3>
     <el-select class="project-picker" :placeholder="t('全部项目')" v-model="project" filterable :aria-label="t('项目列表')">
      <el-option v-for="p in choices" :key="p.id" :label="p.name" :value="p.id"/>
     </el-select>
     <span class="count">{{t('共 {count} 份文档',{count:rows.length})}}</span>
     <el-input v-model="keyword" clearable :prefix-icon="Search" :aria-label="t('搜索文档名称、任务编号或标题')" :placeholder="t('搜索文档名称、任务编号或标题')"/>
+    </template>
     <el-button :icon="Refresh" :disabled="loading" @click="load">{{t('刷新')}}</el-button>
    </header>
    <el-alert v-if="error" type="error" :title="error" :closable="false"/>
-   <div class="table-area">
-    <el-table :data="pageRows" row-key="id" height="100%" :empty-text="keyword.trim()?t('暂无匹配记录'):t('暂无可见文档')">
+   <p v-if="!loading&&!error&&!rows.length" class="zero-documents" role="status">{{keyword.trim()?t('暂无匹配记录'):t('暂无可见文档')}}</p>
+   <div v-if="rows.length" class="table-area">
+    <el-table :data="pageRows" row-key="id" height="100%">
      <el-table-column :label="t('文档名称')" :min-width="narrow?150:188">
       <template #default="{row}">
        <button class="filename" :title="row.filename" @click="preview=row"><el-icon><Document/></el-icon><span>{{row.filename}}</span></button>
@@ -131,7 +134,7 @@ async function save(doc:Doc){
      </el-table-column>
     </el-table>
    </div>
-   <el-pagination v-model:current-page="page" v-model:page-size="size" :total="rows.length" :page-sizes="[10,20,50,100]" layout="sizes, prev, pager, next, jumper"/>
+   <el-pagination v-if="rows.length>10" v-model:current-page="page" v-model:page-size="size" :total="rows.length" :page-sizes="[10,20,50,100]" layout="sizes, prev, pager, next, jumper"/>
   </section>
   <FilePreview :file="preview" @close="preview=null"/>
  </div>
@@ -139,6 +142,8 @@ async function save(doc:Doc){
 
 <style scoped>
 .document-browser{display:grid;grid-template-columns:clamp(210px,20%,300px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:1;min-height:0;overflow:hidden}
+section.empty{grid-column:1/-1}section.empty header{justify-content:flex-end}
+.zero-documents{margin:52px auto;color:var(--text-muted);font-size:14px}
 aside,section{display:flex;flex-direction:column;min-width:0;min-height:0}
 aside{padding:12px 10px 0;border-right:1px solid #e1e9e4;gap:10px;background:#fbfdfc}
 h3{font-size:14px;margin:0;line-height:22px;min-width:0}

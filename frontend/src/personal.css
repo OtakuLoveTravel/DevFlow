@@ -47,7 +47,7 @@
 }
 .feature-workspace .daily-tools.personal-plan button.bare:not(:disabled):hover{background:#f0f4f2;color:var(--accent)}
 .personal-plan button.quick-note{display:flex;align-items:center;gap:5px}
-.personal-plan .day-actions button.bare,.personal-plan .day-item .item-more{font-size:17px}
+.personal-plan .day-actions button.bare:not(.new-draft),.personal-plan .day-item .item-more{font-size:17px}
 .personal-plan .carry{margin:8px 0}
 .personal-plan .carry button{flex-shrink:0}
 .personal-plan .carry small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -82,6 +82,8 @@
 .feature-workspace .daily-tools.personal-plan .day-item button.bare.plan-star.picked{color:#ac7004;font-size:21px}
 .feature-workspace .daily-tools.personal-plan .day-item button.item-more{color:#657872;font-size:17px}
 .feature-workspace .daily-tools.personal-plan .day-item small{font-size:12px;color:#687a74;line-height:1.5}
+.personal-plan .item-actions{display:flex;align-items:center;flex-shrink:0;gap:14px;flex-wrap:wrap}
+.feature-workspace .daily-tools.personal-plan :is(.day-actions .new-draft,.item-actions button.bare){font-size:14px;color:var(--accent);white-space:nowrap}
 .personal-plan .day-item time{flex-shrink:0;color:#5d6c67;font-size:13px;font-variant-numeric:tabular-nums}
 .personal-plan .day-item time.late{color:#b44227}
 .personal-plan .day-row form{padding:0 0 18px 42px}
@@ -91,7 +93,8 @@
  .personal-plan .day-row .day-item{display:grid;grid-template-columns:32px minmax(0,1fr) 32px;gap:3px 6px}
  .personal-plan .day-item .item-name{grid-column:2;grid-row:1}
  .personal-plan .day-item .el-dropdown{grid-column:3;grid-row:1}
- .personal-plan .day-item time{grid-column:2;grid-row:2}
+ .personal-plan .day-item .item-actions{grid-column:2/-1;grid-row:2;gap:6px 12px}
+ .personal-plan .day-actions{margin-left:auto}
  .personal-plan .day-row form{padding-left:0}
  .personal-plan .day-picker .el-date-editor.el-input{width:134px}
  .personal-plan .day-picker .el-input__inner{font-size:14px}

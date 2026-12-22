@@ -67,7 +67,8 @@ def test_query_count_does_not_grow_per_task(ext_ctx, mode):
                 if mode=='selected':
                     filters['task_ids'] = [f't{i}' for i in reversed(range(size))]
                 result = summary(db,actor,filters,compact=mode=='compact')
-                assert result['totals']['total']==size and result['totals']['actual_minutes']==45*size
+                assert result['totals']['total']==size
+                assert 'actual_minutes' not in result['totals']
                 if mode!='compact':
                     assert all(t['events'] and t['attachments'] and t['plans'] and t['deliveries'] for t in result['tasks'])
                 if mode=='selected':
@@ -88,7 +89,8 @@ def test_analysis_response_retains_metrics_and_drilldown_but_no_task_materials(a
         login(user)
         full=client.get('/api/v1/reports/summary',params=PERIOD).json()
         result=client.get('/api/v1/reports/summary',params=dict(PERIOD,compact='true')).json()
-        for key in ('totals','by_member','by_customer','by_project','worklogs','planned_entries'):
+        assert 'worklogs' not in result and 'planned_entries' not in result
+        for key in ('totals','by_member','by_customer','by_project'):
             assert result[key]==full[key]
         assert result['closure']['task_ids']==full['closure']['task_ids']
         for brief, task in zip(result['tasks'],full['tasks'],strict=True):
@@ -108,7 +110,7 @@ def test_member_effort_does_not_inherit_all_minutes_from_owner_or_old_version(ex
     actor=principal_for_user(alice)
     first=personal_snapshot(db,actor,'team','alice',PERIOD['start'],generate=True)
     snapshot=db.get(ReportSnapshot,first['snapshot_id'])
-    assert snapshot.data['tasks'][0]['actual_minutes']==30
+    assert 'actual_minutes' not in snapshot.data['tasks'][0]
     old=deepcopy(snapshot.data)
     old['tasks'][0].update(actual_minutes=45,manual_minutes=45,raw_minutes=45)
     snapshot.data=old
@@ -116,7 +118,7 @@ def test_member_effort_does_not_inherit_all_minutes_from_owner_or_old_version(ex
     db.commit()
     report=personal_snapshot(db,actor,'team','alice',PERIOD['start'],snapshot_id=snapshot.id)
     for row in (report['tasks'][0],report['task_details'][0],report['member_analysis'][0]['task_details'][0]):
-        assert row['actual_minutes']==row['manual_minutes']==row['raw_minutes']==30
+        assert not any(key.endswith('_minutes') for key in row)
     assert '他人记录' not in str(report) and snapshot.data==old
 
 
@@ -129,5 +131,6 @@ def test_listing_scope_clears_cached_permissions_after_failure(ext_ctx):
             pytest.fail('缺少的任务必须整批拒绝')
     assert svc._view_cache is None
     with svc.task_list_scope() as rows:
-        assert rows and not svc.listed_worklogs(['outside'])
+        assert rows and 'outside' not in svc._view_cache['listed']
+        assert 'worklogs' not in svc._view_cache and 'efforts' not in svc._view_cache
     assert svc._view_cache is None

@@ -9,7 +9,8 @@ import {newRequestId} from '../browserCrypto'
 import {computed,reactive,ref,watch} from 'vue';import {ElMessage} from 'element-plus';import {useWorkspace} from '../stores/workspace';import {type Row,types,taskGuides,taskFieldDefinitions,applyRecommendationBatch,applyTaskTemplate,systemTaskFieldKeys} from '../domain'
 import PrioritySelect from './PrioritySelect.vue'
 const props=defineProps<{initial?:Row;busy?:boolean;savedDraftId?:string}>(),emit=defineEmits(['save','cancel']);const store=useWorkspace()
-const form=reactive<Row>({title:'',execution_mode:'standard',type:'development',priority:'normal',...(props.initial?{customer_id:null,project_id:props.initial.project_id||store.projectId||store.projects[0]?.id||''}:store.taskDefaults),owner_team_id:store.teamId||store.teams[0]?.id||'',owner_ids:store.user?.id?[store.user.id]:[],assignee_id:'',acceptor_id:'',description:'',deliverable:'',acceptance_criteria:'',estimated_minutes:0,start_date:'',due_date:'',test_date:'',review_date:'',release_date:'',require_file:false,fields:{},collaborator_ids:[],milestone_id:''})
+const form=reactive<Row>({title:'',execution_mode:'standard',type:'development',priority:'normal',...(props.initial?{customer_id:null,project_id:props.initial.project_id||store.projectId||store.projects[0]?.id||''}:store.taskDefaults),owner_team_id:store.teamId||store.teams[0]?.id||'',owner_ids:store.user?.id?[store.user.id]:[],assignee_id:'',acceptor_id:'',description:'',deliverable:'',acceptance_criteria:'',start_date:'',due_date:'',test_date:'',review_date:'',release_date:'',require_file:false,fields:{},collaborator_ids:[],milestone_id:''})
+if(!props.initial&&!form.customer_id&&store.customers.length===1)form.customer_id=store.customers[0].id
 watch(()=>props.initial,value=>{if(value)Object.assign(form,JSON.parse(JSON.stringify(value)));if(!form.fields)form.fields={}},{immediate:true})
 const attachments=ref<PendingAttachment[]>([]),attachmentInput=ref<HTMLInputElement>()
 const attachmentAccept='.txt,.md,.csv,.json,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg'
@@ -50,6 +51,8 @@ const projectCustomers=computed(()=>store.customerOptions)
 const githubInternalTask=computed(()=>Boolean(normalizeGitHubReference(form.fields?.[githubIssueField],'issue')))
 
 const selectedProject=computed(()=>store.projects.find(p=>p.id===form.project_id))
+const customerRequired=computed(()=>!props.initial?.id&&!githubInternalTask.value)
+const noCustomers=computed(()=>customerRequired.value&&!projectCustomers.value.length&&!!store.projects.length)
 const projectTeams=computed(()=>store.teams.filter(t=>!selectedProject.value?.team_ids||selectedProject.value.team_ids.includes(t.id)))
 const viewer=computed(()=>store.user?.role==='viewer')
 const projectUsers=computed(()=>store.users.filter(u=>u.role==='admin'||!selectedProject.value?.members||
@@ -84,17 +87,18 @@ watch(()=>form.project_id,(projectId,previousProjectId)=>{
  form.collaborator_ids=(form.collaborator_ids||[]).filter((id:string)=>projectUsers.value.some(u=>u.id===id))
 },{immediate:true})
 function attachIssue(value:GitHubReference){if(!props.busy)Object.assign(form,applyIssuePreview(form,value))}
-function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warning(tr('尚未加入项目，请联系项目负责人或管理员添加项目授权后创建任务'));return;}if(!form.owner_ids?.length){ElMessage.warning(tr('请选择任务负责人'));return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning(tr('请填写标题、项目和主责团队'));return}if(!props.initial?.id&&!githubInternalTask.value&&!String(form.customer_id||'').trim()){ElMessage.warning(tr('请选择所属客户'));return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=defaultReviewer.value?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
+function submit(){if(props.busy)return;if(!store.projects.length)return;if(!form.owner_ids?.length){ElMessage.warning(tr('请选择任务负责人'));return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning(tr('请填写标题、项目和主责团队'));return}if(customerRequired.value&&!String(form.customer_id||'').trim()){ElMessage.warning(tr('请选择所属客户'));return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=defaultReviewer.value?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
 </script>
-<template><el-form label-position="top" class="task-form compact-task-form simple-task-form" :disabled="busy" @submit.prevent="submit" @paste="pasteAttachments"><el-alert v-if="!store.projects.length" :title="tr('尚未加入项目')" :description="tr('所有成员均可创建任务。请联系项目负责人或管理员将你加入所属项目，刷新后即可选择项目并保存任务。')" type="warning" :closable="false" show-icon/>
+<template>
+<p v-if="!store.projects.length&&!savedDraftId&&!initial?.id">{{tr('请联系项目负责人加入项目，加入后刷新页面。')}}</p>
+<el-form v-else label-position="top" class="task-form compact-task-form simple-task-form" :disabled="busy" @submit.prevent="submit" @paste="pasteAttachments">
  <div v-if="form.related_task_id" class="related-hint">{{ tr('保存后双向关联，各自验收。请在原任务中按权限查看材料，附件不会自动复制。') }}</div>
- <GitHubReferencePicker kind="issue" :project="form.project_id" :initial="form.fields?.[githubIssueField]" :disabled="busy" @apply="attachIssue"/>
  <div class="simple-task-grid">
   <el-form-item :label="tr('任务类型')"><el-select v-model="form.type"><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select></el-form-item>
   <el-form-item :label="tr('任务标题 *')" class="task-title-input"><el-input v-model="form.title" maxlength="200" show-word-limit :placeholder="tr('用一句话描述要交付的结果')"/></el-form-item>
   <el-form-item :label="tr('所属项目 *')"><el-select filterable v-model="form.project_id" :disabled="!!(savedDraftId||initial?.id||form.related_task_id)"><el-option v-for="p in store.projectOptions" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item>
   <el-form-item :label="tr('主责团队 *')"><el-select filterable v-model="form.owner_team_id" :disabled="!!(savedDraftId||initial?.id)"><el-option v-for="t in projectTeams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item>
-  <el-form-item :label="tr('所属客户')" :required="!initial?.id&&!githubInternalTask"><el-select filterable v-model="form.customer_id" clearable :placeholder="githubInternalTask?tr('内部任务可不选择客户'):tr('请选择所属客户')"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
+  <el-form-item :label="tr('所属客户')" :required="customerRequired"><span v-if="noCustomers" class="muted small">{{tr('暂无可选客户，请联系管理员添加。')}}</span><el-select v-else filterable v-model="form.customer_id" clearable :placeholder="githubInternalTask?tr('内部任务可不选择客户'):tr('请选择所属客户')"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
   <el-form-item :label="tr('优先级')"><PrioritySelect v-model="form.priority"/></el-form-item>
   <el-form-item :label="tr('任务负责人')"><el-select v-model="form.owner_ids" multiple filterable><el-option v-for="u in projectOwners" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
   <el-form-item :label="tr('执行人（可多选）')"><el-select v-model="executorIds" multiple clearable filterable :placeholder="tr('留空待认领')"><el-option v-for="u in projectUsers" :key="u.id" :label="u.name" :value="u.id"/></el-select></el-form-item>
@@ -106,8 +110,9 @@ function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warn
   <el-form-item :label="tr('工作说明')"><el-input v-model="form.description" type="textarea" :rows="2" maxlength="20000" :placeholder="guide?.input"/></el-form-item>
   <el-form-item :label="tr('完成要求')"><el-input v-model="form.acceptance_criteria" type="textarea" :rows="2" :placeholder="guide?.output"/></el-form-item>
  </div>
+ <GitHubReferencePicker kind="issue" :project="form.project_id" :initial="form.fields?.[githubIssueField]" :disabled="busy" @apply="attachIssue"/>
  <details class="material-fields" :open="form.type==='ticket'">
-  <summary>{{types[form.type]}}{{ tr('材料（选填）') }}<span>{{guide?.input}}</span></summary>
+  <summary>{{types[form.type]}}{{ tr('材料（选填）') }}</summary>
   <el-form-item v-if="availableTemplates.length" :label="tr('材料模板')">
    <el-select v-model="templateId" :placeholder="tr('选择模板，保留已填内容')" @change="applyTemplate"><el-option v-for="t in availableTemplates" :key="t.id" :value="t.id" :label="t.name"/></el-select>
   </el-form-item>
@@ -117,22 +122,23 @@ function submit(){if(props.busy)return;if(!store.projects.length){ElMessage.warn
  </details>
  <div class="task-options">
   <el-checkbox v-model="form.require_file">{{ tr('送验时必须上传产出文件') }}</el-checkbox>
-  <el-select v-model="form.execution_mode" :aria-label="tr('执行方式')"><el-option :label="tr('常规任务')" value="standard"/><el-option :label="tr('需远程人工处理')" value="remote"/></el-select>
-  <span class="muted small">{{ tr('常规任务不会自动交给AI，需在详情单独确认。远程任务由人员处理。') }}</span>
+  <el-select v-model="form.execution_mode" :aria-label="tr('执行方式')"><el-option :label="tr('常规任务')" value="standard">{{tr('常规任务，AI 执行需另行授权')}}</el-option><el-option :label="tr('需远程人工处理')" value="remote"/></el-select>
  </div>
- <section v-if="!initial?.id" class="task-attachment-picker" @dragover.prevent @drop="dropAttachments"><div class="attachment-heading"><b>{{ tr('任务附件') }}</b><el-button :disabled="busy||attachments.length>=20" @click="attachmentInput?.click()">{{ tr('选择附件') }}</el-button><span class="muted small">{{ tr('最多20个附件，DOCX、XLSX、PPTX 和 PDF 可超过20 MiB，其他文件每个不超过20 MiB') }}</span><input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :aria-label="tr('选择任务附件')" :disabled="busy" @change="selectAttachments"/></div><p class="muted small">{{ tr('支持文档、表格、PDF、文本和图片；可直接粘贴截图或文件，也可拖到这里。保存草稿时上传，按任务权限提供给参与成员。') }}</p><ul v-if="attachments.length" class="attachment-list"><li v-for="item in attachments" :key="item.uid"><span class="attachment-name" :title="item.file.name">{{item.file.name}}</span><span class="muted small">{{(item.file.size/1024).toFixed(1)}} KB</span><span :class="{'attachment-error':item.status==='failed'}">{{{pending:tr('待上传'),uploading:tr('上传中'),uploaded:tr('已上传'),failed:tr('上传失败')}[item.status]}}</span><span v-if="item.error" class="attachment-error">{{item.error}}</span><el-button text :disabled="busy||item.status==='uploaded'||item.status==='uploading'" @click="removeAttachment(item.uid)">{{ tr('移除') }}</el-button></li></ul><el-alert v-if="savedDraftId" :title="tr('草稿已保存。上传失败的附件可以重试，成功的不会重复上传；关闭后可在任务详情继续添加。')" type="info" :closable="false"/></section><div class="dialog-actions compact-form-footer"><el-button  :disabled="busy" @click="emit('cancel')">{{ tr('取消') }}</el-button><el-button type="primary" native-type="submit" :disabled="!store.projects.length" :loading="busy">{{initial?.staged?tr('保存建议'):tr('保存草稿')}}</el-button></div></el-form></template>
+ <section v-if="!initial?.id" class="task-attachment-picker" @dragover.prevent @drop="dropAttachments"><div class="attachment-heading"><b>{{ tr('任务附件') }}</b><el-button :disabled="busy||attachments.length>=20" @click="attachmentInput?.click()">{{ tr('选择附件') }}</el-button><span class="muted small">{{tr('可拖入或粘贴截图或文件，保存草稿时上传。')}}</span>
+   <details class="attachment-help"><summary>{{tr('附件要求')}}</summary><span>{{tr('最多20个附件，DOCX、XLSX、PPTX 和 PDF 可超过20 MiB，其他文件每个不超过20 MiB')}}</span></details>
+   <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :aria-label="tr('选择任务附件')" :disabled="busy" @change="selectAttachments"/></div>
+  <ul v-if="attachments.length" class="attachment-list"><li v-for="item in attachments" :key="item.uid"><span class="attachment-name" :title="item.file.name">{{item.file.name}}</span><span class="muted small">{{(item.file.size/1024).toFixed(1)}} KB</span><span :class="{'attachment-error':item.status==='failed'}">{{{pending:tr('待上传'),uploading:tr('上传中'),uploaded:tr('已上传'),failed:tr('上传失败')}[item.status]}}</span><span v-if="item.error" class="attachment-error">{{item.error}}</span><el-button text :disabled="busy||item.status==='uploaded'||item.status==='uploading'" @click="removeAttachment(item.uid)">{{ tr('移除') }}</el-button></li></ul><el-alert v-if="savedDraftId" :title="tr('草稿已保存。上传失败的附件可以重试，成功的不会重复上传；关闭后可在任务详情继续添加。')" type="info" :closable="false"/></section><div class="dialog-actions compact-form-footer"><el-button  :disabled="busy" @click="emit('cancel')">{{ tr('取消') }}</el-button><el-button type="primary" native-type="submit" :disabled="!store.projects.length||noCustomers" :loading="busy">{{initial?.staged?tr('保存建议'):tr('保存草稿')}}</el-button></div></el-form></template>
 
 <style scoped>
 .task-title-input{grid-column:span 3}
 .material-fields,.related-hint{border:1px solid #dae6e1;border-radius:7px;background:#f7faf9;padding:10px 12px;color:#176955;font-size:13px;margin-bottom:8px}
 .material-fields summary{cursor:pointer;font-weight:600;line-height:1.6}
-.material-fields summary span{font-weight:400;color:#566c64;margin-left:6px;font-size:12px}
 .material-fields[open] summary{margin-bottom:8px}
 .task-options{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin-bottom:8px}
 .task-options .el-select{width:155px}
-.task-options .small{flex:1 1 225px}
 @media(max-width:850px){.task-title-input{grid-column:auto}}
 
 .simple-task-form :deep(.el-form-item){margin-bottom:10px}.simple-task-form :deep(.el-form-item__label){padding-bottom:4px;line-height:20px}.simple-task-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0 10px}.task-mode-hint{margin:0 0 9px;line-height:1.5}@media(max-width:850px){.simple-task-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.simple-task-grid{grid-template-columns:minmax(0,1fr)}}
-.task-attachment-picker{border-top:1px solid #e7ece5;padding-top:10px;margin-bottom:10px}.attachment-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px}.task-attachment-picker>p{margin:6px 0;font-size:11px}.attachment-list{list-style:none;padding:0;margin:8px 0;max-height:120px;overflow:auto}.attachment-list li{display:flex;align-items:center;gap:10px;padding:3px 0;font-size:12px;flex-wrap:wrap}.attachment-name{max-width:min(360px,100%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.attachment-list li>.el-button{margin-left:auto}.attachment-error{color:#b74e3c;font-size:11px}
+.attachment-help{color:#536962}.attachment-help summary{cursor:pointer;color:#176955}.attachment-help[open]{flex-basis:100%}
+.task-attachment-picker{border-top:1px solid #e7ece5;padding-top:10px;margin-bottom:10px}.attachment-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px}.attachment-list{list-style:none;padding:0;margin:8px 0;max-height:120px;overflow:auto}.attachment-list li{display:flex;align-items:center;gap:10px;padding:3px 0;font-size:12px;flex-wrap:wrap}.attachment-name{max-width:min(360px,100%);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.attachment-list li>.el-button{margin-left:auto}.attachment-error{color:#b74e3c;font-size:11px}
 </style>

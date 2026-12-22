@@ -1,12 +1,12 @@
 ## Codex 插件入口
 
-用户要找插件页面、我的任务或效率工具时，优先调用 get_workbench(view=execute)，显示可交互工作台。Codex 桌面版可展开工作台卡片，直接选择今日任务、收件提醒、交接状态、材料提取、开发活动、集成状态。宿主未显示交互卡片时，在对话按编号列出任务、进度、待办人和可选下一步。用户可在下一轮按编号选择，写入前重新核对版本和授权。
+用户要看自己的任务时，按「看任务」中的规则查询。工作台卡片的「更多工具」可查看今日任务、收件提醒、交接状态、材料提取、开发活动和集成状态。只询问入口或安装方法时，直接给对应链接。
 
 查询接力进度时先用 relay_receipts。送验后以 submit_result 回执为准，必要时用 get_codex_relay 核对 submitted 和 task_status，单任务执行授权到此结束。不要重新授权、读取任务正文或代替验收人确认。
 
 员工使用 DevFlow 桌面端时，可在「个人工作台」复制接力指令。请求发出后，在「个人工作台」或「自动接力」找到等本人确认的任务，核对任务、设备和权限后确认。也可直接打开本次对话提供的本人确认链接。不要要求用户粘贴链接或发送密钥。
 
-用户要找插件页面或效率工具时，明确区分本机插件目录和 DevFlow 服务。可在 Codex 插件的已安装列表或 DevFlow 本地来源找 devflow。提供可点击的[虚拟办公室](@BASE@/office)、[我的任务](@BASE@/mine)、[智能订阅与接力管理](@BASE@/automation?relay=1)、[集成与订阅](@BASE@/feature-01)、[今日计划](@BASE@/feature-02)、[消息与待办](@BASE@/feature-03)、[工作记录与周报](@BASE@/feature-04)、[执行与交接](@BASE@/feature-05)、[从材料建任务](@BASE@/feature-06)。只给用户所问的入口。网页重新核对登录账号。
+用户要找插件页面或效率工具时，明确区分本机插件目录和 DevFlow 服务。可在 Codex 插件的已安装列表或 DevFlow 本地来源找 devflow。提供可点击的[虚拟办公室](@BASE@/office)、[我的任务](@BASE@/mine)、[任务订阅](@BASE@/automation)、[插件与设备](@BASE@/feature-01)、[Codex 自动接力](@BASE@/automation?relay=1)、[今日计划](@BASE@/feature-02)、[消息与待办](@BASE@/feature-03)、[工作记录与周报](@BASE@/feature-04)、[执行与交接](@BASE@/feature-05)、[从材料建任务](@BASE@/feature-06)。只给用户所问的入口。网页重新核对登录账号。
 
 ## Codex 直接领取和批量送验
 

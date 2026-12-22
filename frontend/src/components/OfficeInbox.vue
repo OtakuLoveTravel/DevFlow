@@ -40,7 +40,10 @@ const items = computed(() => {
 
 <template>
   <section v-if="mine" class="office-inbox" :aria-label="labels.title">
-    <h3>{{ labels.title }} <span aria-live="polite">{{ items.length }}</span></h3>
+    <header>
+      <h3>{{ labels.title }} <span aria-live="polite">{{ items.length }}</span></h3>
+      <RouterLink class="text-link" to="/feature-02?tab=focus">{{locale==='en-US'?"Today's plan":'今日计划'}}</RouterLink>
+    </header>
     <ul v-if="items.length">
       <li v-for="task in items" :key="task.id">
         <button type="button" @click="emit('open', task.id)">
@@ -61,7 +64,8 @@ const items = computed(() => {
 
 <style scoped>
 .office-inbox { min-width: 0; color: #1d302c; }
-h3 { margin: 0 0 10px; font-size: 15px; }
+header {display:flex;align-items:center;justify-content:space-between;margin:0 0 10px;font-size:13px}
+h3 { margin: 0; font-size: 15px; }
 h3 span { color: #166553; font-variant-numeric: tabular-nums; }
 ul { margin: 0; padding: 0; list-style: none; }
 li + li { border-top: 1px solid #dfe7e4; }

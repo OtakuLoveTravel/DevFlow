@@ -23,6 +23,7 @@ async function renderActions(row:Record<string,unknown>,mine=false,expanded=fals
  const panel={...TasksPanel,setup(props:any,ctx:any){
   const state=(TasksPanel as any).setup(props,ctx)
   state.expandActions.value=expanded
+  state.allColumns.value=expanded
   state.loading.value=false
   state.rows.value=[row]
   return state
@@ -61,6 +62,15 @@ describe.each([false,true])('任务行操作 mine=%s',mine=>{
   expect(expanded.actions).toEqual(direct.actions)
   for(const fragment of [expanded.table,expanded.card])expect(fragment).not.toContain('更多操作')
  })
+ it('只剩可选 AI 授权的送验单以查看交付为主，保留更多操作中的授权入口',async()=>{
+   const item=await renderActions({...running,status:'pending_review',allowed_actions:['set_ai_execution']},mine)
+   for(const fragment of [item.table,item.card]){
+     const [primary,extra]=fragment.split('<details')
+     expect(primary).toContain('查看交付')
+     expect(primary).not.toContain('AI 确认')
+     expect(extra).toContain('AI 确认')
+   }
+ })
  it('待验收的退回与已验收的验收后退回均在折叠区外，按权限互斥',async()=>{
   for(const [status,action,label] of [['pending_review','reject','退回'],['accepted','return_accepted','验收后退回']]){
    const result=await renderActions({...running,status,allowed_actions:[...management,action]},mine)
@@ -74,7 +84,8 @@ describe.each([false,true])('任务行操作 mine=%s',mine=>{
  it('权限最多的工作项按固定顺序呈现九个入口，AI 确认不重复',async()=>{
   const {actions,table,card}=await renderActions(running,mine)
   expect(actions).toEqual(['送验','进度','编辑','AI 确认','调整截止','改派','负责人','暂停任务','终止任务'])
-  expect(table).toContain('未确认')
+  expect(table).not.toContain('未确认')
+  expect((await renderActions(running,mine,true)).table).toContain('未确认')
   expect(card).toContain('data-priority="urgent"')
   for(const part of [card,table])expect(part).toMatch(/<button[^>]*el-button--danger[^>]*>[^]*?终止任务/)
  })

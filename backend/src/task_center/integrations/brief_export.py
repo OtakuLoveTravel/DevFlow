@@ -135,7 +135,7 @@ def export(report, fmt, english=False):
     sections = _sections(report, english, labels)
     proof_labels = {} if english else dict(git='提交',merge='合并请求',review='审查',ci='持续集成',build='构建',
         deploy='部署',document='文档',ai='智能体成果',test='测试',case='案例引用',block='阻塞',unblock='解除阻塞',
-        intervention='人工介入',start='开始',progress='更新进度',worklog='工时',submit='送验',accept='验收通过',
+        intervention='人工介入',start='开始',progress='更新进度',submit='送验',accept='验收通过',
         reject='退回',return_accepted='验收后退回',failed='失败',succeeded='成功',manual='手动')
     def proof_line(fact):
         pieces = [local_time(fact['at'])]
@@ -144,8 +144,6 @@ def export(report, fmt, english=False):
                 pieces.append(proof_labels.get(fact[field], fact[field]))
         if fact.get('version') is not None:
             pieces.append('v'+str(fact['version']))
-        if fact.get('minutes') is not None:
-            pieces.append(str(fact['minutes'])+(' min' if english else ' 分钟'))
         pieces.append(fact.get('ref') or fact['id'])
         return ' '.join(pieces)
     rows = []

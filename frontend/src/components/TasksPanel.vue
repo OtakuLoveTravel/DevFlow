@@ -4,11 +4,13 @@ import { t as tr,locale } from '../i18n'
 import {sortedTableRows,type SortChange,type TableOrder} from '../composables/tableSort'
 import {changeTaskRecycle} from '../composables/taskRecycle'
 import {riskOrder} from '../workbench'
-import {today} from '../domain'
+import {today,businessDate,completionDate,weekStartDate} from '../domain'
+import {calendarDay} from '../workCalendar'
+import {shiftDay} from '../personal'
 import {Filter} from '@element-plus/icons-vue'
-const expandActions=ref(false),allColumns=ref(false)
+const expandActions=ref(false),allColumns=ref(false),showFilters=ref(false)
 
-import {computed,nextTick,onMounted,ref,watch} from 'vue';import {useRoute,useRouter} from 'vue-router';import {ElMessage,ElMessageBox} from 'element-plus';import {Search,Download,Plus,Refresh} from '@element-plus/icons-vue';import {api,query,download} from '../api/client';import {useWorkspace} from '../stores/workspace';import {editableTaskPatch,sortTasks,type Row,types,statuses,statusLabel,nameOf,isOverdue,hours,canCreateTasks,fmtDate} from '../domain';import StatusBadge from './StatusBadge.vue';import TaskForm from './TaskForm.vue';import TaskDetail from './TaskDetail.vue'
+import {computed,nextTick,onMounted,ref,watch} from 'vue';import {useRoute,useRouter} from 'vue-router';import {ElMessage,ElMessageBox} from 'element-plus';import {Search,Download,Plus,Refresh} from '@element-plus/icons-vue';import {api,query,download} from '../api/client';import {useWorkspace} from '../stores/workspace';import {editableTaskPatch,sortTasks,type Row,types,statuses,statusLabel,nameOf,isOverdue,canCreateTasks,fmtDate} from '../domain';import StatusBadge from './StatusBadge.vue';import TaskForm from './TaskForm.vue';import TaskDetail from './TaskDetail.vue'
 import TaskSecondaryActions from './TaskSecondaryActions.vue'
 import PriorityBadge from './PriorityBadge.vue'
 import {uploadDraftAttachments,exceedsAttachmentLimit,type PendingAttachment} from '../composables/useDraftAttachments'
@@ -45,18 +47,97 @@ async function batchDrafts(action:'discard'|'restore',items:Row[]){
  try{await api('/tasks/batch-drafts','POST',{action,tasks:captured});if(action==='discard')store.forgetTasks(captured.map(item=>item.id));selection.value=[];recycleSelection.value=[];ElMessage.success(action==='discard'?tr('草稿已移入回收站，可恢复'):tr('草稿已恢复到任务列表'));await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}catch(error){selection.value=[];recycleSelection.value=[];ElMessage.error((error as Error).message);await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}finally{batchBusy.value=false}
 }
 const sortField=ref('risk'),sortDirection=ref('desc'),quickFilter=ref('all'),taskScope=ref('all'),mineView=ref('pending')
+const dateFields=computed(()=>({
+ due_date:tr('截止日期'),created_at:tr('创建时间'),updated_at:tr('最近更新'),
+ latest_delivery_at:tr('最近送验时间'),completed_at:tr('实际完成时间')
+}))
+const dateField=ref<keyof typeof dateFields.value>('due_date')
+const dateStart=ref(''),dateEnd=ref('')
+const dateSummary=computed(()=>{
+ const from=dateStart.value,to=dateEnd.value
+ if(!from&&!to)return ''
+ const range=from===to?from:(from||'…')+' – '+(to||'…')
+ return dateFields.value[dateField.value]+' '+range
+})
+function taskDay(row:Row){
+ const field=dateField.value
+ return field==='completed_at'?completionDate(row):businessDate(row[field])
+}
+function inDateRange(row:Row){
+ if(!dateSummary.value)return true
+ const day=taskDay(row)
+ return !!day&&(!dateStart.value||day>=dateStart.value)&&(!dateEnd.value||day<=dateEnd.value)
+}
+const afterEnd=(date:Date)=>!!dateEnd.value&&calendarDay(date)>dateEnd.value
+const beforeStart=(date:Date)=>!!dateStart.value&&calendarDay(date)<dateStart.value
+function clearDates(){dateStart.value=dateEnd.value=''}
+function applyDates(period:'today'|'week'|'month',day=today()){
+ if(period==='month'){
+  const end=new Date(day+'T12:00:00Z')
+  end.setUTCMonth(end.getUTCMonth()+1,0)
+  dateStart.value=day.slice(0,7)+'-01'
+  dateEnd.value=end.toISOString().slice(0,10)
+ }else{
+  dateStart.value=period==='week'?weekStartDate(day):day
+  dateEnd.value=period==='week'?shiftDay(dateStart.value,6):day
+ }
+}
+watch([dateStart,dateEnd,dateField],()=>{page.value=1})
 function isExecuting(row:Row){return row.assignee_id===store.user?.id||row.collaborator_ids?.includes(store.user?.id)}
 function isCollaborating(row:Row){return row.assignee_id!==store.user?.id&&!!row.collaborator_ids?.includes(store.user?.id)}
 function isReviewTask(row:Row){return row.status==='pending_review'&&(row.acceptor_id===store.user?.id||row.owner_ids?.includes(store.user?.id))}
 function relationLabel(row:Row){if(isReviewTask(row))return tr('待我验收');if(isCollaborating(row))return tr('共同执行');if(row.assignee_id===store.user?.id)return tr('我执行');if(row.owner_ids?.includes(store.user?.id))return tr('我负责');if(row.acceptor_id===store.user?.id)return tr('我验收');if(row.created_by===store.user?.id)return tr('我提出');return props.mine&&mineView.value!=='pending'?tr('历史参与'):''}
 function setTaskScope(value:string){if(!['all','related'].includes(value))return;taskScope.value=value;page.value=1;quickFilter.value='all'}
-function setMineView(value:string){if(!['pending','all','completed'].includes(value))return;mineView.value=value;page.value=1;quickFilter.value='all';if(value==='completed')filters.value.status='accepted';else if(filters.value.status==='accepted'||(value==='pending'&&['paused','cancelled','draft'].includes(filters.value.status)))filters.value.status=''}
-function matchesQuick(row:Row,key:string){if(key==='execution')return isExecuting(row);if(key==='review')return isReviewTask(row);if(key==='overdue')return ['todo','in_progress','pending_review'].includes(row.status)&&isOverdue(row);if(key==='blocked')return ['todo','in_progress','pending_review'].includes(row.status)&&!!row.blocked_reason;if(key==='ai_unconfirmed')return row.ai_execution_confirmed!==true;return key==='all'||row.status===key}
+function setMineView(value:string){
+ if(!['pending','all','completed'].includes(value))return
+ mineView.value=value
+ if(value==='completed'){
+  if(!dateSummary.value)dateField.value='completed_at'
+  filters.value.status='accepted'
+ }else{
+  if(value==='pending'&&dateField.value==='completed_at')dateField.value='due_date'
+  if(filters.value.status==='accepted'||(value==='pending'&&['paused','cancelled','draft'].includes(filters.value.status)))filters.value.status=''
+ }
+ page.value=1
+ quickFilter.value='all'
+}
+function matchesQuick(row:Row,key:string){
+ if(key==='execution')return isExecuting(row)
+ if(key==='review')return isReviewTask(row)
+ if(key==='overdue'||key==='blocked')return ['todo','in_progress','pending_review'].includes(row.status)&&
+  (key==='overdue'?isOverdue(row):!!row.blocked_reason)
+ if(key==='ai_unconfirmed')return !row.ai_execution_confirmed&&canConfirmAi(row)
+ return key==='all'||row.status===key
+}
 const filterBaseRows=computed(()=>rows.value.filter(row=>{
  const f=filters.value,needle=f.q.trim().toLocaleLowerCase()
- return (!store.projectId||row.project_id===store.projectId)&&(!store.customerId||row.customer_id===store.customerId)&&(!f.status||row.status===f.status)&&(!f.type||row.type===f.type)&&(!f.team_id||row.owner_team_id===f.team_id)&&(!f.assignee_id||row.assignee_id===f.assignee_id||row.collaborator_ids?.includes(f.assignee_id))&&(!needle||[row.title,row.number].some(value=>String(value||'').toLocaleLowerCase().includes(needle)))
+ return inDateRange(row)&&(!unassigned.value||(row.status==='todo'&&!row.assignee_id))&&(!store.projectId||row.project_id===store.projectId)&&(!store.customerId||row.customer_id===store.customerId)&&(!f.status||row.status===f.status)&&(!f.type||row.type===f.type)&&(!f.team_id||row.owner_team_id===f.team_id)&&(!f.assignee_id||row.assignee_id===f.assignee_id||row.collaborator_ids?.includes(f.assignee_id))&&(!needle||[row.title,row.number].some(value=>String(value||'').toLocaleLowerCase().includes(needle)))
 }))
-const quickOptions=computed(()=>[{key:'all',label:props.mine?(mineView.value==='pending'?tr('全部待办'):mineView.value==='completed'?tr('已完成记录'):tr('全部记录')):tr('全部任务')},{key:'execution',label:tr('我执行')},{key:'review',label:tr('待我验收')},{key:'todo',label:tr('待开始')},{key:'in_progress',label:tr('进行中')},{key:'overdue',label:tr('逾期未完成')},{key:'blocked',label:tr('受阻')},{key:'ai_unconfirmed',label:tr('AI未确认')}].map(item=>({...item,count:filterBaseRows.value.filter(row=>matchesQuick(row,item.key)).length})))
+const quickOptions=computed(()=>{
+ const groups=[
+  {key:'all',label:tr('全部')},{key:'execution',label:tr('我执行')},{key:'review',label:tr('待我验收')},
+  {key:'todo',label:tr('待开始')},{key:'in_progress',label:tr('进行中')},
+  {key:'overdue',label:tr('逾期未完成')},{key:'blocked',label:tr('受阻')},
+  {key:'ai_unconfirmed',label:tr('AI未确认')}
+ ]
+ const base=filterBaseRows.value
+ return groups.flatMap(({key,label})=>{
+  const selected=quickFilter.value===key
+  if(key==='ai_unconfirmed'&&!showFilters.value&&!selected)return []
+  const count=key==='all'?base.length:base.filter(row=>matchesQuick(row,key)).length
+  if(!selected&&key!=='all'&&(!count||(['execution','ai_unconfirmed'].includes(key)&&count===base.length)))return []
+  return [{key,label,count}]
+ })
+})
+const activeCriteria=computed(()=>{
+ const {status,type,team_id,assignee_id}=filters.value
+ return [status&&!(props.mine&&mineView.value==='completed')&&statusLabel(status),
+  type&&types[type],team_id&&nameOf(store.teams,team_id),assignee_id&&nameOf(store.users,assignee_id),
+  unassigned.value&&tr('待认领'),dateSummary.value].filter(Boolean)
+})
+const hasFilters=computed(()=>!!(activeCriteria.value.length||filters.value.q.trim()||quickFilter.value!=='all'||
+ sortField.value!=='risk'||(!props.mine&&taskScope.value==='related')))
+const showAiColumn=computed(()=>allColumns.value||pagedRows.value.some(row=>row.ai_execution_confirmed))
 const taskTable=ref<{sort:(field:string,order:TableOrder['order'])=>void;clearSort:()=>void}>()
 const taskOrder=computed<TableOrder|undefined>(()=>sortField.value==='risk'?undefined:{
  prop:sortField.value,order:sortDirection.value==='asc'?'ascending':'descending'
@@ -72,14 +153,18 @@ watch(taskOrder,order=>{
  else taskTable.value?.clearSort()
 },{flush:'post'})
 const filteredRows=computed(()=>{
- const rows=filterBaseRows.value.filter(row=>matchesQuick(row,quickFilter.value)&&(!unassigned.value||(row.status==='todo'&&!row.assignee_id)))
+ const rows=filterBaseRows.value.filter(row=>matchesQuick(row,quickFilter.value))
  if(sortField.value==='risk'){
    const day=today()
    return riskOrder(sortTasks(rows,'due_date','desc'),day)
  }
- return sortedTableRows(rows,taskOrder.value,{completed_at:row=>row.completed_at||row.accepted_at})
+ return sortedTableRows(rows,taskOrder.value,{completed_at:row=>row.accepted_at||row.completed_at})
 })
-watch(()=>filters.value.q,()=>{page.value=1;if(lastSearch!==filters.value.q&&lastSearch)void load()})
+watch(()=>filters.value.q,()=>{
+ page.value=1
+ // 服务端可能只返回上次关键词的结果。只恢复一次完整候选集，后续输入在本地匹配。
+ if(lastSearch&&lastSearch!==filters.value.q.trim())void load(true,'')
+})
 function mobileSelect(row:Row,checked:boolean){
  selection.value=selection.value.filter(item=>item.id!==row.id)
  if(checked)selection.value.push(row)
@@ -87,18 +172,19 @@ function mobileSelect(row:Row,checked:boolean){
 
 function setQuickFilter(value:string){quickFilter.value=value;page.value=1}
 async function resetTaskFilters(){
- const request=loadRequest
+ const request=loadRequest,restoreSearch=!!lastSearch
  sortField.value='risk'
+ clearDates()
+ dateField.value=mineView.value==='completed'?'completed_at':'due_date'
  quickFilter.value='all'
  taskScope.value='all'
- mineView.value='pending'
  unassigned.value=false
  lastSearch=''
- Object.assign(filters.value,{status:'',type:'',q:'',team_id:'',assignee_id:''})
+ Object.assign(filters.value,{status:mineView.value==='completed'?'accepted':'',type:'',q:'',team_id:'',assignee_id:''})
  page.value=1
- // 状态、团队等变化会触发统一查询。只清空本地条件时才需主动刷新。
+ // 状态、团队等变化由统一查询处理。仅在服务端已按关键词缩小结果时才需要补查。
  await nextTick()
- if(request===loadRequest)await load()
+ if(restoreSearch&&request===loadRequest)await load()
 }
 const progressTask=ref<Row|null>(null),progressForm=ref({progress:0,note:'',blocked_reason:''}),progressBusy=ref(false),rowBusy=ref('')
 let progressRequest=0
@@ -106,8 +192,11 @@ function openProgress(row:Row){if(!row.allowed_actions?.includes('progress'))ret
 function closeProgress(){progressRequest++;progressTask.value=null;progressBusy.value=false}
 async function saveProgress(){const task=progressTask.value;if(!task||progressBusy.value||!task.allowed_actions?.includes('progress'))return;const value=Number(progressForm.value.progress);if(!Number.isFinite(value)||value<0||value>100){ElMessage.warning(tr('进度须为0到100'));return}const request=++progressRequest,scope=[store.projectId,store.customerId,props.mine];progressBusy.value=true;try{await api('/tasks/'+task.id+'/progress','POST',{expected_version:task.version,progress:value,note:progressForm.value.note,blocked_reason:progressForm.value.blocked_reason});if(request!==progressRequest||progressTask.value?.id!==task.id)return;closeProgress();ElMessage.success(tr('任务进度已更新'));if(scope[0]===store.projectId&&scope[1]===store.customerId&&scope[2]===props.mine)await load(false)}catch(error){if(request===progressRequest)ElMessage.error((error as Error).message)}finally{if(request===progressRequest)progressBusy.value=false}}
 async function performRowAction(row:Row,name:string){if(rowBusy.value||!['claim','start'].includes(name)||!row.allowed_actions?.includes(name))return;rowBusy.value=row.id;const scope=[store.projectId,store.customerId,props.mine];try{await api('/tasks/'+row.id+'/'+name,'POST',{expected_version:row.version});if(scope[0]===store.projectId&&scope[1]===store.customerId&&scope[2]===props.mine){ElMessage.success(name==='claim'?tr('已认领任务'):tr('已开始执行'));await load(false)}}catch(error){ElMessage.error((error as Error).message)}finally{rowBusy.value=''}}
-function primaryRowAction(row:Row){if(row.blocked_reason&&row.status==='in_progress')return '';return ['resume','accept','claim','start','submit'].find(name=>row.allowed_actions?.includes(name))||''}
-const rowActionLabels:Record<string,string>={get discard_draft(){return tr('删除草稿')},get discard_task(){return tr('删除任务')},get resume(){return tr('继续任务')},get pause(){return tr('暂停任务')},get cancel(){return tr('终止任务')},get accept(){return tr('验收')},get return_accepted(){return tr('验收后退回')},get reject(){return tr('退回')},get claim(){return tr('认领')},get start(){return tr('开始')},get submit(){return tr('送验')},get publish(){return tr('发布')},get set_ai_execution(){return tr('AI 确认')},get reschedule(){return tr('调整截止')},get reassign(){return tr('改派')},get set_owners(){return tr('负责人')}}
+function primaryRowAction(row:Row){
+ if(row.status==='pending_review'&&!row.allowed_actions?.some((name:string)=>['accept','reject'].includes(name)))return 'deliveries'
+ if(row.blocked_reason&&row.status==='in_progress')return ''
+ return ['resume','accept','claim','start','submit'].find(name=>row.allowed_actions?.includes(name))||''}
+const rowActionLabels:Record<string,string>={get deliveries(){return tr('查看交付')},get discard_draft(){return tr('删除草稿')},get discard_task(){return tr('删除任务')},get resume(){return tr('继续任务')},get pause(){return tr('暂停任务')},get cancel(){return tr('终止任务')},get accept(){return tr('验收')},get return_accepted(){return tr('验收后退回')},get reject(){return tr('退回')},get claim(){return tr('认领')},get start(){return tr('开始')},get submit(){return tr('送验')},get publish(){return tr('发布')},get set_ai_execution(){return tr('AI 确认')},get reschedule(){return tr('调整截止')},get reassign(){return tr('改派')},get set_owners(){return tr('负责人')}}
 function directActionCount(row:Row){
  return Number(!!primaryRowAction(row))+Number(!!row.allowed_actions?.includes('edit'))+Number(!!row.allowed_actions?.includes('progress'))
 }
@@ -143,6 +232,7 @@ async function changeRecycledTask(row:Row,action:'discard_task'|'restore_task'){
  }finally{batchBusy.value=false}
 }
 function rowAction(row:Row,name:string){
+ if(name==='deliveries'){open(row);selectedAction.value='deliveries';return}
  if(name==='discard_draft')return batchDrafts('discard',[row])
  if(name==='discard_task'||name==='restore_task')return changeRecycledTask(row,name)
  if(['claim','start'].includes(name))return performRowAction(row,name)
@@ -153,14 +243,14 @@ watch(filteredRows,current=>{const ids=new Set(current.map(row=>row.id));selecti
 const pagedRows=computed(()=>filteredRows.value.slice((page.value-1)*pageSize.value,page.value*pageSize.value))
 let loadRequest=0,lastSearch=''
 const loadFailed=ref(false)
-async function load(reset=true){
+async function load(reset=true,search=filters.value.q.trim()){
  const request=++loadRequest
  loading.value=true
  loadFailed.value=false
- lastSearch=filters.value.q
+ lastSearch=search
  try{
   if(reset)page.value=1
-  const result=await api('/tasks'+query({...filters.value,customer_id:store.customerId,project_id:store.projectId,
+  const result=await api('/tasks'+query({...filters.value,q:search,customer_id:store.customerId,project_id:store.projectId,
    mine:props.mine?true:undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,
    task_scope:!props.mine&&taskScope.value==='related'?'related':undefined}))
   if(request===loadRequest){
@@ -176,9 +266,7 @@ async function load(reset=true){
 }
 const emptyState=computed(()=>{
  if(loadFailed.value)return {description:tr('任务加载失败'),action:{label:tr('重新加载'),icon:Refresh,run:()=>load()}}
- const f=filters.value
- if(f.q.trim()||f.status||f.type||f.team_id||f.assignee_id||unassigned.value||
-    quickFilter.value!=='all'||(!props.mine&&taskScope.value==='related')){
+ if(activeCriteria.value.length||filters.value.q.trim()||quickFilter.value!=='all'||(!props.mine&&taskScope.value==='related')){
   return {description:tr('没有符合筛选条件的任务'),action:{label:tr('清空筛选'),icon:Filter,run:resetTaskFilters}}
  }
  if(store.projectId||store.customerId){
@@ -187,6 +275,8 @@ const emptyState=computed(()=>{
    label:tr('清空{scope}筛选',{scope}),icon:Filter,run:()=>{store.projectId='';store.customerId=''}
   }}
  }
+ if(!store.projects.length&&!rows.value.length)return {description:tr('请联系项目负责人加入项目，加入后刷新页面。'),action:null}
+ if(props.mine&&mineView.value==='completed')return {description:tr('暂无已完成任务'),action:null}
  if(props.mine)return mineView.value==='pending'
   ?{description:tr('暂无待处理任务'),action:{label:tr('查看全部记录'),icon:Search,run:()=>setMineView('all')}}
   :{description:tr('暂无参与记录'),action:null}
@@ -215,7 +305,8 @@ async function save(data:Row,attachments:PendingAttachment[]=[]){
   store.rememberTask(savedDraft.value!)
   const result=await uploadDraftAttachments(savedDraft.value!.id,attachments)
   if(result.failed){ElMessage.warning(tr('草稿已保存，{v0}个附件尚未上传成功；可重试失败项，成功附件不会重复上传', {v0: result.failed}));await load(false);return}
-  const ident=savedDraft.value!.id;dialog.value=false;resetDraft();ElMessage.success(tr('草稿和附件已保存，确认后即可发布'));await load();selected.value=ident;await router.push('/tasks/'+ident)
+  const ident=savedDraft.value!.id;dialog.value=false;resetDraft();ElMessage.success(tr('草稿已保存，发布后通知执行人'));await load(!props.mine);selected.value=ident
+  if(!props.mine)await router.push('/tasks/'+ident)
  }catch(error){ElMessage.error((error as Error).message);if(savedDraft.value)await load(false)}finally{saving.value=false}
 }
 async function exportRows(format:string){if(!filteredRows.value.length){ElMessage.info(tr('当前列表没有可导出的任务'));return}try{await download('/exports'+query({format,customer_id:store.customerId,project_id:store.projectId,team_id:filters.value.team_id,status:filters.value.status,type:filters.value.type,mine:props.mine||undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,task_scope:!props.mine&&taskScope.value==='related'?'related':undefined,q:filters.value.q,task_ids:(selection.value.length?selection.value:filteredRows.value).map(x=>x.id).join(',')}),tr('任务列表.{v0}', {v0: format}))}catch(e){ElMessage.error((e as Error).message)}}
@@ -236,29 +327,61 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 </script>
 <template>
 <div class="panel tasks-panel">
-  <div class="task-tools">
+  <div v-if="store.projects.length||rows.length||hasFilters" class="task-tools">
    <div class="search-line" role="search">
-    <el-input v-model="filters.q" :prefix-icon="Search" :placeholder="tr('搜索标题或编号')" clearable :aria-label="tr('搜索标题或编号')" @keyup.enter="load()" @clear="load()"/>
-    <el-select filterable :aria-label="tr('任务状态')" v-model="filters.status" :placeholder="mine&&mineView==='pending'?tr('待处理任务'):tr('全部状态')" clearable><el-option v-for="(label,value) in statuses" :key="value" :label="label" :value="value"/></el-select>
+    <div class="task-scope-controls">
+     <el-radio-group v-if="!mine" :model-value="taskScope" size="small" :aria-label="tr('任务归属范围')" @change="(value:any)=>setTaskScope(String(value))"><el-radio-button value="all">{{ tr('全部任务') }}</el-radio-button><el-radio-button value="related">{{ tr('我的相关任务') }}</el-radio-button></el-radio-group>
+    <el-radio-group v-else :model-value="mineView" size="small" :aria-label="tr('我的任务记录范围')" @change="(value:any)=>setMineView(String(value))"><el-radio-button value="pending">{{ tr('待处理') }}</el-radio-button><el-radio-button value="all">{{ tr('全部记录') }}</el-radio-button><el-radio-button value="completed">{{ tr('已完成') }}</el-radio-button></el-radio-group>
+    </div>
+    <el-input v-model="filters.q" :prefix-icon="Search" :placeholder="tr('搜索标题或编号')" clearable :aria-label="tr('搜索标题或编号')" @keyup.enter="load()"/>
+    <div class="search-actions">
+     <el-button :icon="Filter" aria-controls="task-filters" :aria-expanded="showFilters" @click="showFilters=!showFilters">
+       {{tr('筛选与排序')}}
+     </el-button>
+     <el-button :icon="Refresh" circle :title="tr('刷新任务')" :aria-label="tr('刷新任务')" @click="load()"/><el-dropdown v-if="filteredRows.length" @command="exportRows"><el-button :icon="Download">{{selection.length?tr('导出 {v0} 项', {v0: selection.length}):tr('导出')}}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="xlsx">{{ tr('Excel 明细') }}</el-dropdown-item><el-dropdown-item command="docx">{{ tr('Word 汇报') }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+    </div>
+   </div>
+   <div v-if="showFilters" id="task-filters" class="search-line criteria">
+    <div class="date-criteria" role="group" :aria-label="tr('日期范围')">
+     <el-select v-model="dateField" :aria-label="tr('时间字段')" @change="dateField==='completed_at'&&mine&&mineView==='pending'&&setMineView('completed')">
+      <el-option v-for="(label,key) in dateFields" :key="key" :value="key" :label="label"/>
+     </el-select>
+     <div class="date-range">
+      <el-date-picker v-model="dateStart" value-format="YYYY-MM-DD" :disabled-date="afterEnd"
+        :placeholder="tr('开始日期')" :aria-label="tr('开始日期')"/>
+      <span>–</span>
+      <el-date-picker v-model="dateEnd" value-format="YYYY-MM-DD" :disabled-date="beforeStart"
+        :placeholder="tr('结束日期')" :aria-label="tr('结束日期')"/>
+     </div>
+     <div class="date-shortcuts">
+      <el-button text @click="applyDates('today')">{{tr('今天')}}</el-button>
+      <el-button text @click="applyDates('week')">{{tr('本周')}}</el-button>
+      <el-button text @click="applyDates('month')">{{tr('本月')}}</el-button>
+      <el-button v-if="dateSummary" text type="primary" @click="clearDates">{{tr('清空日期')}}</el-button>
+     </div>
+    </div>
+    <el-select v-if="!mine||mineView!=='completed'" filterable :aria-label="tr('任务状态')" v-model="filters.status" :placeholder="mine&&mineView==='pending'?tr('待处理任务'):tr('全部状态')" clearable><el-option v-for="(label,value) in statuses" :key="value" :label="label" :value="value"/></el-select>
     <el-select filterable :aria-label="tr('全部类型')" v-model="filters.type" :placeholder="tr('全部类型')" clearable><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select>
     <el-select filterable :aria-label="tr('全部团队')" v-model="filters.team_id" :placeholder="tr('全部团队')" clearable><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select>
     <el-select v-model="filters.assignee_id" filterable clearable :placeholder="tr('全部执行人')" :aria-label="tr('执行人筛选')"><el-option v-for="user in store.users" :key="user.id" :label="user.name" :value="user.id"/></el-select>
     <el-select filterable v-model="sortField" :aria-label="tr('任务排序字段')"><el-option :label="tr('风险优先')" value="risk"/><el-option :label="tr('按截止时间')" value="due_date"/><el-option :label="tr('按创建时间')" value="created_at"/><el-option :label="tr('按实际完成时间')" value="completed_at"/></el-select>
     <el-select v-if="sortField!=='risk'" filterable v-model="sortDirection" :aria-label="tr('任务排序方向')"><el-option :label="sortField==='created_at'?tr('旧任务在前'):tr('较早在前')" value="asc"/><el-option :label="sortField==='created_at'?tr('新任务在前'):tr('较晚在前')" value="desc"/></el-select>
     <el-checkbox v-if="!mine" v-model="unassigned">{{ tr('待认领') }}</el-checkbox>
-    <div class="search-actions">
-     <el-button :icon="Refresh" circle :title="tr('刷新任务')" @click="load()"/><el-dropdown @command="exportRows"><el-button :icon="Download">{{selection.length?tr('导出 {v0} 项', {v0: selection.length}):tr('导出')}}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="xlsx">{{ tr('Excel 明细') }}</el-dropdown-item><el-dropdown-item command="docx">{{ tr('Word 汇报') }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
-    </div>
+    <el-checkbox v-model="expandActions" class="display-columns">{{tr('显示全部操作')}}</el-checkbox>
+    <el-checkbox v-model="allColumns" class="display-columns">{{tr('显示全部列')}}</el-checkbox>
+    <el-button v-if="canManageRecycle" size="small" @click="openRecycled">{{tr('任务回收站')}}</el-button>
    </div>
+   <div v-else-if="activeCriteria.length" class="criteria-summary">{{activeCriteria.join(' · ')}}</div>
    <div v-if="selection.length" class="task-batch">
     <span>{{ tr('已选') }} {{selection.length}} {{ tr('项') }}</span>
-    <el-button v-if="selection.length" type="primary" :disabled="!canPublishSelection||batchBusy" :loading="batchBusy" :title="tr('仅可发布已选中且本人有发布权限的任务草稿，一次最多100条')" @click="publishSelection">{{ tr('发布所选草稿') }}</el-button><el-button v-if="selection.length" :title="tr('只支持本人有管理权限的未发布草稿，正式任务请使用终止操作')" type="danger" plain :disabled="!canDiscard||batchBusy" :loading="batchBusy" @click="batchDrafts('discard',selection)">{{ tr('删除所选草稿') }}</el-button>
+    <el-button v-if="canPublishSelection" type="primary" :disabled="batchBusy" :loading="batchBusy" :title="tr('仅可发布已选中且本人有发布权限的任务草稿，一次最多100条')" @click="publishSelection">{{ tr('发布所选草稿') }}</el-button><el-button v-if="canDiscard" :title="tr('只支持本人有管理权限的未发布草稿，正式任务请使用终止操作')" type="danger" plain :disabled="batchBusy" :loading="batchBusy" @click="batchDrafts('discard',selection)">{{ tr('删除所选草稿') }}</el-button>
    </div>
   </div>
-<div class="toolbar task-quick-filters task-scope-controls"><el-radio-group v-if="!mine" :model-value="taskScope" size="small" :aria-label="tr('任务归属范围')" @change="(value:any)=>setTaskScope(String(value))"><el-radio-button value="all">{{ tr('全部任务') }}</el-radio-button><el-radio-button value="related">{{ tr('我的相关任务') }}</el-radio-button></el-radio-group><el-radio-group v-else :model-value="mineView" size="small" :aria-label="tr('我的任务记录范围')" @change="(value:any)=>setMineView(String(value))"><el-radio-button value="pending">{{ tr('待处理') }}</el-radio-button><el-radio-button value="all">{{ tr('全部记录') }}</el-radio-button><el-radio-button value="completed">{{ tr('已完成') }}</el-radio-button></el-radio-group><span class="muted small">{{mine?(mineView==='pending'?tr('执行待办与需要本人验收的交付'):tr('包括本人历史参与的任务，操作仍按当前权限显示')):tr('与我相关包括本人提出、负责、执行及验收的任务')}}</span>
- <el-checkbox v-model="expandActions" class="display-columns">{{ tr('平铺行内操作') }}</el-checkbox>
- <el-checkbox v-model="allColumns" class="display-columns">{{ tr('显示全部列') }}</el-checkbox>
- <el-button v-if="canManageRecycle" class="recycle-entry" size="small" @click="openRecycled">{{ tr('任务回收站') }}</el-button></div><div class="toolbar task-quick-filters chips" role="group" :aria-label="tr('任务快捷筛选')"><el-button v-for="item in quickOptions" :key="item.key" size="small" :type="quickFilter===item.key?'primary':'default'" :plain="quickFilter!==item.key" @click="setQuickFilter(item.key)">{{item.label}} {{item.count}}</el-button><el-button v-if="filteredRows.length" size="small" text @click="resetTaskFilters">{{ tr('清除筛选') }}</el-button></div>
+  <div v-if="rows.length" class="task-quick-filters chips" role="group" :aria-label="tr('任务快捷筛选')">
+   <el-button v-for="item in quickOptions" :key="item.key" size="small" :type="quickFilter===item.key?'primary':'default'"
+    :aria-pressed="quickFilter===item.key" @click="setQuickFilter(item.key)">{{item.label}} {{item.count}}</el-button>
+   <el-button v-if="filteredRows.length&&hasFilters" size="small" text @click="resetTaskFilters">{{tr('清除筛选')}}</el-button>
+  </div>
 <template v-if="pagedRows.length">
 <div v-loading="loading" class="mobile-tasks">
  <article v-for="row in pagedRows" :key="row.id">
@@ -273,7 +396,9 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
   </p>
   <p v-if="row.blocked_reason||row.returned_for_changes" class="overdue">{{row.returned_for_changes?tr('退回待改 '):''}}{{row.blocked_reason?tr('受阻 · ')+row.blocked_reason:''}}</p>
   <div class="mobile-actions">
-   <span :class="{overdue:isOverdue(row)}">{{isOverdue(row)?tr('逾期 '):''}}{{row.due_date||tr('未设期限')}}</span>
+   <span v-if="dateSummary&&dateField!=='due_date'">{{dateFields[dateField]}} {{taskDay(row)}}</span>
+   <span v-else-if="!dateSummary&&row.status==='accepted'&&(row.accepted_at||row.completed_at)">{{tr('实际完成时间')}} {{completionDate(row)}}</span>
+   <span v-else :class="{overdue:isOverdue(row)}">{{isOverdue(row)?tr('逾期 '):row.due_date?tr('截止')+' ':''}}{{row.due_date||tr('未设期限')}}</span>
    <span v-if="row.ai_execution_confirmed">{{ tr('AI 已确认') }}</span>
    <el-button text @click="open(row)">{{ tr('详情') }}</el-button>
   </div>
@@ -295,6 +420,8 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
    <small>{{row.number}} · {{row.project_name||nameOf(store.projects,row.project_id)}} · {{types[row.type]}}
     <span v-if="!allColumns&&row.customer_name"> · {{row.customer_name}}</span>
     <span v-if="(mine||taskScope==='related')&&relationLabel(row)"> · {{relationLabel(row)}}</span>
+    <span v-if="dateSummary&&dateField!=='due_date'&&(!allColumns||!['created_at','completed_at'].includes(dateField))"> · {{dateFields[dateField]}} {{taskDay(row)}}</span>
+    <span v-else-if="!allColumns&&!dateSummary&&mineView==='completed'&&(row.accepted_at||row.completed_at)"> · {{tr('实际完成时间')}} {{completionDate(row)}}</span>
     <strong v-if="row.returned_for_changes"> {{ tr('· 退回待改') }}</strong>
     <strong v-if="row.blocked_reason"> {{ tr('· 受阻') }}</strong>
    </small>
@@ -337,7 +464,7 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 <template #default="{row}">{{fmtDate(row.created_at)}}</template>
 </el-table-column>
 <el-table-column v-if="allColumns" :label="tr('实际完成时间')" prop="completed_at" sortable="custom" width="155">
-<template #default="{row}">{{fmtDate(row.completed_at||row.accepted_at)}}<span v-if="row.completed_at&&!row.accepted_at" class="muted small"> {{ tr('· 历史完成') }}</span>
+<template #default="{row}">{{fmtDate(row.accepted_at||row.completed_at)}}<span v-if="row.completed_at&&!row.accepted_at" class="muted small"> {{ tr('· 历史完成') }}</span>
 </template>
 </el-table-column>
 <el-table-column v-if="allColumns" :label="tr('进度')" width="108">
@@ -345,9 +472,9 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 <el-progress :percentage="row.progress||0" :stroke-width="5" color="#2f7d68"/>
 </template>
 </el-table-column>
-<el-table-column :label="tr('AI自主执行')" :width="locale==='en-US'?124:90">
+<el-table-column v-if="showAiColumn" :label="tr('AI自主执行')" :width="locale==='en-US'?124:90">
 <template #default="{row}">
-<el-tag :type="row.ai_execution_confirmed?'success':'info'" size="small" effect="plain">{{row.ai_execution_confirmed?tr('已确认'):tr('未确认')}}</el-tag>
+<el-tag v-if="row.ai_execution_confirmed||allColumns" :type="row.ai_execution_confirmed?'success':'info'" size="small" effect="plain">{{row.ai_execution_confirmed?tr('已确认'):tr('未确认')}}</el-tag>
 </template>
 </el-table-column>
 <el-table-column :label="tr('操作')" :width="locale==='en-US'?282:217" fixed="right">
@@ -378,8 +505,7 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 </el-table-column>
 </el-table>
 <div class="table-footer">
-<span>{{ tr('草稿仅保存，发布后通知执行人') }}</span>
-<el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="filteredRows.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper" size="small"/>
+<el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="filteredRows.length" :page-sizes="[10,20,50,100]" :layout="filteredRows.length>10?'total, sizes, prev, pager, next, jumper':'total'" size="small"/>
 </div>
 </template>
 <div v-else v-loading="loading" class="task-list-empty" role="status" :aria-busy="loading">
@@ -389,7 +515,7 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
  </el-empty>
 </div>
 </div>
-<el-dialog v-model="dialog" :title="tr('新建任务')" width="min(1000px,96vw)" class="compact-editor-dialog" align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="beforeCloseDraft" destroy-on-close>
+<el-dialog v-model="dialog" :title="tr('新建任务')" :width="store.projects.length||savedDraft ? 'min(1000px,96vw)' : 'min(420px,94vw)'" class="compact-editor-dialog" align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="beforeCloseDraft" destroy-on-close>
 <TaskForm :busy="saving" :saved-draft-id="savedDraft?.id" @save="save" @cancel="cancelDraft"/>
 </el-dialog>
 <el-dialog v-model="recycleOpen" :title="tr('任务回收站')" width="min(980px,96vw)" align-center destroy-on-close>
@@ -439,13 +565,26 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 .search-line>.el-select{flex:1 1 100px;min-width:100px}
 .search-line>.el-checkbox{margin:0}
 .search-line :deep(.el-select__wrapper){padding:4px 8px;gap:4px}
-.task-scope-controls .display-columns:first-of-type{margin-left:auto}
+.task-scope-controls{display:flex;align-items:center;min-width:0}
+.criteria{background:#f7faf8;padding:8px 10px;border-radius:5px}
+.date-criteria,.date-range,.date-shortcuts{display:flex;align-items:center;gap:6px}
+.date-criteria{flex:1 0 100%;flex-wrap:wrap;min-width:0}
+.date-criteria>.el-select{width:148px}
+.date-range :deep(.el-date-editor.el-input){width:152px;min-width:0}
+.date-range :deep(.el-input__wrapper){padding:1px 7px}
+.date-range :deep(.el-input__inner){font-size:13px}
+.date-shortcuts .el-button{margin:0;padding:5px 8px}
+@media(max-width:690px){
+ .date-criteria>.el-select{flex:1;min-width:109px}
+ .date-range{order:1;flex-basis:100%}
+ .date-range :deep(.el-date-editor.el-input){flex:1;width:0}
+ .date-shortcuts{gap:0}
+ .date-shortcuts .el-button{font-size:12px;padding:4px 5px}
+}
+.criteria-summary{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
 .task-batch{font-size:13px;color:#22634f}
 .tasks-panel .el-button+.el-button{margin-left:0}
-.tasks-panel .task-scope-controls,.tasks-panel .chips{padding:4px 12px;margin:0;justify-content:flex-start;gap:10px}
-.tasks-panel .task-scope-controls{border:0;gap:10px}
-
-.tasks-panel .chips{padding:6px 14px 12px;gap:6px}
+.tasks-panel .chips{display:flex;align-items:center;gap:6px;padding:5px 12px 9px;flex:none}
 .tasks-panel .chips .el-button{border-radius:3px;padding:5px 9px;background:transparent;border-color:transparent;color:#47625a;height:29px;min-height:29px}
 .tasks-panel .chips .el-button:hover{background:#e5f2eb}
 .tasks-panel .chips .el-button--primary{background:#e7f1ec;color:#105b46;border-color:transparent;font-weight:600}
@@ -472,14 +611,17 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 .mobile-tasks{display:none}
 @media(max-width:850px){
  .tasks-panel .display-columns,.tasks-panel>.desktop-tasks,.tasks-panel>.table-footer>span,.tasks-panel .task-scope-controls>span{display:none}
- .tasks-panel .task-scope-controls,.tasks-panel .chips{padding:6px 10px}
+ .task-scope-controls{order:1;flex-basis:100%}
+ .tasks-panel .chips{padding:4px 10px}
  .tasks-panel .chips{flex-wrap:nowrap;max-width:100%;overflow-x:auto;scrollbar-width:thin;min-height:44px}
  .task-tools{padding:10px 10px 3px;gap:6px;max-height:44%;overflow:auto}
  .task-tools .search-line{gap:6px}
- .search-line>.el-input{order:-1;flex:1 0 45%;min-width:0}
+ .search-line>.el-input{order:-1;flex:1 1 112px;min-width:0}
+ .search-actions>.el-button,.search-actions .el-dropdown>.el-button{padding-inline:8px}
  .search-actions{order:-1;gap:6px}
  .search-line>.el-select{flex:0 0 calc(50% - 3px);min-width:0}
- .tasks-panel .task-scope-controls .recycle-entry{margin-left:auto}
+ .search-line>.task-scope-controls :deep(.el-radio-group){flex-wrap:wrap}
+ .search-line>.task-scope-controls :deep(.el-radio-button__inner){padding:6px 9px}
  .task-batch{font-size:11px;gap:3px}
  .task-batch .el-button{font-size:11px;padding:4px}
  .mobile-tasks{display:block;min-height:0;flex:1 1 0;overflow:auto}

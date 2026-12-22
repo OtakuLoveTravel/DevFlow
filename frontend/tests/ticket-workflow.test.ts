@@ -77,3 +77,14 @@ it('交付审校区分执行方说明、自动提示及未记录，不把审校�
   expect(html).not.toContain('验收通过')
  }
 })
+
+it('交付说明与证据相同时只展示一遍，保留独立证据与审校提醒',async()=>{
+ for(const evidence of ['验证说明','另附验证步骤']){
+  const app=createSSRApp(DeliveryEvidence,{delivery:{version:1,summary:'验证说明',test_evidence:evidence},files:[]})
+  app.use(createPinia())
+  const html=await renderToString(app)
+  expect(html.match(/验证说明/g)).toHaveLength(1)
+  expect(html).toContain(evidence)
+  expect(html).not.toContain('执行方自述')
+ }
+})

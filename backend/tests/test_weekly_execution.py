@@ -13,7 +13,7 @@ from task_center.extended import weekly_snapshot
 from task_center.integrations.records import ReportSnapshot
 from task_center.integrations.report_delivery import report_email
 from task_center.integrations.reporting import summary
-from task_center.models import Delivery, TaskCollaborator, TaskEvent, TaskOwner, User, WorkLog
+from task_center.models import Delivery, TaskCollaborator, TaskEvent, TaskOwner, User
 
 API = '/api/v1/reports/stage'
 WEEK = dict(team_id='team', report_type='personal', cadence='weekly', date='2025-01-05')
@@ -30,7 +30,7 @@ def _work(db):
         complete('co', '我协作完成', stamp='2025-01-05T15:59:59Z'),
         complete('early', '上周任务', 'alice', '2024-12-29T15:59:59Z'),
         complete('late', '下周任务', 'alice', '2025-01-05T16:00:00Z'),
-        complete('logged', '转派前登记'), complete('delivery', '转派前交付'),
+        complete('handover', '转派前联调'), complete('delivery', '转派前交付'),
         complete('progress', '转派前研发'), complete('past', '仅上周参与'),
         _task('planned', '仅跟进的计划', assignee_id='bob', start_date='2025-01-08'),
         _task('pending', '等待本人验收', 'pending_review', assignee_id='bob', acceptor_id='alice'),
@@ -43,7 +43,8 @@ def _work(db):
         TaskEvent(task_id='archive',actor_id='alice',action='import.workbook',created_at='2025-01-01'),
         TaskEvent(task_id='progress',actor_id='alice',action='progress',created_at='2025-01-02'),
         TaskEvent(task_id='past',actor_id='alice',action='submit',created_at='2024-12-29T15:59:59Z'),
-        WorkLog(task_id='logged',user_id='alice',work_date='2025-01-05',minutes=70,note='联调'),
+        TaskEvent(task_id='handover',actor_id='alice',action='progress',created_at='2025-01-05T10:00:00Z',
+                  details={'note':'联调通过，已交接测试记录'}),
         Delivery(task_id='delivery',created_by='alice',version=1,created_at='2025-01-02',summary='交付原型'),
         Delivery(task_id='archive',created_by='alice',version=1,created_at='2025-01-01',summary=IMPORTED),
         Delivery(task_id='mine',created_by='alice',version=1,created_at='2025-01-01',summary=IMPORTED),
@@ -61,11 +62,11 @@ def test_personal_statistics_keep_weekly_evidence_after_reassignment(api_ctx):
         full = summary(db, actor, scope)
         compact = summary(db, actor, scope, compact=True)
     ids = {task['id'] for task in compact['tasks']}
-    assert {'progress', 'delivery', 'logged'} <= ids
+    assert {'progress', 'delivery', 'handover'} <= ids
     assert not ids.intersection({'owned', 'archive', 'past'})
     assert ids == {task['id'] for task in full['tasks']}
     assert compact['totals'] == full['totals']
-    assert compact['totals']['actual_minutes'] == 70
+    assert 'actual_minutes' not in compact['totals']
     assert all('events' not in task and 'deliveries' not in task for task in compact['tasks'])
 
 
@@ -76,10 +77,10 @@ def test_only_weekly_executors_natural_week_and_team_scope(api_ctx):
     login('alice')
     preview=client.get(API,params=WEEK).json()
     assert (preview['start'],preview['end']) == ('2024-12-30','2025-01-06')
-    selected={'mine','co','logged','delivery','progress'}
+    selected={'mine','co','handover','delivery','progress'}
     assert {t['id'] for t in preview['stage']['completed']}==selected
     assert not preview['stage']['next_plan'] and not preview['stage']['unfinished']
-    assert preview['stage']['totals']['actual_minutes']==70
+    assert 'actual_minutes' not in preview['stage']['totals']
     saved=client.post(API+'/generate',json=dict(WEEK,date='2024-12-30')).json()
     assert saved['stage']==preview['stage']
     params=dict(WEEK,snapshot_id=saved['snapshot_id'])
@@ -91,6 +92,7 @@ def test_only_weekly_executors_natural_week_and_team_scope(api_ctx):
         body=report_email(db.get(ReportSnapshot,saved['snapshot_id']))
         team=weekly_snapshot(db, principal_for_user(db.get(User,'admin')),'team',WEEK['date'])
     for text in (word,excel,body):
+        assert '联调通过' in text
         assert '我独立开发' in text and '仅负责验收的事项' not in text and IMPORTED not in text
     me=next(m for m in team['member_analysis'] if m['user_id']=='alice')
     assert {t['id'] for t in me['task_details'] if t['completed_this_week']}==selected

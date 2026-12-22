@@ -20,19 +20,16 @@ watch(() => props.task.id, () => { expanded.value = false })
 </script>
 
 <template>
-  <section class="dispatch">
+  <section v-if="error||notes?.length" class="dispatch">
     <header>
       <strong>{{ tr('任务邮件') }}</strong>
-      <button v-if="task.status !== 'draft'" type="button" :disabled="loading" @click="refresh">{{ tr('刷新') }}</button>
+      <button type="button" :disabled="loading" @click="refresh">{{ tr('刷新') }}</button>
       <button type="button" v-if="inline&&managed" @click="$emit('settings','notifications')">{{ tr('通知队列') }}</button>
       <RouterLink v-if="!inline&&managed" to="/settings?tab=notifications" @click="$emit('navigate')">{{ tr('通知队列') }}</RouterLink>
-      <RouterLink v-if="!inline&&store.user?.role!=='viewer'" to="/automation" @click="$emit('navigate')">{{ tr('智能订阅 →') }}</RouterLink>
+      <RouterLink v-if="!inline&&store.user?.role!=='viewer'" to="/automation" @click="$emit('navigate')">{{ tr('任务订阅') }}</RouterLink>
     </header>
-    <div v-if="task.status === 'draft'">{{ tr('草稿不发信，发布后通知执行人。待认领任务不群发。') }}</div>
-    <div v-else-if="loading" role="status">{{ tr('正在读取投递记录…') }}</div>
-    <div v-else-if="error" role="alert">{{ error }} <button type="button" @click="refresh">{{ tr('重试') }}</button></div>
-    <div v-else-if="!notes?.length">{{ !task.assignee_id ? tr('待认领，未发送派发邮件') : tr('暂无投递记录') }}</div>
-    <template v-else>
+    <div v-if="error" role="alert">{{ error }} <button type="button" @click="refresh">{{ tr('重试') }}</button></div>
+    <template v-else-if="notes">
       <article v-for="note in visible" :key="note.created_at + note.recipient">
         <div>
           <span>{{ note.action }} · {{ note.recipient }}</span>

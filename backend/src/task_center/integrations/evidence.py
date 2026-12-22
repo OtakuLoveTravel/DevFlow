@@ -8,7 +8,7 @@ from task_center.core.errors import AppError
 from task_center.integrations.activity_store import Activity
 from task_center.integrations.reporting import SHANGHAI, in_period
 from task_center.integrations.task_history import stamp, task_at_cutoff
-from task_center.models import ARCHIVED_DELIVERY, Delivery, Project, ProjectMember, Task, TaskCollaborator, TaskEvent, WorkLog
+from task_center.models import ARCHIVED_DELIVERY, Delivery, Project, ProjectMember, Task, TaskCollaborator, TaskEvent
 from task_center.services import TaskService, ai_execution_ready, recycled
 
 
@@ -101,7 +101,7 @@ def report(db, actor, project, cadence, day, team=False, credential=None):
                 if event.action == 'reassign':
                     break
     facts = defaultdict(list)
-    for model in (Activity, Delivery, WorkLog, TaskEvent):
+    for model in (Activity, Delivery, TaskEvent):
         rows = ((event for key in tasks for event in history[key]) if model == TaskEvent else
                 db.scalars(select(model).where(model.task_id.in_(tasks.keys()))))
         for row in rows:
@@ -111,10 +111,6 @@ def report(db, actor, project, cadence, day, team=False, credential=None):
                 if not team and (row.automated or row.actor_id != actor.id) and tasks[row.task_id].assignee_id != actor.id and row.task_id not in mine:
                     continue
                 fact = dict(kind=row.kind, at=row.occurred_at, outcome=row.outcome, source=row.source.split(':')[0], ref=row.evidence_ref, version=row.version)
-            elif model == WorkLog:
-                if not within(row.work_date) or not team and row.user_id != actor.id:
-                    continue
-                fact = dict(kind='worklog', at=row.work_date, minutes=row.minutes)
             elif model == Delivery:
                 if not within(row.created_at) or row.summary == ARCHIVED_DELIVERY or not team and row.created_by != actor.id:
                     continue
@@ -132,7 +128,7 @@ def report(db, actor, project, cadence, day, team=False, credential=None):
     for task in tasks.values():
         evidence = sorted(facts[task.id], key=lambda x: (x['at'], x['id']))
         executor = task.assignee_id == actor.id or task.id in mine
-        own_work = any(x['kind'] in ('worklog','submit','start','progress') or 'source' in x for x in evidence)
+        own_work = any(x['kind'] in ('submit','start','progress') or 'source' in x for x in evidence)
         if not team and not (executor or own_work):
             continue
         accepted = within(task.accepted_at)

@@ -13,15 +13,16 @@ import OnboardingPanel from './OnboardingPanel.vue'
 import PersonalMobile from './PersonalMobile.vue'
 import TaskDetail from './TaskDetail.vue'
 import {ArrowLeft,ArrowRight,MoreFilled,Star,StarFilled,Plus,Check,Clock} from '@element-plus/icons-vue'
-import {planTabs,planRows,planDate,defaultPlanTab,myReviews,type PlanTab} from '../planList'
+import {planTabs,planRows,planDate,planPaused,defaultPlanTab,myReviews,type PlanTab} from '../planList'
 
 const store=useWorkspace(),router=useRouter(),route=useRoute(),user=store.user!
 const viewer=user.role==='viewer',plan=ref<Row>(),day=ref(''),error=ref(''),feedback=ref(''),busy=ref(false)
+const canDraft=computed(()=>!viewer&&store.projects.length>0)
 const quick=ref(route.query.quick==='1'),source=ref<Row>(),active=ref<Row>(),edit=ref<Row>()
 const text=ref(''),saved=ref(''),online=ref(navigator.onLine),now=ref(Date.now())
 const drag=ref(''),input=ref<HTMLTextAreaElement>()
 let session='',previous='',request='',timer=0,disposed=false,mic:Row|undefined
-const tab=ref<PlanTab>('open'),noteOpen=ref(false),detail=ref('')
+const tab=ref<PlanTab>('open'),noteOpen=ref(false),detail=ref(''),detailAction=ref('')
 const extra=ref<''|'summary'|'entry'>('')
 const inline=ref<InstanceType<typeof QuickDraft>>()
 const noteKey=Symbol('note')
@@ -72,7 +73,7 @@ function beginDrag(event:DragEvent,id:string){
 const focus=computed<Row[]>(()=>plan.value?.focus.map((id:string)=>items.value.find(r=>r.id===id)).filter(Boolean)||[])
 const carry=computed<Row[]>(()=>plan.value?.carry_focus?.map((id:string)=>items.value.find(r=>r.id===id)).filter(Boolean)||[])
 const risks=computed(()=>items.value.filter(r=>!r.completed&&r.status!=='accepted'&&(
-  r.phase==='blocked'||(r.due_date&&r.due_date<plan.value!.today)||(r.remind_at&&Date.parse(r.remind_at)<=now.value))))
+  (!planPaused(r)&&(r.phase==='blocked'||(r.due_date&&r.due_date<plan.value!.today)))||(r.remind_at&&Date.parse(r.remind_at)<=now.value))))
 const tomorrow=computed(()=>day.value?shiftDay(day.value,1):'')
 const empty=computed(()=>tab.value==='done'?tr('还没有完成的事项','No completed items'):
   tr('当前没有待办','No open items'))
@@ -97,8 +98,7 @@ function editItem(r:Row){
   edit.value={...r,time:r.remind_at?new Date(Date.parse(r.remind_at)-new Date(r.remind_at).getTimezoneOffset()*60000).toISOString().slice(0,16):''}
 }
 function more(command:string){
-  if(command==='draft'&&!viewer)openDraft()
-  else if(command==='refresh')change(day.value)
+  if(command==='refresh')change(day.value)
   else if(command==='export')run(()=>download('/today/export'))
   else if(command==='summary'||command==='entry'){
     if(!canLeaveDraft())return
@@ -184,7 +184,7 @@ function initialize(){
     if(!quick.value&&!viewer){
       if(route.query.note==='1')showNote()
       else if(route.query.tab==='focus'&&focus.value.length)tab.value='focus'
-      else if(route.query.guide==='1'||(!items.value.length&&!plan.value?.purpose))extra.value='entry'
+      else if(route.query.guide==='1'&&canDraft.value)extra.value='entry'
     }
     const secret=session
     try{
@@ -250,8 +250,7 @@ function choose(purpose:string){
     await load()
     if(disposed||!session)return
     extra.value=''
-    if(purpose==='skip')await router.push('/')
-    else if(purpose==='ai')await router.push('/feature-01')
+    if(purpose==='ai')await router.push('/feature-01')
     else if(purpose==='projects')await router.push('/office')
     else if(purpose==='personal')showNote()
     else openDraft()
@@ -277,6 +276,10 @@ function openDraft(row?:Row){
   quick.value=true
   active.value=undefined
   noteOpen.value=false
+}
+function showDetail(id:string,action=''){
+  detail.value=id
+  detailAction.value=action||(reviewIds.value.has(id)?'deliveries':'')
 }
 function openTask(row:Row){
   if(!canLeaveDraft())return
@@ -304,18 +307,18 @@ function openTask(row:Row){
         <button v-if="day!==plan.today" class="bare today" :disabled="busy||!online" @click="change('')">{{tr('今天','Today')}}</button>
       </div>
       <div class="day-actions">
-        <button v-if="!viewer" class="primary quick-note" :disabled="busy" @click="showNote">
+        <button v-if="canDraft&&!quick" class="bare new-draft" :disabled="busy||!online" @click="openDraft()">{{tr('快速建单','Quick draft')}}</button>
+        <button v-if="!viewer&&!noteOpen" class="primary quick-note" :disabled="busy" @click="showNote">
           <el-icon><Plus/></el-icon>{{tr('记一件事','Add note')}}
         </button>
         <el-dropdown trigger="click" :disabled="busy" placement="bottom-end" @command="more">
           <button class="bare" :disabled="busy" :aria-label="tr('计划选项','Plan options')" :title="tr('计划选项','Plan options')"><el-icon><MoreFilled/></el-icon></button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item v-if="!viewer" command="draft" :disabled="!online">{{tr('快速建单','Quick draft')}} · Alt+N</el-dropdown-item>
               <el-dropdown-item command="summary">{{tr('个人简报','Personal briefing')}}</el-dropdown-item>
               <el-dropdown-item command="refresh" :disabled="!online">{{tr('刷新','Refresh')}}</el-dropdown-item>
               <el-dropdown-item command="export" :disabled="!online">{{tr('导出个人计划','Export my plan')}}</el-dropdown-item>
-              <el-dropdown-item divided command="entry">{{tr('使用引导','Getting started')}}</el-dropdown-item>
+              <el-dropdown-item v-if="canDraft" divided command="entry">{{tr('使用引导','Getting started')}}</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -337,7 +340,7 @@ function openTask(row:Row){
       <QuickDraft v-if="quick&&!viewer" ref="inline" class="inline-capture" :key="source?.id||'new'" :source="source" :purpose="plan.purpose" @saved="change(day)" @close="quick=false;source=undefined"/>
       <PersonalMobile v-if="active" :online="online" :key="active.id" :task="active" @close="active=undefined" @changed="change(day)"/>
     </fieldset>
-    <TaskDetail v-if="detail&&online" :key="detail" :id="detail" :initial-action="reviewIds.has(detail)?'deliveries':undefined" @close="detail=''" @changed="change(day)" @related="id=>detail=id" @settings="router.push('/settings')"/>
+    <TaskDetail v-if="detail&&online" :key="detail" :id="detail" :initial-action="detailAction" @close="detail=''" @changed="change(day)" @related="showDetail" @settings="tab=>router.push({path:'/settings',query:{tab}})"/>
     <section v-if="extra==='summary'" class="paper">
       <div class="bar">
         <strong>{{tr('个人简报','Personal briefing')}}</strong>
@@ -347,18 +350,18 @@ function openTask(row:Row){
         <p>{{tr('逾期、阻塞和到期提醒','Overdue, blocked and reminders')}} · {{risks.length}}</p>
         <p v-for="r in risks" :key="r.id">{{r.title||r.text}}<template v-if="r.due_date||r.remind_at"> · {{r.due_date||fmtDate(r.remind_at)}}</template></p>
         <p v-for="r in plan.review" :key="r.id">
-          <button @click="detail=r.id">{{tr('验收','Review')}} · {{r.number}} {{r.title}}</button>
+          <button @click="showDetail(r.id)">{{tr('验收','Review')}} · {{r.number}} {{r.title}}</button>
         </p>
     </section>
-    <fieldset v-else-if="extra==='entry'||(!quick&&!noteOpen&&!active&&!viewer&&!plan.purpose)" :disabled="busy||!online">
-      <OnboardingPanel :count="items.length" :purpose="plan.purpose||''" :expand="extra==='entry'" @choose="choose"/>
+    <fieldset v-else-if="extra==='entry'&&canDraft" :disabled="busy||!online">
+      <OnboardingPanel :purpose="plan.purpose||''" @choose="choose" @close="extra=''"/>
     </fieldset>
     <div class="carry" v-if="!viewer&&carry.length">
       <button class="bare" :disabled="busy||!online" @click="reorder([...plan.focus,...carry.map(r=>r.id)])">{{tr('延续昨日重点','Carry over yesterday’s priorities')}}</button>
       <small>{{carry.map(r=>r.title||r.text).join(' · ')}}</small>
     </div>
 
-    <nav class="plan-tabs" :aria-label="tr('事项分类','Plan filters')">
+    <nav v-if="items.length" class="plan-tabs" :aria-label="tr('事项分类','Plan filters')">
       <button v-for="g in tabs" :key="g.key" class="bare" :aria-pressed="tab===g.key" @click="pickTab(g.key)">
         {{g.label}}<span>{{g.rows.length}}</span>
       </button>
@@ -367,7 +370,10 @@ function openTask(row:Row){
       </button>
       <small v-else-if="plan.overloaded&&tab!=='done'&&tab!=='later'" class="load-warning" role="status">{{tr('共 ','')}}{{plan.active_count}}{{tr(' 项未完成',' open in total')}}</small>
     </nav>
-    <p class="plan-empty" v-if="!visible.length">{{empty}}</p>
+    <p v-if="!viewer&&!store.projects.length&&!items.length&&!quick&&!noteOpen" class="plan-empty">
+      {{tr('可以先写私人速记。需要建单时，请联系项目负责人加入项目。','You can write private notes. Ask a project lead for access to create tasks.')}}
+    </p>
+    <p v-else-if="!visible.length&&(items.length||(!quick&&!noteOpen&&!extra))" class="plan-empty">{{empty}}</p>
     <section class="day-list" :aria-label="tr('计划清单','Plan items')">
       <article v-for="{row:r,deadline,priority} in visible" :key="r.id" class="day-row" :class="{complete:tab==='done'}"
         :draggable="!viewer&&online&&!busy&&priority>=0" @dragstart="beginDrag($event,r.id)" @dragend="drag=''"
@@ -381,26 +387,30 @@ function openTask(row:Row){
           </button>
           <span class="item-marker" v-else><el-icon v-if="tab==='done'"><Check/></el-icon><el-icon v-else><Clock/></el-icon></span>
           <div class="item-name">
-            <button v-if="r.number" class="bare subject" :aria-label="reviewIds.has(r.id)?tr('查看交付','View delivery')+' '+r.title:undefined" :disabled="!online" @click="detail=r.id">{{r.title}}</button>
+            <button v-if="r.number" class="bare subject" :aria-label="reviewIds.has(r.id)?tr('查看交付','View delivery')+' '+r.title:undefined" :disabled="!online" @click="showDetail(r.id)">{{r.title}}</button>
             <p v-else class="subject">{{r.text}}</p>
             <small>
               <template v-if="r.number">{{r.project}} · {{r.number}}</template><template v-else>{{tr('私人速记','Private note')}}</template>
-              <template v-if="reviewIds.has(r.id)"> · {{tr('查看交付','View delivery')}}</template>
+              <template v-if="planPaused(r)"> · {{r.status==='paused'?tr('已暂停','Paused'):tr('项目已暂停','Project paused')}}</template>
+              <template v-else-if="reviewIds.has(r.id)"> · {{tr('查看交付','View delivery')}}</template>
               <template v-else-if="r.status==='pending_review'"> · {{tr('等待验收','Awaiting review')}}</template>
               <template v-if="r.waiting"> · {{tr('等待','Waiting for')}} {{r.waiting}}</template>
               <template v-if="r.remind_at&&tab!=='done'"> · <strong v-if="Date.parse(r.remind_at)<=now">{{tr('提醒已到','Reminder due')}}</strong><template v-else>{{tr('提醒','Reminder')}}</template> {{fmtDate(r.remind_at)}}</template>
-              <template v-if="r.phase==='blocked'"> · {{tr('受阻','Blocked')}}</template>
+              <template v-if="!planPaused(r)&&r.phase==='blocked'"> · {{tr('受阻','Blocked')}}</template>
             </small>
           </div>
-          <time v-if="deadline.text" :class="{late:deadline.late}" :datetime="tab==='later'?r.day:r.due_date">{{deadline.text}}</time>
-          <el-dropdown v-if="!viewer&&(tab!=='done'||!r.number)" trigger="click" placement="bottom-end" :disabled="busy||!online" @command="(cmd:string)=>rowAction(cmd,r)">
+          <div class="item-actions" v-if="deadline.text||(!viewer&&(r.can_progress||!r.number))">
+            <time v-if="deadline.text" :class="{late:deadline.late}" :datetime="tab==='later'?r.day:r.due_date">{{deadline.text}}</time>
+            <button v-if="!viewer&&r.can_progress" class="bare" :disabled="busy||!online" @click="showDetail(r.id,'progress')">{{tr('更新进展','Update progress')}}</button>
+            <button v-if="!viewer&&!r.number" class="bare" :disabled="busy||!online" @click="rowAction('done',r)">{{r.completed?tr('重新打开','Reopen'):tr('完成','Done')}}</button>
+          </div>
+          <el-dropdown v-if="!viewer&&(tab!=='done'||(canDraft&&!r.number&&!r.converted))" trigger="click" placement="bottom-end" :disabled="busy||!online" @command="(cmd:string)=>rowAction(cmd,r)">
             <button class="bare item-more" :disabled="busy||!online" :aria-label="tr('更多操作','More actions')+' '+(r.title||r.text)" :title="tr('更多操作','More actions')"><el-icon><MoreFilled/></el-icon></button>
             <template #dropdown><el-dropdown-menu>
-              <el-dropdown-item v-if="!r.number" command="done">{{r.completed?tr('重新打开','Reopen'):tr('完成','Done')}}</el-dropdown-item>
               <el-dropdown-item v-if="tab!=='done'" command="edit">{{tr('编辑与提醒','Edit & remind')}}</el-dropdown-item>
               <el-dropdown-item v-if="tab!=='done'" command="defer">{{tab==='later'?tr('提前到当天','Bring forward'):tr('延后一天','Defer a day')}}</el-dropdown-item>
               <el-dropdown-item v-if="r.number" command="reply">{{tr('回复或上传照片','Reply or add a photo')}}</el-dropdown-item>
-              <el-dropdown-item v-if="!r.number&&!r.converted" command="convert">{{tr('转团队草稿','Share as draft')}}</el-dropdown-item>
+              <el-dropdown-item v-if="canDraft&&!r.number&&!r.converted" command="convert">{{tr('转团队草稿','Share as draft')}}</el-dropdown-item>
               <el-dropdown-item v-if="priority>0" command="up">{{tr('上移重点','Move priority up')}}</el-dropdown-item>
               <el-dropdown-item v-if="priority>=0&&priority<focus.length-1" command="down">{{tr('下移重点','Move priority down')}}</el-dropdown-item>
             </el-dropdown-menu></template>
@@ -411,7 +421,7 @@ function openTask(row:Row){
             <textarea v-if="!r.number" v-model="edit.text" required maxlength="5000"/>
             <div class="bar">
               <label>{{tr('等待对象','Waiting for')}}<input v-model="edit.waiting" maxlength="150"></label>
-              <label>{{tr('提醒时间（本地）','Reminder (local)')}}<input v-model="edit.time" type="datetime-local"></label>
+              <label>{{tr('提醒时间（本地）','Reminder (local)')}}<el-date-picker v-model="edit.time" type="datetime" format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm" style="max-width:100%"/></label>
               <button type="button" @click="edit.time=shiftDay(plan.today,1)+'T09:00'">{{tr('明早提醒','Tomorrow at 9')}}</button>
               <button class="primary">{{tr('保存','Save')}}</button>
               <button type="button" @click="edit=undefined">{{tr('取消','Cancel')}}</button>

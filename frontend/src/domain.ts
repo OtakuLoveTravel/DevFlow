@@ -1,4 +1,3 @@
-import {computed} from 'vue'
 import { t as tr } from './i18n'
 export type Row = Record<string, any>
 export const statuses: Record<string,string> = {get paused(){return tr('已暂停')},get draft(){return tr('草稿')},get todo(){return tr('待开始')},get in_progress(){return tr('进行中')},get pending_review(){return tr('待验收')},get accepted(){return tr('已完成')},get cancelled(){return tr('已终止')}}
@@ -6,6 +5,9 @@ export const types: Record<string,string> = {get requirement(){return tr('需求
 export const priorities:Record<string,string> = {get urgent(){return tr('紧急')},get high(){return tr('高')},get normal(){return tr('中')},get low(){return tr('低')}}
 export const statusLabel=(status:string)=>statuses[status]||status||'—'
 export const isManager=(user:Row)=>['admin','manager','project_manager','team_manager','supervisor'].includes(user?.role)||!!user?.managed_project_ids?.length||!!user?.managed_team_ids?.length
+export function availableModelProviders(config:Row):Row[]{
+ return (config.providers||[]).filter((p:Row)=>p.configured&&p.models?.length)
+}
 export const canCreateTasks=(user:Row|null,_projects:Row[])=>!!user&&user.active!==false&&!user.agent_id
 export function allowedActions(task:Row,user:Row):string[]{
  if(Array.isArray(task.allowed_actions))return task.allowed_actions
@@ -29,7 +31,6 @@ export function fmtDate(value?:string){
  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).formatToParts(date).map(p=>[p.type,p.value]))
  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`
 }
-export const hours=(minutes:number=0)=>`${(minutes/60).toFixed(minutes%60?1:0)} h`
 export const today=()=>new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})
 export function nameOf(rows:Row[],id?:string){return rows.find(r=>r.id===id)?.name||tr('未分配')}
 export const typeFields:Record<string,{key:string;label:string}[]>={
@@ -102,7 +103,7 @@ export function taskFieldDefinitions(type:string,fields:Row={}):{key:string;labe
 }
 export function editableTaskPatch(original:Row,edited:Row):Row{
  const published=['project_id','title','type','priority','customer_id','description','acceptance_criteria','deliverable','due_date']
- const allowed=original.status&&original.status!=='draft'?published:['execution_mode','owner_ids','customer_id','title','type','priority','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','estimated_minutes','start_date','due_date','test_date','review_date','release_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','template_file_ids','milestone_id','recommendation_id']
+ const allowed=original.status&&original.status!=='draft'?published:['execution_mode','owner_ids','customer_id','title','type','priority','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','start_date','due_date','test_date','review_date','release_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','template_file_ids','milestone_id','recommendation_id']
  return Object.fromEntries(allowed.filter(key=>Object.hasOwn(edited,key)&&JSON.stringify(original[key]??null)!==JSON.stringify(edited[key]??null)).map(key=>[key,edited[key]]))
 }
 export function applyRecommendationBatch(form:Row,response:Row[]|Row):Row[]{
@@ -168,7 +169,7 @@ export function selectMetricTasks(tasks:Row[],metric:string,options:Row={}):Row[
  const inRange=(day:string)=>!!day&&(!options.start||day>=options.start)&&(!options.end||day<options.end)&&(!options.as_of||day<=options.as_of)
  return scoped.filter(task=>{
   if(metric==='total')return true
-  if(metric==='effective'||metric==='planned')return !['draft','cancelled'].includes(task.status)
+  if(metric==='effective')return !['draft','cancelled'].includes(task.status)
   if(metric==='unassigned')return task.status==='todo'&&!task.assignee_id
   if(metric==='overdue')return isOverdue(task,options.as_of)
   if(metric==='blocked')return !['draft','cancelled'].includes(task.status)&&!!task.blocked_reason
@@ -182,12 +183,6 @@ export function selectMetricTasks(tasks:Row[],metric:string,options:Row={}):Row[
 
 export function weekRangeLabel(value:string){const start=weekStartDate(value);const d=new Date(start+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+6);return tr('{v0}～{v1}（周一至周日）', {v0: start, v1: d.toISOString().slice(0,10)})}
 
-export const effortRule=computed(()=>tr('同一成员的真实时间区间先合并，重叠只计一次，再分摊到并行任务；不同成员分别累计。只有日期的任务按每天8小时预算去重分摊，仍标记为日期推算。手工登记优先，跨周按发生日期计入；旧日志只有分钟而没有起止时间，无法按区间去重，保留原值待核对。推算不是考勤，异常日期不补造。'))
-export function effortSourceLabel(source?:string){return source==='plan_derived'?tr('计划日期推算'):source==='date_derived'?tr('日期推算'):source==='manual'?tr('手工登记'):tr('来源待核对')}
-export function effortEntries(value:Row):Row[]{return Array.isArray(value.effort_entries)?value.effort_entries:(value.worklogs||[]).map((row:Row)=>({...row,source:row.source||'manual'}))}
-export function effortBreakdown(value:Row){const entries=effortEntries(value),sum=(source:string)=>entries.filter(row=>row.source===source).reduce((total,row)=>total+Number(row.minutes||0),0),manual=Number(value.manual_minutes??sum('manual')),derived=Number(value.date_derived_minutes??sum('date_derived'));return {manual,derived,total:Number(value.actual_minutes??manual+derived)}}
-export function effortIssueLabel(issue:Row|string){const reason=typeof issue==='string'?issue:issue.reason||issue.status||issue.code;const labels:Record<string,string>={missing_start:tr('缺少开始日期'),missing_end:tr('缺少完成日期'),missing_completion:tr('缺少完成日期'),missing_finish:tr('缺少完成日期'),finish_before_start:tr('完成日期早于开始日期'),unassigned:tr('没有可归属的执行人'),not_accepted:tr('任务尚未完成，暂不推算'),end_before_start:tr('完成日期早于开始日期'),invalid_date:tr('日期格式无效'),no_executors:tr('没有可归属的执行人')};return tr('待核对：{v0}', {v0: typeof issue==='object'&&(issue.message||issue.description)||labels[reason]||reason||tr('日期依据不完整')})}
-
 export function customerDeploymentProjects(projects:Row[],links:Row[],userId?:string,customerId?:string){return projects.filter(project=>(project.manager_ids||[]).includes(userId)&&(!customerId||links.some(link=>link.project_id===project.id&&link.customer_id===customerId)))}
 
 export function statisticalTasks(tasks:Row[],projects:Row[]=[]){const paused=new Set(projects.filter(project=>project.status==='paused').map(project=>project.id));return tasks.filter(task=>task.status!=='paused'&&task.project_status!=='paused'&&!paused.has(task.project_id))}
@@ -195,18 +190,4 @@ export function statisticalTasks(tasks:Row[],projects:Row[]=[]){const paused=new
 export function sortTasks(rows:Row[],field='start_date',direction='asc'):Row[]{
  const stamp=(row:Row,key:string)=>{const value=row[key];if(!value)return null;const n=Date.parse(String(value));return Number.isFinite(n)?n:null}
  return [...rows].sort((a,b)=>{const x=stamp(a,field),y=stamp(b,field);if(x===null&&y!==null)return 1;if(y===null&&x!==null)return -1;if(x!==null&&y!==null&&x!==y)return (x-y)*(direction==='desc'?-1:1);const ac=stamp(a,'created_at')??0,bc=stamp(b,'created_at')??0;return bc-ac||String(a.id||'').localeCompare(String(b.id||''))})
-}
-export function worklogPayload(work:Row,mode:string):Row{
- if(mode!=='interval')return {work_date:work.work_date,minutes:work.minutes,note:work.note||''}
- const normalized=(value:any)=>{const text=String(value||'').trim().replace(' ','T');return /(?:Z|[+-]\d\d:\d\d)$/.test(text)?text:text+'+08:00'}
- if(!work.started_at||!work.ended_at)throw new Error(tr('请完整填写开始和结束时间'))
- const started=normalized(work.started_at),ended=normalized(work.ended_at),duration=(Date.parse(ended)-Date.parse(started))/60000
- if(!Number.isFinite(duration)||duration<1||duration>1440)throw new Error(tr('结束时间须晚于开始时间，单条工时为1分钟至24小时'))
- return {work_date:businessDate(started),minutes:Math.round(duration),note:work.note||'',started_at:started,ended_at:ended}
-}
-export function effortEntryDescription(row:Row):string{
- if(row.source==='plan_derived')return tr('{v0} 至 {v1}；预计投入按计划日期每天8小时，同成员重叠去重后分摊到任务；不是实际考勤', {v0: row.start_date||row.work_date||'—', v1: row.end_date||row.work_date||'—'})
- if(row.interval_precision==='exact'||(row.started_at&&row.ended_at))return tr('{v0} 至 {v1}；原区间 {v2}，重叠去重后分摊 {v3}', {v0: fmtDate(row.started_at), v1: fmtDate(row.ended_at), v2: hours(row.raw_minutes??row.minutes), v3: hours(row.minutes)})
- if(row.source==='date_derived')return tr('{v0} 至 {v1}；日期推算，同成员重叠日期共享每天8小时预算，再分摊到任务', {v0: row.start_date||row.work_date||'—', v1: row.end_date||row.work_date||'—'})
- return tr('{v0}；仅记录分钟，缺少起止时间，无法按区间去重', {v0: row.note||tr('本人手工登记')})
 }

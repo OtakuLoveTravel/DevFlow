@@ -6,7 +6,7 @@ from task_center.core.errors import AppError
 from task_center.core.security import principal_for_user
 from task_center.models import User, Team, TeamMember, ProjectTeam, ProjectMember
 from task_center.integrations.records import ReportSnapshot, ReportSubscription, now
-from task_center.integrations.reporting import summary, SHANGHAI, in_period, effective_completion_time, display_time, enrich_weekly_report, personal_effort
+from task_center.integrations.reporting import summary, SHANGHAI, in_period, effective_completion_time, display_time, enrich_weekly_report
 
 
 def personal_scope(db, actor, team_id, user_id):
@@ -50,7 +50,8 @@ def personal_snapshot(db, actor, team_id, user_id=None, week_start=None, generat
     end=(start+timedelta(days=7)).isoformat()
     scope_key=hashlib.sha256(','.join(projects).encode()).hexdigest()[:16]
     key=f'personal:{team_id}:{subject.id}:{start.isoformat()}:{scope_key}'
-    from task_center.effort import latest_snapshot
+    from task_center.integrations.records import latest_snapshot
+    from task_center.integrations.reporting import task_report_view
     previous=None if snapshot_id else latest_snapshot(db,key)
     # 老版按负责人关联，可能包含代验收或缺少转派前的工作。只在默认视图重新预览，
     # 明确选择的历史版本仍按发布时的事实复核。新版本在保存时追加。
@@ -67,13 +68,12 @@ def personal_snapshot(db, actor, team_id, user_id=None, week_start=None, generat
     if recalculate and previous:key=f"{key}:revision:{revision}"
     if snapshot:
         check_personal_snapshot(db,actor,snapshot)
-        data=dict(snapshot.data)
-        data['tasks']=[personal_effort(task, subject.id) for task in data.get('tasks', [])]
+        data=task_report_view(snapshot.data)
     else:
         data=summary(db,principal_for_user(subject),{'team_id':team_id,'start':start.isoformat(),'end':end,'personal_user_id':subject.id,'personal_project_ids':projects})
         data['filters']={'team_id':team_id,'user_id':subject.id,'start':start.isoformat(),'end':end}
         active=[t for t in data['tasks'] if t['status'] not in ('draft','cancelled')]
-        data['by_member']=[{'user_id':subject.id,'name':subject.name,'tasks':len(active),'accepted':data['totals']['accepted_in_period'],'actual_minutes':data['totals']['actual_minutes'],'planned_minutes':data['totals']['planned_minutes'],'blocked':data['totals']['blocked']}]
+        data['by_member']=[{'user_id':subject.id,'name':subject.name,'tasks':len(active),'accepted':data['totals']['accepted_in_period'],'blocked':data['totals']['blocked']}]
         data.update(report_type='personal',subject_user_id=subject.id,subject_user_name=subject.name,team_id=team_id,team_name=db.get(Team,team_id).name,week_start=start.isoformat(),cutoff=now(),snapshot=False)
         data['execution_scope']='weekly_executors_v1'
         data['_project_ids']=projects
@@ -85,7 +85,7 @@ def personal_snapshot(db, actor, team_id, user_id=None, week_start=None, generat
                 data['recalculation_reason'] = refresh_reason
             snapshot=ReportSnapshot(revision=revision,supersedes_id=previous.id if recalculate and previous else None,snapshot_key=key,subject_user_id=subject.id,team_id=team_id,week_start=start.isoformat(),cutoff=data['cutoff'],data=dict(data),created_by=actor.id)
             db.add(snapshot);db.flush();db.commit()
-    if snapshot:data.update(snapshot=True,snapshot_id=snapshot.id,cutoff=snapshot.cutoff,revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,recalculation_reason=data.get('recalculation_reason', "日期推算投入显式重算" if snapshot.supersedes_id else ""))
+    if snapshot:data.update(snapshot=True,snapshot_id=snapshot.id,cutoff=snapshot.cutoff,revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,recalculation_reason=data.get('recalculation_reason', "重新生成" if snapshot.supersedes_id else ""))
     if actor.id != subject.id and any(t.get('attachments') or t.get('source_file_ids') or
                                       t.get('template_file_ids') or any(d.get('file_ids') for d in t.get('deliveries', []))
                                       for t in data['tasks']):

@@ -98,7 +98,7 @@ def notes(db,actor):
 
 
 def get_today_plan(db,actor,day:date,credential=None):
-    from task_center.workbench import workbench
+    from task_center.workbench import plan_rows
     key = day.isoformat()
     pref = db.get(Preferences,actor.id)
     overrides = pref.overrides if pref else {}
@@ -121,31 +121,25 @@ def get_today_plan(db,actor,day:date,credential=None):
                 item = {k:row[k] for k in ('id','number','title','status','version','due_date')}
                 done.append(dict(item,phase='completed',project=row['project_name']))
             seen.add(row['id'])
-    for view in ('review','execute'):
-        cursor = None
-        while True:
-            page = workbench(db,actor,dict(view=view,limit=100,cursor=cursor,phase='all'),credential)
-            for row in page['items']:
-                ident = row['id']
-                if ident in seen:
-                    continue
-                seen.add(ident)
-                item = {k:row[k] for k in ('id','number','title','status','phase','version','due_date','project')}
-                item.update(overrides.get(ident,{}))
-                if item['status']=='accepted':
-                    if datetime.fromisoformat(row['updated_at']).astimezone(ZONE).date()==day:
-                        done.append(item)
-                elif item.get('day','')>key:
-                    later.append(item)
-                elif item.get('waiting') or row['phase'] in ('blocked','peer') or (view=='execute' and row['status']=='pending_review'):
-                    waiting.append(item)
-                elif view=='review':
-                    review.append(item)
-                else:
-                    running.append(item)
-            cursor = page['next_cursor']
-            if not cursor:
-                break
+    for view in ('review', 'execute'):
+        for item, updated_at in plan_rows(db, actor, view, credential):
+            ident = item['id']
+            if ident in seen:
+                continue
+            seen.add(ident)
+            item.update(overrides.get(ident, {}))
+            if item['status'] == 'accepted':
+                if datetime.fromisoformat(updated_at).astimezone(ZONE).date() == day:
+                    done.append(item)
+            elif item.get('day', '') > key:
+                later.append(item)
+            elif (item.get('waiting') or item['phase'] in ('blocked', 'peer') or item['status'] == 'paused'
+                  or item.get('project_status') == 'paused' or (view == 'execute' and item['status'] == 'pending_review')):
+                waiting.append(item)
+            elif view == 'review':
+                review.append(item)
+            else:
+                running.append(item)
     active = {item['id'] for item in [*pending,*waiting,*running,*review]}
     focus = [i for i in (pref.days.get(key,[]) if pref else []) if i in active]
     yesterday = (day - timedelta(days=1)).isoformat() if day > date.min else ''

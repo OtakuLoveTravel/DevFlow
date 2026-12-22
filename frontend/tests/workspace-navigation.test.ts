@@ -19,3 +19,8 @@ it('计划看板和只读设备入口不混入通知或可写订阅',()=>{
  }
  expect(workspaceSection('/feature-01',false,true)).toEqual({parent:'/feature-01',links:[]})
 })
+
+it('任务订阅、插件和单任务接力各自有直接入口',()=>{
+ expect(workspaceSection('/automation',false,false).links.map(([url])=>url))
+  .toEqual(['/automation','/feature-01','/automation?relay=1'])
+})

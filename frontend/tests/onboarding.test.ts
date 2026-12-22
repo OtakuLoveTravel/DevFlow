@@ -1,14 +1,7 @@
 import {describe,it,expect,vi} from 'vitest'
-import {draftPreset,entryState, projectMatch, shiftDay, saveLocal, restoreLocal, recognize, moveFocus, safeIntent} from '../src/personal'
+import {draftPreset, projectMatch, shiftDay, saveLocal, restoreLocal, recognize, moveFocus, safeIntent} from '../src/personal'
 
 describe('个人工作台',()=>{
- it('首次、跳过、老用户及无权限、空项目',()=>{
-  expect(entryState('',0,1,false)).toBe('new')
-  expect(entryState('skip',0,1,false)).toBe('skip')
-  expect(entryState('',1,1,false)).toBe('existing')
-  expect(entryState('',0,0,false)).toBe('noProject')
-  expect(entryState('',0,0,true)).toBe('readOnly')
- })
  it('同名项目需手选，跨年与移动排序保持稳定',()=>{
   const projects=[{id:'a',name:'Test'},{id:'b',name:'Test'}]
   expect(projectMatch(projects,'Test bug','a')).toBe('')

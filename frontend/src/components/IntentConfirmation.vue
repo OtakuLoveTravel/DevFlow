@@ -58,7 +58,7 @@ async function saveFile(file:Row){
 <template>
 <section class="plugin-panel">
   <RouterLink v-if="props.relayReview" to="/automation?relay=1">{{t('返回自动接力')}}</RouterLink>
-  <RouterLink v-else to="/automation">{{t('返回智能订阅')}}</RouterLink>
+  <RouterLink v-else to="/automation">{{t('返回任务订阅')}}</RouterLink>
   <p v-if="loading" role="status">{{t('正在核对任务版本…')}}</p>
   <p v-else-if="error||!valid||!item" role="alert">{{ error || t('操作链接无效，请回到客户端重新发起。') }}</p>
   <template v-else>
@@ -90,7 +90,7 @@ async function saveFile(file:Row){
           <label>{{t('最多接力次数')}} <select v-model="handoffs"><option v-for="n in 8" :key="n" :value="n">{{n}}</option></select></label>
         </div>
         <p>{{t('允许 Codex 自动领取、读取任务材料、执行、上报、创建后继会话、移交和送验。每次接力都要核对停机和代码同步。')}}</p>
-        <p>{{t('不授权其他任务、自动验收、推送或部署。可在智能订阅中撤销。请保持 Codex 打开。')}}</p>
+        <p>{{t('不授权其他任务、自动验收、推送或部署。可在「Codex 自动接力」中撤销。请保持 Codex 打开。')}}</p>
       </fieldset>
       <p v-if="action==='resume_here'&&item.handoff" style="overflow-wrap:anywhere">{{t('确认接力')}} · {{item.handoff.branch}} · {{item.handoff.commit}} · {{item.handoff.next}}</p>
       <p v-if="['start_here','resume_here'].includes(action)" role="alert">{{ t('仅确认本人刚在对话中发起的请求。确认后插件获得此任务 15 分钟租约，可读取任务文件、上传产出、回报进度、送验、续期或释放。不会开启后台调度。') }}</p>

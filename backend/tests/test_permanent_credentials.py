@@ -240,7 +240,7 @@ def test_0014_batch_upgrade_keeps_nonempty_foreign_key_dependents(tmp_path):
     from sqlalchemy.engine import Engine
     from sqlalchemy.orm import sessionmaker
     from task_center.models import User,Team,AuditEvent
-    from task_center.entrypoints.mcp.models import AgentCredential,TaskLease,IdempotencyRecord,AgentUpload
+    from task_center.entrypoints.mcp.models import TaskLease,IdempotencyRecord,AgentUpload
     root=Path(__file__).resolve().parents[1];cfg=Config(str(root/'alembic.ini'))
     cfg.set_main_option('script_location',str(root/'migrations'))
     cfg.set_main_option('sqlalchemy.url',f'sqlite:///{tmp_path}/dependency-upgrade.sqlite3')
@@ -255,7 +255,14 @@ def test_0014_batch_upgrade_keeps_nonempty_foreign_key_dependents(tmp_path):
         # 旧版项目和任务没有后续迁移新增的字段，按 0013 的列写入测试数据。
         db.connection().exec_driver_sql("INSERT INTO projects (id,name,status) VALUES ('kept-project','保留项目','active')")
         db.connection().exec_driver_sql("INSERT INTO tasks (id,number,title,project_id,owner_team_id,assignee_id,created_by,status) VALUES ('kept-task','KEEP-1','保留任务','kept-project','kept-team','kept-user','kept-user','in_progress')")
-        db.add(AgentCredential(id='kept-credential',name='原有限令牌',user_id='kept-user',token_hash='kept-hash',project_ids=['kept-project'],scopes=['tasks:read'],created_by='kept-user',expires_at='2000-01-01T00:00:00+00:00'));db.flush()
+        # 0013 的凭证尚无 all_projects 等新列。保留旧客户端的权限，验证历史引用不受影响。
+        db.connection().exec_driver_sql("""
+            INSERT INTO agent_credentials(id,name,user_id,token_hash,project_ids,scopes,task_types,source_file_ids,
+                                          active,expires_at,created_by,created_at)
+            VALUES ('kept-credential','原有限令牌','kept-user','kept-hash','["kept-project"]',
+                    '["tasks:read","worklogs:write"]','[]','[]',1,'2000-01-01T00:00:00+00:00',
+                    'kept-user','2026-12-11T00:00:00+00:00')
+        """)
         db.add(TaskLease(id='kept-lease',task_id='kept-task',credential_id='kept-credential',assignee_id='kept-user',active=True,expires_at='2026-12-31T00:00:00+00:00'))
         db.add(IdempotencyRecord(id='kept-replay',credential_id='kept-credential',tool='claim_task',request_id='original-request',parameter_hash='original-parameter-hash',result={'task_id':'kept-task','note':'原请求必须保留'}))
         db.add(AgentUpload(id='kept-upload',credential_id='kept-credential',task_id='kept-task',lease_id='kept-lease',filename='原产出.txt',size=1,sha256='0'*64,content_type='text/plain',expires_at='2026-12-31T00:00:00+00:00'))

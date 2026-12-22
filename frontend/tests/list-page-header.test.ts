@@ -4,6 +4,7 @@ import {renderToString} from 'vue/server-renderer'
 import {createPinia} from 'pinia'
 import ElementPlus,{ID_INJECTION_KEY,ZINDEX_INJECTION_KEY} from 'element-plus'
 import {useWorkspace} from '../src/stores/workspace'
+import QuickFilters from '../src/components/QuickFilters.vue'
 import CustomersPanel from '../src/components/CustomersPanel.vue'
 import DeploymentsPanel from '../src/components/DeploymentsPanel.vue'
 import TimelinePanel from '../src/components/TimelinePanel.vue'
@@ -39,6 +40,15 @@ async function mount(component:any){
 }
 afterEach(()=>vi.unstubAllGlobals())
 
+it('没有匹配项的标签隐藏，选中后变为零条时仍可切回全部',async()=>{
+ const options=[{value:'all',label:'全部',count:3},{value:'todo',label:'需处理',count:2},{value:'error',label:'错误',count:0}]
+ const render=(modelValue:string)=>renderToString(createSSRApp(QuickFilters,{options,modelValue}))
+ expect(await render('all')).not.toContain('错误')
+ const selected=await render('error')
+ expect(selected).toContain('错误')
+ expect(selected).toContain('全部')
+ expect(selected).not.toContain('重置')
+})
 describe('甘特、实施、客户和分支的列表头',()=>{
  for(const [page,component,mode,filter,action] of [
   ['客户',CustomersPanel,'customers','客户快捷筛选','新增客户'],
@@ -46,11 +56,12 @@ describe('甘特、实施、客户和分支的列表头',()=>{
   ['实施',DeploymentsPanel,'','实施快捷筛选','新增实施配置'],
   ['甘特',TimelinePanel,'','甘特快捷筛选','']
  ] as const){
-  it(page+'搜索和操作共享一行，查看者保留搜索和快捷筛选',async()=>{
+  it(page+'搜索和操作共享一行，查看者可搜索，空列表不展示筛选',async()=>{
    for(const role of ['manager','viewer']){
     const html=await render(component,mode?{mode}:{},role)
     const header=html.match(/<header [^>]*class="list-page-header"[^>]*>([\s\S]*?)<\/header>/)?.[1]
-    expect(header).toContain(filter)
+    if(!['实施','甘特'].includes(page))expect(header).toContain(filter)
+    else expect(header).not.toContain(filter)
     expect(header).toContain('list-keyword-input')
     if(action){
      const actions=header?.slice(header.indexOf('list-page-actions'),header.indexOf('quick-filters'))

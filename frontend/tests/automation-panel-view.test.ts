@@ -6,8 +6,7 @@ import {locale,t} from '../src/i18n'
 import {useWorkspace} from '../src/stores/workspace'
 import AutomationPanel from '../src/components/AutomationPanel.vue'
 
-const relayFailure=vi.hoisted(()=>({failed:false,transfer:''}))
-vi.mock('../src/components/CodexRelayPanel.vue',()=>({default:{render:()=>null}}))
+const relayFailure=vi.hoisted(()=>({failed:false,transfer:'',extra:[] as object[],projects:[] as object[]}))
 vi.mock('../src/automation',async importOriginal=>({
  ...await importOriginal<typeof import('../src/automation')>(),
  useAutomationData:(path:()=>string)=>{
@@ -20,16 +19,16 @@ vi.mock('../src/automation',async importOriginal=>({
     {id:'p',client:'codex',name:'PluginOnly',can_work:true,online:true,capabilities:['execute']},
    ]
    return {error:shallowRef(""),value:shallowRef(!path()?null:path()==='/devices'?{devices,requests:[request]}:
-    path()==='/workbench/relays'?[]:{tasks:[row,{...row,id:'b',title:'Tests',phase:'review'}],projects:[],subscription_url:'https://test.invalid'})}
+    path()==='/workbench/relays'?[]:{tasks:[row,{...row,id:'b',title:'Tests',phase:'review'},...relayFailure.extra],projects:relayFailure.projects,subscription_url:'https://test.invalid'})}
  },
 }))
-afterEach(()=>{locale.value='zh-CN';relayFailure.failed=false;relayFailure.transfer=''})
+afterEach(()=>{locale.value='zh-CN';relayFailure.failed=false;relayFailure.transfer='';relayFailure.extra=[];relayFailure.projects=[]})
 async function render(role:string,preview?:string){
  const pinia=createPinia()
  useWorkspace(pinia).user={id:'u',role}
  const app=createSSRApp(AutomationPanel,{preview}).use(pinia)
  app.component('RouterLink',{props:['to'],template:`<a :href="typeof to==='string'?to:to.path+'?task='+to.query.task"><slot/></a>`})
- app.component('el-dialog',{render:()=>null})
+ for(const name of ['el-dialog','el-input','el-button','el-form','el-form-item'])app.component(name,{render:()=>null})
  return renderToString(app)
 }
 it('定向超时和送验按业务状态分别提示，费用说明限启用操作，插件不出现在执行设备中',async()=>{
@@ -47,9 +46,45 @@ it('定向超时和送验按业务状态分别提示，费用说明限启用操�
   if(language==='en-US')expect(html).not.toMatch(/[一-龥]/)
  }
 })
+
+it('每个阶段只保留一个筛选入口，缺项先展示下一步，暂停仅给有权限的人恢复入口',async()=>{
+ const remedies=[{action:'set_ai_execution',label:'请本人确认 AI 自主执行'},{action:'repository',label:'项目未配置 Git 地址'},{action:'workspace',label:'未配置个人工作区'}]
+ const missing={id:'m',phase:'missing',title:'Import',gaps:remedies.map(item=>item.label),remedies,allowed_actions:['set_ai_execution']}
+ relayFailure.extra=[missing,
+   {...missing,id:'a',status:'paused',allowed_actions:['resume']},
+   {...missing,id:'b2',status:'paused',allowed_actions:[]}]
+ const html=await render('member')
+ expect(html).not.toContain('class="distribution"')
+ expect(html).toContain('确认 AI 执行')
+ expect(html).toContain('还有 2 项')
+ expect(html).not.toContain('未配置个人工作区')
+ expect(html.match(/恢复任务/g)).toHaveLength(1)
+})
+it('普通用户没有项目维护权限时直接说明由谁处理，避免点了才提示无权',async()=>{
+ relayFailure.extra=[{id:'m',phase:'missing',title:'Import',gaps:['项目未配置 Git 地址'],
+  remedies:[{action:'repository',label:'项目未配置 Git 地址'}]}]
+ const html=await render('member')
+ expect(html).toContain('请项目负责人填写 Git 地址')
+ expect(html).not.toMatch(/<button[^>]*>项目未配置 Git 地址/)
+})
 it('只读用户不能借预览参数打开安装、凭证和设备入口',async()=>{
  const html=await render('viewer','codex')
- for(const label of ['安装插件','我的设备','管理凭证','后台自动执行','生成启用指引','指定执行设备','管理指定设备'])expect(html).not.toContain(label)
+ for(const label of ['安装插件','我的设备','管理凭证','订阅设置','复制订阅指令','指定执行设备','管理指定设备'])expect(html).not.toContain(label)
+})
+
+it('设置不重复列出任务，受阻或暂停时优先解释原因，未启用的设备不可派发',async()=>{
+ const missing={id:'missing',phase:'missing',title:'Import',gaps:['未配置个人工作区'],type:'development'}
+ relayFailure.extra=[missing,{...missing,id:'paused',status:'paused',pause_reason:'等待排期',title:'Check'},
+  {...missing,id:'blocked',phase:'blocked',blocked_reason:'等待业务回复',title:'Review'},
+  {...missing,id:'ready',phase:'ready',confirmed:true,title:'Ready',gaps:[]}]
+ const html=await render('member','codex')
+ expect(html.match(/Import/g)).toHaveLength(1)
+ expect(html.match(/未配置个人工作区/g)).toHaveLength(1)
+ expect(html).toContain('等待排期')
+ expect(html).toContain('等待业务回复')
+ expect(html).not.toContain('指定执行设备')
+ expect(html).not.toContain('install=codex')
+ expect(html).toContain('复制订阅指令')
 })
 
 it('只在最近的领取或指定请求到期时改变本地展示，卸载清理，不请求网络',async()=>{
@@ -89,10 +124,11 @@ it('接力状态未核对时保留任务，不误报待领取、过期指定或�
  relayFailure.failed=true
  const html=await render('member','codex')
  expect(html).toContain('Export')
- expect(html).toContain(t('未能核对设备指定或接力状态，请刷新后查看。'))
+ const notice=t('未能核对设备指定或接力状态，请刷新后查看。')
+ for(const view of [html,await render('member')])expect(view.split(notice)).toHaveLength(2)
  expect(html).toContain(t('需刷新'))
  expect(html).toContain(t('已送验，等待人工验收。'))
- for(const key of ['等待指定设备','指定执行设备','管理指定设备','生成启用指引','已授权，等待客户端核查并领取。']){
+ for(const key of ['等待指定设备','指定执行设备','管理指定设备','复制订阅指令','已授权，等待客户端核查并领取。']){
   expect(html).not.toContain(t(key))
  }
 })
@@ -108,4 +144,14 @@ it.each(['frozen','ready'])('待交接任务显示进度链接，不允许指定
   expect(html).not.toContain(t('管理指定设备'))
   if(language==='en-US')expect(html).not.toMatch(/[一-龥]/)
  }
+})
+
+it('多个项目可用同一份个人凭证，项目列表只给一个创建入口并保留逐项目核对',async()=>{
+ relayFailure.projects=['Web','Docs'].map(name=>({id:name,name,credentials:[],workspace:false,repository:true}))
+ const html=await render('member')
+ const section=html.split('项目配置').at(-1)!
+ expect(section.match(/创建凭证/g)).toHaveLength(1)
+ expect(section).toContain('管理凭证')
+ expect(section.match(/<details[^>]*class="project"/g)).toHaveLength(2)
+ expect(section).toContain('Docs')
 })

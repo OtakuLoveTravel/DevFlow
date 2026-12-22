@@ -9,10 +9,9 @@ from sqlalchemy.orm import Session
 
 from task_center.core.errors import AppError
 from task_center.core.security import Principal, principal_for_user
-from task_center.effort import latest_snapshot
 from task_center.integrations.personal_reporting import personal_scope
-from task_center.integrations.records import ReportSnapshot, now
-from task_center.integrations.reporting import SHANGHAI, display_time, effective_completion_time, in_period
+from task_center.integrations.records import ReportSnapshot, now, latest_snapshot
+from task_center.integrations.reporting import SHANGHAI, display_time, effective_completion_time, in_period, task_report_view
 from task_center.models import TaskEvent, Team, User
 from task_center.services import TaskService
 
@@ -64,7 +63,7 @@ class DailyScope:
     def tasks(self) -> dict:
         if self._tasks is None:
             service = TaskService(self.db, principal_for_user(self.subject) if self.subject else self.actor)
-            self._tasks, self._worklogs = {}, []
+            self._tasks = {}
             if self.projects:
                 filters = {'team_id': self.team.id, 'project_id': self.projects}
                 with service.task_list_scope(filters, statistics=True) as rows:
@@ -73,7 +72,6 @@ class DailyScope:
                         or self.user_id in task['collaborator_ids']
                         or service.has_execution_history(service._view_cache['listed'][task['id']])
                     )}
-                    self._worklogs = service.listed_worklogs(self._tasks)
         return self._tasks
 
     def allows(self, snapshot: ReportSnapshot) -> bool:
@@ -111,7 +109,7 @@ class DailyScope:
             data = self._facts(day)
             if not generate:
                 return {k:v for k,v in data.items() if not k.startswith('_')}
-            # 只忽略本次查询的截止时刻。任务、工时、事件、归类和授权范围都属于日报事实。
+            # 只忽略本次查询的截止时刻。任务、事件、归类和授权范围都属于日报事实。
             if not row or any(row.data.get(k) != v for k, v in data.items() if k != 'cutoff'):
                 revision = row.revision + 1 if row else 1
                 version_key = f'{key}:revision:{revision}' if row else key
@@ -129,12 +127,12 @@ class DailyScope:
         if not self.allows(row):
             raise AppError('SNAPSHOT_SCOPE_CHANGED', '日报授权范围已变化，请重新核对', 403)
         public = {k:v for k,v in row.data.items() if not k.startswith('_')}
-        return dict(public, snapshot=True, snapshot_id=row.id, revision=row.revision, supersedes_id=row.supersedes_id)
+        return dict(task_report_view(public), snapshot=True, snapshot_id=row.id, revision=row.revision, supersedes_id=row.supersedes_id)
 
     def _facts(self, day):
         start, end = day.isoformat(), (day + timedelta(days=1)).isoformat()
         tasks = {i:t for i,t in self.tasks.items() if t['status'] not in ('paused', 'cancelled', 'draft')}
-        events, effort = defaultdict(list), defaultdict(list)
+        events = defaultdict(list)
         names = dict(self.db.execute(select(User.id, User.name)).all())
         query = select(TaskEvent).where(TaskEvent.task_id.in_(tasks), TaskEvent.action.in_(PROGRESS))
         if self.subject:
@@ -146,11 +144,6 @@ class DailyScope:
                                                   actor_name=names.get(event.actor_id, '历史成员'),
                                                   delivery_version=details.get('delivery_version'),
                                                   note=details.get('note', '')))
-        for work in self._worklogs:
-            if work.task_id in tasks and work.work_date == start and (not self.subject or work.user_id == self.user_id):
-                effort[work.task_id].append(dict(user_id=work.user_id, user_name=names.get(work.user_id, '历史成员'),
-                                                 minutes=work.minutes,
-                                                 note=work.note, source=work.source))
         sections = {name:[] for name in SECTIONS}
         rows = []
         for tid, task in tasks.items():
@@ -162,7 +155,7 @@ class DailyScope:
             matches = {
                 'added': in_period(created, start, end),
                 'completed': in_period(finished, start, end),
-                'progressed': bool(events[tid] or effort[tid]),
+                'progressed': bool(events[tid]),
                 'blocked': open_task and bool(task['blocked_reason']),
                 'pending_review': open_task and task['status'] == 'pending_review',
                 'carryover': open_task and in_period(created, None, start) and (task['start_date'] or start) <= start,
@@ -174,11 +167,9 @@ class DailyScope:
                 if match:
                     sections[name].append(tid)
             row = {key:task.get(key) for key in TASK_FIELDS}
-            rows.append(dict(row, events=events[tid], effort=effort[tid], completed_at=finished,
-                             actual_minutes=sum(w['minutes'] for w in effort[tid])))
+            rows.append(dict(row, events=events[tid], completed_at=finished))
         totals = {key:len(ids) for key,ids in sections.items()}
-        totals.update(total=len(rows), actual_minutes=sum(t['actual_minutes'] for t in rows),
-                      manual_minutes=sum(w['minutes'] for t in rows for w in t['effort'] if w['source']=='manual'))
+        totals['total'] = len(rows)
         return dict(date=start, next_date=end, timezone='Asia/Shanghai', cutoff=now(), snapshot=False,
                     team_id=self.team.id, team_name=self.team.name, subject_user_id=self.user_id,
                     subject_user_name=self.subject.name if self.subject else None, _project_ids=self.projects,
@@ -195,7 +186,6 @@ def daily_content(data: dict, english: bool) -> dict:
     label = ('Personal daily report' if personal else 'Team daily report') if english else (
         '个人日报' if personal else '团队日报')
     cutoff = display_time(data['cutoff'])
-    minutes = data['totals']['actual_minutes']
     day = data['date']
     period = dict(start=day, end=(date.fromisoformat(day) + timedelta(days=1)).isoformat(), cutoff=data['cutoff'])
     completed = set(data['sections']['completed'])
@@ -232,11 +222,8 @@ def daily_content(data: dict, english: bool) -> dict:
             if task['id'] in tomorrow:
                 planned += 1
                 details.append('Next day' if english else '次日计划')
-        # 日报事件在生成快照时已按本人和时间排序；工时备注只取手工填写的记录。
         notes = [e.get('note') for e in reversed(task.get('events', []))
                  if e.get('action') == PROGRESS['progress'] and _recorded(e.get('at'), period)]
-        notes.extend(w.get('note') for w in task.get('effort', [])
-                     if w.get('source') == 'manual' and (not personal or w.get('user_id') == data.get('subject_user_id')))
         fact = evidence_excerpt(title, notes)
         if fact:
             details.append(fact)
@@ -247,8 +234,8 @@ def daily_content(data: dict, english: bool) -> dict:
     return dict(
         title=f'{name} · {label}' if name else label,
         period=f'{day}    As of {cutoff} (Beijing time)' if english else f'{day}    北京时间截至 {cutoff}',
-        summary=(f'Completed: {done} · Remaining: {remaining} · Next day: {planned} · Actual effort: {minutes} min'
-                 if english else f'今日完成 {done} 项，待完成 {remaining} 项，其中次日计划 {planned} 项。实际投入 {minutes} 分钟。'),
+        summary=(f'Completed: {done} · Remaining: {remaining} · Next day: {planned}'
+                 if english else f'今日完成 {done} 项，待完成 {remaining} 项，其中次日计划 {planned} 项。'),
         headings={'completed': 'Completed today', 'unfinished': 'Remaining work'} if english else
                  {'completed': '今日完成', 'unfinished': '待完成'},
         sections={key: list(group.values()) for key, group in groups.items()},

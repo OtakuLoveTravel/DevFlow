@@ -25,7 +25,7 @@ function locate(button:HTMLElement,root:HTMLElement,scale:number,hall:number):Wa
 
 type Trip={event:OfficeHandoff;path:{x:number;y:number}[];direction:number;arrived:boolean}
 export function useMapTrips(props:{rows:OfficeDesk[];handoffs?:OfficeHandoff[];authorized?:OfficeHandoff[]},
- root:Ref<HTMLElement|undefined>,scale:Ref<number>,plan:Ref<{hall:number;spine:number}>){
+ root:Ref<HTMLElement|undefined>,scale:Ref<number>,plan:Ref<{hall:number;spine:number;width:number;height:number}>){
  const queue=deliveryQueue(),trips=ref<Trip[]>([]),reduced=ref(false)
  const ids=computed(()=>new Set(props.rows.map(d=>d.id)))
  const visible=computed(()=>(props.authorized??[]).filter(e=>e.recorded!==false&&e.from_id!==e.to_id&&ids.value.has(e.from_id)&&ids.value.has(e.to_id)))
@@ -63,5 +63,12 @@ export function useMapTrips(props:{rows:OfficeDesk[];handoffs?:OfficeHandoff[];a
  onMounted(()=>{media=window.matchMedia('(prefers-reduced-motion: reduce)');media.addEventListener('change',motion);motion()})
  onUnmounted(()=>media?.removeEventListener('change',motion))
  watch([()=>props.handoffs,visible],sync,{flush:'post'})
+ // 改变窗宽可能把横排的房间重新排成纵列。按新门口和工位重新定位正在播放的交接。
+ watch(plan,(current,previous)=>{
+  if(!trips.value.length||current.width===previous.width&&current.height===previous.height)return
+  const active=trips.value
+  trips.value=[]
+  for(const trip of active)start(trip.event)
+ },{flush:'post'})
  return {trips,finish,latest,reduced,replay:()=>{if(latest.value&&!trips.value.length)start(latest.value)}}
 }

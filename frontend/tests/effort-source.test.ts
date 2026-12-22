@@ -1,9 +1,18 @@
-import {describe,it,expect} from 'vitest'
-import {effortSourceLabel,effortEntries,effortBreakdown,effortIssueLabel,effortEntryDescription} from '../src/domain'
-describe('实际投入来源',()=>{
- it('计划日期推算明确是预计投入，不冒充实际登记',()=>{expect(effortSourceLabel('plan_derived')).toBe('计划日期推算');expect(effortEntryDescription({source:'plan_derived',start_date:'2026-12-07',end_date:'2026-12-11',minutes:120})).toContain('预计投入');expect(effortEntryDescription({source:'plan_derived',work_date:'2026-12-07',minutes:120})).toContain('去重')})
- it('日期推算和手工登记明确区分，未知来源不冒充手工',()=>{expect(effortSourceLabel('date_derived')).toBe('日期推算');expect(effortSourceLabel('manual')).toBe('手工登记');expect(effortSourceLabel('other')).toBe('来源待核对')})
- it('有效投入优先于旧手工列表且不双计',()=>{const manual={id:'m',minutes:60};expect(effortEntries({effort_entries:[{id:'d',source:'date_derived',minutes:480}],worklogs:[manual]})).toEqual([{id:'d',source:'date_derived',minutes:480}]);expect(effortEntries({worklogs:[manual]})).toEqual([{...manual,source:'manual'}])})
- it('来源分项取后端汇总；无汇总的旧快照仅使用实际返回日志',()=>{expect(effortBreakdown({manual_minutes:60,date_derived_minutes:480,actual_minutes:540})).toEqual({manual:60,derived:480,total:540});expect(effortBreakdown({worklogs:[{minutes:30}]})).toEqual({manual:30,derived:0,total:30})})
- it('日期异常提示待核对，绝不自行反转日期或计算工时',()=>{expect(effortIssueLabel({reason:'end_before_start'})).toContain('待核对');expect(effortBreakdown({effort_issues:[{reason:'end_before_start'}]}).total).toBe(0)})
+import {expect,it} from 'vitest'
+import {createSSRApp} from 'vue'
+import {createPinia} from 'pinia'
+import {renderToString} from 'vue/server-renderer'
+import ElementPlus,{ID_INJECTION_KEY,ZINDEX_INJECTION_KEY} from 'element-plus'
+import WeeklyReportContent from '../src/components/WeeklyReportContent.vue'
+import DailyReportContent from '../src/components/DailyReportContent.vue'
+
+it.each([DailyReportContent,WeeklyReportContent])('查看历史报告不展示推算投入、小时数和效率',async component=>{
+ const totals={total:1,completed:0,actual_minutes:127,manual_minutes:5,planned_minutes:40,completion_efficiency:8}
+ const tasks=[{id:'t',title:'验收测试',number:'DF-1',status:'todo',actual_minutes:127,effort:[{minutes:127,note:'旧工时'}]}]
+ const report={date:'2026-12-10',tasks,task_details:tasks,totals,weekly_totals:totals,sections:{added:['t'],completed:[],progressed:[],blocked:[],pending_review:[],carryover:[],next_day:[]},member_analysis:[]}
+ const app=createSSRApp(component as any,{report}).use(createPinia()).use(ElementPlus)
+ app.provide(ID_INJECTION_KEY,{prefix:1,current:0})
+ app.provide(ZINDEX_INJECTION_KEY,{current:0})
+ const html=await renderToString(app)
+ expect(html).not.toMatch(/工时|日期推算|实际投入|预计投入|完成效率|效率提升|手工登记|投入来源|分钟|小时|\d+ h</)
 })

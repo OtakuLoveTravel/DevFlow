@@ -6,7 +6,6 @@ import raw from '../src/components/CodexRelayPanel.vue?raw'
 import {parse} from 'vue/compiler-sfc'
 import {api} from '../src/api/client'
 
-vi.mock('vue-router',()=>({useRoute:()=>({query:{relay:'1'}})}))
 const workspace=reactive({user:{id:'example'},users:[]})
 vi.mock('../src/stores/workspace',()=>({useWorkspace:()=>workspace}))
 vi.mock('../src/api/client',()=>({api:vi.fn()}))
@@ -28,7 +27,7 @@ const all=(n:Node):Node[]=>[n,...n.children.flatMap(all)]
 const content=(n:Node)=>all(n).map(c=>c.text).join('')
 const sample={title:'测试报告',number:'TC-91',task_id:'t',relay_id:'r',state:'running',expires_at:'2026-12-20T00:00:00Z'}
 let dispose:(()=>void)|undefined
-async function mount(onRevoked=vi.fn()){
+async function mount(){
  vi.useFakeTimers()
  vi.stubGlobal('window',Object.assign(new EventTarget(),{setTimeout,clearTimeout,setInterval,clearInterval,confirm:()=>true}))
  vi.stubGlobal('document',Object.assign(new EventTarget(),{hidden:false}))
@@ -36,9 +35,9 @@ async function mount(onRevoked=vi.fn()){
  const panel={...CodexRelayPanel,render,setup(props:any,ctx:any){
   return {...(CodexRelayPanel as any).setup(props,ctx)}
  }}
- const root=node(),app=renderer.createApp(panel,{standalone:true,onRevoked})
+ const root=node(),app=renderer.createApp(panel)
  app.provide(ssrContextKey,{modules:new Set()})
- for(const c of ['RouterLink','ElIcon','ArrowDown','Search','Refresh'])app.component(c,(_,ctx)=>h('span',ctx.slots.default?.()))
+ for(const c of ['RouterLink','ElIcon','Search','Refresh'])app.component(c,(_,ctx)=>h('span',ctx.slots.default?.()))
  app.mount(root)
  dispose=()=>app.unmount()
  await vi.advanceTimersByTimeAsync(0)
@@ -105,15 +104,13 @@ it('接力页在后台停止刷新，恢复可见时读取最新记录',async()=
  expect(panel.text()).toContain(sample.title)
 })
 
-it('仅在撤销成功后通知父页，即使子页重读失败也不重提撤销',async()=>{
- const notify=vi.fn()
+it('撤销失败可重试，成功后重读失败也不重提撤销',async()=>{
  vi.mocked(api).mockResolvedValueOnce([sample]).mockRejectedValueOnce(new Error('未撤销'))
   .mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('重读失败'))
- const panel=await mount(notify)
+ const panel=await mount()
  await panel.click('撤销接力')
- expect(notify).not.toHaveBeenCalled()
+ expect(panel.text()).toContain('未撤销')
  await panel.click('撤销接力')
- expect(notify).toHaveBeenCalledTimes(1)
  expect(panel.text()).toContain('重读失败')
  expect(panel.text()).not.toContain('撤销接力')
  expect(vi.mocked(api).mock.calls.filter(([,method])=>method==='POST')).toHaveLength(2)

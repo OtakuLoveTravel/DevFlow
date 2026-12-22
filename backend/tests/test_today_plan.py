@@ -112,6 +112,87 @@ def test_scoped_form_and_plan(web,mcp_db):
     assert task['id'] in web.get('plan').text
 
 
+def test_paused_work_waits_without_a_progress_shortcut(web, mcp_db):
+    task = published_task(mcp_db)
+    with mcp_db['factory']() as db:
+        TaskService(db, mcp_db['admin']).action(task['id'], 'pause', {
+            'expected_version':task['version'], 'reason':'等待反馈',
+        })
+    plan = web.get('plan').json()
+    assert plan['running'] == []
+    assert [(row['id'], row['status']) for row in plan['waiting']] == [(task['id'], 'paused')]
+    assert not plan['waiting'][0].get('can_progress')
+
+
+def test_paused_project_waits_without_progress(web, mcp_db):
+    from task_center.models import Project
+
+    task = published_task(mcp_db)
+    with mcp_db['factory']() as db:
+        db.get(Project, 'p1').status = 'paused'
+        db.commit()
+    plan = web.get('plan').json()
+    assert plan['running'] == []
+    assert [item['id'] for item in plan['waiting']] == [task['id']]
+    assert plan['waiting'][0]['project_status'] == 'paused'
+    assert not plan['waiting'][0].get('can_progress')
+
+
+def test_plan_over_one_hundred_tasks_scans_each_view_once(web, mcp_db, monkeypatch):
+    import task_center.workbench as wb
+    from task_center.models import Task
+
+    with mcp_db['factory']() as db:
+        db.add_all([Task(number=f'BATCH-{i}', title='同项目待办', project_id='p1',
+                         owner_team_id='team1', assignee_id='alice', acceptor_id='admin',
+                         status='todo', created_by='admin') for i in range(105)])
+        db.commit()
+    scans = []
+    original = wb._visible_work
+
+    def count_scan(db, actor, view, args, credential):
+        scans.append(view)
+        return original(db, actor, view, args, credential)
+
+    monkeypatch.setattr(wb, '_visible_work', count_scan)
+    plan = web.get('plan').json()
+    assert {item['number'] for item in plan['running']} == {f'BATCH-{i}' for i in range(105)}
+    assert sorted(scans) == ['execute', 'review']
+
+
+def test_workbench_without_projects_keeps_empty_contract(mcp_db, monkeypatch):
+    import task_center.workbench as wb
+
+    monkeypatch.setattr(TaskService, 'get_visible_projects', lambda self: [])
+    with mcp_db['factory']() as db:
+        actor = mcp_db['alice']
+        result = wb.workbench(db, actor, {'view':'execute', 'cursor':'old-project'})
+        assert result['items'] == [] and result['next_cursor'] is None
+        assert result['counts']['all'] == 0 and not any(result['counts'].values())
+        assert list(wb.plan_rows(db, actor, 'review')) == []
+
+
+def test_member_plan_uses_workbench_scope_without_card_details(web, mcp_db, monkeypatch):
+    import task_center.workbench as wb
+    from task_center.entrypoints.mcp.service import dispatch, issue_credential
+    task = published_task(mcp_db)
+    def unexpected(*args, **kwargs):
+        pytest.fail('今日计划无需读取工作台的交付历史、设备选项或接力指令')
+    for name in ('_page_deliveries', '_codex_prompt_tasks', '_interactive_page'):
+        monkeypatch.setattr(wb, name, unexpected)
+    monkeypatch.setattr(wb.devices, 'workbench_dispatch_options', unexpected)
+    rows = web.get('plan').json()['running']
+    assert [row['id'] for row in rows] == [task['id']]
+    assert rows[0]['can_progress']
+    assert not {'allowed_actions', 'deliveries', 'lease_id'} & rows[0].keys()
+    with mcp_db['factory']() as db:
+        key = issue_credential(db, mcp_db['alice'], dict(user_id='alice', project_ids=['p1'],
+            name='个人计划', scopes=['workbench:read']))['token']
+    shared = dispatch(key, 'get_today_plan', {})['data']['running']
+    assert [row['id'] for row in shared] == [task['id']]
+    assert 'can_progress' not in shared[0]
+
+
 def test_self_plugin_capture_replay_and_readonly(mcp_db):
     from task_center.entrypoints.mcp.service import dispatch, issue_credential
     def token(scopes):

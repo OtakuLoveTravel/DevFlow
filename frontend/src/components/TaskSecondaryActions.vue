@@ -10,8 +10,9 @@ const props=defineProps<{
  expanded:boolean
 }>()
 const emit=defineEmits<{select:[name:string]}>()
-const direct=computed(()=>props.expanded||props.actions.length+props.directCount<=3
- ?props.actions:props.actions.filter(a=>['submit','publish','reject','return_accepted'].includes(a)))
+const direct=computed(()=>props.expanded?props.actions:props.actions.filter(action=>
+ action!=='set_ai_execution'&&(props.actions.length+props.directCount<=3||['submit','publish','reject','return_accepted'].includes(action))
+))
 const more=computed(()=>props.actions.filter(a=>!direct.value.includes(a)))
 </script>
 

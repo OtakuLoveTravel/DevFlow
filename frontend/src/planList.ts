@@ -41,8 +41,10 @@ export function planRows(plan:Row,tab:PlanTab){
  return [...rows].sort((a,b)=>((positions.get(a.id)??3)-(positions.get(b.id)??3))||date(a).localeCompare(date(b)))
 }
 
+export const planPaused=(row:Row)=>row.status==='paused'||row.project_status==='paused'
+
 export function planDate(row:Row,tab:PlanTab,today:string,selected=today){
- if(tab==='done')return {text:'',late:false}
+ if(tab==='done'||(tab!=='later'&&planPaused(row)))return {text:'',late:false}
  const deferred=tab==='later'
  const key=deferred?row.day:row.due_date
  if(!key)return {text:'',late:false}

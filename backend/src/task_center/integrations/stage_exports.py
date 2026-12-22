@@ -131,19 +131,19 @@ def build_stage_excel(report: dict) -> bytes:
     sheet.append(['Summary' if english else '工作总结', _xml(stage['summary'])])
     metric_labels = {'total': 'Tasks in period', 'completed': 'Completed', 'unfinished': 'Unfinished',
                      'progress': 'Completion rate (%)', 'blocked': 'Blocked', 'carryover': 'Carried over',
-                     'scheduled': 'Scheduled next period', 'planned_minutes': 'Planned (min)', 'actual_minutes': 'Actual (min)'}
+                     'scheduled': 'Scheduled next period'}
     for key, label in (('total', '本期任务数'), ('completed', '已完成'), ('unfinished', '未完成'),
                        ('progress', '完成率（%）'), ('blocked', '受阻'), ('carryover', '结转'),
-                       ('scheduled', '下期已排期'), ('planned_minutes', '本期计划分钟'), ('actual_minutes', '本期实际分钟')):
+                       ('scheduled', '下期已排期')):
         sheet.append([metric_labels[key] if english else label, stage['totals'][key]])
     sheet.append(['Notes' if english else '统计说明', stage['note']])
     sheet.append(['Snapshot ID' if english else '固定快照', report.get('snapshot_id')])
     for key, label in (english_headings(report) if english else headings(report)).items():
         details = book.create_sheet(label)
         details.append(['Project', 'ID', 'Task', 'Assignee', 'Status', 'Progress (%)', 'Reason unfinished',
-                        'Planned start', 'Due date', 'Completed at', 'Planned (min)', 'Actual (min)', 'Source',
+                        'Planned start', 'Due date', 'Completed at', 'Source',
                         'Next period' if key == 'next_plan' else 'Summary'] if english else ['项目', '编号', '任务', '执行人', '状态', '进度（%）', '未完成原因', '计划开始', '计划完成',
-                        '实际完成', '本期计划分钟', '本期实际分钟', '计划来源', '下期安排' if key == 'next_plan' else '工作摘要'])
+                        '实际完成', '计划来源', '下期安排' if key == 'next_plan' else '工作摘要'])
         for group in stage['sections'][key]:
             sheet.append([_xml(label + '　' + group['project_name']), _xml('\n'.join(group['points']))])
         for task in stage[key]:
@@ -152,7 +152,7 @@ def build_stage_excel(report: dict) -> bytes:
             details.append([_xml(task['project_name']), _xml(task['number']), _xml(task['title']),
                             _xml(task['assignee_name']), (STATUSES if english else STATUS_NAMES).get(task['status']), task['progress'],
                             _xml(task['reason']), task['start_date'], task['due_date'], display_time(task['completed_at']),
-                            task['planned_minutes'], task['actual_minutes'], source,
+                            source,
                             _xml(task['plan'] if key == 'next_plan' else task['summary'])])
     for tab in book:
         tab.freeze_panes = 'A2'

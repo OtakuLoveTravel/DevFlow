@@ -15,7 +15,6 @@ import OfficeFloor from './OfficeFloor.vue'
 import {preferences,teamList,inDepartment} from '../officeRoster'
 import OfficeScene from './OfficeScene.vue'
 import OfficeInbox from './OfficeInbox.vue'
-import OfficeFocus from './OfficeFocus.vue'
 import OfficeTemplates from './OfficeTemplates.vue'
 
 const store=useWorkspace(), router=useRouter()
@@ -402,7 +401,6 @@ onUnmounted(()=>{
      </nav>
     </div>
    </OfficeScene>
-   <small v-if="view==='scene'">{{t('摸鱼中仅表示任务队列为空，不用于考勤。')}}</small>
    <template v-if="!screen&&point<0">
    <el-drawer v-if="chosen&&drawer" v-model="drawer" size="min(620px,96vw)" :title="chosen.name">
     <header class="tabs">
@@ -439,10 +437,7 @@ onUnmounted(()=>{
      </button>
     </div>
    </details>
-   <div v-if="store.user"  class="panels">
-    <OfficeFocus :desk="mine" :user-id="store.user.id" @open="open"/>
-    <OfficeInbox :desk="mine" @open="open"/>
-   </div>
+   <OfficeInbox v-if="store.user" :desk="mine" @open="open"/>
    </template>
   </template>
   <button v-if="!screen" class="demo" @click="demo=!demo">{{demo?t('关闭演示'):t('合成演示 · 18 个时点与 11 次递送')}}</button>
@@ -477,8 +472,8 @@ header.tabs{gap:4px;border-bottom:1px solid #dfe7e4;padding-bottom:8px}
 .of-summary nav{grid-column:1/-1;font-variant-numeric:tabular-nums}
 .of-summary input{flex:1;min-width:80px;accent-color:#166553}
 .of-summary button{min-height:28px;padding:3px 8px}
-.panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;border-block:1px solid #dfe7e4;padding:12px 0}
-.panels>section,details{min-width:0;overflow-wrap:anywhere}
+.office-inbox{border-block:1px solid #dfe7e4;padding:12px 0}
+.office-inbox,details{min-width:0;overflow-wrap:anywhere}
 details{border-top:1px solid #dfe7e4;padding:10px 0 0}
 h4{margin:16px 0 4px;font-size:13px;color:#667772}
 .item,.demo,details>button{font:inherit;text-align:left;justify-content:space-between;border:0;background:none;padding:8px 0;width:100%;color:#166553;overflow-wrap:anywhere}
@@ -490,8 +485,8 @@ summary{font-weight:600}details[open] summary{margin-bottom:8px}
 .empty{margin:0;padding:16px 0;text-align:center}
 [role=alert]{margin:0;color:#994522}
 @media(max-width:720px){
- .panels,.of-summary{grid-template-columns:minmax(0,1fr)}
- header select{flex:1;max-width:100%}
+ .of-summary{grid-template-columns:minmax(0,1fr)}
+ header select{flex:1 1 125px;max-width:100%}
  .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
  .filters input,.filters small{grid-column:1/-1}
  .filters select,.filters button{width:100%}

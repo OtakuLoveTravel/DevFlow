@@ -120,19 +120,12 @@ def parse_workbook(path: Path) -> dict:
                 if status is None:
                     raise AppError('IMPORT_SOURCE_INVALID', f'工作簿第{row[0].row}行状态不支持')
                 developers = people(values[9]); creators = people(values[7]); testers = people(values[13]); signers = people(values[16])
-                try:
-                    estimate = int(round(float(values[11] or 0) * 480))
-                    if estimate < 0:
-                        row_warnings.append('预计人天为负值，预计分钟留0；原值保留待核对')
-                        estimate = 0
-                except (ValueError, TypeError):
-                    raise AppError('IMPORT_SOURCE_INVALID', f'工作簿第{row[0].row}行预计人天无效')
                 if status == 'accepted':
                     row_warnings.append('原表已验收；未提供真实验收时间，accepted_at留空')
                 for i in (5,12,14,15,17,18):
                     if values[i] not in (None,'') and not day(values[i]):
                         row_warnings.append('日期无法识别，保留原文：'+headers[i])
-                n = {'project':str(values[0]).strip(), 'customer':str(values[1] or '').strip(), 'title':str(values[2]).strip(), 'source_status':source_status, 'status':status, 'developers':developers, 'creators':creators, 'testers':testers, 'signers':signers, 'estimated_minutes':estimate, 'priority':'urgent' if str(values[6] or '').startswith('P0') else 'low' if str(values[6] or '').startswith('P2') else 'normal', 'start_date':day(values[12]), 'due_date':day(values[5]), 'test_date':None, 'release_date':day(values[18]), 'actual_test_at':timestamp(values[14]), 'actual_release_at':None, 'actual_delivery_at':timestamp(values[15]), 'source_created_at':timestamp(values[17])}
+                n = {'project':str(values[0]).strip(), 'customer':str(values[1] or '').strip(), 'title':str(values[2]).strip(), 'source_status':source_status, 'status':status, 'developers':developers, 'creators':creators, 'testers':testers, 'signers':signers, 'priority':'urgent' if str(values[6] or '').startswith('P0') else 'low' if str(values[6] or '').startswith('P2') else 'normal', 'start_date':day(values[12]), 'due_date':day(values[5]), 'test_date':None, 'release_date':day(values[18]), 'actual_test_at':timestamp(values[14]), 'actual_release_at':None, 'actual_delivery_at':timestamp(values[15]), 'source_created_at':timestamp(values[17])}
                 projects.add(n['project'])
                 if n['customer']: customers.add(n['customer'])
                 persons.update(creators+developers+testers+signers)
@@ -244,10 +237,8 @@ def apply_workbook(db, actor: Principal, parsed: dict, data_dir: Path, *, batch_
                 user=users[name]
                 if not db.scalar(select(ProjectMember.id).where(ProjectMember.project_id==project.id,ProjectMember.user_id==user.id)):
                     db.add(ProjectMember(project_id=project.id,user_id=user.id,role='member'))
-            estimate=n['estimated_minutes']
-            if not isinstance(estimate,int) or estimate<0:raise AppError('IMPORT_SOURCE_INVALID','预计分钟无效')
             fields={'source':{'batch_id':batch.id,'sheet_name':parsed['sheet_name'],'row_number':record['row_number'],'raw':record['raw'],'images':record['images'],'warnings':record['warnings']},'testers':[users[x].id for x in n['testers']],'signers':[users[x].id for x in n['signers']]}
-            task=Task(id=uid(),number=f'IMP-{batch.id[:12]}-{record["row_number"]}',title=n['title'],type='requirement',priority=n['priority'],project_id=project.id,owner_team_id=team.id,customer_id=customer.id if customer else None,assignee_id=users[n['developers'][0]].id if n['developers'] else None,acceptor_id=users[n['signers'][0]].id if n['signers'] else None,status=n['status'],source_status=n['source_status'],source_batch_id=batch.id,source_row=record['row_number'],estimated_minutes=estimate,start_date=n['start_date'],due_date=n['due_date'],test_date=n['test_date'],release_date=n['release_date'],actual_test_at=n['actual_test_at'],actual_release_at=n['actual_release_at'],created_by=users[n['creators'][0]].id if n['creators'] else actor.id,description=n['title'],fields=fields,progress=100 if n['status'] in ('pending_review','accepted') else 0)
+            task=Task(id=uid(),number=f'IMP-{batch.id[:12]}-{record["row_number"]}',title=n['title'],type='requirement',priority=n['priority'],project_id=project.id,owner_team_id=team.id,customer_id=customer.id if customer else None,assignee_id=users[n['developers'][0]].id if n['developers'] else None,acceptor_id=users[n['signers'][0]].id if n['signers'] else None,status=n['status'],source_status=n['source_status'],source_batch_id=batch.id,source_row=record['row_number'],start_date=n['start_date'],due_date=n['due_date'],test_date=n['test_date'],release_date=n['release_date'],actual_test_at=n['actual_test_at'],actual_release_at=n['actual_release_at'],created_by=users[n['creators'][0]].id if n['creators'] else actor.id,description=n['title'],fields=fields,progress=100 if n['status'] in ('pending_review','accepted') else 0)
             if n['source_created_at']:task.created_at=n['source_created_at']
             if n['status']=='accepted':task.completed_at=n['actual_delivery_at']
             db.add(task);db.flush();row.task_id=task.id;task_ids.append(task.id)

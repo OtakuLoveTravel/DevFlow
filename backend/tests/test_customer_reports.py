@@ -29,14 +29,13 @@ def test_report_customer_filter_covers_personal_history_and_summary(ext_ctx):
     db,admin,alice,bob,_,_=ext_ctx;ids=customer_tasks(db,admin)
     result=summary(db,principal_for_user(admin),{'customer_id':'c1'})
     assert [t['id'] for t in result['tasks']]==[ids[0]]
-    assert result['totals']['actual_minutes']==15
-    assert result['by_customer']==[{'customer_id':'c1','name':'甲客户','tasks':1,'accepted':0,'progress':0.0,'planned_minutes':240,'actual_minutes':15}]
+    assert 'actual_minutes' not in result['totals']
+    assert result['by_customer']==[{'customer_id':'c1','name':'甲客户','tasks':1,'accepted':0,'progress':0.0}]
     for ident in ids:db.get(Task,ident).assignee_id='bob'
     db.commit()
     own=summary(db,principal_for_user(alice),{'customer_id':'c1'})
     assert [task['id'] for task in own['tasks']]==[ids[0]]
-    assert own['totals']['actual_minutes']==15
-    assert own['by_customer'][0]['actual_minutes']==15
+    assert 'actual_minutes' not in own['by_customer'][0]
     assert own['by_customer'][0]['tasks']==1
 
 

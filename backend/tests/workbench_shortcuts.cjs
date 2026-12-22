@@ -71,6 +71,7 @@ async function test(){
     }
     const f=page.frameLocator('iframe')
     const menu=f.locator('#shortcuts button'),result=f.locator('#toolbox .results')
+    const openTools=()=>f.locator('#quick summary').click()
     const click=name=>f.getByRole('button',{name,exact:true}).click()
     const expect=async text=>result.filter({hasText:text}).waitFor()
     await load('DevFlow CodeBuddy',{tools})
@@ -81,6 +82,8 @@ async function test(){
     assert.deepEqual(await menu.allTextContents(),['收件提醒'])
     await load('App',{tools,projects:true})
     assert.equal(await menu.count(),6)
+    assert(await menu.first().isHidden())
+    assert.equal(await f.locator('#quick summary').textContent(),'更多工具')
     assert.deepEqual(await page.evaluate(()=>window.calls.map(c=>c[0])),['list_projects'])
     await page.evaluate(()=>{window.failProjects=true})
     await load('App',{tools,projects:true})
@@ -99,8 +102,15 @@ async function test(){
     await f.getByText('任务保留',{exact:true}).waitFor()
 
 
+    await openTools()
     await click('今日任务');await expect('仅我可见');await expect('<img src=x>')
     assert.equal(await result.locator('img').count(),0)
+    const beforeClose=await page.evaluate(()=>window.calls.length)
+    await openTools()
+    await f.locator('#toolbox .results').waitFor({state:'detached'})
+    assert.equal(await f.locator('#toolbox').textContent(),'')
+    await openTools()
+    assert.deepEqual(await page.evaluate(()=>window.calls.length),beforeClose)
     await click('收件提醒');await expect('核对方案')
     await click('交接状态');await expect('接续测试')
     await f.getByLabel('查找交接记录').fill('TC-02')
@@ -130,6 +140,8 @@ async function test(){
     assert.deepEqual(await menu.allTextContents(),['Today','Inbox','Handoffs','From notes','Activity','Integration'])
     assert.equal(await f.locator('html').getAttribute('lang'),'en-US')
     assert.equal(await f.locator('#q').getAttribute('placeholder'),'Title or number')
+    assert.equal(await f.locator('#quick summary').textContent(),'More tools')
+    await openTools()
     await click('Today');await expect('Private notes');await expect('仅我可见')
     await click('Inbox');await expect('Unread');await expect('核对方案')
     await click('Handoffs');await expect('Next step');await expect('接续测试')
@@ -144,6 +156,7 @@ async function test(){
       help:'/api/v1/integrations/help',feedback:'/api/v1/integrations/help#feedback'
     })
     await load('DevFlow CodeBuddy',{sidebarTools:true,locale:'en-US',tools})
+    await openTools()
     await click('Integration');await expect('Available package v2.1.4');await expect('Last reported v2.1.3')
     await expect('Draft creation unavailable');await expect('separate subscription')
     assert(!(await result.textContent()).includes('claim_codex_relay'))
@@ -153,13 +166,16 @@ async function test(){
       'https://example.invalid/api/v1/integrations/help?lang=en-US#feedback'])
     await page.evaluate(()=>Object.assign(window.capabilities,{help:'https://other.invalid',feedback:'//other.invalid'}))
     await load('App',{tools,projects:true})
+    await openTools()
     await click('集成状态');await expect('可安装版本 v2.1.4')
     assert.equal(await result.locator('a').count(),1)
     await load('DevFlow CodeBuddy',{sidebarTools:true,locale:'en-US',tools:['get_notifications']})
     assert.deepEqual(await menu.allTextContents(),['Inbox'])
+    await openTools()
     await click('Inbox');await expect('核对方案')
     const workspace=['get_workspace_section','get_team_flow','get_node_activity','get_weekly_report','get_monthly_report']
     await load('Codex',{tools:[...tools,...workspace],projects:true})
+    await openTools()
     await click('项目与计划');await expect('可见项目')
     await f.getByLabel('功能模块').selectOption('schedule');await expect('已排期任务')
     assert(!(await f.getByLabel('功能模块').textContent()).includes('客户档案'))
@@ -175,6 +191,7 @@ async function test(){
     await page.evaluate(()=>{window.workspaceAdmin=true})
     await load('Codex',{tools:[...tools,...workspace,'get_workspace_settings','prepare_workspace_change',
       'preview_selected_task_drafts','create_batch_publish_intent'],projects:true,nativeApproval:true,base:'http://192.168.1.105:8000'})
+    await openTools()
     await click('项目与计划')
     await expect('可见项目')
     await click('改名')
@@ -218,6 +235,31 @@ async function test(){
     assert.deepEqual(requests.map(([name,args])=>[name,args.action,args.delivery_id,args.expected_version]),
       [['apply_task_decision','accept','d',3],['apply_task_decision','authorize',undefined,3]])
     assert(requests.every(([,args])=>args.request_id))
+    await load('Codex',{tools:[...tools,'create_task_intent'],work:true})
+    await page.evaluate(()=>{
+      window.calls=[]
+      const send=data=>document.querySelector('iframe').contentWindow.postMessage({jsonrpc:'2.0',method:'ui/notifications/tool-result',
+          params:{structuredContent:{ok:true,data}}},'*')
+      const item={id:'t',number:'TC-08',title:'对话中处理',phase:'missing',status:'todo',
+        allowed_actions:['start_here'],gaps:['未配置个人工作区','缺少有效的本人凭证']}
+      send({view:'execute',counts:{all:4,missing:2,blocked:1,ready:1,running:0},items:[item,
+        {...item,id:'r',title:'等设备领取',phase:'ready',allowed_actions:[],gaps:[]},
+        {...item,id:'p',title:'暂停中',status:'paused',allowed_actions:[]},
+        {...item,id:'b',title:'受阻中',phase:'blocked',allowed_actions:[]}]})
+    })
+    await f.getByText('对话中处理',{exact:true}).waitFor()
+    assert.equal(await f.locator('#chart').count(),0)
+    assert.equal(await f.locator('#filters button').count(),4)
+    assert.equal(await f.locator('main summary').count(),1)
+    assert.equal(await f.locator('article').filter({hasText:'等设备领取'}).locator('.stage').textContent(),'待领取')
+    assert.equal(await f.locator('article').filter({hasText:'对话中处理'}).locator('.stage').textContent(),'可在对话处理')
+    assert.equal(await f.locator('article').filter({hasText:'暂停中'}).locator('.stage').textContent(),'已暂停')
+    assert.equal(await f.getByRole('button',{name:'待领取 1',exact:true}).count(),1)
+    assert(await f.getByRole('button',{name:'在此对话处理'}).isVisible())
+    assert(await f.getByText('未配置个人工作区',{exact:false}).isHidden())
+    await f.locator('main summary').click()
+    assert(await f.getByText('未配置个人工作区',{exact:false}).isVisible())
+    assert.deepEqual(await page.evaluate(()=>window.calls),[])
     await load('Preview',{tools},'en-US',true)
     await f.getByText('Preview only.',{exact:false}).waitFor()
     assert.equal(await menu.count(),0)

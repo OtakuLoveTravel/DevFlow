@@ -43,3 +43,11 @@ it('首次进入看星标，未星标且无待办时显示待本人验收或等�
  expect(defaultPlanTab({...submitted,focus:['w','r']})).toBe('focus')
  expect([...myReviews(submitted)]).toEqual(['r'])
 })
+
+it('暂停工作在等待和重点中不标逾期，延后时仍按计划日展示',()=>{
+ for(const row of [{status:'paused'},{status:'todo',project_status:'paused'}]){
+   const task={...row,due_date:'2026-12-12',day:'2026-12-17'}
+   for(const tab of ['waiting','focus'] as const)expect(planDate(task,tab,plan.today)).toEqual({text:'',late:false})
+   expect(planDate(task,'later',plan.today)).toEqual({text:'延至 明天',late:false})
+ }
+})

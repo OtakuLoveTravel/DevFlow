@@ -322,7 +322,7 @@ def _check_task_notice(db, note, task, user, action: str) -> None:
     if (task.status not in phases[action] and not paused_review) or db.get(Project, task.project_id).status == 'paused':
         raise stale
     # 同一人可能被改派回来，同一阶段也可能在下一轮交付中重现。
-    # 进展、工时和登记测试不会替代送验，不能简单按任务总版本作废。
+    # 进展和登记测试不会替代送验，不能简单按任务总版本作废。
     replaced_by = ['cancel', 'accept', 'submit', 'reject', 'return_accepted']
     pause_at = None
     if action != 'submit':

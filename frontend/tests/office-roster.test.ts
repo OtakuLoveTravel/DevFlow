@@ -116,3 +116,41 @@ it('前台与办公室随可见成员增减，多条横走道之间预留纵向�
  expect(filtered.rooms.map(r=>r.area)).toEqual(['owner','office'])
  expect(filtered.spine).toBe(0)
 })
+
+it('六人加一人的办公室利用宽屏，手机纵排且成员只入座一次',()=>{
+ const desks=Array.from({length:7},(_,i)=>desk(String(i)))
+ desks[0].profile!.teams[0].role='manager'
+ desks[6].profile!.teams=[{id:'qa',name:'测试组',role:'manager'}]
+ const wide=floorPlan(desks,'',{width:1634,height:530})
+ const fit=Math.min(1610/wide.width,506/wide.height)
+ expect(wide.rooms[0].y).toBe(wide.rooms[1].y)
+ expect(wide.width*fit).toBeGreaterThan(1400)
+ expect(fit).toBeGreaterThan(1)
+ const mobile=floorPlan(desks,'',{width:328,height:480})
+ expect(mobile.rooms[1].y).toBeGreaterThan(mobile.rooms[0].height)
+ expect(mobile.rooms[0].width).toBeLessThanOrEqual(370)
+ for(const view of [wide,mobile]){
+  expect(view.rooms.flatMap(r=>r.pods.flatMap(p=>p.rows.flat().map(d=>d.id)))).toEqual(desks.map(d=>d.id))
+  expect(view.rooms[0].pods[0].lead).toBe(true)
+ }
+})
+it('手机纵排为每个桌组留出高度，席位不超出墙面',()=>{
+ for(const count of [1,4,7,12,13,25,100]){
+  const desks=Array.from({length:count},(_,i)=>desk(String(i)))
+  const plan=floorPlan(desks,'',{width:310,height:500})
+  for(const room of plan.rooms){
+   expect(room.pods.every(p=>p.width<=room.width-60)).toBe(true)
+   expect(room.pods.reduce((h,p)=>h+156*p.rows.length,0)+180).toBeLessThanOrEqual(room.height)
+   expect(plan.corridors).toContain(room.reverse?room.y-plan.hall:room.y+room.height)
+  }
+ }
+})
+it('卡片说明可核对的工作状态，避免给成员贴情绪标签',async()=>{
+ const a=desk('a'),b=desk('b')
+ const task={id:'x',title:'安排发布',number:'1',status:'in_progress',role:'execute' as const,updated_at:'',blocked:false,priority:'high'}
+ b.current=task;b.parallel=[{...task,id:'other'}];b.queue=[{...task,id:'todo',status:'todo'}]
+ const html=await render([a,b])
+ expect(html).toContain('暂无任务')
+ expect(html).toContain('进行中 2 · 排队 1')
+ expect(html).not.toMatch(/冒烟了|摸鱼中|思考中|抓狂中|每人一席|如何归座/)
+})

@@ -2,7 +2,8 @@
 import {computed,onMounted,onScopeDispose,ref,shallowRef} from 'vue'
 import {ElMessage} from 'element-plus'
 import {useWorkspace} from '../stores/workspace'
-import {useAutomationData} from '../automation'
+import {clients,useAutomationData} from '../automation'
+import {connectionKind,connectionStatus} from './subscriptionState'
 import type {Row} from '../domain'
 import {locale,t} from '../i18n'
 import {desktop} from '../desktop'
@@ -17,12 +18,10 @@ const verified=ref(false)
 const {value:devices,refresh,error}=useAutomationData<{devices:Row[]}>(()=>'/devices',()=>store.user?.id)
 const matches=computed(()=>devices.value?.devices?.filter(d=>d.client===props.client&&!d.revoked)||[])
 const en=computed(()=>locale.value==='en-US')
-// 同一客户端可以分别登记对话插件和执行器，两者的版本号不能直接比较。
-function connectionKind(device:Row){
-  if(!Array.isArray(device.capabilities))return 'unknown'
-  if(device.capabilities.includes('execute'))return 'worker'
-  return device.capabilities.includes('workbench')?'plugin':'unknown'
-}
+const background=computed(()=>{
+  if(!knownClient(props.client)||props.client==='cursor')return
+  return props.client==='codebuddy-ide'?'codebuddy':props.client
+})
 function versionLabel(device:Row){
   switch(connectionKind(device)){
     case 'worker':return en.value?'Background worker version':'后台执行器版本'
@@ -30,16 +29,15 @@ function versionLabel(device:Row){
     default:return t('上次连接版本')
   }
 }
-function connectionStatus(device:Row){
-  if(device.paused)return t('已暂停')
-  if(connectionKind(device)==='worker')return device.enabled?t('后台执行已启用'):t('后台执行未启用')
-  if(device.can_claim)return t('直接领取和批量送验')
-  if(device.can_work)return device.client==='codex'?t('对话处理 · 可按任务授权自动接力'):t('对话处理 · 逐次确认')
-  if(connectionKind(device)==='plugin')return en.value?'In-chat execution unavailable':'未开通对话处理'
-  return en.value?'Capabilities not reported':'未上报可用功能'
-}
 const failed=ref(false)
 const plugin=computed(()=>knownClient(props.client)?manifest.value?.get(props.client):undefined)
+const commands=computed(()=>{
+  const item=plugin.value
+  if(!item||item.client==='claude')return []
+  return item.command===item.windows_command
+    ? [['macOS / Linux / Windows',item.command]]
+    : [['macOS / Linux',item.command],['Windows',item.windows_command]]
+})
 const manual=ref('')
 const controller=new AbortController()
 onScopeDispose(()=>controller.abort())
@@ -66,7 +64,7 @@ async function copy(text:string){
 </script>
 <template>
 <section class="plugin-panel">
-  <RouterLink :to="desktop?'/feature-01':'/automation'">{{ desktop?t('返回连接插件'):t('返回智能订阅') }}</RouterLink>
+  <RouterLink to="/feature-01">{{t('返回插件与设备')}}</RouterLink>
   <nav :aria-label="t('选择客户端')">
     <RouterLink v-for="(label,key) in pluginNames" :key="key" :to="{path:'/automation',query:{install:key}}"
       replace :aria-current="client===key?'page':undefined">{{ label }}</RouterLink>
@@ -100,6 +98,9 @@ async function copy(text:string){
       <button v-if="client!=='claude'" :class="{primary:desktop&&client==='codex'}" type="button" @click="copy(plugin.prompt)">{{ t('复制安装指令') }}</button>
       <a v-if="client==='codex'&&desktop" :href="plugin.url" download>{{ t('下载插件') }}</a>
     </div>
+    <label v-if="manual===plugin.prompt">{{ t('无法自动复制，请选中下方内容手动复制。') }}
+      <textarea readonly rows="4" :value="manual" @focus="($event.target as HTMLTextAreaElement).select()"/>
+    </label>
     <details v-if="plugin.sidecar">
       <summary>{{ t('可选 · 安装 CodeBuddy IDE 工作台侧栏') }}</summary>
       <p>{{ t('先连接 CodeBuddy IDE 插件。核对签名与摘要后，在扩展管理中选择从 VSIX 安装，再从活动栏打开 DevFlow。授权变更后，请点击侧栏右上角刷新。') }}</p>
@@ -109,24 +110,25 @@ async function copy(text:string){
     </details>
     <div class="notice">
       <strong>{{ t('首次连接时核对设备') }}</strong>
-      <p>{{ t('打开插件后，浏览器会显示授权页。只授权刚刚发起连接且核对码一致的设备，选择允许访问的项目。无需手动创建密钥。') }}</p>
+      <p>{{ t('打开插件，在浏览器核对设备码，选择项目后授权。只确认自己发起的连接，无需手动创建密钥。') }}</p>
       <p v-if="client==='cursor'">{{t('试验版 · 本地 MCP。仅支持查询与可选的草稿创建。宿主兼容性待验证，无法显示卡片时请打开网页工作台。')}}</p>
-      <p v-else>{{t('默认只读。创建草稿、指定设备和在此对话处理任务需分别授权。查询结果可能进入对话，请遵守组织的数据使用要求。')}}</p>
-      <p v-if="client==='codex'">{{t('配对时可单独授权直接领取和批量送验。已有对话处理权限的 Codex 可在「在线 MCP」中调整此项。自动接力另行授权。')}}</p>
-      <p v-else-if="client!=='cursor'">{{ t('在对话中处理本人已授权的执行任务，每次都需先在网页确认。后台执行需在智能订阅中另行启用。') }}</p>
+      <p v-else>{{t('默认只读。草稿、派发和对话处理需另行授权。任务内容可能进入对话，请遵守团队的数据使用要求。')}}</p>
+      <p v-if="client==='codex'">{{t('可单独委托 Codex 直接领取和批量送验。自动接力需按任务授权。')}}</p>
+      <p v-else-if="client!=='cursor'">{{ t('在对话里领取任务前，需逐次在网页确认。') }}</p>
     </div>
     <details>
       <summary>{{ client==='claude'?t('核对安装包'):t('命令安装与离线安装包') }}</summary>
-      <template v-if="client!=='claude'">
+      <template v-if="commands.length">
         <p>{{ t('命令安装需要 Node.js 18 或更高版本。运行前请确认命令中的站点地址。') }}</p>
-        <div v-for="([os,command]) in [['macOS / Linux',plugin.command],['Windows',plugin.windows_command]]" :key="os">
+        <div v-for="([os,command]) in commands" :key="os">
           <button type="button" @click="copy(command)">{{ t('复制安装命令') }} · {{ os }}</button>
+          <p v-if="manual===command" role="status">{{ t('无法自动复制，请选中下方内容手动复制。') }}</p>
           <code>{{ command }}</code>
         </div>
-        <a :href="plugin.url" download>{{ t('下载插件') }} · {{ plugin.name }}</a>
+        <a v-if="client==='codex'&&!desktop" :href="plugin.url" download>{{ t('下载插件') }} · {{ plugin.name }}</a>
       </template>
       <code>SHA-256 · {{ plugin.sha256 }}</code>
-      <p>{{ t('订阅地址') }}　{{ plugin.subscription_url }}</p>
+      <p>{{ t('插件更新地址') }}　{{ plugin.subscription_url }}</p>
     </details>
     <details>
       <summary>{{t('更新与回退')}}</summary>
@@ -150,12 +152,8 @@ async function copy(text:string){
     </p>
     <div class="choices">
       <button type="button" @click="refresh">{{t('刷新')}}</button>
-      <RouterLink to="/automation">{{t('打开任务工作台')}}</RouterLink>
-      <RouterLink v-if="client!=='cursor'" :to="{path:'/automation',query:{preview:client==='codebuddy-ide'?'codebuddy':client}}">{{t('预览自动执行')}}</RouterLink>
+      <RouterLink v-if="background" :to="{path:'/automation',query:{preview:background}}">{{t('设置 {client} 后台订阅',{client:clients[background]})}}</RouterLink>
     </div>
-    <label v-if="manual">{{ t('无法自动复制，请选中下方内容手动复制。') }}
-      <textarea readonly rows="4" :value="manual" @focus="($event.target as HTMLTextAreaElement).select()"/>
-    </label>
   </template>
 </section>
 </template>
@@ -170,5 +168,5 @@ nav a[aria-current=page]{border-color:#176955;color:#105745;font-weight:600}
 details{border-bottom:1px solid #dee9e4;padding:9px 0}
 .signature{margin:0;border:0;padding:4px 0}
 summary{cursor:pointer;color:#176955}details[open] summary{margin-bottom:8px}
-code,textarea{display:block;width:100%;box-sizing:border-box;min-width:0;background:#f5f8f7;white-space:pre-wrap;padding:10px;border-radius:2px;margin:8px 0 14px}
+code,textarea{user-select:text;display:block;width:100%;box-sizing:border-box;min-width:0;background:#f5f8f7;white-space:pre-wrap;padding:10px;border-radius:2px;margin:8px 0 14px}
 </style>

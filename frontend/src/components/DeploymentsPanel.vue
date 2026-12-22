@@ -87,14 +87,15 @@ onMounted(load)
 </script>
 <template>
  <div class="panel list-workspace deployments-workspace">
-  <ListPageHeader :description="t('按客户和项目查看实施档案、服务器与组件配置。')">
+  <ListPageHeader>
    <template #actions>
     <el-input class="list-keyword-input" v-model="keyword" :placeholder="t('搜索项目、客户、服务器或目录')" :aria-label="t('搜索实施信息')" clearable/>
     <el-button v-if="canEdit&&managedProjects.length" type="primary" @click="open()">{{ t('新增实施配置') }}</el-button>
    </template>
    <QuickFilters v-model="quick" :options="quickOptions" :label="t('实施快捷筛选')"/>
   </ListPageHeader>
-  <el-table :data="pagedRows" :empty-text="keyword?t('没有匹配的实施档案'):t('暂无可见实施档案')" :default-sort="tableSort" @sort-change="onSortChange" v-loading="loading" height="100%">
+  <p v-if="!loading&&!filteredGroups.length" class="empty-group muted" role="status">{{keyword||quick!=='all'?t('没有匹配的实施档案'):t('暂无可见实施档案')}}</p>
+  <el-table v-else :data="pagedRows" :default-sort="tableSort" @sort-change="onSortChange" v-loading="loading" height="100%">
  <el-table-column :label="t('项目 / 客户')" min-width="190"><template #default="{row}"><strong>{{nameOf(store.projects,row.project_id)}}</strong><div class="muted small">{{row.customer_id?nameOf(store.customers,row.customer_id):t('未关联客户')}}</div></template></el-table-column>
  <el-table-column prop="environment_label" :label="t('环境')" min-width="100" show-overflow-tooltip/>
  <el-table-column prop="status_label" :label="t('整体部署状态')" min-width="160" show-overflow-tooltip/>
@@ -103,7 +104,7 @@ onMounted(load)
  <el-table-column :label="t('组件 / 服务器')" width="120"><template #default="{row}">{{row.components.length}} / {{row.server_count}}</template></el-table-column>
  <el-table-column prop="updated_at" :label="t('最近维护')" sortable="custom" min-width="175"><template #default="{row}">{{fmtDate(row.updated_at)}}</template></el-table-column>
  <el-table-column :label="t('操作')" width="100"><template #default="{row}"><el-button text @click="openGroup(row)">{{ t('查看档案') }}</el-button></template></el-table-column></el-table>
- <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="filteredGroups.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper"/></div>
+ <el-pagination v-if="filteredGroups.length>10" v-model:current-page="page" v-model:page-size="pageSize" :total="filteredGroups.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper"/></div>
  <el-dialog v-model="groupOpen" :title="activeGroup?nameOf(store.projects,activeGroup.project_id)+' / '+nameOf(store.customers,activeGroup.customer_id)+t(' · 实施档案'):t('实施档案')" width="min(1180px,96vw)" align-center append-to-body destroy-on-close>
  <template v-if="activeGroup"><div class="section-toolbar"><span class="muted">{{activeGroup.components.length}} {{ t('个配置组件 ·') }} {{activeGroup.server_count}} {{ t('台服务器 ·') }} {{activeGroup.status_label}}</span><el-button v-if="canEdit&&managedProjects.some(p=>p.id===activeGroup?.project_id)" type="primary" @click="open(undefined,activeGroup)">{{ t('新增服务器 / 组件') }}</el-button></div>
  <el-table :data="activeGroup.components" max-height="min(58vh,560px)"><el-table-column :label="t('组件')" min-width="160"><template #default="{row}">{{componentName(row)}}</template></el-table-column><el-table-column :label="t('环境 / 状态')" min-width="130"><template #default="{row}">{{environments[row.environment]||row.environment}} / {{states[row.status]||row.status}}</template></el-table-column><el-table-column :label="canEdit?t('服务器 / 账号'):t('服务器')" min-width="155"><template #default="{row}"><div>{{row.server_ip||'—'}}</div><span v-if="canEdit" class="muted">{{row.server_username||t('未填账号')}}</span></template></el-table-column><el-table-column v-if="canEdit" :label="t('数据库 / 账号')" min-width="155"><template #default="{row}"><div>{{row.database_address||'—'}}</div><span class="muted">{{row.database_username||t('未填账号')}}</span></template></el-table-column><el-table-column prop="deploy_directory" :label="t('部署路径')" min-width="170" show-overflow-tooltip/><el-table-column v-if="canEdit" :label="t('操作')" width="110"><template #default="{row}"><el-button text @click="open(row)">{{ t('查看 / 编辑') }}</el-button></template></el-table-column></el-table></template>
@@ -136,6 +137,7 @@ onMounted(load)
 </template>
 
 <style scoped>
+.empty-group{margin:52px auto;font-size:14px}
 .implementation-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 18px}.implementation-grid .el-form-item,.implementation-notes .el-form-item{margin-bottom:14px}.implementation-grid .el-select{width:100%}.implementation-wide{grid-column:span 2}.implementation-notes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}.implementation-source{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px}.implementation-footer{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:1px solid #e6ebe4;padding-top:14px;margin-top:8px}.implementation-footer>.inline-controls{margin-left:auto}.implementation-editor :deep(.el-tabs__content){min-height:325px}.implementation-grid :deep(.el-checkbox){height:24px;font-size:12px}.implementation-notes :deep(.el-textarea__inner){line-height:1.6}
 @media(max-width:850px){.implementation-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.implementation-wide{grid-column:span 2}.implementation-footer{flex-wrap:wrap}.implementation-editor :deep(.el-tabs__content){min-height:0}}
 @media(max-width:560px){.implementation-grid,.implementation-notes{grid-template-columns:1fr}.implementation-wide{grid-column:auto}.implementation-footer>span{width:100%}}

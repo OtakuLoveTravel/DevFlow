@@ -24,21 +24,21 @@ def test_weekly_scope_metrics_and_factual_rules_do_not_mutate_input():
     assert {t['id'] for t in result['task_details']}=={'done','carry'}
     totals=result['weekly_totals']
     assert (totals['total'],totals['completed'],totals['completion_rate'])==(2,1,50)
-    assert (totals['planned_minutes'],totals['actual_minutes'],totals['completion_efficiency'])==(180,60,200)
+    assert not {'planned_minutes','actual_minutes','completion_efficiency'}.intersection(totals)
+    assert 'worklogs' not in result and all('estimated_minutes' not in t for t in result['tasks'])
     assert totals['blocked']==1 and totals['unassigned']==1 and totals['overdue']==1
-    assert {'blocked','overdue','unassigned','missing_plan'} <= {row['code'] for row in result['analysis']}
-    assert result['improvements'] and any('回溯' in text for text in result['explanations'])
+    assert {'blocked','overdue','unassigned'} <= {row['code'] for row in result['analysis']}
+    assert result['improvements'] and any('团队只计一次' in text for text in result['explanations'])
     assert result['member_analysis'][0]['weekly_totals']['total']==1
 
 
-def test_zero_actual_efficiency_unknown_and_personal_isolation():
+def test_personal_report_without_time_entries_has_no_efficiency_warnings():
     from task_center.integrations.reporting import enrich_weekly_report
     report=sample();report.update(report_type='personal',subject_user_id='alice',subject_user_name='甲');report['worklogs']=[]
     result=enrich_weekly_report(report)
-    assert result['weekly_totals']['completion_efficiency'] is None
-    assert result['weekly_totals']['missing_worklogs']==2
+    assert not {'completion_efficiency','missing_worklogs'}.intersection(result['weekly_totals'])
     assert [m['user_id'] for m in result['member_analysis']]==['alice']
-    assert any('暂时看不出投入和效率' in row['description'] for row in result['analysis'])
+    assert all('投入' not in row['description'] for row in result['analysis'])
     assert result['narrative'] and all(isinstance(text,str) for text in result['narrative'])
 
 

@@ -48,7 +48,7 @@ function correct(row:EventRow){
   <label>{{tr('类型','Type')}}<select v-model="kind"><option v-for="k in kinds" :key="k" :value="k">{{label(k)}}</option></select></label>
   <label v-if="kind==='ci'">{{tr('结果','Result')}}<select v-model="outcome"><option value="">—</option><option value="failed">{{label('failed')}}</option><option value="succeeded">{{label('succeeded')}}</option></select></label>
   <label v-if="needsId">{{kind==='git'?tr('提交哈希','Commit SHA'):tr('来源事件编号','Source event ID')}}<input v-model.trim="event" required :placeholder="kind==='git'?tr('完整提交哈希','Full SHA'):'ID'"></label>
-  <label>{{tr('发生时间','Occurred')}} UTC+8<input v-model="time" type="datetime-local" required></label>
+  <label>{{tr('发生时间','Occurred')}} UTC+8<el-date-picker v-model="time" type="datetime" format="YYYY-MM-DD HH:mm" value-format="YYYY-MM-DDTHH:mm" :clearable="false" style="max-width:100%"/></label>
   <label>{{tr('证据链接或编号','Evidence URL or ID')}}<input v-model.trim="proof" required :placeholder="tr('如文档链接或测试单号','Document link or test ID')"></label>
   <label>{{tr('归属任务','Task')}}<select v-model="task"><option value="">{{tr('按任务号匹配','Match by number')}}</option><option v-for="t in data.tasks" :key="t.id" :value="t.id">{{t.number}} · {{t.title}}</option></select></label>
   <label v-if="!task">{{tr('提交说明（仅用于匹配）','Message for matching only')}}<input v-model="message"></label>

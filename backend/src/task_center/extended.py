@@ -146,7 +146,8 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_
     except (ValueError,TypeError): raise AppError('VALIDATION_ERROR','周起始日期不正确')
     end=start+timedelta(days=7); next_start=end.isoformat()
     key=f'{team_id}:{start.isoformat()}'
-    from task_center.effort import latest_snapshot
+    from task_center.integrations.records import latest_snapshot
+    from task_center.integrations.reporting import task_report_view
     # 点开明确的历史版本时，不再额外读取和解码当前最新版正文。
     previous=None if snapshot_id and not (recalculate or refresh_reason) else latest_snapshot(db,key)
     recalculate = recalculate or bool(refresh_reason)
@@ -158,7 +159,7 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_
     if snapshot:
         from task_center.integrations.report_authorization import ReportAccess
         visible=ReportAccess(db, actor, [snapshot.data]).check_weekly_snapshot(snapshot)
-        data=dict(visible,snapshot_id=snapshot.id,snapshot=True,cutoff=snapshot.cutoff)
+        data=dict(task_report_view(visible),snapshot_id=snapshot.id,snapshot=True,cutoff=snapshot.cutoff)
     else:
         data=summary(db,actor,{'team_id':team_id,'start':start.isoformat(),'end':next_start})
         data['team_id']=team_id; data['team_name']=team.name; data['week_start']=start.isoformat(); data['snapshot']=False; data['cutoff']=now()
@@ -186,7 +187,7 @@ def weekly_snapshot(db,actor,team_id,week_start=None,recipients=_DEFAULT_WEEKLY_
                 body=render_weekly_email(data)
                 db.add(Notification(dedupe_key=dedupe,team_id=team_id,snapshot_id=snapshot.id,account_id=account.id if account else None,recipient=address,recipient_user_id=user.id,subject=f'{team.name} 周报 {start.isoformat()}',body=body,status='pending' if ready else 'preview',error='' if ready else '发件人或收件人未验证，仅预览'))
         db.commit()
-    if snapshot:data.update(revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,recalculation_reason=data.get('recalculation_reason', "日期推算投入显式重算" if snapshot.supersedes_id else ""))
+    if snapshot:data.update(revision=snapshot.revision,supersedes_id=snapshot.supersedes_id,recalculation_reason=data.get('recalculation_reason', "重新生成" if snapshot.supersedes_id else ""))
     data.setdefault('report_type','team')
     if with_details:
         weekly_members(data,start.isoformat(),next_start)

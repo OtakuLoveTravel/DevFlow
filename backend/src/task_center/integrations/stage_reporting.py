@@ -8,11 +8,11 @@ from sqlalchemy.orm import Session
 
 from task_center.core.errors import AppError
 from task_center.core.security import Principal, principal_for_user
-from task_center.effort import latest_snapshot, planned_worklogs
+from task_center.integrations.records import latest_snapshot
 from task_center.integrations.personal_reporting import check_personal_snapshot, personal_scope, personal_snapshot
 from task_center.integrations.records import ReportSnapshot, now
 from task_center.integrations.reporting import (SHANGHAI, capture_return_reasons, check_weekly_authorization,
-                                                in_period, same_report_facts)
+                                                same_report_facts, task_report_view)
 from task_center.integrations.stage_content import compose_stage
 from task_center.models import Delivery, ProjectTeam, Task, TaskEvent, Team
 from task_center.services import TaskService
@@ -51,17 +51,16 @@ def _validate_scope(team_id, report_type, user_id):
 
 
 def _period_facts(db, actor, team, subject, projects, cadence, start, end, next_end):
-    """按周报的成员关系、工时分摊和可见范围取材，批量读取授权文字记录。"""
+    """按周报的成员关系和可见范围取材，批量读取授权文字记录。"""
     service = TaskService(db, principal_for_user(subject) if subject else actor)
-    tasks, logs = {}, []
+    tasks = {}
     if projects:
         filters = {'team_id': team.id, 'project_id': projects, 'status': ['todo','in_progress','pending_review','accepted']}
         with service.task_list_scope(filters, statistics=True) as rows:
-            tasks = {row['id']: dict(row, events=[], deliveries=[], period_planned_minutes=0)
+            tasks = {row['id']: dict(row, events=[], deliveries=[])
                      for row in rows if row['project_status'] != 'paused' and (
                          not subject or row['assignee_id'] == subject.id or subject.id in row['owner_ids']
                          or subject.id in row['collaborator_ids'])}
-            logs = service.listed_worklogs(tasks)
         # 仅退回后重新执行的任务需要最新一版的验收结果。
         active = [tid for tid,t in tasks.items() if t['status'] in ('todo','in_progress')]
         for tid, summary in service._delivery_summary(active).items():
@@ -78,13 +77,7 @@ def _period_facts(db, actor, team, subject, projects, cadence, start, end, next_
     for delivery in db.scalars(deliveries):
         tasks[delivery.task_id]['deliveries'].append(dict(summary=delivery.summary, created_by=delivery.created_by,
                                                           created_at=delivery.created_at, version=delivery.version))
-    worklogs = [dict(id=w.id, task_id=w.task_id, user_id=w.user_id, work_date=w.work_date, note=w.note, minutes=w.minutes)
-                for w in logs
-                if (not subject or w.user_id == subject.id) and in_period(w.work_date, start, end)]
-    for entry in planned_worklogs(db, list(tasks), start=start, end=end):
-        if (not subject or entry.user_id == subject.id) and in_period(entry.work_date, start, end):
-            tasks[entry.task_id]['period_planned_minutes'] += entry.minutes
-    data = dict(tasks=list(tasks.values()), worklogs=worklogs, team_id=team.id, team_name=team.name,
+    data = dict(tasks=list(tasks.values()), team_id=team.id, team_name=team.name,
                 subject_user_id=subject.id if subject else None, subject_user_name=subject.name if subject else None,
                 report_type='personal' if subject else 'team', cutoff=now(), snapshot=False, cadence=cadence,
                 start=start, end=end, next_end=next_end)
@@ -92,8 +85,6 @@ def _period_facts(db, actor, team, subject, projects, cadence, start, end, next_
     # 只保存报告文本和复核授权所需的标识，不复制附件、原始事件、配置或无关任务。
     used = {t['id'] for key in ('completed', 'unfinished', 'next_plan') for t in data['stage'][key]}
     data['tasks'] = [dict(id=t['id'], project_id=t['project_id']) for t in data['tasks'] if t['id'] in used]
-    data['worklogs'] = [dict(id=w['id'], task_id=w['task_id'], user_id=w['user_id'])
-                        for w in data['worklogs'] if w['task_id'] in used]
     data['_project_ids' if subject else '_team_project_ids'] = projects
     return data
 
@@ -188,7 +179,7 @@ def stage_report(db: Session, actor: Principal, team_id: str, report_type: str, 
     if report_type == 'personal':
         user_id = user_id or actor.id
     if cadence == 'monthly':
-        data = _month(db, actor, team_id, user_id, start, end, next_end, snapshot_id, generate, reason)
+        data = task_report_view(_month(db, actor, team_id, user_id, start, end, next_end, snapshot_id, generate, reason))
     else:
         if user_id:
             data = personal_snapshot(db, actor, team_id, user_id, start, generate, snapshot_id=snapshot_id, refresh_reason=reason, with_details=False)

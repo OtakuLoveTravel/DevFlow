@@ -35,8 +35,8 @@ const changes=computed(()=>{
    </div>
   </details>
   <p>{{delivery.summary||tr('暂无交付说明')}}</p>
-  <p><b>{{ tr('验证证据') }}</b>　{{delivery.test_evidence||tr('未填写')}}</p>
-  <DeliveryReview :delivery="delivery"/>
+  <p v-if="!delivery.test_evidence?.trim()||delivery.test_evidence.trim()!==delivery.summary?.trim()"><b>{{ tr('验证证据') }}</b>　{{delivery.test_evidence||tr('未填写')}}</p>
+  <DeliveryReview v-if="delivery.delivery_review?.trim()||delivery.delivery_review_hints?.length" :delivery="delivery"/>
   <a v-for="(url,index) in links" :key="index" :href="url" target="_blank" rel="noopener noreferrer">{{url}}</a>
   <div v-for="file in outputs" :key="file.id" class="version-file">
    <button type="button" @click="emit('preview',file)">{{file.filename}}</button>

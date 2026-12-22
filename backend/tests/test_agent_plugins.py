@@ -45,7 +45,11 @@ def test_plugin_archive(name, tmp_path):
     guide = (root/'skills/devflow/references/delivery-review.md').read_text(encoding='utf-8')
     assert 'Humanizer-zh' in guide and 'blader/humanizer' in guide and 'MIT' in guide
     assert json.loads((root/'platform.json').read_bytes()) == {'base_url': BASE, 'client': client}
-    assert BASE+'/automation' in (root/'instructions.md').read_text(encoding='utf-8')
+    instructions = (root/'instructions.md').read_text(encoding='utf-8')
+    assert BASE+'/automation' in instructions
+    if client == 'codex':
+        for label, path in [('任务订阅', '/automation'), ('插件与设备', '/feature-01'), ('Codex 自动接力', '/automation?relay=1')]:
+            assert f'[{label}]({BASE}{path})' in instructions
 
 
 @pytest.mark.parametrize('url', ['https://a:b@devflow', 'https://x/path', 'http://x?token=a', 'file:///tmp'])

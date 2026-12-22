@@ -85,7 +85,7 @@ function draw(){
     if(t.execution_lease)details.append(node('p',t.execution_lease.owned_by_me?'本凭证已领取':'其他客户端已领取'))
     article.append(details);list.append(article)
   }
-  if(!rows.length)list.append(node('p','当前范围没有任务。未确认的任务请在平台智能订阅中查看。'))
+  if(!rows.length)list.append(node('p','当前范围没有任务。未确认的任务请在「任务订阅」中查看。'))
   $('more').hidden=!cursor
 }
 function applyPage(page,append){

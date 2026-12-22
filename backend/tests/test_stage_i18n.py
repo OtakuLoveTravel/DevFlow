@@ -55,6 +55,6 @@ def test_daily_email_uses_explicit_recipient_language(monkeypatch):
         'sections': {k: ['t1'] if k == 'added' else [] for k in
                      ('added', 'completed', 'progressed', 'blocked', 'pending_review', 'carryover', 'next_day')}})
     english = report_email(report, 'en-US')
-    assert 'Team daily report' in english and '32 min' in english and 'A1' in english
+    assert 'Team daily report' in english and '32 min' not in english and 'A1' in english
     assert 'snapshot_id=v1' in english and 'Download Word report' in english
     assert '团队日报' in report_email(report)

@@ -127,7 +127,7 @@ onMounted(load)
  <template v-if="project">
   <div v-if="tab==='report'" class="line report-tools">
    <select v-model="cadence" @change="remember" :aria-label="tr('周期','Period')"><option v-for="p in ['day','week','month']" :key="p" :value="p">{{label(p)}}</option></select>
-   <label>{{tr('选择日期','Choose a date')}} <input v-model="day" @change="remember" required type="date"></label>
+   <label>{{tr('选择日期','Choose a date')}} <el-date-picker v-model="day" @change="remember" :clearable="false" value-format="YYYY-MM-DD" style="width:156px"/></label>
    <button v-if="!key&&!readOnly" class="primary" :disabled="busy||!brief" @click="write('/briefs'+query(params))">{{tr('保存证据快照','Save evidence snapshot')}}</button>
    <button v-else-if="key" @click="key='';recall()">{{tr('返回最新记录','Back to latest records')}}</button>
   </div>
@@ -144,12 +144,12 @@ onMounted(load)
    </div>
    <small>{{tr('按北京时间统计。保存和下载不会发送邮件。','Dates use Beijing time. Saving and downloading do not send email.')}}</small>
   </details>
-  <label v-if="tab==='risks'">{{tr('查看日期','Date')}}<input v-model="day" @change="remember" type="date" required></label>
+  <label v-if="tab==='risks'">{{tr('查看日期','Date')}}<el-date-picker v-model="day" @change="remember" :clearable="false" value-format="YYYY-MM-DD" style="width:156px"/></label>
   <ActivityTimeline v-if="timeline&&tab==='activity'" :key="project" :data="timeline" :base="base" @refresh="load" @error="error=$event"/>
   <WorkBrief04 v-if="brief&&tab==='report'" :brief="brief" :archived="!!key"/>
   <template v-if="risks&&tab==='risks'">
-   <p>{{tr('风险基准日','Risk reference date')}} {{risks.as_of}} · {{tr('任务','Tasks')}} {{Object.keys(risks.tasks).length}} · {{label('accepted')}} {{risks.accepted}} · {{tr('缺估时','Missing estimates')}} {{risks.missing_estimates}}</p>
-   <small v-if="risks.historical">{{tr('截至当日北京时间 24 时。按已记录的任务变更回看，权限、项目状态、人员容量和风险规则沿用当前设置。','End of day in Beijing. Uses recorded changes with current access, project status, capacity and risk rules.')}}</small>
+   <p>{{tr('风险基准日','Risk reference date')}} {{risks.as_of}} · {{tr('任务','Tasks')}} {{Object.keys(risks.tasks).length}} · {{label('accepted')}} {{risks.accepted}}</p>
+   <small v-if="risks.historical">{{tr('截至当日北京时间 24 时。按已记录的任务变更回看，权限、项目状态和风险规则沿用当前设置。','End of day in Beijing. Uses recorded changes with current access, project status and risk rules.')}}</small>
    <small v-else>{{tr('按查看日期比较到期风险，排除已暂停任务。','Due dates are compared to the selected date. Paused tasks are excluded.')}}</small>
    <p v-if="risks.unknown?.length">{{tr('缺少历史记录，无法判断当时状态','Historical status unavailable')}} · {{risks.unknown.map((id:string)=>risks?.tasks[id]).join(', ')}}</p>
    <details><summary>{{tr('当日到期','Due that day')}} · {{risks.day_planned.length}}</summary>
@@ -160,15 +160,6 @@ onMounted(load)
    </details>
    <details><summary>{{tr('本周计划已验收','Accepted this week’s planned tasks')}} · {{risks.week_complete.length}} / {{risks.week_planned.length}}</summary>
     <router-link v-for="id in risks.week_planned" :key="id" :to="'/tasks/'+id">{{risks.week_complete.includes(id)?'✓ ':''}}{{risks.tasks[id]}} </router-link>
-   </details>
-   <details>
-    <summary>{{tr('本周人员负荷','Workload this week')}} · {{risks.week_start}}</summary>
-    <small>{{tr('仅计算本周到期且尚未送验的任务。估时、容量或可见范围不完整时不计算占比。','Includes work due this week before review. Incomplete estimates, capacity or visibility hide utilization.')}}</small>
-    <p v-for="w in risks.workloads" :key="w.task_ids[0]">
-     <strong>{{w.owner||tr('未知','Unknown')}}</strong> · {{w.minutes}} / {{w.capacity??'—'}} min · {{w.utilization==null?tr('占比未知','Unknown utilization'):w.utilization+'%'}}
-     <span v-if="w.missing">{{tr('缺估时','Missing estimates')}} {{w.missing}}</span>
-     <router-link v-for="id in w.task_ids" :key="id" :to="'/tasks/'+id"> {{risks.tasks[id]}}</router-link>
-    </p>
    </details>
    <p v-if="!risks.complete"  >{{tr('仅统计可见范围','Partial visibility')}}</p>
    <p v-if="risks.paused">{{tr('项目已暂停','Project paused')}}</p>
@@ -182,9 +173,8 @@ onMounted(load)
      <button v-if="risks.manage&&!risks.historical" :disabled="busy" @click="toggle(r.rule,!r.dismissed,r)">{{r.dismissed?tr('恢复提醒','Restore'):tr('标记误报','False positive')}}</button>
     </div>
     <p v-if="typeof r.basis==='object'&&'blocked_until' in r.basis">{{tr('预计解除阻塞','Expected unblock date')}} {{r.basis.blocked_until}} · {{tr('截止','Due')}} {{r.basis.due_date}}</p>
-    <p v-else-if="typeof r.basis==='object'">{{r.basis.minutes}} / {{r.basis.capacity}} min · {{r.basis.tasks.join(' · ')}}</p>
     <p v-else-if="r.rule==='blocked'&&r.basis==='historical_blocked'">{{tr('当时处于阻塞状态，未保存原因','Blocked at the time. Reason unavailable.')}}</p>
-    <p v-else>{{r.basis}}{{r.rule==='backlog'?' h':''}}</p>
+    <p v-else-if="r.rule!=='backlog'">{{r.basis}}</p>
     <small>{{tr('来源','Source')}} {{label(r.source)}} · {{tr('依据时间','Source time')}} {{fmtDate(r.at)}} · {{tr('更新','Updated')}} {{fmtDate(r.updated_at)}}</small>
    </article>
    <button v-if="risks.manage&&!risks.paused&&day===beijing().slice(0,10)" :disabled="busy" @click="explain">{{tr('AI 解读当前项目汇总','Explain current project totals with AI')}}</button>
@@ -201,7 +191,7 @@ onMounted(load)
 .f04 :deep(form){align-items:flex-end;padding:14px;background:#f6f8f7;border-radius:0}
 .f04 :deep(label){display:inline-flex;flex-wrap:wrap;gap:6px;font-size:13px;align-items:center;max-width:100%;margin-right:8px}
 .f04 :deep(form label){flex-direction:column;align-items:flex-start}
-.f04 :deep(button),.f04 :deep(input),.f04 :deep(select){border:1px solid #ccd7e4;background:white;color:inherit;border-radius:6px;padding:8px;font:inherit;max-width:100%;min-width:0;box-sizing:border-box}
+.f04 :deep(button),.f04 :deep(input:not(.el-input__inner)),.f04 :deep(select){border:1px solid #ccd7e4;background:white;color:inherit;border-radius:6px;padding:8px;font:inherit;max-width:100%;min-width:0;box-sizing:border-box}
 .f04 :deep(button),.f04 :deep(summary){cursor:pointer}
 .f04 :deep(button:hover),.f04 :deep(.primary),.f04 button[aria-pressed=true]{border-color:var(--accent)}
 .f04 :deep(button:disabled),.muted{opacity:.6}

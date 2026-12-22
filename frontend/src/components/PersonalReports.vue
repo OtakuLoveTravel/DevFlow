@@ -220,13 +220,13 @@ onMounted(()=>{if(!props.dialogOnly)load()})
    </div>
    <el-button :icon="Refresh" :loading="loading" :disabled="saving" @click="load">{{t('刷新状态')}}</el-button>
   </header>
-  <div class="subscribe-actions">
+  <div v-if="canSubscribe" class="subscribe-actions">
    <el-button v-for="(name,key) in cadenceNames" :key="key" :type="key==='weekly'?'primary':'default'"
-    :disabled="!canSubscribe||loading||saving||!!loadError" @click="edit(undefined,key)">{{t('订阅')}}{{name}}</el-button>
+    :disabled="loading||saving||!!loadError" @click="edit(undefined,key)">{{t('订阅')}}{{name}}</el-button>
    <small>{{t('发送时间均为北京时间')}}</small>
   </div>
   <p v-if="optionsError||loadError" class="issue" role="alert">{{optionsError||loadError}} <el-button text @click="load">{{t('重试')}}</el-button></p>
-  <p v-else-if="!loading&&!personalTeams.length&&!managedTeams.length" class="issue">{{t('当前没有可订阅的团队。已有订阅仍可暂停。')}}</p>
+  <p v-else-if="verified&&!loading&&!personalTeams.length&&!managedTeams.length" class="issue">{{t('当前没有可订阅的团队。已有订阅仍可暂停。')}}</p>
   <el-skeleton v-if="loading" :rows="4" animated/>
   <template v-else-if="rows.length">
    <div class="search">
@@ -263,12 +263,7 @@ onMounted(()=>{if(!props.dialogOnly)load()})
    </el-empty>
    <el-pagination v-if="filteredSubscriptions.length>subscriptionSize" v-model:current-page="subscriptionPage" :page-size="subscriptionSize" :total="filteredSubscriptions.length" :pager-count="5" layout="total, prev, pager, next"/>
   </template>
-  <div v-else-if="!loadError&&!optionsError" class="empty">
-   <el-icon><Message/></el-icon>
-   <h3>{{t('还没有订阅报告')}}</h3>
-   <p v-if="!verified">{{t('完成邮箱验证后即可选择周期和发送时间。')}}</p>
-   <p v-else-if="canSubscribe">{{t('选择上方的周报、月报或日报，设置发送时间。')}}</p>
-  </div>
+  <p v-else-if="canSubscribe&&!loadError&&!optionsError" class="muted">{{t('还没有订阅报告')}}</p>
  </section>
 
  <el-dialog v-model="dialog" align-center :close-on-press-escape="!saving" :show-close="!saving" :close-on-click-modal="false"
@@ -361,9 +356,6 @@ small{margin-left:4px}.subscribe-actions .el-button,.actions .el-button{margin:0
 .search{margin-bottom:8px}.search .el-input{width:min(100%,255px)}
 .sub-row{display:grid;grid-template-columns:minmax(135px,1.1fr) minmax(120px,.8fr) minmax(130px,1.3fr) auto;gap:12px;align-items:center;border-bottom:1px solid #e4ebe7;padding:18px 0}
 .sub-row p{margin-top:5px}.actions{gap:0}
-.empty{text-align:center;padding:38px 6px;color:#627970}
-.empty .el-icon{font-size:32px;color:#4d927f}
-.empty h3{margin:7px 0 3px}
 .issue,.sub-row .issue{color:#a04a21;font-size:13px}
 .schedule{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .schedule :deep(.el-date-editor){width:100%}

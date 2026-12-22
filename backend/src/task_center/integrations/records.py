@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 from sqlalchemy import (
-    Boolean, Column, DDL, ForeignKey, Index, Integer, JSON, String, Table, Text, UniqueConstraint, event, text,
+    Boolean, Column, DDL, select, ForeignKey, Index, Integer, JSON, String, Table, Text, UniqueConstraint, event, text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from task_center.core.database import Base
@@ -261,3 +261,11 @@ class AssistantDraftOperation(Base):
     source_key: Mapped[str] = mapped_column(String, primary_key=True)
     draft_id: Mapped[str] = mapped_column(String, ForeignKey('assistant_drafts.id'), index=True)
     created_at: Mapped[str] = mapped_column(String, default=now)
+
+
+def latest_snapshot(db, key):
+    """取原始版本和后续修订中版本号最高的快照。"""
+    ident = db.scalar(select(ReportSnapshot.id).where(
+        (ReportSnapshot.snapshot_key == key) | ReportSnapshot.snapshot_key.startswith(key + ':revision:')
+    ).order_by(ReportSnapshot.revision.desc()).limit(1))
+    return db.get(ReportSnapshot, ident) if ident else None

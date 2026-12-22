@@ -42,8 +42,7 @@ def test_lifecycle_and_rework_history(ctx):
     with pytest.raises(AppError) as e: TaskService(db,principal_for_user(b)).get_task(t['id'])
     assert e.value.code=='NOT_FOUND'
     t=member.action(t['id'],'start',{'expected_version':t['version']})
-    w=member.log_work(t['id'],{'work_date':'2026-12-11','minutes':60})
-    t=member.action(t['id'],'submit',{'expected_version':t['version'],'summary':'完成','worklog_ids':[w['id']]})
+    t=member.action(t['id'],'submit',{'expected_version':t['version'],'summary':'完成'})
     t=m.action(t['id'],'reject',{'expected_version':t['version'],'reason':'补充测试'})
     t=member.action(t['id'],'submit',{'expected_version':t['version'],'summary':'补充完成'})
     t=m.action(t['id'],'accept',{'expected_version':t['version']})
@@ -69,9 +68,11 @@ def test_reassign_keeps_original_work_and_draft_missing(ctx):
     published=m.action(t['id'],'publish',{'expected_version':1})
     assert published['status']=='todo' and published['acceptor_id']=='admin'
     t=draft(db,admin);t=m.action(t['id'],'publish',{'expected_version':1})
-    s=TaskService(db,principal_for_user(a));w=s.log_work(t['id'],{'work_date':'2026-12-10','minutes':90})
+    s=TaskService(db,principal_for_user(a))
+    legacy=WorkLog(task_id=t['id'],user_id=a.id,work_date='2026-12-10',minutes=90)
+    db.add(legacy);db.commit()
     t=m.action(t['id'],'reassign',{'expected_version':t['version'],'assignee_id':'bob','reason':'调整'})
-    assert db.get(WorkLog,w['id']).user_id=='alice'
+    assert db.get(WorkLog,legacy.id).user_id=='alice'
     assert t['id'] in {row['id'] for row in s.list_tasks()}
     assert t['id'] not in {row['id'] for row in s.list_tasks({'mine':True})}
 
@@ -83,23 +84,6 @@ def test_invalid_state_and_scope(ctx):
     m=TaskService(db,principal_for_user(admin))
     with pytest.raises(AppError) as e:m.action(t['id'],'accept',{'expected_version':1})
     assert e.value.code=='INVALID_TRANSITION'
-
-def test_concurrent_daily_work_limit(ctx):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-    from sqlalchemy import func
-    from task_center.services import TaskService
-    db,admin,a,b,factory=ctx;t=draft(db,admin);t=TaskService(db,principal_for_user(admin)).action(t['id'],'publish',{'expected_version':1})
-    barrier=Barrier(2)
-    def enter(_):
-        with factory() as session:
-            barrier.wait()
-            try:
-                TaskService(session,principal_for_user(a)).log_work(t['id'],{'work_date':'2026-12-11','minutes':1000});return 'ok'
-            except AppError as exc:session.rollback();return exc.code
-    with ThreadPoolExecutor(2) as pool:results=list(pool.map(enter,range(2)))
-    assert sorted(results)==['VALIDATION_ERROR','ok']
-    assert db.scalar(select(func.sum(WorkLog.minutes)))==1000
 
 def test_admin_needs_explicit_sensitive_file_project_grant(ctx):
     from task_center.models import File
@@ -185,11 +169,12 @@ def test_collaborators_cannot_read_other_persons_work_details(ctx):
     from task_center.models import TaskCollaborator
     db,admin,a,b,_=ctx;m=TaskService(db,principal_for_user(admin));t=draft(db,admin)
     db.add(TaskCollaborator(task_id=t['id'],user_id='bob'));db.commit();t=m.action(t['id'],'publish',{'expected_version':1})
-    sa=TaskService(db,principal_for_user(a));sb=TaskService(db,principal_for_user(b))
-    sa.log_work(t['id'],{'minutes':10,'work_date':'2026-12-11'});sb.log_work(t['id'],{'minutes':20,'work_date':'2026-12-11','note':'不向其他成员展示的工时说明'})
-    assert {r['user_id'] for r in sa.list_worklogs(t['id'])}=={'alice'}
-    assert not [e for e in sa.list_events(t['id']) if e['action']=='worklog' and e['actor_id']=='bob']
-    assert len(m.list_worklogs(t['id']))==2
+    from task_center.models import TaskEvent
+    db.add(TaskEvent(task_id=t['id'],actor_id=b.id,action='worklog',details={'minutes':90}))
+    db.commit()
+    for person in (a,b,admin):
+        events=TaskService(db,principal_for_user(person)).list_events(t['id'])
+        assert not any(e['action']=='worklog' for e in events)
 
 def test_whitespace_optional_delivery_requirements_do_not_block_publish(ctx):
     from task_center.services import TaskService

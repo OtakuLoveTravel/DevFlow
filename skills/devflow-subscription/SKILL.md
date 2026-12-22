@@ -9,9 +9,9 @@ description: Use when a user supplies a DevFlow task-platform subscription URL, 
 
 以下使用 `https://tasks.example.org/agent-subscription` 作为占位地址。实际操作只使用本人确认的平台地址。
 
-## 订阅安装交互插件
+## 安装交互插件
 
-用户要在智能体里看任务、建单、处理验收，或仅要求安装插件时，走交互订阅。读取指定平台的 `/agent-subscription/v2/manifest.json`，也可以从旧订阅的 `plugin_subscription.manifest_url` 找到。核实客户端、来源、签名指纹和安装包摘要，打开对应的同源 `subscription_url`。Codex、CodeBuddy IDE 和 CodeBuddy Code 分别使用对应安装器。Claude Desktop 用本人确认的 `.mcpb`。不得把设备码、授权链接以外的配对响应放进聊天。授权页由用户本人选择项目及权限。安装后以 `get_workbench` 只读核验，失败时保留错误原因，不把安装成功说成已连接。
+在对话里查任务、建单和处理验收时，先使用已连接的插件。用户要求安装或更新插件时，读取指定平台的 `/agent-subscription/v2/manifest.json`，也可以从旧订阅的 `plugin_subscription.manifest_url` 找到。核实客户端、来源、签名指纹和安装包摘要，打开对应的同源 `subscription_url`。Codex、CodeBuddy IDE 和 CodeBuddy Code 分别使用对应安装器。Claude Desktop 用本人确认的 `.mcpb`。不得把设备码、授权链接以外的配对响应放进聊天。授权页由用户本人选择项目及权限。安装后以 `get_workbench` 只读核验，失败时保留错误原因，不把安装成功说成已连接。
 
 交互插件不运行下面的执行器安装流程，不创建定时任务、不扫描仓库、不拿执行器密钥。仅在用户明确要求本机自动执行时，另配独立凭证和项目映射。只要求预览时保持执行关闭。
 
@@ -35,7 +35,7 @@ python3 subscribe.py --subscription https://tasks.example.org/agent-subscription
 
 ## Claude Code 和 CodeBuddy Code
 
-从智能订阅页面按客户端复制说明。首次安装在上述命令后追加对应参数。安装器可根据环境识别客户端，环境冲突时必须明确指定。未识别时兼容旧版 Codex。不同客户端使用独立目录、独立凭证，避免多套调度同时操作同一仓库。
+从「插件与订阅 → 任务订阅 → 订阅设置」按客户端复制指令。首次安装在上述命令后追加对应参数。安装器可根据环境识别客户端，环境冲突时必须明确指定。未识别时兼容旧版 Codex。不同客户端使用独立目录、独立凭证，避免多套调度同时操作同一仓库。
 
 | 客户端 | 追加参数 | 首次启动前核对 |
 | --- | --- | --- |

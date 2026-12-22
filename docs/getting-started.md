@@ -76,7 +76,7 @@ curl -fsS http://127.0.0.1:8000/health/ready
 | 任务和报告邮件 | 在系统设置中验证并授权发信账号，编辑团队或项目时[按姓名和邮箱选择发件人](organization-and-login.md#按姓名和邮箱选择发件人)。环境变量可用 `SMTP_HOST`、`SMTP_PORT`、`SMTP_SECURITY`、`SMTP_USERNAME`、`SMTP_FROM`、`SMTP_PASSWORD`。按需配置 SMTP 主机允许名单 |
 | 收件邮箱 | 成员在「系统设置 → 我的账号」申请验证码并确认绑定。业务邮件不投递到演示邮箱。然后在[报告中心](weekly-mail-and-manual-refresh.md)自助订阅 |
 | 智能助手 | 设置 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL` 和可选的 `LLM_MODELS`，在「LLM 模型」核对允许的服务和模型。支持 OpenAI Responses、Anthropic Messages 和经配置的兼容 Chat Completions |
-| 智能订阅 | 先在「个人工作区」映射项目，再在「在线 MCP」创建个人凭证。阅读[智能订阅指南](agent-subscription.md)，用自己的客户端启用。仅浏览网页不会启动编码任务 |
+| 插件与订阅 | 在「插件与设备」配对后即可查任务。需要定时领取时，准备个人工作区和独立凭证，在「任务订阅 → 订阅设置」复制指令交给客户端。详见[插件配对](agent-plugins.md)和[任务订阅](agent-subscription.md) |
 
 直接在系统中保存邮箱授权码时需要单独管理的 `TASK_CENTER_MAIL_MASTER_KEY`。源码环境完成依赖安装后，可在私有终端生成。主密钥与数据卷分开保管和备份，避免写入仓库、截图和日志。
 

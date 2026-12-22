@@ -8,8 +8,6 @@ import type {Risks} from '../src/feature04'
 const metrics:Risks['metrics']={
  on_time:{total:0,value:null,n:0,sources:[]},
  first_pass:{total:2,value:0,n:0,sources:['a','b'],matched:[]},
- waiting_hours:{total:1,value:0,n:undefined,sources:['a'],hours:{a:0}},
- reviewed_hours:{total:1,value:1.5,sources:['b'],hours:{b:1.5}},
  ai_completed:{total:4,value:50,n:2,sources:['a','b'],matched:['a','b'],batches:{a:{n:1,total:3},b:{n:1,total:1}}},
  intervention:{total:0,value:null,n:0,sources:[],batches:{}},
  case_reuse:{total:2,value:50,n:1,sources:['a','b'],matched:['b']}
@@ -30,7 +28,7 @@ it('统计区间、暂停口径、来源批次和真实零值均可核对，零�
  expect(html.match(/暂无样本/g)).toHaveLength(2)
  expect(html).not.toContain('0 / 0')
  expect(html).toContain('>0%</strong>')
- expect(html).toContain('>0 小时</strong>')
+ expect(html).not.toMatch(/小时|中位数|耗时/)
  expect(html).toContain('2 / 4 批次')
  const text=html.replace(/<[^>]+>/g,'').replace(/\s+/g,' ')
  expect(text).toContain('DF-1 · 1 / 3 批次')
@@ -46,6 +44,7 @@ it('回看显示所选日末，英文口径与样本量完整',async()=>{
  expect(html).toContain('2026-12-15 end of day')
  expect(html).toContain('No sample')
  expect(html).toContain('2 / 4 attempts')
- expect(html).toContain('Completed review wait')
+ expect(html).toContain('First-pass acceptance')
+ expect(html).not.toContain('review wait')
  expect(html).not.toMatch(/[一-龥]/)
 })

@@ -48,7 +48,28 @@ describe('各业务菜单快捷筛选真实组件',()=>{
   const {state,app}=mount(SettingsPanel,{},'member');await flush();state.credentials=[{id:'a',name:'本人永久',user_id:'u',active:true,permanent:true,expires_at:null},{id:'b',name:'已吊销',user_id:'u',active:false},{id:'foreign',name:'他人永久',user_id:'v',active:true,permanent:true}];state.credentialQuick='permanent';expect(state.credentialRows.map((r:any)=>r.id)).toEqual(['a']);expect(state.credentialQuickOptions[0].count).toBe(2);state.notifications=[{id:'n',status:'failed',subject:'失败提醒',body:'私有正文'},{id:'s',status:'sent',subject:'成功提醒'}];state.notificationQuick='attention';expect(state.notificationRows.map((r:any)=>r.id)).toEqual(['n']);state.notificationKeyword='私有正文';expect(state.notificationRows).toEqual([]);app.unmount()
  })
  it('个人目录待配置/客户覆盖筛选只展示个人已加载数据',async()=>{
-  const {state,app}=mount(WorkspaceSettings);await flush();state.rows=[{id:'default',project_id:'p',customer_id:null,local_directory:'/work/Alpha'},{id:'customer',project_id:'p',customer_id:'c',local_directory:'/work/Client'}];state.projectQuick='missing';expect(state.projectRows.map((r:any)=>r.id)).toEqual(['q']);state.directoryQuick='customer';expect(state.directoryRows.map((r:any)=>r.id)).toEqual(['customer']);state.directoryKeyword='Alpha';expect(state.directoryRows).toHaveLength(1);state.directoryQuick='default';expect(state.directoryKeyword).toBe('Alpha');expect(state.directoryRows.map((r:any)=>r.id)).toEqual(['default']);app.unmount()
+  const {state,app}=mount(WorkspaceSettings);await flush()
+  state.rows=[{id:'default',project_id:'p',customer_id:null,local_directory:'/work/Alpha'},{id:'customer',project_id:'p',customer_id:'c',local_directory:'/work/Client'}]
+  expect(state.directoryRows.map((r:any)=>r.project_id)).toEqual(['p','p','q'])
+  state.directoryQuick='missing'
+  expect(state.directoryRows.map((r:any)=>r.project_id)).toEqual(['q'])
+  state.edit(state.directoryRows[0])
+  expect(state.editing).toBe('')
+  expect(state.form.project_id).toBe('q')
+  state.close()
+  state.directoryQuick='customer'
+  expect(state.directoryRows.map((r:any)=>r.id)).toEqual(['customer'])
+  state.edit(state.directoryRows[0])
+  expect(state.editing).toBe('customer')
+  expect(state.form).toMatchObject({project_id:'p',customer_id:'c',local_directory:'/work/Client'})
+  state.close()
+  state.directoryKeyword='Alpha';expect(state.directoryRows).toHaveLength(1)
+  state.directoryQuick='default';expect(state.directoryKeyword).toBe('Alpha')
+  expect(state.directoryRows.map((r:any)=>r.id)).toEqual(['default'])
+  state.rows=state.rows.slice(1)
+  state.directoryQuick='missing';state.directoryKeyword=''
+  expect(state.directoryRows.map((r:any)=>r.project_id)).toEqual(['q'])
+  app.unmount()
  })
  it('个人周报快捷周期保持一周维度，订阅状态独立筛选',async()=>{
   const panel=mount(ReportsPanel);await flush()

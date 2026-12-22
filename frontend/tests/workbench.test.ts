@@ -57,7 +57,7 @@ describe('待办和操作',()=>{
  it('复验与无时间戳的历史送验有明确区分',()=>{
    const date=new Date('2026-12-14T04:00:00Z')
    expect(board.waitLabel({status:'pending_review'},date)).toBe('待验收')
-   expect(board.waitLabel({status:'pending_review',delivery_count:2,latest_delivery_at:'2026-12-14T01:00:00Z'},date)).toBe('再次送验 · 已等 3 小时')
+   expect(board.waitLabel({status:'pending_review',delivery_count:2,latest_delivery_at:'2026-12-14T01:00:00Z'},date)).toBe('再次送验 · 2026-12-14 09:00')
  })
  it('仅使用实际授权动作，受阻时优先更新进展',()=>{
    expect(board.nextStep(task('a',{allowed_actions:[]})).action).toBe('')
@@ -65,9 +65,10 @@ describe('待办和操作',()=>{
    expect(board.nextStep({...list[4],allowed_actions:['accept']}).action).toBe('accept')
    expect(board.nextStep({...list[4],allowed_actions:['worklog']}).action).toBe('')
  })
- it('同一人主执行和协作不重复计算，计划与实际按报告口径',()=>{
-   const rows=board.teamLoad([task('a',{collaborator_ids:['me','b']}),task('b',{status:'accepted'})],[{user_id:'me',actual_minutes:60,planned_minutes:150}], [{id:'me',name:'本人',weekly_capacity:2400},{id:'b',name:'乙'}])
-   expect(rows[0]).toMatchObject({id:'me',actual:60,planned:150,capacity:2400})
+ it('同一人主执行和协作不重复计算，团队看任务和验收数',()=>{
+   const rows=board.teamLoad([task('a',{collaborator_ids:['me','b']}),task('b',{status:'accepted'})],[{id:'me',name:'本人'},{id:'b',name:'乙'}])
+   expect(rows[0]).toMatchObject({id:'me',blocked:0,review:0})
+   expect(rows[0]).not.toHaveProperty('planned')
    expect(ids(rows[0]!.tasks)).toEqual(['a'])
    expect(ids(rows[1]!.tasks)).toEqual(['a'])
  })

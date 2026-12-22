@@ -186,6 +186,42 @@ def test_subscription_shows_gaps_by_credential_and_filters_membership(subscripti
     assert client.get('/api/v1/automation').json()['tasks'] == []
 
 
+def test_subscription_does_not_suggest_upgrading_a_plugin_or_oauth_grant(subscription):
+    client, factory, _, key = subscription
+    with factory() as db:
+        actor = principal_for_user(db.get(User, 'alice'))
+        db.get(AgentCredential, key['id']).active = False
+        read = dict(user_id='alice', project_ids=['project'], scopes=['tasks:read', 'workbench:read'])
+        issue_credential(db, actor, dict(read, name='DevFlow · codex'), paired=True)
+        issue_credential(db, actor, dict(read, name='只读授权'), oauth_expiry='2099-01-01T00:00:00+00:00')
+        db.commit()
+    panel = client.get('/api/v1/automation').json()
+    assert panel['projects'][0]['credentials'] == []
+    assert panel['tasks'][0]['remedies'] == [{'action': 'credential', 'label': '缺少有效的本人凭证'}]
+
+    with factory() as db:
+        db.get(AgentCredential, key['id']).active = True
+        db.commit()
+    panel = client.get('/api/v1/automation').json()
+    assert [row['name'] for row in panel['projects'][0]['credentials']] == ['甲的执行器']
+    assert panel['tasks'][0]['phase'] == 'ready'
+
+
+def test_workbench_stage_lookup_skips_duplicate_page_actions_and_private_metadata(subscription, monkeypatch):
+    from task_center.automation import subscription_overview
+
+    client, factory, task, key = subscription
+    panel = client.get('/api/v1/automation').json()['tasks'][0]
+    fields = ('id', 'phase', 'gaps', 'handoff_state', 'lease_expires_at', 'blocked_reason', 'last_report')
+    with factory() as db:
+        actor = principal_for_user(db.get(User, 'alice'))
+        monkeypatch.setattr(TaskService, 'task_actions', lambda *_: pytest.fail('工作台已按当前身份核对任务操作'))
+        result = subscription_overview(db, actor, None, None, None, stages_only=True)
+        assert result == {'tasks': [{field: panel[field] for field in fields}]}
+        assert result['tasks'][0]['id'] == task['id']
+        assert key['token'] not in str(result)
+
+
 def test_real_claim_progress_submission_and_replay_are_visible_without_auto_acceptance(subscription):
     client, factory, task, key = subscription
 

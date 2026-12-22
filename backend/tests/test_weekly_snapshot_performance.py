@@ -42,7 +42,7 @@ def test_cached_weekly_still_rejects_missing_captured_task(ext_ctx,monkeypatch):
 
 
 def test_latest_snapshot_sorts_only_ids_and_loads_one_document(ext_ctx):
-    from task_center.effort import latest_snapshot
+    from task_center.integrations.records import latest_snapshot
     from sqlalchemy import event
     db,admin,report=captured(ext_ctx)
     statements=[]

@@ -97,3 +97,34 @@ it('速记初始值与自动建议不触发离开提示，编辑、撤回、关�
   sync.mockRestore()
  }
 })
+
+it.each(['simple','duplicate','batch'] as const)('手工快速建单自动带入唯一类型和团队，只在单条且无重名时确认一次 %s',async scenario=>{
+ vi.stubGlobal('navigator',{onLine:true})
+ const mock=vi.mocked(api)
+ mock.mockResolvedValueOnce(options).mockResolvedValueOnce(scenario==='duplicate'?[{id:'same'}]:[])
+  .mockResolvedValueOnce({items:[{id:'new',status:'draft'}]})
+ let state:any
+ const app=createSSRApp({...QuickDraft,async setup(props:any,context:any){
+  state=(QuickDraft as any).setup(props,context)
+  state.raw.value=scenario==='batch'?'整理表格\n---\n复核文档':'整理表格'
+  state.prepare(true)
+  await vi.waitFor(()=>expect(state.rows.value.length).toBeGreaterThan(0))
+  return state
+ }})
+ const html=await renderToString(app)
+ expect(state.rows.value[0]).toMatchObject({owner_team_id:'t',type:'bug'})
+ expect(html).toContain(scenario==='batch'?'核对草稿':'确认仅保存草稿')
+ expect(mock).toHaveBeenCalledTimes(1)
+ state.review()
+ await vi.waitFor(()=>expect(state.busy.value).toBe(false))
+ expect(mock.mock.calls[1][0]).toBe('/today/duplicates')
+ if(scenario!=='simple'){
+  expect(mock).toHaveBeenCalledTimes(2)
+  expect(state.preview.value).toBe(true)
+  state.submit()
+  await vi.waitFor(()=>expect(state.busy.value).toBe(false))
+ }
+ expect(mock.mock.calls[2][0]).toBe('/today/drafts')
+ expect(mock.mock.calls[2][2]).toMatchObject({confirmed:true})
+ expect(mock).toHaveBeenCalledTimes(3)
+})

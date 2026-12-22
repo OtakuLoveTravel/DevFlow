@@ -65,7 +65,7 @@ const groups=computed(()=>[
   {path:'/documents',label:t('文档管理'),icon:Document},
   {path:'/reports',label:t('报告中心'),icon:DataAnalysis},store.user?.role==='viewer'
    ?{path:'/feature-01',label:t('连接插件'),icon:Connection}
-   :{path:'/automation',label:t('智能订阅'),icon:Operation}]},
+   :{path:'/automation',label:t('插件与订阅'),icon:Operation}]},
  {title:t('管理'),items:[
   {path:'/deployments',label:t('实施管理'),icon:Monitor},
   {path:'/customers',label:t('客户档案'),icon:OfficeBuilding,restricted:true},
@@ -91,13 +91,14 @@ const install=computed(()=>route.path==='/automation' && 'install' in route.quer
 const relayPage=computed(()=>route.path==='/automation' && route.query.relay==='1' &&
  intent.value===null&&device.value===null&&install.value===null)
 const relayReview=computed(()=>relayPage.value&&typeof route.query.review==='string'?route.query.review:'')
+const activeSection=computed(()=>relayPage.value?'/automation?relay=1':activePath.value)
 const pageName=computed(()=>{
  if(relayPage.value)return relayReview.value?t('核对任务操作'):t('自动接力')
  if(install.value!==null)return t('安装插件')
+ if(intent.value!==null)return t('核对任务操作')
+ if(device.value!==null)return t('设备配对')
  if(desktop){
   if(activePath.value==='/feature-01')return t('连接插件')
-  if(intent.value!==null)return t('核对任务操作')
-  if(device.value!==null)return t('设备配对')
   if(activePath.value==='/')return t('个人工作台')
  }
  return current.value?.label||t('工作空间')
@@ -121,7 +122,10 @@ async function logout(){
  }catch(e){ElMessage.error((e as Error).message)}
  finally{signingOut.value=false}
 }
-async function newTask(){if(activePath.value!='/tasks')await router.push('/tasks');createKey.value++}
+async function newTask(){
+ if(!['/tasks','/mine'].includes(activePath.value))await router.push('/tasks')
+ createKey.value++
+}
 const passwordForm=ref({current:'',next:'',confirm:''}),changingPassword=ref(false)
 watch(()=>store.user?.id,()=>{
  passwordForm.value={current:'',next:'',confirm:''}
@@ -211,8 +215,8 @@ onMounted(()=>{
     <RouterLink :to="demoReview">{{demoText('打开示例交付','Open the sample delivery')}}</RouterLink>
    </section>
    <section class="page-content" :class="{'task-workspace':['/tasks','/mine'].includes(activePath)}">
-    <nav v-if="current && section.links.length && route.path===activePath && !relayPage && intent===null && install===null && device===null" class="workspace-links" :aria-label="current.label">
-     <RouterLink v-for="[url,zh,en] in section.links" :key="url" :to="url" :aria-current="activePath===url?'page':undefined">{{locale==='en-US'?en:zh}}</RouterLink>
+    <nav v-if="current && section.links.length && route.path===activePath && !relayReview && intent===null && install===null && device===null" class="workspace-links" :aria-label="current.label">
+     <RouterLink v-for="[url,zh,en] in section.links" :key="url" :to="url" :aria-current="activeSection===url?'page':undefined">{{locale==='en-US'?en:zh}}</RouterLink>
     </nav>
     <div class="page-body" :class="{'page-body--list':['/tasks','/mine','/customers','/branches','/deployments','/organization','/settings','/documents'].includes(activePath)}">
     <DesktopHome v-if="desktop&&activePath==='/'" :key="JSON.stringify([store.user.id,store.projectId,store.customerId,store.teamId])"/>
@@ -255,7 +259,7 @@ onMounted(()=>{
     <span :id="titleId" :class="titleClass">{{t('智能助手')}}</span>
     <RouterLink v-if="canCreateTasks(store.user,store.projects)" class="batch-link" to="/feature-06" @click="closeAssistant">{{locale==='en-US'?'Batch drafts from notes':'从材料批量建单'}}</RouterLink>
    </template>
-   <div id="intelligent-assistant" class="assistant-dialog-content"><AssistantPanel v-if="assistantVisited"/></div></el-dialog>
+   <div id="intelligent-assistant" class="assistant-dialog-content"><AssistantPanel v-if="assistantVisited" :active="assistantOpen" @create="closeAssistant();newTask()" @configure="closeAssistant();router.push('/settings?tab=models')"/></div></el-dialog>
  </div>
 </template>
 <style>

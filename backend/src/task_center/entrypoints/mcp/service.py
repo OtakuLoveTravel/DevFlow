@@ -25,13 +25,13 @@ from task_center.services import TYPES, TaskService, serialize, agent_executable
 from .models import AgentCredential, AgentUpload, IdempotencyRecord, TaskLease, new_id, now
 from .tools import TOOL_SCHEMAS, TOOL_DESCRIPTIONS
 
-INTERACTIVE_BLOCKED = {'receive_handoff', 'claim_task', 'update_task', 'change_task_status', 'log_work', 'report_preflight'}
+INTERACTIVE_BLOCKED = {'receive_handoff', 'claim_task', 'update_task', 'change_task_status', 'report_preflight'}
 DIRECT_DELIVERY = {'claim_task_direct', 'submit_results_batch'}
 WORKSPACE_READ = 'workspace:read'
 CODEX_OPTIONAL_SCOPES = {'workbench:claim', 'workbench:decide', 'workbench:author',
                          'tasks:create', 'tasks:dispatch', WORKSPACE_READ}
 WORKSPACE_FLOW = {'get_team_flow', 'get_node_activity', 'list_flow_events'}
-SCOPES = {WORKSPACE_READ, 'workbench:read', 'tasks:dispatch', 'tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'tasks:manage', 'worklogs:write', 'files:read', 'files:write', 'results:submit', 'recommendations:read'}
+SCOPES = {WORKSPACE_READ, 'workbench:read', 'tasks:dispatch', 'tasks:read', 'tasks:create', 'tasks:claim', 'tasks:write', 'tasks:manage', 'files:read', 'files:write', 'results:submit', 'recommendations:read'}
 MEMBER_TOOLS = {'publish_task':'publish','edit_task':'edit','start_task':'start','complete_task':'accept'}
 DEVICE_TOOLS = {'device_heartbeat':'tasks:read', 'list_devices':'tasks:read', 'request_run':'tasks:dispatch',
                 'cancel_run':'tasks:dispatch', 'report_preflight':'tasks:claim'}
@@ -47,12 +47,12 @@ TOOL_SCOPE = {
     'list_task_events': 'tasks:read', 'create_task': 'tasks:create', 'draft_tasks': 'tasks:create',
     'update_task': 'tasks:write', 'recommend_assignees': 'recommendations:read',
     'claim_task': 'tasks:claim', 'renew_claim': 'tasks:claim', 'release_claim': 'tasks:claim',
-    'update_progress': 'tasks:write', 'change_task_status': 'tasks:write', 'log_work': 'worklogs:write',
+    'update_progress': 'tasks:write', 'change_task_status': 'tasks:write',
     'get_file_text': 'files:read', 'prepare_upload': 'files:write', 'complete_upload': 'files:write',
     'submit_result': 'results:submit',
     'list_tasks':'tasks:manage', 'publish_task':'tasks:manage', 'edit_task':'tasks:manage', 'start_task':'tasks:manage', 'complete_task':'tasks:manage',
 }
-WRITE_TOOLS = {'apply_task_decision', 'create_task_intent', 'create_task', 'draft_tasks', 'update_task', 'claim_task', 'renew_claim', 'release_claim', 'update_progress', 'change_task_status', 'log_work', 'prepare_upload', 'complete_upload', 'submit_result'}
+WRITE_TOOLS = {'apply_task_decision', 'create_task_intent', 'create_task', 'draft_tasks', 'update_task', 'claim_task', 'renew_claim', 'release_claim', 'update_progress', 'change_task_status', 'prepare_upload', 'complete_upload', 'submit_result'}
 WRITE_TOOLS.update(codex_relay.TOOLS - {'get_codex_relay'})
 WRITE_TOOLS.update(MEMBER_TOOLS)
 WRITE_TOOLS.update(DIRECT_DELIVERY)
@@ -302,6 +302,11 @@ def human_credential_actor(db, actor: Principal) -> Principal:
     return Principal(id=current.id,role=current.role,name=current.name)
 
 
+def active_scopes(scopes):
+    # 已签发的旧凭证和旧客户端可能还带有该权限。移除它不改变其余授权。
+    return list(dict.fromkeys(scope for scope in scopes if scope != 'worklogs:write'))
+
+
 def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, interactive=False, all_projects=False, workspace_read=False, paired=False) -> dict:
     actor=human_credential_actor(db,actor)
     if actor.role!='admin' and data.get('user_id')!=actor.id:raise AppError('FORBIDDEN','仅可为本人创建Agent凭证',403)
@@ -317,7 +322,7 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
         if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
             raise AppError('VALIDATION_ERROR', f'{key} 必须为字符串列表')
     projects = list(dict.fromkeys(data.get('project_ids', [])))
-    scopes = list(dict.fromkeys(data.get('scopes', [])))
+    scopes = active_scopes(data.get('scopes', []))
     if all_projects and (not interactive or projects or user.id != actor.id):
         raise AppError('FORBIDDEN', '全部项目须由本人在插件配对时选择', 403)
     # This capability is a server-issued restriction, never a checkbox on a generic Key.
@@ -379,7 +384,7 @@ def issue_credential(db, actor: Principal, data: dict, *, oauth_expiry=None, int
 
 
 def credential_public(credential) -> dict:
-    return {**{key: getattr(credential, key) for key in ['id', 'name', 'user_id', 'project_ids', 'all_projects', 'scopes', 'task_types', 'source_file_ids', 'active', 'expires_at', 'created_at']},'permanent':credential.expires_at is None}
+    return {**{key: getattr(credential, key) for key in ['id', 'name', 'user_id', 'project_ids', 'all_projects', 'task_types', 'source_file_ids', 'active', 'expires_at', 'created_at']},'scopes':active_scopes(credential.scopes),'permanent':credential.expires_at is None}
 
 
 def enable_codex_author(db, actor, credential_id, expected_scopes):
@@ -391,7 +396,7 @@ def enable_codex_author(db, actor, credential_id, expected_scopes):
         raise AppError('FORBIDDEN', '仅限本人已配对的 Codex', 403)
     if not key.active or credential_expired(key):
         raise AppError('CREDENTIAL_EXPIRED', '配对已失效', 409)
-    if set(expected_scopes) != set(key.scopes) or _author(key):
+    if set(active_scopes(expected_scopes)) != set(active_scopes(key.scopes)) or _author(key):
         raise AppError('VERSION_CONFLICT', '权限已改变', 409)
     devices.check_interactive_device(db, key)
     previous = list(key.scopes)
@@ -440,16 +445,18 @@ def update_credential_scopes(db, actor, credential_id, data):
     if set(data)!={'scopes','expected_scopes'}:raise AppError('VALIDATION_ERROR','仅允许调整scope并提供原scope')
     for name in ['scopes','expected_scopes']:
         if not isinstance(data[name],list) or any(not isinstance(s,str) for s in data[name]):raise AppError('VALIDATION_ERROR','scope须为字符串列表')
-    if set(data['expected_scopes'])!=set(key.scopes):raise AppError('VERSION_CONFLICT','权限已改变，请刷新后重试',409)
+    previous = active_scopes(key.scopes)
+    data = dict(data, scopes=active_scopes(data['scopes']))
+    if set(active_scopes(data['expected_scopes']))!=set(previous):raise AppError('VERSION_CONFLICT','权限已改变，请刷新后重试',409)
     if interactive:
-        changed = set(data['scopes']) ^ set(key.scopes)
+        changed = set(data['scopes']) ^ set(previous)
         if not changed or not changed <= CODEX_OPTIONAL_SCOPES:
             raise AppError('FORBIDDEN', '仅可调整本人 Codex 配对的可选操作权限', 403)
         if changed.intersection(data['scopes']):
             devices.check_interactive_device(db, key)
     elif not data['scopes'] or not set(data['scopes'])<=(SCOPES - {WORKSPACE_READ} | (set(key.scopes) & {WORKSPACE_READ})):
         raise AppError('VALIDATION_ERROR','包含无效scope')
-    previous=list(key.scopes);key.scopes=list(dict.fromkeys(data['scopes']))
+    key.scopes=data['scopes']
     removed = set(previous) - set(key.scopes)
     if removed and (not interactive or 'workbench:claim' in removed):
         leases = select(TaskLease).where(TaskLease.credential_id==key.id, TaskLease.active)
@@ -989,8 +996,6 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
                     actions.extend(['renew_claim', 'release_claim'])
                 if 'tasks:write' in credential.scopes:
                     actions.extend(['update_task', 'update_progress', 'change_task_status'])
-                if 'worklogs:write' in credential.scopes:
-                    actions.append('log_work')
                 if 'files:write' in credential.scopes:
                     actions.append('prepare_upload')
                 if 'results:submit' in credential.scopes and task.status == 'in_progress':
@@ -1102,10 +1107,8 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
         else:
             lease.active = False
         return {'task_id': task.id, 'lease_id': lease.id, 'lease_version': lease.version, 'expires_at': lease.expires_at, 'active': lease.active}
-    if name in ('update_progress', 'change_task_status', 'log_work', 'submit_result'):
+    if name in ('update_progress', 'change_task_status', 'submit_result'):
         task, lease = valid_lease(db, credential, actor, a['task_id'], a['lease_id'])
-        if name == 'log_work':
-            return service.log_work(task.id, {key: a[key] for key in ['work_date', 'minutes', 'note', 'started_at', 'ended_at'] if key in a})
         if name == 'change_task_status':
             if task.version != a['expected_version']:
                 raise AppError('VERSION_CONFLICT', '任务已更新，请刷新后重新决策', 409, {'current_version': task.version})

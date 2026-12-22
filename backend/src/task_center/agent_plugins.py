@@ -14,7 +14,7 @@ CLIENTS = {'codex.zip': 'codex', 'claude.mcpb': 'claude',
            'codebuddy-ide.zip': 'codebuddy-ide', 'codebuddy.zip': 'codebuddy', 'cursor.zip': 'cursor'}
 LABELS = {'codex': 'Codex', 'claude': 'Claude Desktop', 'codebuddy-ide': 'CodeBuddy IDE',
           'codebuddy': 'CodeBuddy Code CLI', 'cursor': 'Cursor（实验性本地 MCP）'}
-VERSION = '2.1.10'
+VERSION = '2.1.11'
 
 
 def plugin_origin(base_url: str) -> str:
@@ -83,7 +83,7 @@ def _package(client: str, base: str) -> dict[str, str]:
                 files[prefix + '.codex-plugin/plugin.json']['interface'] = {
                     'displayName':'DevFlow', 'developerName':'DevFlow', 'category':'Productivity',
                     'shortDescription':'我的任务、虚拟办公室与 Codex 自动接力',
-                    'longDescription':'查看任务和工位状态，按单授权 Codex 跨会话执行和送验。可从智能订阅撤销。',
+                    'longDescription':'查看任务和工位状态，按单授权 Codex 跨会话执行和送验。可在「Codex 自动接力」撤销。',
                     'websiteURL':base + '/automation?relay=1', 'brandColor':'#176955',
                     'defaultPrompt':['用 DevFlow 打开虚拟办公室和效率工具入口',
                                      '用 DevFlow 查看我的任务和正在执行的会话',
@@ -115,7 +115,7 @@ def _package(client: str, base: str) -> dict[str, str]:
                   if client == 'codex' else '插件不会自动领取任务。')
     files['README.md'] = f'''# DevFlow · {LABELS[client]} {VERSION}
 
-订阅来源为 {base} 。仅从可信平台安装。HTTP 会明文传输凭证，仅在可接受风险的可信内网使用。
+插件来源为 {base}。仅从可信平台安装。HTTP 会明文传输凭证，仅在可接受风险的可信内网使用。
 
 {install}
 
@@ -196,9 +196,9 @@ def release(name: str, base_url: str) -> dict:
     package_sha = hashlib.sha256(plugin_bytes(name, base)).hexdigest()
     installer_sha = hashlib.sha256(installer_bytes(client, base)).hexdigest() if installer else None
     command = install_command(installer, installer_sha) if installer else ''
-    prompt = (f'请为本机 {LABELS[client]} 订阅安装 DevFlow 插件 {skill_url} 。'
+    prompt = (f'请为本机 {LABELS[client]} 安装或更新 DevFlow 插件，安装说明见 {skill_url} 。'
               f'从同源获取并核对 {VERSION} 安装文件 SHA-256 {installer_sha or package_sha}，拒绝重定向。'
-              '按订阅说明注册插件，设备授权由我本人在平台确认，不要读取或发送密钥，不启用后台执行。')
+              '仅注册插件。由我本人核对设备码并授权。不要读取或发送密钥，不启用后台执行。')
     extras = {}
     if client == 'codebuddy-ide':
         extras['sidecar'] = sign_manifest(dict(name='workbench.vsix', version=VERSION,
@@ -232,7 +232,7 @@ description: 在本机为 {LABELS[client]} 安装或更新用户指定平台的 
 
 # DevFlow {item['version']} · {LABELS[client]}
 
-安装前核对用户指定的平台来源、客户端及下列摘要。只信任同源链接，拒绝重定向。内网 HTTP 不加密，需由本人确认来源可信。要求的摘要不匹配时停止并重新获取平台订阅指令。
+安装前核对用户指定的平台来源、客户端及下列摘要。只信任同源链接，拒绝重定向。内网 HTTP 不加密，需由本人确认来源可信。要求的摘要不匹配时停止并回到「插件与设备」重新复制安装指令。
 
 - 安装文件：{item['installer_url'] or item['url']}
 - 安装文件 SHA-256：`{item['installer_sha256'] or item['sha256']}`

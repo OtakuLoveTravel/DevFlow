@@ -19,7 +19,7 @@
 
 ## Windows 试用包
 
-1. 在网站登录，打开「智能订阅 → 插件与设备 → 下载桌面端」。英特尔和 AMD 的 64 位电脑使用 x64，Windows on ARM 使用 ARM64。包由团队管理员提供，下载前核对版本和 SHA-256。
+1. 在网站登录，打开「插件与订阅 → 插件与设备 → 下载桌面端」。英特尔和 AMD 的 64 位电脑使用 x64，Windows on ARM 使用 ARM64。包由团队管理员提供，下载前核对版本和 SHA-256。
 2. 解压到本人可写的位置，保留同目录文件，运行 `DevFlow.exe`。包内含 .NET 运行库，还需 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section)。若组织限制未签名程序，请联系管理员取得获准的发行包。
 3. 填写团队提供的 HTTP 或 HTTPS 根地址，例如 `http://192.168.1.105:8000`。不要附任务链接、密码或访问令牌。HTTP 明文连接仅用于可信网络，公网及工作账号应优先使用 HTTPS。
 4. 登录本人账号。左下角「更换服务」可换团队，先保存正在编辑的内容。右上角切换语言会同步侧栏和正文，成员姓名、任务原文和提交证据保留原语言。

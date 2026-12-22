@@ -11,7 +11,7 @@ const renderer=createRenderer<any,any>({
  parentNode:()=>null,nextSibling:()=>null,insert:()=>{},remove:()=>{},patchProp:()=>{}
 })
 const rows=Array.from({length:10},(_,i)=>({id:'t'+i,project_id:'p',title:'Task '+i,number:'DF-'+i,version:4,status:'todo'}))
-async function mount(){
+async function mount(narrow=false){
  const posts:any[]=[]
  vi.mocked(api).mockImplementation(async(url,method,body)=>{
   if(url==='/execution')return {items:rows}
@@ -22,17 +22,18 @@ async function mount(){
   return {status:{task_id:url.split('/').pop(),phase:'todo',version:4,policy:{}},templates:[],manager:true}
  })
  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/feature-05',component:Feature05}]})
- await router.push('/feature-05?task=t0')
+ await router.push(narrow?'/feature-05':'/feature-05?task=t0')
  const confirm=vi.fn(()=>false)
  const events={addEventListener:vi.fn(),removeEventListener:vi.fn()}
  vi.stubGlobal('document',events)
- vi.stubGlobal('window',{...events,confirm})
+ vi.stubGlobal('window',{...events,confirm,matchMedia:()=>({matches:narrow})})
  const app=renderer.createApp({...Feature05,render:()=>h('div')})
  app.provide(ssrContextKey,{modules:new Set()})
  app.use(router).mount({})
  const state=(app as any)._instance.setupState
- await vi.waitFor(()=>expect(state.view?.status.task_id).toBe('t0'))
- return {state,app,posts,confirm}
+ if(narrow)await vi.waitFor(()=>expect(state.tasks).toHaveLength(10))
+ else await vi.waitFor(()=>expect(state.view?.status.task_id).toBe('t0'))
+ return {state,app,posts,confirm,router}
 }
 afterEach(()=>{vi.resetAllMocks();vi.unstubAllGlobals()})
 
@@ -104,5 +105,29 @@ it('终止节点提供详情，草稿不能下钻，其他页任务通过列表�
   await vi.waitFor(()=>expect(state.visible.index).toBe(2))
   expect(state.selected).toBe('t8')
   expect(state.inResults).toBe(true)
+ }finally{app.unmount()}
+})
+
+it('小屏先看任务列表，选中才取详情，返回时保留搜索和页码',async()=>{
+ const {state,app,router,confirm}=await mount(true)
+ try{
+  expect(vi.mocked(api).mock.calls.map(([path])=>path)).toEqual(['/execution'])
+  state.query='Task'
+  await nextTick()
+  state.changePage(2)
+  await state.choose('t9')
+  await vi.waitFor(()=>expect(state.view?.status.task_id).toBe('t9'))
+  expect(router.currentRoute.value.query.task).toBe('t9')
+  state.reason='操作草稿'
+  await state.backToList()
+  expect(confirm).toHaveBeenCalledOnce()
+  expect(state.selected).toBe('t9')
+  confirm.mockReturnValue(true)
+  await state.backToList()
+  await vi.waitFor(()=>expect(state.selected).toBe(''))
+  expect(state.query).toBe('Task')
+  expect(state.visible.index).toBe(2)
+  expect(router.currentRoute.value.query.task).toBeUndefined()
+  expect(vi.mocked(api).mock.calls.map(([path])=>path)).toEqual(['/execution','/execution/t9'])
  }finally{app.unmount()}
 })

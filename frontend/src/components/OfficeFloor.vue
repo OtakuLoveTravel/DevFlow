@@ -30,7 +30,7 @@ const rows=computed(()=>props.desks.map((d,index)=>{
  const state=blocked?'blocked':review?'review':deskState(d)
  const status={
   blocked:t('阻塞'),review:t('待验收'),typing:t('进行中'),ready:tr('排队中','Queued'),
-  waiting:tr('等待中','Waiting'),idle:tr('摸鱼中','On a break'),unknown:tr('状态未知','Unknown')
+  waiting:tr('等待中','Waiting'),idle:tr('暂无任务','No tasks'),unknown:tr('状态未知','Unknown')
  }[state]
  return {...d,state,label:status,item,blocked,review,name:props.masked?t('工位')+' '+(index+1):d.name}
 }))
@@ -47,7 +47,6 @@ const stats=computed(()=>[
  <section class="floor" :class="[settings.theme,layout]">
   <header>
    <span v-for="[label,count] in stats" :key="label">{{label}} <b>{{count}}</b></span>
-   <small v-if="layout==='map'">{{tr('每人一席，点击工位查看工作队列','One desk per person · Select a desk to view work')}}</small>
    <small v-if="layout==='teams'">{{tr('跨部门成员分区展示，人数按账号去重','Shared members appear in each team and count once overall')}}</small>
   </header>
   <OfficeMap v-if="layout==='map'&&rows.length" :rows="rows" :handoffs="handoffs" :authorized="authorized" :department="department" :settings="settings" @select="$emit('select',$event)"/>

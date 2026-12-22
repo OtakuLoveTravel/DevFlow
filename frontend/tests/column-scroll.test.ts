@@ -47,7 +47,7 @@ it('总览翻页、排序、搜索和重点筛选只复位任务列表，切换�
  app.unmount()
 })
 
-it('智能订阅加载更多及展开指引保留位置，切换阶段从头查看',async()=>{
+it('任务订阅加载更多及展开设置保留位置，切换阶段从头查看',async()=>{
  const {app,state}=mount(AutomationPanel)
  state.limit+=20
  state.guide=true

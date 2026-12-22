@@ -26,6 +26,39 @@ it('留空授权项目时由服务端按代表成员的权限确定范围',async
  app.unmount()
 })
 
+it('从订阅任务创建个人凭证，可只选任务所在的项目，保留执行所需的默认权限和有效期',async()=>{
+ const {app,state}=mount('admin',{projectId:'p'})
+ await flush()
+ expect(state.suggestedProject).toMatchObject({id:'p',name:'授权项目'})
+ expect(state.credentialAccess).toContain('全部任务类型')
+ expect(state.credentialAccess).toContain('领取执行')
+ expect(state.credentialAccess).not.toContain('任务管理')
+ expect(fetch).not.toHaveBeenCalled()
+ state.credential.name='开发机'
+ state.credential.project_ids=[state.suggestedProject.id]
+ expect(state.suggestedProject).toBeUndefined()
+ vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({token:'synthetic-token'})))
+ await state.saveCredential()
+ expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toMatchObject({
+   user_id:'u',project_ids:['p'],permanent:false,expires_in_days:7,task_types:[],source_file_ids:[],
+   scopes:['tasks:read','tasks:claim','tasks:write','files:read','files:write','results:submit']
+ })
+ app.unmount()
+})
+
+it('不建议未获授权的项目，收起设置后仍能核对调整过的操作和任务类型',async()=>{
+ const {app,state}=mount('member',{projectId:'other'})
+ await flush()
+ expect(state.suggestedProject).toBeUndefined()
+ state.credential.task_types=['ticket']
+ state.credential.scopes=['tasks:read']
+ expect(state.credentialAccess).toContain('读取任务')
+ expect(state.credentialAccess).not.toMatch(/领取执行|全部任务类型/)
+ state.credential.scopes=[]
+ expect(state.credentialAccess).toContain('未选择权限')
+ app.unmount()
+})
+
 it('从工作台指定项目进入时也默认留空',async()=>{
  const {app,state}=mount('member',{projectId:'p'})
  await flush()

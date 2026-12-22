@@ -113,6 +113,11 @@ def test_sql_worklog_reference_change_and_rollback_affect_history_and_detail(ext
     scope = (db, principal_for_user(admin), 'team', kind, cadence, alice.id if kind == 'personal' else None)
     day = '2026-12-07'
     sid = stage_report(*scope, date=day, generate=True)['snapshot_id']
+    # 模拟历史版本，验证已停用的工时引用仍参与旧快照授权检查。
+    from task_center.integrations.records import ReportSnapshot
+    old = db.get(ReportSnapshot, sid)
+    old.data = dict(old.data, worklogs=[dict(id='legacy',task_id='visible',user_id=alice.id)])
+    db.commit()
 
     def assert_visible():
         assert [r['snapshot_id'] for r in stage_history(*scope)] == [sid]

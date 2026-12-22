@@ -43,13 +43,13 @@ def test_beijing_day_facts_scope_and_frozen_history(api_ctx):
     team = dict(PARAMS, report_type='team')
     result = client.post(DAILY+'/generate', json=team)
     assert result.status_code == 200, result.text
-    assert result.json()['totals']['actual_minutes'] == 41
+    assert 'actual_minutes' not in result.json()['totals']
     assert client.get('/api/v1/reports/weekly/history', params={'team_id':'team'}).json() == []
     login('alice')
     assert client.get(DAILY, params=team).status_code == 403
     assert client.get(DAILY, params=dict(PARAMS, user_id='bob')).status_code == 403
     preview = client.get(DAILY, params=PARAMS).json()
-    assert not preview['snapshot'] and preview['totals']['actual_minutes'] == 25
+    assert not preview['snapshot'] and 'actual_minutes' not in preview['totals']
     assert '其他成员' not in str(preview)
     assert set(preview['sections']['added']) == {done, planned}
     assert preview['sections']['completed'] == [done]
@@ -262,7 +262,7 @@ def test_team_daily_preserves_delivery_version_and_role_attribution(api_ctx):
     assert result['totals']['completed']==0
     task = result['tasks'][0]
     assert task['events'][0]['delivery_version']==2 and task['events'][0]['actor_name']=='alice'
-    assert task['effort'][0]['user_name']=='bob' and '隐藏字段' not in str(task)
+    assert 'effort' not in task and '隐藏字段' not in str(task)
 
 
 def test_team_subscription_rechecks_unverified_recipient_and_never_sends_demo(ext_ctx,monkeypatch):
@@ -323,7 +323,7 @@ def test_personal_daily_mail_groups_work_instead_of_listing_numbers(monkeypatch)
                                                     next_day=['b', 'd']),
                                       tasks=[
         dict(id='a', number='TC-101', title='修复导出顺序', project_name='数据平台', status='accepted',
-             effort=[dict(user_id='alice', source='manual', note='单次和批量导出均已通过回归。')]),
+             events=[dict(at='2026-12-11T08:00:00Z', action='更新进度', note='单次和批量导出均已通过回归。')]),
         dict(id='b', number='TC-102', title='核对客户样表', project_name='数据平台', status='in_progress',
              progress=60, blocked_reason='缺少脱敏样表', due_date='2026-12-12', events=[
                  dict(at='2026-12-11T08:00:00Z', action='更新进度', note='已比对普通导出'),
@@ -338,11 +338,12 @@ def test_personal_daily_mail_groups_work_instead_of_listing_numbers(monkeypatch)
     assert body.index('今日完成') < body.index('修复导出顺序') < body.index('\n待完成\n') < body.index('核对客户样表')
     assert body.index('帮助中心') < body.index('更新操作手册')
     for term in ['单次和批量导出均已通过回归', '已比对普通导出', '缺少脱敏样表', '60%', '2026-12-12',
-                 '待验收', '待开始', '次日计划', '90 分钟', 'snapshot_id=snapshot1']:
+                 '待验收', '待开始', '次日计划', 'snapshot_id=snapshot1']:
         assert term in body
     english = report_email(report, 'en-US')
-    for term in ['Completed today', 'Remaining work', 'Awaiting review', 'Blocked', 'Next day', '90 min']:
+    for term in ['Completed today', 'Remaining work', 'Awaiting review', 'Blocked', 'Next day']:
         assert term in english
+    assert '90 分钟' not in body and '90 min' not in english
     for text in (body, english):
         for title in ['修复导出顺序', '核对客户样表', '更新操作手册', '准备演示']:
             assert text.count(title) == 1

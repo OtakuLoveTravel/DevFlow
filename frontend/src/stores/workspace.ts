@@ -22,7 +22,7 @@ function rankedOptions(rows:Row[], choices:Choice[], field:'project_id'|'custome
 
 export const useWorkspace=defineStore('workspace',{
  state:()=>({
-   user:null as Row|null,workspaces:[] as Row[],teams:[] as Row[],projects:[] as Row[],users:[] as Row[],
+   user:null as Row|null,teams:[] as Row[],projects:[] as Row[],users:[] as Row[],
    templates:[] as Row[],milestones:[] as Row[],customers:[] as Row[],projectCustomers:[] as Row[],
    recentTaskChoices:[] as Choice[],
    projectId:'',customerId:'',teamId:'',ready:false,requestId:0,languageRevision:0,languageSaving:false
@@ -87,16 +87,13 @@ export const useWorkspace=defineStore('workspace',{
     if(request!==this.requestId)return
     // 初始化已带回授权成员、团队和客户关联，避免再请求两次相同的项目和团队清单。
     const projects=data.projects||[],teams=data.teams||[]
-    const workspaces=await api('/workspaces').catch(()=>[])
-    // 完整的账号及授权范围一次更新，退出前发起的请求不能恢复旧会话。
-    if(request!==this.requestId)return
     // 语言写入前或写入期间发起的刷新仍可更新业务数据，不能覆盖新的本地选择。
     if(data.user && this.user && data.user.id===this.user.id &&
        (saving||this.languageSaving||revision!==this.languageRevision)){
       data.user.locale=this.user.locale
     }else if(data.user?.locale==='en-US'||data.user?.locale==='zh-CN')setLocale(data.user.locale)
     this.$patch({
-      user:data.user,teams,projects,workspaces,users:data.users||[],templates:data.templates||[],
+      user:data.user,teams,projects,users:data.users||[],templates:data.templates||[],
       milestones:data.milestones||[],customers:data.customers||[],projectCustomers:data.project_customers||[],
       recentTaskChoices:data.recent_task_choices||[],ready:true
     })

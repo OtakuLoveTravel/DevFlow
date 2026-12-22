@@ -26,7 +26,8 @@ def test_parse_preserves_raw_links_multiple_people_and_blank_rows(tmp_path):
     assert len(first['raw']['values'])==22
     assert first['raw']['hyperlinks'][0]['target']=='https://example.com/spec'
     assert first['normalized']['developers']==['开发甲','开发乙']
-    assert first['normalized']['estimated_minutes']==720
+    assert 'estimated_minutes' not in first['normalized']
+    assert first['raw']['values'][HEADERS[11]] == 1.5
     assert first['normalized']['status']=='accepted'
     assert parsed['records'][1]['normalized']['status']=='paused'
     assert parsed['records'][2]['normalized'] is None
@@ -60,7 +61,7 @@ def test_apply_is_idempotent_preserves_admin_and_historical_evidence(tmp_path):
     assert db.scalar(select(func.count()).select_from(TaskCollaborator))==1
     assert db.scalar(select(func.count()).select_from(WorkLog))==0
     assert db.scalar(select(func.count()).select_from(ProjectMember))==5
-    t=db.get(Task,r['created_task_ids'][0]);assert t.estimated_minutes==720 and t.accepted_at is None
+    t=db.get(Task,r['created_task_ids'][0]);assert not t.estimated_minutes and t.accepted_at is None
     assert t.actual_release_at is None and t.test_date is None
     assert t.actual_test_at=='2026-01-03T00:00:00+08:00'
     assert db.scalar(select(User).where(User.username=='开发甲')).email is None
@@ -76,8 +77,8 @@ def test_apply_rollback_and_defer_commit(tmp_path):
     from sqlalchemy import select,func
     from task_center.models import Task,ImportBatch
     m=importer();p=m.parse_workbook(workbook(tmp_path));db,a=database(tmp_path)
-    p['records'][1]['normalized']['estimated_minutes']='invalid'
-    with pytest.raises(Exception):m.apply_workbook(db,a,p,tmp_path/'vol')
+    del p['records'][1]['normalized']['title']
+    with pytest.raises(KeyError, match='title'):m.apply_workbook(db,a,p,tmp_path/'vol')
     assert db.scalar(select(func.count()).select_from(Task))==0
     assert db.scalar(select(func.count()).select_from(ImportBatch))==0
     p=m.parse_workbook(workbook(tmp_path));db.info['defer_commit']=True
@@ -89,13 +90,13 @@ def test_non_admin_cannot_apply(tmp_path):
     m=importer();p=m.parse_workbook(workbook(tmp_path));db,a=database(tmp_path)
     with pytest.raises(Exception,match='管理员'):m.apply_workbook(db,Principal(a.id,'member',a.name),p,tmp_path/'vol')
 
-def test_negative_source_estimate_is_preserved_with_warning(tmp_path):
+def test_source_estimate_only_kept_in_original_archive(tmp_path):
     from openpyxl import load_workbook
     p=workbook(tmp_path);w=load_workbook(p);w.active['L2']=-32758;w.save(p)
     parsed=importer().parse_workbook(p)
     assert parsed['records'][0]['raw']['values'][HEADERS[11]]==-32758
-    assert parsed['records'][0]['normalized']['estimated_minutes']==0
-    assert any('负值' in x for x in parsed['records'][0]['warnings'])
+    assert 'estimated_minutes' not in parsed['records'][0]['normalized']
+    assert not any('负值' in x for x in parsed['records'][0]['warnings'])
 
 
 def test_embedded_dispimg_maps_exact_original_and_archives_orphan(tmp_path):

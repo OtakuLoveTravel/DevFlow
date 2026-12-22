@@ -16,7 +16,7 @@ def test_personal_snapshot_isolated_immutable_and_private(ext_ctx):
     db.add_all([WorkLog(task_id=task['id'],user_id='alice',minutes=15,work_date='2026-12-11',note='甲私有'),WorkLog(task_id=task['id'],user_id='bob',minutes=99,work_date='2026-12-11',note='乙私有')]);db.commit()
     report=personal_snapshot(db,principal_for_user(admin),'team','alice','2026-12-11',True)
     assert report['report_type']=='personal' and report['subject_user_id']=='alice'
-    assert report['totals']['actual_minutes']==15
+    assert 'actual_minutes' not in report['totals'] and '甲私有' not in str(report)
     assert '乙私有' not in str(report)
     db.get(Task,task['id']).title='后续标题';db.commit()
     assert personal_snapshot(db,principal_for_user(alice),'team','alice','2026-12-07')['tasks'][0]['title']==task['title']
@@ -69,8 +69,7 @@ def test_source_completed_at_counts_without_invented_acceptance(ext_ctx):
     report=summary(db,principal_for_user(admin),{'start':'2026-12-07','end':'2026-12-14'})
     assert report['totals']['accepted_in_period']==1
     assert report['totals']['on_time_rate']==100
-    assert report['totals']['planned_minutes']==480
-    assert report['totals']['actual_minutes']==0
+    assert not any(key.endswith('_minutes') for key in report['totals'])
     assert report['tasks'][0]['accepted_at'] is None
 
 

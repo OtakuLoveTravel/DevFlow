@@ -12,10 +12,3 @@ export function deskMood(d:OfficeDesk):DeskMood {
  if(state==='typing'&&(d.parallel?.length||d.queue.length>=3))return 'smoking'
  return state==='idle'?'idle':'normal'
 }
-
-export function moodLabel(mood:DeskMood,en:boolean){
- return (en
-  ?{idle:'On a break',thinking:'Thinking',frustrated:'Stuck',smoking:'Busy desk',normal:''}
-  :{idle:'摸鱼中',thinking:'思考中',frustrated:'抓狂中',smoking:'冒烟了',normal:''}
- )[mood]
-}

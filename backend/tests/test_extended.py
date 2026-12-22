@@ -156,18 +156,15 @@ def test_outbox_preview_is_transactional_and_deduplicated(ext_ctx):
     assert service.get_task(task['id'])['status']=='todo'
 
 
-def test_report_uses_work_date_and_original_worker_after_reassign(ext_ctx):
+def test_report_counts_current_assignee_after_reassignment(ext_ctx):
     from task_center.services import TaskService
     from task_center.integrations.reporting import summary
     db,admin,alice,bob,_,_=ext_ctx; manager=TaskService(db,principal_for_user(admin)); worker=TaskService(db,principal_for_user(alice))
     t=ext_draft(db,admin); t=manager.action(t['id'],'publish',{'expected_version':1})
-    worker.log_work(t['id'],{'work_date':'2026-12-31','minutes':90})
-    worker.log_work(t['id'],{'work_date':'2027-01-01','minutes':30})
     manager.action(t['id'],'reassign',{'expected_version':t['version'],'assignee_id':'bob','reason':'调整'})
     report=summary(db,principal_for_user(admin),{'start':'2027-01-01','end':'2027-02-01'})
-    assert report['totals']['actual_minutes']==30
-    assert next(r for r in report['by_member'] if r['user_id']=='alice')['actual_minutes']==30
-    assert next(r for r in report['by_member'] if r['user_id']=='bob')['actual_minutes']==0
+    assert [(r['user_id'],r['tasks']) for r in report['by_member']]==[('bob',1)]
+    assert 'actual_minutes' not in report['totals']
 
 
 def test_weekly_snapshot_is_immutable_and_single_delivery(ext_ctx):
@@ -350,16 +347,16 @@ def test_member_summary_keeps_readonly_own_work_and_history_after_reassignment(e
     from task_center.integrations.reporting import summary
     db,admin,alice,bob,_,_=ext_ctx; manager=TaskService(db,principal_for_user(admin))
     t=ext_draft(db,admin,'改派后不可见的任务标题'); t=manager.action(t['id'],'publish',{'expected_version':1})
-    TaskService(db,principal_for_user(alice)).log_work(t['id'],{'work_date':'2026-12-11','minutes':75,'note':'本人实际工作'})
+    db.add(WorkLog(task_id=t['id'],user_id=alice.id,work_date='2026-12-11',minutes=75,note='历史工时备注'));db.commit()
     manager.action(t['id'],'reassign',{'expected_version':t['version'],'assignee_id':'bob','reason':'接力'})
     report=summary(db,principal_for_user(alice),{'start':'2026-12-01','end':'2027-01-01'})
-    assert report['totals']['actual_minutes']==75
+    assert '历史工时备注' not in str(report)
     assert [row['id'] for row in report['tasks']]==[t['id']]
     assert report['tasks'][0]['has_my_execution_history'] is True
     assert not TaskService(db,principal_for_user(alice)).can_access(db.get(Task,t['id']),write=True)
-    assert all(w['user_id']=='alice' for w in report['worklogs'])
+    assert 'worklogs' not in report
     db.query(ProjectMember).filter_by(project_id='project',user_id='alice').delete(); db.commit()
-    assert summary(db,principal_for_user(alice),{})['totals']['actual_minutes']==0
+    assert not summary(db,principal_for_user(alice),{})['tasks']
 
 
 def test_batch_export_totals_match_selected_task_range(ext_ctx):
@@ -368,11 +365,10 @@ def test_batch_export_totals_match_selected_task_range(ext_ctx):
     db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin); manager=TaskService(db,actor)
     chosen=ext_draft(db,admin,'选中的任务'); chosen=manager.action(chosen['id'],'publish',{'expected_version':1})
     other=ext_draft(db,admin,'未选中的任务'); other=manager.action(other['id'],'publish',{'expected_version':1})
-    worker=TaskService(db,principal_for_user(alice)); worker.log_work(chosen['id'],{'work_date':'2026-12-11','minutes':25}); worker.log_work(other['id'],{'work_date':'2026-12-11','minutes':100})
     report=_export_report(db,actor,{'task_ids':chosen['id']})
     assert report['totals']['effective']==1
-    assert report['totals']['actual_minutes']==25
-    assert report['by_member'][0]['actual_minutes']==25
+    assert [item['id'] for item in report['tasks']]==[chosen['id']]
+    assert report['by_member'][0]['tasks']==1
     assert report['by_project'][0]['tasks']==1
 
 
@@ -502,9 +498,10 @@ def test_builtin_write_tools_use_durable_logical_idempotence(ext_ctx):
     first=execute_tool(db,actor,conv,run,progress); db.commit(); second=execute_tool(db,actor,conv,run,progress); db.commit()
     assert first==second and first['progress']==80
     work={'name':'log_work','arguments':{'task_id':task['id'],'work_date':'2026-12-11','minutes':45}}
-    w=execute_tool(db,actor,conv,run,work); db.commit(); assert execute_tool(db,actor,conv,run,work)==w; db.commit()
-    assert db.scalar(select(func.count(WorkLog.id)))==1
-    delivery={'name':'submit_result','arguments':{'task_id':task['id'],'expected_version':first['version'],'summary':'已完成并申请人工验收','worklog_ids':[w['id']]}}
+    with pytest.raises(AppError) as retired:execute_tool(db,actor,conv,run,work)
+    assert retired.value.code=='MODEL_TOOL_FORBIDDEN'
+    assert db.scalar(select(func.count(WorkLog.id)))==0
+    delivery={'name':'submit_result','arguments':{'task_id':task['id'],'expected_version':first['version'],'summary':'已完成并申请人工验收'}}
     result=execute_tool(db,actor,conv,run,delivery); db.commit(); replay=execute_tool(db,actor,conv,run,delivery); db.commit()
     assert result==replay and result['status']=='pending_review'
 
@@ -554,27 +551,27 @@ def test_builtin_tools_reject_other_users_tasks_and_changed_replay(ext_ctx):
     db,admin,alice,bob,_,_=ext_ctx; manager=TaskService(db,principal_for_user(admin))
     task=ext_draft(db,admin); task=manager.action(task['id'],'publish',{'expected_version':1})
     conv=Conversation(owner_id=bob.id,project_id='project',owner_team_id='team'); db.add(conv); db.commit()
-    tool={'name':'log_work','arguments':{'task_id':task['id'],'work_date':'2026-12-11','minutes':45}}
+    tool={'name':'update_progress','arguments':{'task_id':task['id'],'expected_version':task['version'],'progress':45}}
     with pytest.raises(AppError) as error: execute_tool(db,principal_for_user(bob),conv,SimpleNamespace(logical_id='x'),tool)
     assert error.value.code=='NOT_FOUND'; db.rollback()
     conv.owner_id=alice.id; db.commit(); db.info['defer_commit']=True
     execute_tool(db,principal_for_user(alice),conv,SimpleNamespace(logical_id='x'),tool); db.commit()
-    tool['arguments']['minutes']=60
+    tool['arguments']['progress']=60
     with pytest.raises(AppError) as error: execute_tool(db,principal_for_user(alice),conv,SimpleNamespace(logical_id='x'),tool)
     assert error.value.code=='IDEMPOTENCY_KEY_REUSED'
-    assert db.scalar(select(func.sum(WorkLog.minutes)))==45
+    assert db.get(Task,task['id']).progress==45
 
 
-def test_project_actual_minutes_use_original_worklog_project(ext_ctx):
+def test_project_totals_use_task_project_after_reassign(ext_ctx):
     from task_center.integrations.reporting import summary
     from task_center.services import TaskService
     db,admin,alice,bob,_,_=ext_ctx; t=ext_draft(db,admin); manager=TaskService(db,principal_for_user(admin)); t=manager.action(t['id'],'publish',{'expected_version':1})
-    TaskService(db,principal_for_user(alice)).log_work(t['id'],{'work_date':'2026-12-11','minutes':95})
+    db.add(WorkLog(task_id=t['id'],user_id=alice.id,work_date='2026-12-11',minutes=95));db.commit()
     manager.action(t['id'],'reassign',{'expected_version':t['version'],'assignee_id':'bob','reason':'接力'})
     report=summary(db,principal_for_user(admin),{'start':'2026-12-01','end':'2027-01-01'})
-    assert report['by_project'][0]['actual_minutes']==95
+    assert report['by_project'][0]['tasks']==1
     own=summary(db,principal_for_user(alice),{})
-    assert own['by_project'][0]['actual_minutes']==95
+    assert 'actual_minutes' not in own['by_project'][0]
     assert own['by_project'][0]['tasks']==1
 
 
@@ -639,21 +636,20 @@ def test_sensitive_policy_requires_exact_project_provider_grant(ext_ctx):
     assert any('敏感材料' in entry.get('content','') for entry in _context(db,actor,conv,run))
 
 
-def test_worklog_visibility_uses_task_management_not_global_role(ext_ctx):
+def test_legacy_worklogs_absent_even_in_manager_report(ext_ctx):
     from task_center.services import TaskService
     from task_center.integrations.reporting import summary
     db,admin,alice,bob,_,_=ext_ctx; manager=TaskService(db,principal_for_user(admin))
     task=ext_draft(db,admin); task=manager.action(task['id'],'publish',{'expected_version':1})
-    TaskService(db,principal_for_user(alice)).log_work(task['id'],{'work_date':'2026-12-11','minutes':30,'note':'原成员私有工时备注'})
+    db.add(WorkLog(task_id=task['id'],user_id=alice.id,work_date='2026-12-11',minutes=30,note='原成员私有工时备注'));db.commit()
     manager.action(task['id'],'reassign',{'expected_version':task['version'],'assignee_id':'bob','reason':'协作'})
-    TaskService(db,principal_for_user(bob)).log_work(task['id'],{'work_date':'2026-12-11','minutes':10})
     bob.role='manager'; db.commit()
     report=summary(db,principal_for_user(bob),{})
-    assert report['totals']['actual_minutes']==10
+    assert 'actual_minutes' not in report['totals']
     assert '原成员私有工时备注' not in str(report)
     assert not any(event['action']=='worklog' and event['actor_id']=='alice' for event in report['tasks'][0]['events'])
     bob.role='member'; db.scalar(select(ProjectMember).where(ProjectMember.user_id==bob.id)).role='manager'; db.commit()
-    assert summary(db,principal_for_user(bob),{})['totals']['actual_minutes']==40
+    assert '原成员私有工时备注' not in str(summary(db,principal_for_user(bob),{}))
 
 
 def test_task_outbox_stops_after_recipient_leaves_project(ext_ctx,monkeypatch):

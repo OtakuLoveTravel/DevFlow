@@ -118,15 +118,14 @@ def test_agent_cannot_read_cross_project_or_write_supervisor_status(mcp_db):
     assert error.value.code == 'VALIDATION_ERROR'
 
 
-def test_claim_progress_work_and_submit_round_trip(mcp_db):
+def test_claim_progress_and_submit_round_trip(mcp_db):
     from task_center.entrypoints.mcp.service import dispatch
     task = published_task(mcp_db)
     token = mcp_db['token']
     claim = dispatch(token, 'claim_task', {'request_id': 'claim', 'task_id': task['id'], 'expected_version': task['version']})['data']
     assert claim['status'] == 'in_progress'
     progress = dispatch(token, 'update_progress', {'request_id': 'progress', 'task_id': task['id'], 'expected_version': claim['version'], 'lease_id': claim['lease_id'], 'progress': 60, 'note': '开发完成，正在测试'})['data']
-    work = dispatch(token, 'log_work', {'request_id': 'work', 'task_id': task['id'], 'lease_id': claim['lease_id'], 'work_date': '2026-12-11', 'minutes': 60})['data']
-    submitted = {'request_id': 'submit', 'task_id': task['id'], 'expected_version': progress['version'], 'lease_id': claim['lease_id'], 'summary': '已完成，测试通过', 'worklog_ids': [work['id']], 'test_evidence': '本地测试全部通过'}
+    submitted = {'request_id': 'submit', 'task_id': task['id'], 'expected_version': progress['version'], 'lease_id': claim['lease_id'], 'summary': '已完成，测试通过', 'test_evidence': '本地测试全部通过'}
     result = dispatch(token, 'submit_result', submitted)
     assert result['data']['status'] == 'pending_review'
     assert dispatch(token, 'submit_result', submitted) == result
@@ -160,7 +159,8 @@ def test_lease_expiry_and_credential_revocation_are_immediate(mcp_db):
         db.get(TaskLease, claim['lease_id']).expires_at = '2000-01-01T00:00:00+00:00'
         db.commit()
     with pytest.raises(AppError) as error:
-        dispatch(mcp_db['token'], 'log_work', {'request_id': 'late', 'task_id': task['id'], 'lease_id': claim['lease_id'], 'work_date': '2026-12-11', 'minutes': 60})
+        dispatch(mcp_db['token'], 'update_progress', {'request_id':'late','task_id':task['id'],
+            'expected_version':claim['version'], 'lease_id':claim['lease_id'], 'progress':60})
     assert error.value.code == 'LEASE_EXPIRED'
     with mcp_db['factory']() as db:
         db.get(AgentCredential, mcp_db['credential_id']).active = False
@@ -765,20 +765,20 @@ def test_remote_revokes_agent_lease_and_blocks_cached_replay(mcp_db):
         assert result['execution_mode']=='remote' and result['ai_execution_confirmed'] is False
 
 
-def test_mcp_precise_worklog_optional_minutes_preserves_idempotency(mcp_db):
-    from task_center.entrypoints.mcp.service import dispatch
-    from task_center.effort import effective_worklogs
-    task=published_task(mcp_db)
-    claim=dispatch(mcp_db['token'],'claim_task',{'request_id':'interval-claim','task_id':task['id'],'expected_version':task['version']})['data']
-    args={'request_id':'interval-work','task_id':task['id'],'lease_id':claim['lease_id'],'work_date':'2026-12-07','started_at':'2026-12-07T23:00:00+08:00','ended_at':'2026-12-08T01:00:00+08:00'}
-    result=dispatch(mcp_db['token'],'log_work',args)
-    assert result['data']['minutes']==120
-    assert dispatch(mcp_db['token'],'log_work',args)==result
-    second=dispatch(mcp_db['token'],'log_work',dict(args,request_id='interval-work-2',started_at='2026-12-07T23:30:00+08:00',ended_at='2026-12-08T01:30:00+08:00'))
+def test_legacy_worklog_scope_grants_no_tools_and_preserves_other_permissions(mcp_db):
+    from task_center.entrypoints.mcp.models import AgentCredential
+    from task_center.entrypoints.mcp.service import dispatch, credential_public, TOOL_SCOPE
+    from task_center.core.errors import AppError
+    assert 'log_work' not in TOOL_SCOPE
     with mcp_db['factory']() as db:
-        rows=effective_worklogs(db,[task['id']]);assert sum(w.minutes for w in rows)==150
-        assert {w.work_date for w in rows}=={'2026-12-07','2026-12-08'}
-        assert sum(w.raw_minutes for w in rows)==240
+        key = db.get(AgentCredential, mcp_db['credential_id'])
+        assert 'tasks:read' in key.scopes and 'worklogs:write' not in key.scopes
+        key.scopes = [*key.scopes, 'worklogs:write']
+        db.commit()
+        assert 'worklogs:write' not in credential_public(key)['scopes']
+    with pytest.raises(AppError):
+        dispatch(mcp_db['token'], 'log_work', {'request_id':'retired'})
+    assert dispatch(mcp_db['token'], 'list_my_tasks', {})['data'] is not None
 
 
 def test_delivery_review_keeps_original_and_returns_advisory_hints(mcp_db):
