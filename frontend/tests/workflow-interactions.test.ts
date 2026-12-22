@@ -688,6 +688,43 @@ it('仅新建任务预填唯一可选客户，保留主动清空、已有任务�
  expect(many.state.form.customer_id).toBeNull()
  many.app.unmount()
 })
+it('关联 GitHub Issue 时去掉唯一客户的自动预填，内部草稿不误挂到客户名下',()=>{
+ const save=vi.fn()
+ const {state,app}=mount(TaskForm,{onSave:save},'member',store=>{store.customers=[{id:'only'}]})
+ state.form.title='已有标题'
+ const url='https://github.com/example/devflow/issues/73'
+ expect(state.form.customer_id).toBe('only')
+ state.attachIssue({kind:'issue',url:'无效链接'})
+ expect(state.form.customer_id).toBe('only')
+ state.attachIssue({kind:'issue',url,title:'外部标题',criteria:'能打开'})
+ expect(state.form.customer_id).toBeNull()
+ state.submit()
+ expect(save.mock.calls[0]?.[0]).toMatchObject({
+  customer_id:null,title:'已有标题',acceptance_criteria:'能打开',fields:{github_issue_url:url}
+ })
+ state.form.customer_id='only'
+ state.attachIssue({kind:'issue',url})
+ expect(state.form.customer_id).toBe('only')
+ app.unmount()
+})
+
+it('引用 Issue 保留筛选指定、上次选择、手选和原草稿的客户',()=>{
+ const issue={kind:'issue',url:'https://github.com/example/devflow/issues/73'}
+ const setup=(store:any)=>{store.customers=[{id:'only'}]}
+ const selected=mount(TaskForm,{},'member',store=>{setup(store);store.customerId='only'})
+ const recent=mount(TaskForm,{},'member',store=>{
+  setup(store)
+  store.recentTaskChoices=[{id:'last',project_id:'p',customer_id:'only'}]
+ })
+ const draft=mount(TaskForm,{initial:{id:'draft',customer_id:'only'}},'member',setup)
+ const manual=mount(TaskForm,{},'member',setup)
+ manual.state.selectCustomer('only')
+ for(const {state,app} of [selected,recent,draft,manual]){
+  state.attachIssue(issue)
+  expect(state.form.customer_id).toBe('only')
+  app.unmount()
+ }
+})
 it('创建任务须选客户，清空选择后不能保存',async()=>{
  const save=vi.fn()
  const {state,app}=mount(TaskForm,{onSave:save})

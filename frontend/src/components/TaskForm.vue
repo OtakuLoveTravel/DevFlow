@@ -10,7 +10,13 @@ import {computed,reactive,ref,watch} from 'vue';import {ElMessage} from 'element
 import PrioritySelect from './PrioritySelect.vue'
 const props=defineProps<{initial?:Row;busy?:boolean;savedDraftId?:string}>(),emit=defineEmits(['save','cancel']);const store=useWorkspace()
 const form=reactive<Row>({title:'',execution_mode:'standard',type:'development',priority:'normal',...(props.initial?{customer_id:null,project_id:props.initial.project_id||store.projectId||store.projects[0]?.id||''}:store.taskDefaults),owner_team_id:store.teamId||store.teams[0]?.id||'',owner_ids:store.user?.id?[store.user.id]:[],assignee_id:'',acceptor_id:'',description:'',deliverable:'',acceptance_criteria:'',start_date:'',due_date:'',test_date:'',review_date:'',release_date:'',require_file:false,fields:{},collaborator_ids:[],milestone_id:''})
-if(!props.initial&&!form.customer_id&&store.customers.length===1)form.customer_id=store.customers[0].id
+// 只有“唯一可选”是临时建议。既有草稿、客户筛选和上次选择都保留原值。
+let suggestedCustomer=!props.initial&&!form.customer_id&&store.customers.length===1?store.customers[0].id:null
+if(suggestedCustomer)form.customer_id=suggestedCustomer
+function selectCustomer(id?:string){
+ suggestedCustomer=null
+ form.customer_id=id||null
+}
 watch(()=>props.initial,value=>{if(value)Object.assign(form,JSON.parse(JSON.stringify(value)));if(!form.fields)form.fields={}},{immediate:true})
 const attachments=ref<PendingAttachment[]>([]),attachmentInput=ref<HTMLInputElement>()
 const attachmentAccept='.txt,.md,.csv,.json,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg'
@@ -86,7 +92,13 @@ watch(()=>form.project_id,(projectId,previousProjectId)=>{
  if(!acceptors.value.some(u=>u.id===form.acceptor_id))form.acceptor_id=''
  form.collaborator_ids=(form.collaborator_ids||[]).filter((id:string)=>projectUsers.value.some(u=>u.id===id))
 },{immediate:true})
-function attachIssue(value:GitHubReference){if(!props.busy)Object.assign(form,applyIssuePreview(form,value))}
+function attachIssue(value:GitHubReference){
+ if(props.busy)return
+ const preview=applyIssuePreview(form,value)
+ if(preview===form)return
+ Object.assign(form,preview)
+ if(suggestedCustomer&&form.customer_id===suggestedCustomer)selectCustomer()
+}
 function submit(){if(props.busy)return;if(!store.projects.length)return;if(!form.owner_ids?.length){ElMessage.warning(tr('请选择任务负责人'));return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning(tr('请填写标题、项目和主责团队'));return}if(customerRequired.value&&!String(form.customer_id||'').trim()){ElMessage.warning(tr('请选择所属客户'));return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=defaultReviewer.value?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
 </script>
 <template>
@@ -98,7 +110,7 @@ function submit(){if(props.busy)return;if(!store.projects.length)return;if(!form
   <el-form-item :label="tr('任务标题 *')" class="task-title-input"><el-input v-model="form.title" maxlength="200" show-word-limit :placeholder="tr('用一句话描述要交付的结果')"/></el-form-item>
   <el-form-item :label="tr('所属项目 *')"><el-select filterable v-model="form.project_id" :disabled="!!(savedDraftId||initial?.id||form.related_task_id)"><el-option v-for="p in store.projectOptions" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item>
   <el-form-item :label="tr('主责团队 *')"><el-select filterable v-model="form.owner_team_id" :disabled="!!(savedDraftId||initial?.id)"><el-option v-for="t in projectTeams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item>
-  <el-form-item :label="tr('所属客户')" :required="customerRequired"><span v-if="noCustomers" class="muted small">{{tr('暂无可选客户，请联系管理员添加。')}}</span><el-select v-else filterable v-model="form.customer_id" clearable :placeholder="githubInternalTask?tr('内部任务可不选择客户'):tr('请选择所属客户')"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
+  <el-form-item :label="tr('所属客户')" :required="customerRequired"><span v-if="noCustomers" class="muted small">{{tr('暂无可选客户，请联系管理员添加。')}}</span><el-select v-else filterable :model-value="form.customer_id" @update:model-value="selectCustomer" clearable :placeholder="githubInternalTask?tr('内部任务可不选择客户'):tr('请选择所属客户')"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
   <el-form-item :label="tr('优先级')"><PrioritySelect v-model="form.priority"/></el-form-item>
   <el-form-item :label="tr('任务负责人')"><el-select v-model="form.owner_ids" multiple filterable><el-option v-for="u in projectOwners" :key="u.id" :label="store.assignmentLabel(u,form)" :value="u.id"/></el-select></el-form-item>
   <el-form-item :label="tr('执行人（可多选）')"><el-select v-model="executorIds" multiple clearable filterable :placeholder="tr('留空待认领')"><el-option v-for="u in projectUsers" :key="u.id" :label="store.assignmentLabel(u,form)" :value="u.id"/></el-select></el-form-item>
