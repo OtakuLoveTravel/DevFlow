@@ -107,6 +107,10 @@ python3 subscribe.py --subscription "$base/agent-subscription" \
 
 ## 在任务订阅页排查问题
 
+1. 打开[我执行](assets/ui/subscription-26e4d06b34.webp)，先按「受阻」「已暂停」或「待补充」筛选。切换到「我创建」或「我验收」可从相应身份查看工作。
+2. 从[订阅设置](assets/ui/subscription-settings-0cb1668227.webp)核对客户端、订阅凭证和目录。缺少个人授权时按页面提示补充。复制指令后仍需在所选客户端执行。
+3. 在[执行进度](assets/ui/attention-42b6f6b102.webp)核对任务最近上报。若已经送验，可到[工位步骤回放](assets/ui/office-steps-0223c69c1e.webp)查实际送验和退回记录。
+
 点击任务标题查看详情。「待补充」直接列出缺项，可从对应入口确认执行或登记目录。后台设备只列仍有有效凭证的设备。离线、暂停的有效设备保留在管理页。指定设备时只可选择满足这张任务的项目、类型及文件权限的在线设备。
 
 ## 4. 领取、交付与人工验收

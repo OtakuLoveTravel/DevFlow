@@ -43,6 +43,10 @@ chmod 600 .env
 | `TASK_CENTER_ADMIN_NAME` | 管理员显示名称 |
 | `TASK_CENTER_PUBLIC_URL` | 浏览器和客户端使用的公开地址，例如 `https://tasks.example.org`，不带路径。仅本机体验可用 `http://127.0.0.1:8000` |
 | `TASK_CENTER_DATA_DIR` | 源码运行时指定本地数据目录，Compose 已将持久卷挂到 `/data` |
+| `TASK_CENTER_OFFICE_CITY` | 可选，指定[虚拟办公室的时区、日照与天气](office-floor.md#部署城市与天气)。留空时使用浏览器时区，不请求天气服务 |
+| `TASK_CENTER_OFFICE_COUNTRY`、`TASK_CENTER_OFFICE_LOCATION` | 可选。国家代码用于缩小搜索范围，已知城市坐标和 IANA 时区时可直接指定位置 |
+| `TASK_CENTER_OFFICE_WEATHER` | 默认 `on`。内网设 `off`，同时配置城市与位置可离线显示当地时间和日照 |
+| `TASK_CENTER_OPEN_METEO_API_KEY` | 可选，仅在使用对应客户服务时由服务端读取。作为密钥保管 |
 | `TASK_CENTER_MAX_FILE_BYTES`、`TASK_CENTER_MAX_STORAGE_BYTES` | 单文件与总存储上限，单位为字节。DOCX、XLSX、PPTX、PDF 不适用单文件上限，仍受总配额及安全校验限制 |
 
 ```bash
@@ -55,6 +59,12 @@ curl -fsS http://127.0.0.1:8000/health/ready
 等就绪接口返回 `UP` 后登录。默认只绑定主机回环地址。对其他成员提供访问时，通过 HTTPS 反向代理转发到该服务，配置同一公开地址。Dockerfile 在构建阶段安装前端依赖，运行阶段以非 root 用户启动。服务仅运行一个进程和一个本地 SQLite WAL 数据卷，不要将同一数据目录挂到多个实例或网络共享盘。
 
 不使用容器时，填写同样的 `.env`，指定新的本地数据目录并执行 `./scripts/dev.sh`。正式环境不要在本地演示实例仍占用该数据目录时启动。
+
+### 核对虚拟办公室
+
+用管理员和普通成员分别打开「协作 → 虚拟办公室」，按各自可见的项目核对工位和任务。可以先对照[默认演示库截图](assets/ui/office-live-13425eaf7c.webp)熟悉页面。正式空库要先建立团队和项目，成员数量由实际授权决定。
+
+如果调整了城市配置，重新创建读取 `.env` 的容器后，在「查找与记录」底部核对城市和时区。[配置示例和离线排查](office-floor.md#部署城市与天气)
 
 ### 建立第一个项目
 

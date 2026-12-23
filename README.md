@@ -8,7 +8,7 @@
 
 ![30-second illustrated walkthrough: return a delivery, see the next owner, and inspect the new version](docs/assets/ui/handoff-preview.gif)
 
-[Static screenshot](docs/assets/ui/office-replay-en-86448b674f.png) · [Social preview image](docs/assets/ui/devflow-social.png)
+[Virtual office](docs/office-floor.md) · [Screenshots](docs/screenshots.md) · [Static screenshot](docs/assets/ui/office-replay-en-91f33e0e4b.webp) · [Social preview image](docs/assets/ui/devflow-social.png)
 
 ## Try with Docker
 
@@ -24,20 +24,24 @@ Open [localhost](http://127.0.0.1:8000) and choose **Try the sample review**. Re
 
 ## 从你的角色开始
 
+[系统界面导览](docs/screenshots.md) · [团队操作手册（PDF）](docs/DevFlow团队操作手册.pdf) · [可编辑手册（Word）](docs/DevFlow团队操作手册.docx)
+
+下方截图来自当前源码的独立演示环境。上方 Docker 命令使用固定发布版本，体验新版虚拟办公室请按[源码步骤](#本地体验)启动。
+
 | 你想知道什么 | 打开哪里 | 可以做什么 |
 | --- | --- | --- |
 | 今天先做哪件事？ | 我的任务 → 今日计划 | 从待办中选出最多三项重点，记下等待对象、提醒和私人速记 |
 | 哪些交付等我验收？ | 工作总览 → 我验收 | 查看送验版本，核对附件和完成要求，写明通过或退回的理由 |
 | 这周完成了哪些任务？ | [我的任务 → 已完成](docs/member-task-authoring.md#任务范围和日期筛选) | 展开「筛选与排序」，按实际完成时间选本周。需要测试的任务可直接派发测试工单 |
 | 派单前怎么查假期？ | [团队休假](docs/calendar-and-leave.md) | 查看同事的请休假日期。分派时也会标出假期，是否指派由你决定 |
-| 跨部门的工作卡在哪里？ | 虚拟办公室 | 按项目、部门或人员定位工位，从阻塞任务找到需要协调的人 |
+| 跨部门的工作卡在哪里？ | [虚拟办公室](docs/office-floor.md) | 按项目、部门或人员定位工位，从阻塞任务找到需要协调的人 |
 | 计划还有没有余量？ | 计划与甘特 | 展开项目，对照开发与测试的起止日期，切换到看板与日历 |
 | AI 上次做到哪一步？ | 任务中心 → 执行进度 | 查看执行设备和已上报的步骤，核对换设备前的停止状态与交接材料 |
 | 周报中的成果能否复核？ | 报告中心 | 先看个人或团队报告，再到工作记录核对任务、提交和交付证据 |
 
 页面和操作随账号权限变化。个人计划、按规则拆分材料、人工验收和常规报告都可以在没有 AI 模型的情况下使用。
 
-![管理员工作总览，优先事项、未来七天到期安排和项目风险](docs/assets/ui/overview-21279c89fd.png)
+![管理员工作总览，优先事项、未来七天到期安排和项目风险](docs/assets/ui/overview-c516b407e5.webp)
 
 ## 跟一张任务走完一次交付
 
@@ -48,9 +52,17 @@ Open [localhost](http://127.0.0.1:8000) and choose **Try the sample review**. Re
 3. **协调阻塞。** 测试缺一份批量样表时，在任务里记录原因。主管从虚拟办公室打开相应工位，查看当前工作和排队事项，再联系能提供样表的人。
 4. **逐版验收。** 第一版只修好了单次导出，验收人附上批量导出的失败样例并退回。第二版提交后，按原条件复核两个文件。后续需要说明修复范围时，直接查看交付版本和验收意见。
 
-![批量建单，从示例纪要提取支持、研发和测试待办](docs/assets/ui/drafts-efea44d679.png)
+![批量建单，从示例纪要提取支持、研发和测试待办](docs/assets/ui/drafts-7ec9cd821f.webp)
 
-[任务列表](docs/assets/ui/tasks-a2246457e7.png) · [项目排期](docs/assets/ui/timeline-d82cb07087.png) · [工位工作队列](docs/assets/ui/office-drawer-6f180538b9.png) · [交付步骤回放](docs/assets/ui/office-steps-f1f8ca2f7d.png)
+[任务列表](docs/assets/ui/tasks-2a82756575.webp) · [项目排期](docs/assets/ui/timeline-3fa51f7a7d.webp) · [工位工作队列](docs/assets/ui/office-drawer-6c9c3fb747.webp) · [交付步骤回放](docs/assets/ui/office-steps-0223c69c1e.webp)
+
+## 在虚拟办公室跟进交接
+
+打开「协作 → 虚拟办公室」，点工位看在做、排队和等待事项。点放大镜可以按部门找人、回看交接，或切到脱敏大屏。工位按可见成员自动排列。墙钟和窗外光线可跟随[部署城市](docs/office-floor.md#部署城市与天气)。
+
+![七人虚拟办公室，工牌标出进行中、待验收和休假状态](docs/assets/ui/office-scene-953b7e1fdf.webp)
+
+[四人演示库](docs/assets/ui/office-live-13425eaf7c.webp) · [工位动作](docs/assets/ui/office-workstations-d1750e7607.webp) · [交接回放](docs/assets/ui/office-replay-c7f9427f9e.webp) · [雨夜示例](docs/assets/ui/office-rain-c930f19255.webp)
 
 ## 网页、桌面和插件怎么选
 
@@ -79,19 +91,21 @@ DevFlow 提供 Codex、Claude Desktop、CodeBuddy IDE 和 CodeBuddy Code CLI 的
 
 **代码提交、送验、验收和上线分别记录。** 一次提交能说明代码有改动，验收意见能说明哪一版符合要求。需要确认客户环境是否更新时，请再核对实施记录。
 
-![报告中心的团队周报，包含本周完成事项、未完成原因和下周计划](docs/assets/ui/team-week-9f5860fa75.png)
+![报告中心的团队周报，包含本周完成事项、未完成原因和下周计划](docs/assets/ui/team-week-f993f29a51.webp)
 
 ## How DevFlow works
 
-Start with **My tasks → Today** to choose up to three priorities. A team lead can open **Overview** to find overdue work, then select a desk in the **Virtual office** to see what is blocked and who can help. The floor plan uses visible accounts and team memberships. It supports layouts for 1–100 people, department filters and zoom.
+The screenshots show the current source tree. To try this office layout, [run the source demo](#try-devflow). The Docker command above runs a pinned release.
+
+Start with **My tasks → Today** to choose up to three priorities. A team lead can open **Overview** to find overdue work, then select a desk in the **Virtual office** to see what is blocked and who can help. The floor plan uses visible accounts and team memberships. Desks stay the same size as the team grows. Open **Find and review** to filter by department or replay a handoff.
 
 Suppose a customer reports that an exported spreadsheet has the wrong column order. Ask the **Task assistant** to draft follow-up tasks, or use **Tasks → Batch drafts** to split the notes by line. Specify that both single and batch exports must match the screen. If the first delivery fixes only one case, the reviewer can attach the failing sample and request changes. The next review starts with the same criteria and the earlier delivery still available.
 
 Use the web app for team administration or connect a desktop client to the same service for daily work. The desktop project supports local macOS builds and trial builds for Windows. A paired client can read or act on tasks within its granted scope. Before resuming elsewhere, check the last reported step, the Git revision and confirmation that the previous executor stopped. In **Reports**, switch between personal and team results, then use **Work log** to check the commits and evidence behind a claim.
 
-![English virtual office showing team rooms, individual desks and work that needs attention](docs/assets/ui/office-scene-en-bbf7f2e39f.png)
+![English virtual office showing team rooms, individual desks and work that needs attention](docs/assets/ui/office-scene-en-2eed197d7c.webp)
 
-[English walkthrough](README.en.md) · [Execution](docs/assets/ui/attention-en-48a7bfd52b.png) · [Team daily report](docs/assets/ui/daily-en-d247900e53.png) · [Period analysis](docs/assets/ui/analysis-en-14cc3e16c0.png) · [Task list](docs/assets/ui/tasks-en-cda179fc3f.png) · [Weekly team report](docs/assets/ui/team-week-en-78698be696.png)
+[English walkthrough](README.en.md) · [Four-person demo](docs/assets/ui/office-live-en-6e2057fce3.webp) · [Execution](docs/assets/ui/attention-en-e08883dcfb.webp) · [Team daily report](docs/assets/ui/daily-en-623da09536.webp) · [Period analysis](docs/assets/ui/analysis-en-9470128cc3.webp) · [Task list](docs/assets/ui/tasks-en-db375fa2e4.webp) · [Weekly team report](docs/assets/ui/team-week-en-20d12db9e5.webp)
 
 ## 本地体验
 

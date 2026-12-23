@@ -18,6 +18,10 @@
 4. 选执行人、改派、派测试工单时可参考假期。系统不屏蔽成员，不自动改派，也不阻止派单。虚拟办公室按当天显示休假状态。
 5. 插件可使用 `leave.list` 查询，`leave.members` 取得可维护成员，再使用 `leave.create`、`leave.update` 或 `leave.delete`。修改与撤销须带当前版本。详见[平台操作目录](plugin-frontend-actions.md)。
 
+[登记假期示例](assets/ui/leave-dialog-6082b473a0.webp) · [虚拟办公室中的休假工位](assets/ui/office-scene-953b7e1fdf.webp)
+
+当天有假期的成员仍占一个工位，工牌显示请假或休假。查看历史交接时不套用今天的假期。[办公室所在城市](office-floor.md#部署城市与天气)只影响场景时间、光照与天气，不改变请休假日期。
+
 ## 数据维护
 
 - [日历规则](../frontend/src/workCalendar.ts)保存已公布的调休日和补班日。新年度公告发布后，按原格式补充日期、名称和补班日期，同时更新本页链接与[日期测试](../frontend/tests/calendar-events.test.ts)。没有公告的年份只依照常规周末规则和节日名称显示，不推算放假天数。

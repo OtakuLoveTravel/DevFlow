@@ -2,6 +2,8 @@
 
 日期：2026-12-11。状态：已获用户批准并完成首期实现；实际验证与限制见 [验收记录](acceptance.md)。下文保留架构决策依据。
 
+**2026-12-23 实现补充**　[系统界面导览](screenshots.md)按当前页面说明入口。下文保留首期架构，虚拟办公室的读模型和环境数据见[第 10 节](#10-入口与接口边界)。
+
 ## 1. 依据与目标
 
 依据根目录《研发任务中心-需求文档-v0.2.docx》《研发任务中心-技术设计-v0.2.docx》，并应用本轮补充：
@@ -66,11 +68,12 @@ flowchart TD
 | --- | --- |
 | identity | 本地账号、登录会话、密码散列、账号禁用、Agent 身份与凭证吊销 |
 | organization | 团队、项目、成员关系、项目授权、职责技能、容量、请假和可用性 |
-| tasks | 四类工单、结构化字段模板、主负责人及协作者、里程碑、计划版本、状态机、改派延期取消 |
+| tasks | 需求、工单、缺陷、开发任务和文件任务，结构化字段模板、主负责人及协作者、里程碑、计划版本、状态机、改派延期取消 |
 | deliveries | 阻塞、交付版本、测试及提交证据、退回与针对版本的验收、实际上线登记 |
 | files | 来源/模板/产出分类、不可变文件版本、解析证据、敏感级别、任务权限与配额 |
 | recommendations | 项目权限与可用性硬过滤，技能、负载、日期冲突评分；解释原因并记录人工覆盖 |
-| reporting | 项目看板、甘特图、周期统计、周报快照、Word/Excel、导出审计 |
+| office | 按可见任务、账号与团队关系安排工位，重放交接，独立获取部署城市的时钟和天气 |
+| reporting | 项目看板、甘特图、周期统计、日报与周月报快照、Word 导出、周月报 Excel 明细 |
 | notifications | 个人发信账号、验证、路由、发信限流、通知出站队列、重试及不确定发送处置 |
 | agent | 私有会话、历史消息、流式生成、停止重试、证据引用、草稿修订、人工字段保护、模型配置 |
 | automation | 第三方 Agent 授权、任务执行租约、幂等请求；不执行仓库命令 |
@@ -252,6 +255,15 @@ draft / todo / in_progress / pending_review → cancelled
 - Web 使用 HttpOnly/Secure/SameSite 会话 Cookie 和 CSRF；MCP 使用独立 Bearer 凭证，不接受 Web 会话代替 Agent 身份。
 
 ## 10. 入口与接口边界
+
+在网页 `/office`，[VirtualOffice.vue](../frontend/src/components/VirtualOffice.vue) 分开读取任务与环境。两个请求均需登录。[办公室接口](../backend/src/task_center/office_api.py)沿用当前用户的身份和可见范围。
+
+| 请求 | 数据与用途 | 更新方式 |
+| --- | --- | --- |
+| `GET /api/v1/team-flow` | 任务、交接、节点和工位。网页未限定单个任务时还会补充账号名册 | 页面可见时约每 5 秒同步，重新连接时以最新快照为基准 |
+| `GET /api/v1/office/environment` | 服务器时间、部署城市、可用时区和可选天气 | 前端按 `refresh_in` 秒刷新。服务进程共享缓存，天气失败时仍能读取任务 |
+
+[部署配置与天气缓存](../backend/src/task_center/office_environment.py)只使用服务端配置。前端[计算当地时间和光照](../frontend/src/officeEnvironment.ts)，[安排工位](../frontend/src/officeRoster.ts)并根据可见事件[播放动作](../frontend/src/officeGait.ts)。查看历史不会修改任务状态。接入客户端时，按[插件契约](mcp-contract.md)查询授权项目的工位和节点。
 
 | 入口 | 主要路径 |
 | --- | --- |

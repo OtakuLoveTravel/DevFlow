@@ -262,6 +262,8 @@
 
 入口 `/office`、`/feature-05`
 
+用 `office.floor` 查可见工位和队列，进一步核对某次执行时使用 `office.node`。网页的[交接回放](office-floor.md#交接与回放)只重建历史视图。人物动画、天气与光照由网页绘制，不影响插件查询范围。
+
 | 前端操作 | 插件 action | 调用 | 接口 |
 | --- | --- | --- | --- |
 | 个人任务工作台 | `workbench.tasks` | 查询 | `GET /api/v1/workbench` |

@@ -4,14 +4,24 @@
 
 [项目首页](../README.md) · [界面截图](screenshots.md) · [安装与备份](getting-started.md) · [参与开发](../CONTRIBUTING.md)
 
-[语言设置、英文演示与升级](internationalization.md)
+[语言设置、英文演示与升级](internationalization.md) · [团队操作手册（PDF）](DevFlow团队操作手册.pdf) · [可编辑手册（Word）](DevFlow团队操作手册.docx)
+
+## 按角色查看系统
+
+| 使用者 | 建议从这里开始 | 可以对照的界面 |
+| --- | --- | --- |
+| 成员 | 在[今日计划](../README.zh-CN.md#安排今天)标记重点，从通知进入任务 | [今日计划](assets/ui/today-068fa945fa.webp) · [任务通知](assets/ui/inbox-7ba6faa326.webp) |
+| 团队主管 | 在[虚拟办公室](office-floor.md)定位阻塞，从工位回看送验版本 | [全景](assets/ui/office-scene-953b7e1fdf.webp) · [工位队列](assets/ui/office-drawer-6c9c3fb747.webp) · [交接](assets/ui/office-replay-c7f9427f9e.webp) |
+| 项目负责人 | 对照[项目授权](organization-and-login.md)与[团队休假](calendar-and-leave.md)安排排期 | [项目](assets/ui/projects-67b50185ee.webp) · [计划与甘特](assets/ui/timeline-3fa51f7a7d.webp) |
+| 执行人与验收人 | 在[任务订阅](agent-subscription.md)看执行条件，按交付版本人工验收 | [订阅](assets/ui/subscription-26e4d06b34.webp) · [执行进度](assets/ui/attention-42b6f6b102.webp) |
+| 运维与管理人员 | 维护[部署配置](getting-started.md)、[办公室环境](office-floor.md#部署城市与天气)和[备份恢复](deploy-105.md) | [客户、分支和实施](screenshots.md#客户分支和实施) · [试恢复](assets/ui/backup-restore-d35fc6fd44.webp) |
 
 ## 快速找到要做的事
 
 - 在[任务中心和我的任务](member-task-authoring.md)按日期筛选，或从已完成任务派发测试工单。
 - [查看节假日、登记和撤销团队休假](calendar-and-leave.md)。
 - [按本人账号授权插件和查找平台操作](plugin-frontend-actions.md)。
-- [本轮验证记录](parallel/verification-member-ux.md)。
+- [成员与任务操作验收记录](parallel/verification-member-ux.md)和[当前页面截图及演示范围](screenshots.md)。
 - 日常工作可先读[六页操作图解（Word）](DevFlow-日常工作与自动接力指南-v1.1.5.docx)和[桌面版安装与常见问题](desktop.md)。
 - 在智能体里办事请看[插件接入](agent-plugins.md)、[一次授权与逐步确认的实测](parallel/codex-native.md)。
 - 主管可看[虚拟办公室使用说明](office-floor.md)和[权限与离职交接](parallel/offboarding.md)。
@@ -23,11 +33,11 @@
 
 - [DevFlow 产品设计文档](devflow-product-design.md)区分已有能力、在研实现与目标体验，列出 20 项功能及智能体接入规则。
 - [分阶段开发与验收计划](superpowers/plans/2026-12-16-devflow-product-roadmap.md)列出阶段依赖、工作包、回退方式和四类客户端验收单。规划项不代表已发布。
-- [虚拟办公室动画原型](prototypes/virtual-team.html)用合成事件演示多任务排队、送件后接下一单、队列清空后摸鱼和新单唤醒。
+- [早期虚拟办公室动画原型](prototypes/virtual-team.html)用合成事件演示多任务排队、送件后接下一单、队列清空后摸鱼和新单唤醒。
 
 ## 从日常工作开始
 
-- [虚拟办公室与工位分布](office-floor.md)说明账号归座、部门筛选、布局切换和缩放操作。
+- [虚拟办公室与工位分布](office-floor.md)说明账号归座、部门筛选、交接回放和部署城市设置。[查看本次验证范围](parallel/recheck19.md#2026-12-23-工位与场景复核)。
 
 | 想做的事 | 阅读入口 |
 | --- | --- |

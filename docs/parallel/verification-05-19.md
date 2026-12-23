@@ -1,6 +1,6 @@
 # 执行、办公室与编排核对记录
 
-> 本页图片保留验收时的界面和数据。查看当前版本请打开[新版界面导览](../screenshots.md)或[虚拟办公室分布图](../assets/ui/office-scene-68ede97159.png)。
+> 本页图片保留验收时的界面和数据。查看当前版本请打开[新版界面导览](../screenshots.md)或[虚拟办公室分布图](../assets/ui/office-scene-953b7e1fdf.webp)。
 
 按[产品设计](../devflow-product-design.md)第 3～4 节、[总控任务](session-00.md)与[执行任务](session-05.md)核对。原有实现依据见[执行与交接契约](contract-05.md)及[上一轮复核](recheck05.md)。
 

@@ -237,6 +237,8 @@ prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upl
 
 ## 2026-12-16 办公室与扩展工具联调
 
+网页的[虚拟办公室](office-floor.md)可汇总当前可见范围。插件需要按授权项目查询，在文本宿主中可直接说明任务号、阻塞原因和下一位接手人。墙钟、角色外观、手部动作和天气没有对应的任务写操作。
+
 `get_team_flow(project_id, task_id?)` 返回单一授权项目的工位、当前与其他并行任务、队列、等待、待认领、交接、节点、依赖、决策和快照游标。用节点的 run_id 和 id 调用 `get_node_activity(project_id, run_id, node_id)` 查步骤、会话、交付版本和下游。两者均只读，发现和执行都要求 tasks:manage 与 tasks:read，并再次核对项目、任务类型和本人权限。普通插件使用 get_workbench 查看本人工作，勿为查看工位扩大管理授权。Web 入口 `/office` 对应 `GET /api/v1/team-flow`，依登录用户权限过滤，个人租约摘要仅本人可见。页面每五秒刷新，租约不能证明会话活跃。历史记录没有执行器上报时不补造。
 
 扩展注册与联调见[工具契约](parallel/contract-01.md)、[客户端矩阵](parallel/client-matrix.md)与[执行约定](parallel/contract-05.md)。以实际凭证的 tools/list 为准。合成数据通过协议测试不代表真实宿主、设备或跨端执行验收通过。
