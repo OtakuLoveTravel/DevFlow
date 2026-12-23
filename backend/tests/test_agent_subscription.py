@@ -23,6 +23,9 @@ def test_public_manifest_and_bundle_deploy_without_personal_secrets(monkeypatch)
     manifest=response.json()
     assert manifest['mcp_url']=='https://tasks.example.org/mcp'
     assert manifest['clients']=={'codex':'heartbeat','claude':'local_supervisor','codebuddy':'local_supervisor'}
+    assert manifest['setup_fields']==['account_name','personal_agent_key']
+    assert manifest['schedule']['workspace']=='personal_task_directory'
+    assert manifest['schedule']['max_parallel_code']==1
     assert manifest['schedule']['status']=='ACTIVE'
     assert manifest['schedule']['scan_interval_seconds']==1800
     skill=c.get('/agent-subscription/SKILL.md');assert skill.status_code==200
@@ -31,6 +34,7 @@ def test_public_manifest_and_bundle_deploy_without_personal_secrets(monkeypatch)
     assert hashlib.sha256(bundle.content).hexdigest()==manifest['bundle_sha256']
     names=zipfile.ZipFile(io.BytesIO(bundle.content)).namelist()
     assert 'devflow-subscription/runtime/backend/src/task_center/agent_runner/cli_dispatch.py' in names
+    assert 'devflow-subscription/runtime/backend/src/task_center/agent_runner/projects.py' in names
     assert 'devflow-subscription/SKILL.md' in names
     assert 'devflow-subscription/runtime/scripts/codex_runner.py' in names
     assert 'devflow-subscription/runtime/scripts/devflow_worker.py' in names
@@ -50,10 +54,10 @@ def test_v1_subscription_still_works_without_workbench_or_review_fields(monkeypa
     v1 = client.get('/agent-subscription').json()
     assert v1['schema_version'] == 1
     assert v1['profile_url'] == base + '/api/v1/agent-subscription/profile'
-    assert v1['setup_fields'] == ['account_name', 'personal_agent_key', 'local_project_mapping']
+    assert v1['setup_fields'] == ['account_name', 'personal_agent_key']
     plan = v1['schedule']
     assert plan['worker_protocol'] == 'local-files-v1'
-    assert plan['rework'] == 'original_thread'
+    assert plan['rework'] == 'original_or_new_project_thread'
     assert plan['single_controller_thread'] and plan['supervise_interval_seconds'] == 60
     assert v1['task_policy']['human_ai_confirmation_required'] is True
     assert v1['plugin_subscription']['manifest_url'] == base + '/agent-subscription/v2/manifest.json'

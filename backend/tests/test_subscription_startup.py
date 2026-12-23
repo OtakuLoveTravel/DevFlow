@@ -30,7 +30,7 @@ def installed(tmp_path,monkeypatch):
 
 
 @pytest.mark.skipif(os.name=='nt',reason='POSIX test venv symlink')
-def test_offline_check_requires_repo_schedule_and_actual_fresh_scan(installed,tmp_path,monkeypatch):
+def test_offline_check_defers_git_to_claim_but_requires_schedule_and_fresh_scan(installed,tmp_path,monkeypatch):
     root,setup=installed
     m=module()
     key,manifest,profile=resources(tmp_path)
@@ -48,9 +48,9 @@ def test_offline_check_requires_repo_schedule_and_actual_fresh_scan(installed,tm
     python.symlink_to(sys.executable)
     monkeypatch.setenv('PYTHONPATH',os.pathsep.join(site.getsitepackages()))
     (tmp_path/'devflow-task-worker').symlink_to(root/'worker-skill',target_is_directory=True)
-    assert setup.check(root)=='WORKSPACE_NOT_REPO_ROOT'
+    assert setup.check(root)=='SCHEDULE_MISSING'
     subprocess.run(['git','init','-b','master',str(repo)],check=True)
-    assert setup.check(root)=='GIT_REMOTE_MISSING'
+    assert setup.check(root)=='SCHEDULE_MISSING'
     subprocess.run(['git','-C',str(repo),'remote','add','origin','git@git.example:project.git'],check=True)
     assert setup.check(root)=='SCHEDULE_MISSING'
     descriptor=m.schedule_descriptor(config,path,root)
@@ -66,6 +66,10 @@ def test_offline_check_requires_repo_schedule_and_actual_fresh_scan(installed,tm
     m.private_json(personal/'supervisor-health.json',dict(ok=True,checked_at=time.time()))
     assert setup.check(root)=='SCAN_PENDING'
     state=Path(config['state_dir'])/'state.json'
+    state.write_text(json.dumps(dict(schema=1,jobs={},last_scan_at=time.time(),observed={'pending_projects':1})))
+    assert setup.check(root)=='PROJECT_IMPORT_PENDING'
+    state.write_text(json.dumps(dict(schema=1,jobs={'task':{'state':'dispatching'}},last_scan_at=time.time(),observed={})))
+    assert setup.check(root)=='SESSION_BINDING_PENDING'
     for age,code in [(2200,'SCAN_STALE'),(2,'STARTUP_OK')]:
         state.write_text(json.dumps(dict(schema=1,jobs={},last_scan_at=time.time()-age,observed={'issues':[]})))
         assert setup.check(root)==code

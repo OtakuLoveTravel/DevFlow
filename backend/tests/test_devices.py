@@ -269,7 +269,10 @@ async def test_device_discovery_real_mcp_and_web_roundtrip(mcp_db, setup_runner)
                 assert dispatch_info['available'] and dispatch_info['run_request_id'] == req['id']
                 await runner.preflight_failure(page['items'][0],'GIT_BRANCH_MISMATCH')
                 info = web.get('/api/v1/devices').json()['requests'][0]
-                assert info['status'] == 'failed' and 'GIT_BRANCH_MISMATCH' in info['reason']
+                assert info['status'] == 'pending' and 'GIT_BRANCH_MISMATCH' in info['reason']
+                assert info['expires_at'] == req['expires_at']
+                next_page = await platform.call('list_my_tasks',{})
+                assert next_page['items'][0]['dispatch']==dispatch_info
                 assert web.post(f"/api/v1/run-requests/{req['id']}/cancel").json()['status'] == 'cancelled'
 
 
@@ -293,3 +296,39 @@ def test_device_migration_upgrade_and_rollback(tmp_path):
     command.downgrade(cfg,'0027')
     assert set(inspect(engine).get_table_names()) == before
     engine.dispose()
+
+
+def test_revoked_or_expired_devices_are_hidden_without_hiding_offline_devices(mcp_db):
+    from task_center.entrypoints.mcp.models import AgentCredential
+    ctx = mcp_db
+    expired = register(ctx['token'])
+    disconnected = register(client(ctx))
+    offline = register(client(ctx))
+    action(ctx, disconnected, 'disconnect')
+    with ctx['factory']() as db:
+        db.get(AgentCredential, expired['credential_id']).expires_at = timestamp(-10)
+        db.get(Device, offline['id']).last_seen_at = timestamp(-300)
+        db.commit()
+        visible = devices(db,ctx['alice'])['devices']
+        assert [row['id'] for row in visible] == [offline['id']]
+        assert not visible[0]['online']
+        assert db.get(Device, disconnected['id']) is not None
+
+
+@pytest.mark.parametrize('redirect',[False,True])
+def test_temporary_preflight_retries_only_on_original_device_until_redirect(mcp_db, redirect):
+    ctx=mcp_db
+    task=published_task(ctx)
+    token, other, plugin=ctx['token'], client(ctx), client(ctx,dispatcher=True)
+    first, second=register(token), register(other)
+    args={'task_id':task['id'],'expected_version':task['version']}
+    request=call(plugin,'request_run',**args,device_id=first['id'])
+    pending=call(token,'report_preflight',task_id=task['id'],run_request_id=request['id'],
+                 device_key=KEY,reason='WORKSPACE_DIRTY',retryable=True)
+    assert pending['status']=='pending' and pending['expires_at']==request['expires_at']
+    check_error('RUN_RESERVED',call,other,'claim_task',**args,device_key=KEY,run_request_id=request['id'])
+    if redirect:
+        new=call(plugin,'request_run',**args,device_id=second['id'])
+        check_error('RUN_RESERVED',call,token,'claim_task',**args,device_key=KEY,run_request_id=request['id'])
+        token, request=other,new
+    assert call(token,'claim_task',**args,device_key=KEY,run_request_id=request['id'])['lease_id']

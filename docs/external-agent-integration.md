@@ -66,7 +66,7 @@ MCP 凭证与本地代码执行权限分别管理：拥有任务权限不等于�
 
 ## 4. 接入准备与配置
 
-1. 在平台「系统设置 → 在线 MCP」创建独立 Agent 凭证，绑定代表成员、允许项目和任务类型。为不同执行器分别创建凭证，便于审计和吊销。
+1. 在平台「系统设置 → 订阅凭证」创建独立 Agent 凭证，绑定代表成员、允许项目和任务类型。为不同执行器分别创建凭证，便于审计和吊销。
 2. 至少配置 `tasks:read`、`tasks:claim`、`tasks:write`、`results:submit`；按需增加 `files:read`、`files:write`。创建草稿才需要 `tasks:create`。
 3. 使用 Streamable HTTP 连接 `https://<平台域名>/mcp`，通过 `Authorization: Bearer <令牌>` 鉴权。调用前完成 SDK 初始化和工具发现，不能将工具参数直接作为 REST 请求发送到 `/mcp`。
 4. 在执行机安装并完成所选 CLI 登录，确认非交互执行、会话恢复、项目目录权限和所需依赖可用。

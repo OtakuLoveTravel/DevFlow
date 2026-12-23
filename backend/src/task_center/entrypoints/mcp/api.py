@@ -18,7 +18,7 @@ from task_center.models import AuditEvent, File
 from task_center.services import TaskService
 from .models import AgentCredential, AgentUpload, TaskLease
 from .server import bearer
-from .service import authorized_file, authenticate, credential_public, ensure_scope, human_credential_actor, issue_credential, scoped_task, utc, valid_lease, update_credential_scopes
+from .service import authorized_file, authenticate, credential_expired, credential_public, ensure_scope, human_credential_actor, issue_credential, scoped_task, utc, valid_lease, update_credential_scopes
 
 from task_center.feature09 import router as workspace_change_router
 from task_center.native_approval import router as native_approval_router
@@ -33,11 +33,11 @@ router.include_router(native_approval_router)
 @router.get('/agent-credentials')
 def list_credentials(db=Depends(get_db), actor=Depends(get_principal)):
     actor=human_credential_actor(db,actor,allow_viewer=True)
-    query = select(AgentCredential)
+    query = select(AgentCredential).where(AgentCredential.active.is_(True))
     if actor.role != 'admin':
         query = query.where(AgentCredential.user_id == actor.id)
     return [credential_public(row) for row in db.scalars(query).all()
-            if actor.role!='viewer' or row.scopes==[PLATFORM_SCOPE]]
+            if not credential_expired(row) and (actor.role!='viewer' or row.scopes==[PLATFORM_SCOPE])]
 
 
 @router.post('/agent-credentials')

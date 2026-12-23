@@ -132,7 +132,7 @@ describe('管理页面的时间排序',()=>{
  })
  it('设置中的凭证按到期时间排序，永久有效的凭证双向排在末尾',async()=>{
   const {state,app}=await mount(SettingsPanel)
-  state.credentials=[{id:'forever',permanent:true,expires_at:null},{id:'early',expires_at:'2026-12-04'},{id:'late',expires_at:'2026-12-18'}]
+  state.credentials=[{id:'forever',permanent:true,expires_at:null},{id:'early',expires_at:'2099-12-04'},{id:'late',expires_at:'2099-12-18'}]
   state.onCredentialSortChange({prop:'expires_at',order:'ascending'})
   expect(ids(state.credentialRows)).toEqual(['early','late','forever'])
   state.onCredentialSortChange({prop:'expires_at',order:'descending'})

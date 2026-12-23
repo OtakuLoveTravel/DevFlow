@@ -14,7 +14,8 @@ from test_agent_runner import setup_runner, run, commit
 from test_worker_handoff import handoff, outcome
 
 
-def test_rework_reuses_thread_and_rejects_missing_response(handoff):
+@pytest.mark.parametrize('separate_response',[True,False])
+def test_rework_reuses_thread_and_accepts_one_verified_summary(handoff,separate_response):
     r,p,repo,clock,old_root=handoff
     outcome(old_root,commit(repo))
     assert run(r.scan())['submitted']
@@ -22,11 +23,6 @@ def test_rework_reuses_thread_and_rejects_missing_response(handoff):
     p.task.update(status='in_progress',returned_for_changes=True,execution_lease=None,
                   latest_delivery={'id':'d1','version':1,'summary':'上次已完成导出',
                                    'reviews':[{'id':'r1','result':'reject','reason':'补齐日期筛选'}]})
-    before=len(p.calls)
-    deferred=run(r.scan(allow_rework=False))
-    assert deferred['deferred_rework']==['t1'] and not deferred['dispatches']
-    assert not any(n=='claim_task' for n,_ in p.calls[before:])
-    assert r.state['jobs']['t1']['state']=='pending_review'
     dispatch=run(r.scan(allow_rework=True))['dispatches'][0]
     assert dispatch['action']=='resume' and dispatch['thread_id']=='thread'
     assert '补齐日期筛选' in dispatch['prompt'] and '上次已完成导出' in dispatch['prompt']
@@ -39,9 +35,9 @@ def test_rework_reuses_thread_and_rejects_missing_response(handoff):
     result=subprocess.check_output([sys.executable,str(script)],cwd=repo,env={**os.environ,'DEVFLOW_WORKER_ID':'thread'})
     assert json.loads(result)['assignment']['run_id']==root.name
     sha=commit(repo,'补齐日期')
-    outcome(root,sha)
-    assert run(r.scan())['issues'][0]['code']=='REWORK_RESPONSE_REQUIRED'
-    outcome(root,sha,rework_response='已补齐日期筛选并验证边界日期')
+    response='已补齐日期筛选并验证边界日期'
+    outcome(root,sha,verification_rounds=[dict(command='pytest',exit_code=0,result='1 passed')],
+            test_evidence='',**(dict(rework_response=response) if separate_response else dict(summary=response)))
     assert run(r.scan())['submitted']
     assert '已补齐日期筛选' in [args for name,args in p.calls if name=='submit_result'][-1]['summary']
 
@@ -55,10 +51,17 @@ def test_missing_original_never_opens_replacement(setup_runner):
     assert not any(n=='claim_task' for n,_ in p.calls)
 
 
-def test_documents_share_repo_and_upload_separate_files(setup_runner):
+@pytest.mark.parametrize('plain_folder',[True,False])
+def test_documents_share_repo_and_upload_separate_files(setup_runner,plain_folder):
     r,p,repo,clock=setup_runner
     (repo/'.git/info/exclude').write_text('.agent-tmp/\n')
     head=commit(repo,'文档基线')
+    original_repo=repo
+    if plain_folder:
+        repo=original_repo.parent/'普通目录'
+        repo.mkdir()
+        r.config['projects']['p1']['directory']=str(repo)
+        p.task['execution_context']=dict(local_directory=str(repo),customer_id='customer')
     r.config['worker_handoff']=True
     tasks={f't{i}':dict(copy.deepcopy(p.task),type='document',id=f't{i}') for i in range(1,8)}
     original=p.call
@@ -94,11 +97,12 @@ def test_documents_share_repo_and_upload_separate_files(setup_runner):
     outcome(root,'',artifact_paths=[name],document_artifacts=[dict(record,sha256='0'*64)])
     assert run(r.scan())['issues'][0]['code']=='DOCUMENT_ARTIFACT_INVALID'
     assert not any(n=='prepare_upload' for n,_ in p.calls)
-    outcome(root,'',artifact_paths=[name],document_artifacts=[record])
+    outcome(root,'',artifact_paths=[name],**({} if plain_folder else dict(document_artifacts=[record])))
     assert run(r.scan())['submitted']
     report=next(a for n,a in p.calls if n=='submit_result')
     assert report['file_ids']==['file1'] and '本地提交' not in report['summary']
-    assert subprocess.check_output(['git','rev-parse','HEAD'],cwd=repo,text=True).strip()==head
+    assert record['sha256'] in report['summary']
+    assert subprocess.check_output(['git','rev-parse','HEAD'],cwd=original_repo,text=True).strip()==head
 
 
 from test_mcp import mcp_db, published_task
@@ -268,9 +272,8 @@ def test_recovered_rework_uses_history_for_same_rejected_delivery(handoff):
     for field,value in [('version',3),('id','other'),('created_by','another')]:
         old=p.task['latest_delivery'][field]
         p.task['latest_delivery'][field]=value
-        assert run(r.scan())['issues'][0]['code']=='REWORK_ORIGINAL_SESSION_REQUIRED'
+        assert r.archived_binding(p.task) is None
         p.task['latest_delivery'][field]=old
-    assert run(r.scan(allow_rework=False))['deferred_rework']==['t1']
     p.task['type']='document'
     dispatch=run(r.scan())['dispatches'][0]
     assert dispatch['action']=='resume' and dispatch['thread_id']=='thread'
@@ -358,7 +361,33 @@ def test_claim_order_across_pages_before_slot_limit(setup_runner,authorized):
     assert not result['issues']
     returns=['return-high','return-low']
     standard=['urgent','earlier','later','undated','normal','low']
-    expected=(returns+standard)[:6] if authorized else standard
+    expected=(returns+standard)[:6]
     assert [d['task_id'] for d in result['dispatches']]==expected
     assert [a['task_id'] for n,a in p.calls if n=='claim_task']==expected
-    assert result.get('deferred_rework',[])==([] if authorized else returns)
+    for item in result['dispatches'][:2]:
+        assert item['action']==('resume' if authorized else 'create')
+        assert ('thread_id' in item)==authorized and '补充说明' in item['prompt']
+    assert not result.get('deferred_rework')
+
+
+def test_rework_restores_original_binding_after_replayed_claim_rejected(handoff):
+    from task_center.agent_runner.client import PlatformError
+    from task_center.agent_runner.runner import Runner
+    runner,p,repo,_,root=handoff
+    outcome(root,commit(repo))
+    assert run(runner.scan())['submitted']
+    p.task.update(status='in_progress',execution_lease=None,returned_for_changes=True,
+                  latest_delivery={'id':'d1','version':1,'reviews':[{'result':'reject','reason':'补充说明'}]})
+    p.timeout=True
+    assert not run(runner.scan())['dispatches']
+    runner=Runner(runner.config,p,now=runner.now)
+    original=p.call
+    async def reject(name,args):
+        if name=='claim_task':
+            raise PlatformError('VERSION_CONFLICT')
+        return await original(name,args)
+    p.call=reject
+    run(runner.supervise())
+    assert runner.state['jobs']['t1']['delivery_id']=='d1'
+    p.call=original
+    assert run(runner.scan())['dispatches'][0]['thread_id']=='thread'

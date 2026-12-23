@@ -71,12 +71,14 @@ def public_device(device, credential):
                 online=not revoked and device.last_seen_at > timestamp(-ONLINE_SECONDS))
 
 
-def public_request(row, task=None):
+def public_request(row, task=None, *, disconnected=False):
     status, reason = row.status, row.reason
     if status == 'pending' and task and task.version != row.expected_version:
         status, reason = 'failed', '任务版本已变化，请重新核对后派单。'
     if status == 'pending' and row.expires_at <= now():
         status, reason = 'expired', '等待设备超时，请重新派单或取消定向。'
+    if status == 'pending' and disconnected:
+        status, reason = 'failed', '设备凭证已失效，请重新指定设备或取消指定。'
     return dict(id=row.id, task_id=row.task_id, device_id=row.device_id, status=status, reason=reason,
                 expected_version=row.expected_version, expires_at=row.expires_at, created_at=row.created_at)
 
@@ -99,12 +101,23 @@ def device_for(db, credential):
     return db.scalar(select(Device).where(Device.credential_id == credential.id))
 
 
+def disconnected_device(db, ident):
+    device = db.get(Device, ident)
+    key = db.get(AgentCredential, device.credential_id) if device else None
+    return not key or public_device(device, key)['revoked']
+
+
 def check_device(device, credential):
     info = public_device(device, credential)
     if info['paused'] or not info['enabled'] or 'execute' not in info['capabilities']:
         raise AppError('DEVICE_DISABLED', '设备已暂停、未开启执行或缺少执行权限', 409)
     if not info['online']:
         raise AppError('DEVICE_OFFLINE', '设备离线，请等待心跳恢复', 409)
+
+
+def check_subscription_task(credential, task):
+    if (task.type == 'document' or task.require_file) and 'files:write' not in credential.scopes:
+        raise AppError('FORBIDDEN', '此设备的订阅凭证不能上传产出', 403)
 
 
 def authorized_task(db, actor, credential, task_id):
@@ -133,6 +146,7 @@ def create_request(db, actor, args):
             raise AppError('IDEMPOTENCY_KEY_REUSED', '请求编号已用于其他派单', 409)
         return public_request(old, task)
     check_device(device, credential)
+    check_subscription_task(credential, task)
     from task_center.codex_relay import guard_other_claims
     guard_other_claims(db, task)
     if version != task.version:
@@ -146,7 +160,8 @@ def create_request(db, actor, args):
     if previous:
         from task_center.entrypoints.mcp.service import task_executor
         if task_executor(db, task, previous.user_id) and (
-                previous.user_id != actor.id or public_request(previous, task)['status'] == 'pending'):
+                previous.user_id != actor.id or (not previous.reason and public_request(previous, task)['status'] == 'pending'
+                                                and not disconnected_device(db, previous.device_id))):
             raise AppError('RUN_RESERVED', '已有执行请求，请先取消或等待设备领取', 409)
         previous.status = 'cancelled'
         db.flush()
@@ -225,6 +240,7 @@ def guard_claim(db, credential, task, args):
     row = reservation(db, task.id)
     if device:
         check_device(device, credential)
+        check_subscription_task(credential, task)
         if device.key_hash != key_hash(args.get('device_key')):
             raise AppError('DEVICE_CONFLICT', '设备身份不匹配', 409)
         authorized_task(db, db.get(User, credential.user_id), credential, task.id)
@@ -232,6 +248,11 @@ def guard_claim(db, credential, task, args):
         row.status = 'cancelled'  # A reassigned task must not be stranded behind the former executor.
         row = None
     if not row:
+        if args.get('resume_lease_id') and device and args.get('run_request_id'):
+            previous = db.get(RunRequest, args['run_request_id'])
+            if (previous and previous.task_id == task.id and previous.status == 'claimed'
+                    and previous.device_id == device.id and previous.user_id == credential.user_id):
+                return
         if args.get('run_request_id') or (device and device.mode == 'directed'):
             raise AppError('RUN_REQUIRED', '指定请求已失效或设备只接收定向执行', 409)
         return
@@ -241,6 +262,7 @@ def guard_claim(db, credential, task, args):
         raise AppError('RUN_RESERVED', '任务已被定向或请求已过期，请重新确认', 409)
     # The caller holds the same BEGIN IMMEDIATE as claim_task. Any later rejection rolls this back.
     row.status = 'claimed'
+    row.reason = ''
 
 
 def dispatch_info(db, credential, task):
@@ -274,6 +296,8 @@ def _availability(db, device, task, row):
 def list_devices(db, actor, credential=None):
     pairs = db.execute(select(Device, AgentCredential).join(AgentCredential)
                        .where(AgentCredential.user_id == actor.id)).all()
+    connected = [info for device, key in pairs if not (info := public_device(device,key))['revoked']]
+    device_ids = {item['id'] for item in connected}
     requests = db.scalars(select(RunRequest).where(RunRequest.user_id == actor.id)
                           .order_by(RunRequest.created_at.desc()))
     visible = []
@@ -285,8 +309,8 @@ def list_devices(db, actor, credential=None):
                 or not ai_execution_ready(task, actor.id))):
             continue
         if row.status in {'pending','failed'} or len(visible) < 50:
-            visible.append(public_request(row, task))
-    return {'devices':[public_device(d,c) for d,c in pairs], 'requests':visible}
+            visible.append(public_request(row, task, disconnected=row.device_id not in device_ids))
+    return {'devices':connected, 'requests':visible}
 
 
 def tool(db, actor, credential, name, args):
@@ -305,9 +329,12 @@ def tool(db, actor, credential, name, args):
     if (not row or not device or row.device_id != device.id or row.id != args['run_request_id']
             or device.key_hash != key_hash(args['device_key']) or public_request(row)['status'] != 'pending'):
         raise AppError('RUN_NOT_FOUND', '执行请求已失效', 409)
-    row.status = 'failed'
+    # 可恢复的本机问题只保留原定向和原到期时间，其他设备仍不能接手。
+    retry = args.get('retryable') is True
+    if not retry:
+        row.status = 'failed'
     row.reason = args['reason']
-    audit(db, actor, 'preflight_failed', device.id, row.id)
+    audit(db, actor, 'preflight_retry' if retry else 'preflight_failed', device.id, row.id)
     return public_request(row)
 
 
@@ -378,14 +405,19 @@ def workbench_dispatch_options(db, credential, actor, page, stages):
     reserved = {r.task_id:r for r in db.scalars(select(RunRequest).where(
         RunRequest.task_id.in_(ids), RunRequest.status.in_(['pending','failed'])))}
     available = []
+    disconnected = set()
     user = db.get(User,actor.id)
     for device, key in db.execute(select(Device, AgentCredential).join(AgentCredential)
                                   .where(AgentCredential.user_id == actor.id)):
+        if public_device(device, key)['revoked']:
+            disconnected.add(device.id)
+            continue
         try:
             check_device(device, key)
         except AppError:
             continue
-        available.append((device.id, _credential_projects(db,key,user), key.task_types))
+        projects = _credential_projects(db,key,user)
+        available.append((device.id, projects, key.task_types, 'files:write' in key.scopes))
     result = {}
     for row, phase in page:
         ident = row['id']
@@ -396,13 +428,15 @@ def workbench_dispatch_options(db, credential, actor, page, stages):
             if held.user_id != actor.id:
                 continue
             actions.append('cancel_run')
-            if held.status == 'pending' and held.expected_version == row['version'] and held.expires_at > now():
+            if (held.device_id not in disconnected and held.status == 'pending' and not held.reason
+                    and held.expected_version == row['version'] and held.expires_at > now()):
                 continue
         if (row['status'] not in ('todo','in_progress') or not row['agent_executable']
                 or row['blocked_reason'] or phase == 'peer' or stages[ident].get('handoff_state') or stages[ident]['lease_expires_at']):
             continue
-        devices.extend(device for device, projects, kinds in available if row['project_id'] in projects
-                       and (not kinds or row['type'] in kinds))
+        devices.extend(device for device, projects, kinds, upload in available if row['project_id'] in projects
+                       and (not kinds or row['type'] in kinds)
+                       and (upload or not (row.get('require_file') or row['type']=='document')))
         if devices:
             actions.append('request_run')
     return result

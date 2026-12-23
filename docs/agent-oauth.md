@@ -56,7 +56,7 @@ server {
 2. 客户端安全生成独立的随机 `state` 和 PKCE `code_verifier`，长度 43 至 128 个 URL 安全字符。将验证串的 SHA-256 字节摘要编码为无填充 Base64URL，作为 `code_challenge`。浏览器 GET `/oauth/authorize`，携带 `response_type=code`、`client_id`、`redirect_uri`、`state`、`resource=https://tasks.example.test/mcp`、`code_challenge_method=S256`、`code_challenge`，按需携带空格分隔的 `scope`。须标准 URL 编码。
 3. 未登录时在新标签页打开平台登录，回到授权页刷新。核对账号、客户端 ID、回调地址和权限，手动选择项目并同意或拒绝。页面使用本人 Cookie 和 CSRF 令牌提交。拒绝时回调带 `error=access_denied`。非法请求、未登记的回调或授权失效时就地报错。
 4. 客户端验证回调 `state`。以表单编码 POST `/oauth/token`，携带 `grant_type=authorization_code`、`client_id`、`redirect_uri`、`resource`、`code` 和 `code_verifier`。服务端复核会话、项目授权、资源、回调和 PKCE。返回的 `access_token` 仅在 `Authorization: Bearer` 头使用，不能作为本机插件的个人 Key，也不能用于下载、上传或读取个人目录。
-5. 客户端断开时通过表单 POST `/oauth/revoke`，提交 `client_id` 和 `token`。用户也可在「在线 MCP」吊销对应的 OAuth 凭证。不能将它轮换为永久凭证或额外增加权限。若临时关闭授权，清空客户端配置并重启。重新启用前对未到期且不再需要的令牌逐个吊销。
+5. 客户端断开时通过表单 POST `/oauth/revoke`，提交 `client_id` 和 `token`。用户也可在「订阅凭证」吊销对应的 OAuth 凭证。不能将它轮换为永久凭证或额外增加权限。若临时关闭授权，清空客户端配置并重启。重新启用前对未到期且不再需要的令牌逐个吊销。
 
 ## 验证与回退
 

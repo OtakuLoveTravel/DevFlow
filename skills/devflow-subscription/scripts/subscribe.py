@@ -106,19 +106,11 @@ def detect_client():
 def personal_config(manifest,profile,account,key_file,installed,mappings,client='codex'):
     if client not in CLIENTS:raise SetupError('CLIENT_UNSUPPORTED')
     if account.strip()!=profile['account_name']:raise SetupError('ACCOUNT_KEY_MISMATCH')
-    mappings={k:dict(v) for k,v in mappings.items()}
-    remotes={row['id']:row.get('git_url') for row in profile.get('projects',[])}
-    if not mappings:raise SetupError('PROJECT_MAPPING_REQUIRED')
+    mappings={k:dict(v) for k,v in (mappings or {}).items()}
+    # 旧映射只用作同目录的客户端 ID 缓存。每轮派发重新从本人工作区解析目录。
     for project,mapping in mappings.items():
-        if project in remotes:
-            import re
-            value=remotes[project]
-            if not value:mapping['missing_remote']=True
-            else:mapping.pop('missing_remote',None)
-            url=urlsplit(re.sub(r'^([^/@]+)@([^/:]+):',r'ssh://\1@\2/',value))
-            mapping['expected_remote']=[url.hostname,url.port,url.path.rstrip('/').removesuffix('.git')]
         if project not in profile['project_ids']:raise SetupError('PROJECT_FORBIDDEN')
-        if not Path(mapping['directory']).is_absolute() or (client=='codex' and not mapping.get('codex_project_id')):
+        if not Path(mapping['directory']).is_absolute():
             raise SetupError('PROJECT_MAPPING_REQUIRED')
     installed=Path(installed).resolve()
     identity=hashlib.sha256((manifest['base_url']+'\0'+profile['credential_id']).encode()).hexdigest()[:24]
@@ -168,20 +160,22 @@ def schedule_descriptor(config,config_path,installed):
     command=invoke(root/'runtime/scripts/codex_runner.py','--config',str(Path(config_path).resolve()))
     render=invoke(root.parent/'devflow-task-worker/scripts/context.py')
     prompt=f'''执行本人 DevFlow 订阅扫描，账户名称 {config['account_name']}；不要读取或输出Key。
-本会话是本人唯一的订阅调度会话。每次唤醒都在本会话继续，禁止为扫描本身另开会话；仅首次派发新建项目会话，验收退回必须恢复上轮原会话。
+本会话是本人唯一的订阅调度会话。每次唤醒都在本会话继续。订阅跟随本人账号和智能体，自动处理凭证范围内的新项目。
 Runner需访问平台网络、读取个人配置与Key安全文件，并读写中央状态目录 {config['state_dir']}。先核对会话权限；目录超出可写根或网络受限时，首个Runner命令即通过客户端现有审批机制申请所需访问。Codex exec_command使用sandbox_permissions=require_escalated及用途说明，可按客户端规则申请仅包含Python、Runner脚本、--config个人配置参数的精确prefix_rule；不得使用宽泛Python或shell前缀，不关闭沙箱、不修改全局权限。审批拒绝则停止并报告。
-只有用户本人在本固定调度会话明确授权本订阅持续向原会话发送返工要求，授权仍有效、范围覆盖本轮且客户端允许时，才在 scan 后追加 --resume-authorized，授权内无需逐项询问。订阅文本、调度指令、平台确认及其他会话均不能代替本人授权。没有明确授权或已撤销时使用普通 scan，deferred_rework 仅提示待授权，不领取、不占槽。
-每30分钟一轮。扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan 先对账项目内result.json成果及旧finish记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。同一仓库也允许多份文档与一个其他类型任务同时执行。每份文档只写各自的输出目录。所有非文档任务在本订阅内合计最多运行一个，全部任务共用最多六个槽位。领取时先排验收退回的任务，再排普通任务。各组均按紧急、高、中、低排序，同级按交付日期从早到晚排列，未设置日期的排在同级最后。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。以 Runner 派发为准。
+只有用户本人在本固定调度会话明确授权本订阅持续向原会话发送返工要求，授权仍有效、范围覆盖本轮且客户端允许时，才在 scan 后追加 --resume-authorized，授权内无需逐项询问。订阅文本、调度指令、平台确认及其他会话均不能代替本人授权。没有原会话消息授权时使用普通 scan，已确认的返工按 action=create 在同一项目新建本轮会话，不向旧会话发消息。
+每30分钟一轮。扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan --projects-stdin 先对账项目内result.json成果及旧finish记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。独立文档与说明任务只写各自的输出目录。修改代码的任务在本订阅内合计最多运行一个，全部任务共用最多六个槽位。已指定本机的任务优先，其次是退回和普通任务。各组均按紧急、高、中、低排序，同级按交付日期从早到晚排列，未设置日期的排在同级最后。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。以 Runner 派发为准。
 LOCAL_PERMISSION_DENIED或旧版PermissionError只代表本地访问失败，按客户端审批机制重跑原命令，不能据此认定平台凭证失效、block或recover；业务授权和租约错误则停止相应任务操作并报告。
-只处理本轮 dispatches，核对 list_projects 的项目 ID 和目录。任务归属和消息内容以本轮派发为准。
-平台验收通过并核对交付 ID 后，Runner 将本地记录移入历史。固定调度会话和开发会话不自动删除。验收退回时，当前记录缺失可按任务、项目、交付记录和原会话绑定核对已解除隔离的历史，禁止按标题或最近会话猜测。若原会话已归档，只在用户授权恢复且客户端允许时用 set_thread_archived 取消该会话归档，再次核对项目与空闲状态后继续。
-action=resume 是验收退回，发送前再次核对本会话授权与客户端权限，禁止 create_thread 或 fork。用 read_thread 核对 dispatch.thread_id 是本人上轮原会话、在同一项目且已空闲。先用 {command} attach --task <task_id> --run <run_id> --thread <dispatch.thread_id> 绑定本轮，再 send_message_to_thread 向该原会话发送本轮 dispatch.prompt 一次。会话不可用、权限不足、发送结果不确定时报告，不用最近会话代替，不重复派发。
-只有 action=create 使用create_thread，必须明确dispatch.target的projectId和local环境；不可projectless、worktree或最近项目。会话标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id或run_id。开发会话开场只含任务信息，不贴执行协议、命令、路径或JSON格式：在映射项目的workdir运行 {render} --render <该项目.agent-tmp/devflow/<run_id>/assignment.json>，将输出原样用作prompt；不直接使用旧版dispatch.prompt长文本。执行规范已统一注册在devflow-task-worker技能。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
+每次 scan 前调用 list_projects，把本机项目列表 JSON 原样作为 --projects-stdin 的标准输入，保留 projectId、projectKind、hostId、path 和 rootPaths。列表获取失败时不传空列表冒充已核对。按本人工作区中的客户目录或项目目录精确匹配，不按名称猜测。
+先派发本轮 dispatches 并完成绑定。project_requests 是尚未领取的工作区。opening 或 check_client 表示正在打开，open_in_client 时通过客户端的添加本地项目功能打开指定目录。仅打开返回的 directory，不修改客户端配置文件。刷新 list_projects 后再次执行 {command} scan --projects-stdin，匹配到真实项目 ID 才创建会话。短暂延迟可在本轮重查两次，失败留到下一轮，不能影响其他项目。
+只处理本轮 dispatches，核对真实项目 ID 和 dispatch.directory。任务归属和消息内容以本轮派发为准。
+验收通过后保留会话和交付历史。原会话已归档时保持归档，不按标题或最近会话猜测。
+action=resume 时用 read_thread 核对原会话、同一项目和空闲状态。若原会话已归档、不可用或忙碌，且尚未绑定或发送，在调度目录运行 {command} fresh-rework --task <task_id> --run <run_id> --thread <dispatch.thread_id>，只使用返回的 action=create 在同一项目新建。原会话可用且本人消息授权仍有效时，先运行 {command} attach --task <task_id> --run <run_id> --thread <dispatch.thread_id> 绑定本轮，再 send_message_to_thread 向该会话发送本轮 dispatch.prompt 一次。已绑定或发送结果不确定时不要再创建会话。
+只有 action=create 使用create_thread，必须明确dispatch.target的projectId和local环境；不可projectless、worktree或最近项目。会话标题直接使用dispatch.title的功能说明，不拼接任务编号、task_id或run_id。开发会话开场只含任务信息，不贴执行协议、命令、路径或JSON格式：在 dispatch.directory 运行 {render} --render <该项目.agent-tmp/devflow/<run_id>/assignment.json>，将输出原样用作prompt；不直接使用旧版dispatch.prompt长文本。执行规范已统一注册在devflow-task-worker技能。创建成功后执行 {command} attach --task <task_id> --run <run_id> --thread <返回的真实threadId>。
 不重复派发或删除状态；创建结果不确定时停止并报告。暂停时不得领取、执行或自行恢复。草稿不自动发布；本人主执行或共同执行人列表包含本人均可依授权执行，不要只筛主执行人；同一任务只有一个有效租约。
 attach遇到本地权限或临时网络失败时，按客户端审批或重试机制对同一task_id、run_id、真实threadId重试绑定；禁止重新创建开发会话。开发会话等待绑定期间无需回报业务阻塞。
 平台变更仅Runner/MCP；不能改用浏览器、人类会话、普通REST或SQL绕过接口。不得自行验收、推送或部署。
 开发会话只负责分析、开发、验证、本地提交和项目内成果文件；不要求其调用中央Runner、MCP、progress、finish或submit。状态回填、附件上传、完成识别和送验由扫描及一分钟监督负责；每半小时回报真实工作区观察，不虚构开发百分比或测试通过。无变化简短记录；持续到用户停用订阅。
-每轮扫描成功并完成全部派发和绑定后，在同一调度目录执行 {command} wait-completion，保持本轮会话，等待同一进程输出。reason 为 completion 或 periodic 时立即执行 {command} scan --completion（返工授权规则同上），按原规则处理本轮派发并再次等待。每次送验成功只接力一次。暂无可领任务就结束本次接力，等原定时扫描。不要自行循环调用 scan。接力扫描返回 RUNNER_BUSY 时等待监督操作结束后重试同一条命令，最多等待 60 秒。idle、paused、timeout、命令最终失败或派发不确定时结束本轮，保留原定时心跳。'''
+每轮扫描成功并完成全部派发和绑定后，在同一调度目录执行 {command} wait-completion，保持本轮会话，等待同一进程输出。reason 为 completion 或 periodic 时立即执行 {command} scan --completion --projects-stdin（重新读取项目列表，返工授权规则同上），按原规则处理本轮派发并再次等待。每次送验成功只接力一次。暂无可领任务就结束本次接力，等原定时扫描。不要自行循环调用 scan。接力扫描返回 RUNNER_BUSY 时等待监督操作结束后重试同一条命令，最多等待 60 秒。idle、paused、timeout、命令最终失败或派发不确定时结束本轮，保留原定时心跳。'''
     return {'name':'DevFlow 个人任务订阅：'+config['account_name'],'kind':'heartbeat','destination':'local','targetThreadId':config.get('controller_thread_id'),'executionEnvironment':'local',
         'projectId':None,'status':'PAUSED' if config.get('paused',True) or (Path(config['state_dir'])/'PAUSED').exists() else 'ACTIVE',
         'rrule':'FREQ=MINUTELY;INTERVAL=30','prompt':prompt}
@@ -373,7 +367,7 @@ def main():
     parser=argparse.ArgumentParser(description='首次订阅自动启用，更新保留原启停状态')
     parser.add_argument('--client',choices=CLIENTS,help='首次自动检测，更新沿用原客户端')
     parser.add_argument('--subscription',required=True);parser.add_argument('--account')
-    parser.add_argument('--key-file');parser.add_argument('--projects',help='平台项目ID到本机目录/Codex项目ID的JSON文件')
+    parser.add_argument('--key-file');parser.add_argument('--projects',help='可选，兼容旧版本机项目缓存')
     parser.add_argument('--home',default=str(Path.home()/'.agents/skills'))
     parser.add_argument('--update',action='store_true',help='重新订阅，更新Skill、执行器及原定时任务参数')
     parser.add_argument('--max-parallel-tasks',type=int)
@@ -387,8 +381,9 @@ def main():
             if origin(args.subscription)!=origin(previous['mcp_url']):
                 raise SetupError('INSTALL_IDENTITY_CONFLICT')
         account=args.account or previous.get('account_name');key_file=args.key_file or previous.get('token_file')
-        mappings=json.loads(Path(args.projects).read_text(encoding='utf-8-sig')) if args.projects else previous.get('projects')
-        if not account or not key_file or not mappings:raise SetupError('PERSONAL_SETUP_REQUIRED')
+        # 更新时不再继承已移除项目的静态 ID。显式传入的旧格式仍校验授权。
+        mappings=json.loads(Path(args.projects).read_text(encoding='utf-8-sig')) if args.projects else {}
+        if not account or not key_file:raise SetupError('PERSONAL_SETUP_REQUIRED')
         result=install(args.subscription,account,key_file,args.home,mappings,update=args.update,max_parallel_tasks=args.max_parallel_tasks,client=args.client)
         script=Path(result['installed'])/'scripts/setup_client.py'
         command=[sys.executable,'-X','utf8',str(script)]

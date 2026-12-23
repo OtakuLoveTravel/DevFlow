@@ -261,3 +261,13 @@ def test_cli_update_keeps_client_and_never_replaces_running_supervisor(update_su
     updated = m.install(*args,update=True)
     assert updated['status']=='ACTIVE' and updated['schedule_action']=='restart_supervisor'
     assert json.loads(Path(updated['schedule']).read_bytes())['client']==client
+
+
+def test_agent_subscription_needs_no_project_list_or_git_url(tmp_path):
+    m=module()
+    key,manifest,profile=resources(tmp_path)
+    profile['projects']=[{'id':'p1','git_url':None}]
+    cfg=m.personal_config(manifest,profile,'成员甲',key,tmp_path/'installed',{})
+    assert cfg['projects']=={}
+    prompt=m.schedule_descriptor(cfg,tmp_path/'config.json',tmp_path/'installed')['prompt']
+    assert '--projects-stdin' in prompt and 'project_requests' in prompt and 'list_projects' in prompt

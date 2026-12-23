@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {fmtDate} from '../domain'
+import {validCredential} from './subscriptionState'
 import DeviceManager from './DeviceManager.vue'
 import FeatureWorkspace from './FeatureWorkspace.vue'
 import {computed, onMounted, ref, watch} from 'vue'
@@ -28,7 +29,7 @@ async function myConnections(){
   if(!readOnly.value||!user())return
   try{
     const rows=await api('/agent-credentials')
-    connections.value=rows.filter((row:{active:boolean})=>row.active)
+    connections.value=rows.filter((row:{active:boolean})=>validCredential(row))
   }catch(e){message.value=(e as Error).message}
 }
 async function disconnect(id:string){
@@ -43,12 +44,13 @@ async function disconnect(id:string){
 onMounted(myConnections)
 const origin = typeof window==='undefined'?'':window.location.origin
 const same = (a:Pair,b:Pair) => a.credential_id === b.credential_id && a.project_id === b.project_id
+const subscriptions=computed(()=>info.value?.subscriptions.filter(s=>info.value?.options.some(o=>same(o,s)))||[])
 const available = computed(()=>info.value?.options.filter(o=>!info.value?.subscriptions.some(s=>same(o,s))) || [])
 watch(available, options=>{choice.value=options[0]}, {immediate:true})
 watch(user, ()=>{message.value='';connections.value=[];void myConnections()})
 function title(sub:Subscription){
   const option=info.value?.options.find(o=>same(o,sub))
-  return option ? option.name+' / '+option.project : en.value?'Access unavailable':'授权不可用'
+  return option ? option.name+' / '+option.project : ''
 }
 async function change(path:string, method:string, body?:Pair){
   if(busy.value)return
@@ -116,7 +118,7 @@ function remove(sub:Subscription){
       <p>{{en?'To reconnect, ask the app to connect to DevFlow. To uninstall, disconnect here first and then remove the DevFlow plugin in that app.':'要重新连接，请在对应软件的对话里说“连接 DevFlow”。要卸载，先在这里断开设备，再到对应软件里移除 DevFlow 插件。'}}</p></details>
     </template>
   </section>
-  <details v-if="!readOnly||info?.subscriptions.length" class="external-apps">
+  <details v-if="!readOnly||subscriptions.length" class="external-apps">
     <summary>{{en?'External integrations':'外部系统订阅'}}</summary>
     <button type="button" :disabled="busy" @click="refresh">{{en?'Refresh subscriptions':'刷新订阅'}}</button>
     <details><summary>{{en?'Integration instructions':'外部系统接入说明'}}</summary>
@@ -128,7 +130,7 @@ function remove(sub:Subscription){
       <button :disabled="busy||!choice">{{en?'Subscribe':'订阅'}}</button>
     </form>
     <p v-else-if="!readOnly&&info">{{en?'No additional eligible projects. Check tasks:read and project access.':'暂无可新增的订阅，请检查 tasks:read 与项目授权。'}}</p>
-    <article v-for="s in info?.subscriptions" :key="s.id">
+    <article v-for="s in subscriptions" :key="s.id">
       <div><strong>{{title(s)}}</strong>
         <small>{{fmtDate(s.created_at)}}</small>
         <details><summary>{{en?'Interface details':'接口详情'}}</summary>

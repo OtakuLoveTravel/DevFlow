@@ -187,7 +187,7 @@ onMounted(inspect)
             spellcheck="false" autocomplete="off"></label>
         </div>
         <label v-if="http" role="alert"><input type="checkbox" v-model="trustHttp">{{ t('我信任当前内网站点 {site}，了解 HTTP 明文传输可能泄露凭证和任务内容。',{site}) }}</label>
-        <p>{{viewer?t('有效期 90 天，可在「我的连接」断开。'):t('凭证有效期为 90 天，可在「在线 MCP」中吊销。')}}</p>
+        <p>{{viewer?t('有效期 90 天，可在「我的连接」断开。'):t('凭证有效期为 90 天，可在「订阅凭证」中吊销。')}}</p>
         <label><input type="checkbox" v-model="confirmed">{{ t('已核对设备与核对码，确认是我发起的连接。') }}</label>
       </fieldset>
       <button type="button" class="primary" :disabled="!allowed" @click="decide('approve')">{{canPlatform?t('授权本人账号'):allAccess?t('确认全部委托'):t('授权所选项目')}}</button>

@@ -94,10 +94,12 @@ def setup(root,enable=False,reuse=False):
     digest=hashlib.sha256(requirements.read_bytes()).hexdigest()
     cached=python.is_file() and stamp.is_file() and stamp.read_text().strip()==digest
     if reuse and cached:
-        # The installer already checked account, credential, mapping and every packaged file.
+        # The installer already checked account, credential and every packaged file.
         current=check(root)
         if current in ('STARTUP_OK','STARTUP_OK_PAUSED'):
             return current
+        if codex and current in ('PROJECT_IMPORT_PENDING','SESSION_BINDING_PENDING'):
+            return 'CODEX_SCAN_REQUIRED'
         if current in ('RUNNER_BUSY','SCAN_HAS_ISSUES'):
             raise SetupFailure(current)
     if not enable:

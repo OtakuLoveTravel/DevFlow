@@ -588,6 +588,10 @@ def authorized_file(db, credential, actor, file_id, draft_creation=False):
 def lease_is_current(db, lease, task):
     if not lease or not lease.active or utc(lease.expires_at) <= datetime.now(timezone.utc):
         return False
+    return _lease_authorized(db, lease, task)
+
+
+def _lease_authorized(db, lease, task):
     if not task_executor(db, task, lease.assignee_id) or task.status not in ('todo', 'in_progress') or not ai_execution_ready(task, lease.assignee_id) or db.get(Project,task.project_id).status=='paused':
         return False
     relay = codex_relay.by_lease(db,lease.id)
@@ -605,6 +609,15 @@ def lease_is_current(db, lease, task):
         return False
     invalidating = db.scalar(select(TaskEvent.id).where(TaskEvent.task_id == task.id, TaskEvent.action.in_(['reassign', 'cancel', 'pause']), TaskEvent.created_at > lease.created_at).limit(1))
     return not bool(invalidating)
+
+
+def _renewable_subscription(db, lease, task, credential):
+    # 过期的租约不能再写入。仅原订阅可通过完整领取流程取得新租约。
+    return bool(lease and lease.active and lease.credential_id == credential.id
+                and task.status == 'in_progress' and not task.blocked_reason
+                and utc(lease.expires_at) <= datetime.now(timezone.utc)
+                and 'workbench:execute' not in credential.scopes and 'tasks:claim' in credential.scopes
+                and not codex_relay.by_lease(db,lease.id) and _lease_authorized(db,lease,task))
 
 
 def _lease_summary(db, lease, credential):
@@ -992,6 +1005,8 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
         result['execution_lease'] = None
         if lease_is_current(db, lease, task):
             result['execution_lease'] = _lease_summary(db,lease,credential)
+        elif _renewable_subscription(db, lease, task, credential):
+            result['can_resume_expired_lease'] = True
         deliveries = service.list_deliveries(task.id)
         result['latest_delivery'] = deliveries[0] if deliveries else None
         if 'workbench:execute' in credential.scopes:
@@ -1094,6 +1109,13 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
             raise AppError('FORBIDDEN', '该任务禁止 Agent 执行', 403)
         if task.version != a['expected_version']:
             raise AppError('VERSION_CONFLICT', '任务已更新，请刷新后重新决策', 409)
+        if 'resume_lease_id' in a:
+            previous = db.get(TaskLease, a['resume_lease_id'])
+            if (not previous or previous.task_id != task.id or previous.assignee_id != actor.id
+                    or not _renewable_subscription(db, previous, task, credential)
+                    or not devices.device_for(db, credential)):
+                raise AppError('LEASE_CONFLICT', '原订阅租约已变更，不能续接', 409)
+            handoff.guard_write(db, previous)
         if 'workbench:execute' in credential.scopes:
             if not confirmed_interactive and name != 'claim_task_direct':
                 raise AppError('FORBIDDEN', '须本人确认本次领取', 403)

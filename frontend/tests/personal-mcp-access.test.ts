@@ -68,3 +68,21 @@ it('从工作台指定项目进入时也默认留空',async()=>{
  expect(state.credentialProjects({all_projects:false,project_ids:['p']})).toBe('授权项目')
  app.unmount()
 })
+
+it('筛选和分页前移除吊销和过期凭证，仅把独立执行凭证列入后台执行',async()=>{
+ const {app,state}=mount('admin')
+ await flush()
+ const scopes=['tasks:read','tasks:claim','tasks:write','results:submit']
+ state.credentials=[
+   {id:'expired',active:true,expires_at:new Date(Date.now()-1).toISOString()},
+   {id:'revoked',active:false,permanent:true},
+   {id:'worker',active:true,scopes,user_id:'u',expires_at:new Date(Date.now()+3600000).toISOString()},
+   {id:'pair_demo',active:true,scopes,user_id:'v',expires_at:null},
+ ]
+ expect(state.visibleCredentials.map((r:any)=>r.id)).toEqual(['worker','pair_demo'])
+ for(const quick of ['worker','mine','soon']){
+   state.credentialQuick=quick
+   expect(state.filteredCredentials.map((r:any)=>r.id)).toEqual(['worker'])
+ }
+ app.unmount()
+})

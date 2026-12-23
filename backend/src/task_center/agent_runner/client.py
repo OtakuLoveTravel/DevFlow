@@ -40,6 +40,8 @@ class MCPClient:
 
     async def supports_devices(self):
         listed = await self.session.list_tools()
+        self.tool_fields = {item.name:set((getattr(item,'input_schema',{}) or {}).get('properties',{}))
+                            for item in listed.tools}
         return any(item.name == 'device_heartbeat' for item in listed.tools)
 
     async def put(self, path, content):
@@ -61,7 +63,7 @@ class MCPClient:
 
 
 @asynccontextmanager
-async def connect(url, token, *, http_client=None, account_name=None):
+async def connect(url, token, *, http_client=None, account_name=None, user_id=None, credential_id=None):
     try:
         async with AsyncExitStack() as stack:
             http = http_client or await stack.enter_async_context(httpx2.AsyncClient(headers={'Authorization': 'Bearer ' + token}, timeout=30, follow_redirects=False))
@@ -70,7 +72,10 @@ async def connect(url, token, *, http_client=None, account_name=None):
                 response=await http.get(f'{origin.scheme}://{origin.netloc}/api/v1/agent-subscription/profile',
                     headers={'Authorization':'Bearer '+token,'X-Agent-Account':quote(account_name,safe='')})
                 if response.status_code!=200:raise http_error(response)
-                if response.json().get('account_name')!=account_name:raise PlatformError('ACCOUNT_KEY_MISMATCH')
+                profile = response.json()
+                if (profile.get('account_name')!=account_name or user_id and profile.get('user_id')!=user_id
+                        or credential_id and profile.get('credential_id')!=credential_id):
+                    raise PlatformError('ACCOUNT_KEY_MISMATCH')
             async with streamable_http_client(url.rstrip('/') + '/', http_client=http) as streams:
                 async with ClientSession(*streams, read_timeout_seconds=40) as session:
                     await session.initialize()

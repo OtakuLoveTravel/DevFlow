@@ -2,8 +2,17 @@ import {t} from '../i18n'
 import {activeRelayStates,relayLabel,relayPhase} from '../desktop'
 import type {Row} from '../domain'
 
+export const validCredential=(row:Row,now=Date.now())=>
+  row.active!==false && (row.expires_at==null || Date.parse(row.expires_at)>now)
+export const executionCredential=(row:Row)=>
+  !/^(pair_|oauth_)/.test(row.id||'')&&!row.scopes?.includes('workbench:execute')&&!row.scopes?.includes('platform:account')&&
+  ['tasks:read','tasks:claim','tasks:write','results:submit'].every(scope=>row.scopes?.includes(scope))
 export const backgroundDevice=(device:Row)=>!device.revoked&&!device.can_work&&device.mode!=='interactive'&&device.capabilities?.includes('execute')
 export const availableDevice=(device:Row)=>!!(backgroundDevice(device)&&device.enabled&&device.online&&!device.paused)
+export function matchesTask(task:Row,device:Row){
+  return availableDevice(device) && (task.dispatch_device_ids===undefined ||
+    (Array.isArray(task.dispatch_device_ids)&&task.dispatch_device_ids.includes(device.id)))
+}
 export function backgroundMode(device:Row){
   if(device.paused)return t('已暂停')
   if(!device.enabled)return t('未启用执行')
@@ -27,8 +36,13 @@ export function connectionStatus(device:Row){
 
 // 只合并当前任务的有效接力与未解除的设备指定。旧交付、旧接力均不能代替任务状态。
 export function executionRows(tasks:Row[], devices:Row[], requests:Row[], relays:Row[], now:number):Row[]{
-  const names=new Map(devices.map(row=>[row.id,row.name]))
-  const reserved=new Map(requests.filter(r=>['pending','failed','expired'].includes(r.status)).map(r=>[r.task_id,r]))
+  const names=new Map(devices.filter(d=>!d.revoked).map(row=>[row.id,row.name]))
+  const reserved=new Map<string,Row>()
+  for(const request of requests){
+    if(!['pending','failed','expired'].includes(request.status))continue
+    const last=reserved.get(request.task_id)
+    if(!last||Date.parse(request.created_at)>Date.parse(last.created_at))reserved.set(request.task_id,request)
+  }
   const live=new Map(relays.filter(r=>activeRelayStates.includes(r.state)).map(r=>[r.task_id,r]))
   return tasks.map(task=>{
     if(task.status==='paused')return {...task,phase:'paused'}

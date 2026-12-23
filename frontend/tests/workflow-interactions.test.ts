@@ -422,7 +422,29 @@ it.each(['development','ticket','bug','requirement','document'])('进行中的 %
  detail.app.unmount()
 })
 
-it('AI确认必须有详细说明，不能确认远程任务或无权任务',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'todo',version:7,execution_mode:'standard',allowed_actions:['set_ai_execution'],ai_execution_confirmed:false};state.openAiConfirmation();expect(state.aiDialog).toBe(true);state.aiInstructions='   ';await state.saveAiConfirmation();expect(writes()).toHaveLength(0);expect(state.aiDialog).toBe(true);state.aiDialog=false;state.task.execution_mode='remote';state.openAiConfirmation();expect(state.aiDialog).toBe(false);state.task.execution_mode='standard';state.task.allowed_actions=[];state.openAiConfirmation();expect(state.aiDialog).toBe(false);app.unmount()})
+it('AI 确认可直接使用任务要求，远程任务和无权任务仍不可确认',async()=>{
+  const {state,app}=mount(TaskDetail,{id:'task'})
+  await flush()
+  const task={id:'task',status:'todo',version:7,execution_mode:'standard',allowed_actions:['set_ai_execution'],ai_execution_confirmed:false}
+  state.task={...task}
+  state.openAiConfirmation()
+  expect(state.aiDialog).toBe(true)
+  const defaultInstructions=state.aiInstructions
+  expect(defaultInstructions).toContain('验收标准')
+  expect(writes()).toHaveLength(0)
+  state.aiInstructions='   '
+  await state.saveAiConfirmation()
+  expect(writes()).toHaveLength(1)
+  expect(JSON.parse(String(writes()[0][1]!.body))).toEqual({expected_version:7,ai_execution_confirmed:true,ai_instructions:defaultInstructions})
+  expect(state.aiDialog).toBe(false)
+  state.task={...task,execution_mode:'remote'}
+  state.openAiConfirmation()
+  expect(state.aiDialog).toBe(false)
+  state.task={...task,allowed_actions:[]}
+  state.openAiConfirmation()
+  expect(state.aiDialog).toBe(false)
+  app.unmount()
+})
 
 it('AI确认单独提交版本和详细说明，失败保留输入，撤销也走专用接口',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'in_progress',version:7,execution_mode:'standard',allowed_actions:['set_ai_execution'],ai_execution_confirmed:false};state.openAiConfirmation();state.aiInstructions=' 修复扫码登录，保留原登录流程，提交回归测试结果 ';vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({code:'VERSION_CONFLICT',message:'任务已更新'}),{status:409}));await state.saveAiConfirmation();expect(state.aiDialog).toBe(true);expect(state.aiInstructions).toContain('扫码登录');expect(state.task.ai_execution_confirmed).toBe(false);expect(ElMessage.success).not.toHaveBeenCalled();state.task={...state.task,version:8,allowed_actions:['set_ai_execution']};await state.saveAiConfirmation();expect(JSON.parse(String(writes().at(-1)![1]!.body))).toEqual({expected_version:8,ai_execution_confirmed:true,ai_instructions:'修复扫码登录，保留原登录流程，提交回归测试结果'});expect(state.aiDialog).toBe(false);state.task={id:'task',status:'todo',version:9,execution_mode:'standard',allowed_actions:['set_ai_execution'],ai_execution_confirmed:true,ai_instructions:'已有说明'};await state.revokeAiConfirmation();expect(JSON.parse(String(writes().at(-1)![1]!.body))).toEqual({expected_version:9,ai_execution_confirmed:false,ai_instructions:'已有说明'});app.unmount()})
 

@@ -1,13 +1,50 @@
 """Project-local worker guard. Stdlib only; no credentials, network or state writes."""
+import hashlib
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 import stat
 import time
 
 
 class WorkerStopped(Exception):
     pass
+
+
+def validate_completion(evidence):
+    """执行会话写入前与调度送验前共用同一校验，允许复验覆盖之前的失败。"""
+    if not isinstance(evidence.get('summary'),str) or not evidence['summary'].strip():
+        raise ValueError('EVIDENCE_REQUIRED')
+    links = evidence.get('links') or []
+    if isinstance(links,str):
+        links = [links]
+    if not isinstance(links,list) or len(links)>100:
+        raise ValueError('DELIVERY_LINK_INVALID')
+    normalized = []
+    for item in links:
+        link = {'url':item.strip()} if isinstance(item,str) else item
+        if not isinstance(link,dict) or not isinstance(link.get('url'),str):
+            raise ValueError('DELIVERY_LINK_INVALID')
+        try:
+            url = urlsplit(link['url'])
+        except ValueError:
+            raise ValueError('DELIVERY_LINK_INVALID') from None
+        if url.scheme not in ('http','https') or not url.hostname or url.username or url.password:
+            raise ValueError('DELIVERY_LINK_INVALID')
+        normalized.append(link)
+    if 'links' in evidence:
+        evidence['links']=normalized
+    rounds = evidence.get('verification_rounds', [])
+    if not isinstance(rounds,list) or any(
+            not isinstance(v,dict) or type(v.get('exit_code')) is not int
+            or any(not isinstance(v.get(k),str) or not v[k].strip() for k in ('command','result'))
+            for v in rounds):
+        raise ValueError('VERIFICATION_REQUIRED')
+    if rounds and rounds[-1]['exit_code']!=0:
+        raise ValueError('VERIFICATION_FAILED')
+    if evidence.get('test_evidence') is not None and not isinstance(evidence['test_evidence'],str):
+        raise ValueError('EVIDENCE_REQUIRED')
 
 
 def latest_rejection(task):
@@ -59,6 +96,30 @@ def project_path(path, directory):
         if current.is_symlink() or (os.name == 'nt' and current.is_junction()):
             raise WorkerStopped('LOCAL_SYMLINK_REJECTED')
     return path
+
+
+def source_records(directory, names, started_ns):
+    """非 Git 目录只核对会话明确列出的改动，不遍历或上传项目源码。"""
+    if not isinstance(names, list) or not names or any(not isinstance(name,str) for name in names):
+        raise ValueError('CHANGED_FILES_REQUIRED')
+    root = Path(directory).resolve(strict=True)
+    records = []
+    for name in dict.fromkeys(names):
+        relative = Path(name)
+        if relative.is_absolute() or not relative.parts or any(
+                part.lower() in ('.git','.agent-tmp') for part in relative.parts):
+            raise ValueError('CHANGED_FILE_INVALID')
+        path = project_path(root/relative,root)
+        if not path.is_file() or path.stat().st_mtime_ns < started_ns:
+            raise ValueError('CHANGED_FILE_INVALID')
+        fd = windows_read_fd(path) if os.name=='nt' else os.open(path,os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError('CHANGED_FILE_INVALID')
+            digest = hashlib.file_digest(stream,'sha256').hexdigest()
+        records.append({'path':name,'sha256':digest})
+    return records
 
 
 def windows_read_fd(path):
@@ -158,7 +219,7 @@ def quality_checklist(task):
     if re.search(r'幻灯片|演示稿|汇报材料|\b(?:pptx?|powerpoint)\b',content):
         add('SLIDE', '逐页检查结论、图表来源、字体和遮挡', '页码、核对依据及最终渲染结果')
     if latest_rejection(task):
-        add('REWORK', '逐项核对本轮退回原因，复验受影响的成果', '在 rework_response 中对应反馈、修改位置及本轮验证')
+        add('REWORK', '逐项核对本轮退回原因，复验受影响的成果', '在交付说明中写明反馈、修改位置及本轮验证')
     add('TEXT', '审校交付正文和送验说明，复核数字、否定、引用及适用范围',
         '记录实际调整、保留理由和人工待核项；自动预警不能证明通过')
     return items

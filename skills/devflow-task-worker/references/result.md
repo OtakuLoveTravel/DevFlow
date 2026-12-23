@@ -1,14 +1,18 @@
 # 本地成果格式
 
-先按[交付前审校](delivery-review.md)核对本轮交付物和说明。只对最终验证过的版本记录证据与摘要。初交和返工的 completed 结果请填写 `delivery_review`，用 1 至 500 字说清本轮实际审校的内容、调整和未核实项。未执行时说明原因，不得虚构通过或复用上轮记录。
+在项目根目录执行本技能的 `scripts/context.py --complete`，通过标准输入传入 UTF-8 JSON。只写本轮实际结果。命令核对当前目录、会话和授权，自动填写执行编号、会话、需求摘要和当前代码提交，原子写入本轮结果。返回 `recorded` 后停止写入，由调度器自动送验。
 
-在context.py返回的result_path写JSON，先写同目录临时文件再原子替换。run_id、requirements_sha256复制当前任务单，thread_id使用真实CODEX_THREAD_ID，CLI 使用监督进程传入的 DEVFLOW_WORKER_ID。
+```json
+{"summary":"修正导出遗漏的筛选条件","test_evidence":"核对导出文件与页面的筛选结果一致"}
+```
 
-完成结果：status为completed；填写真实commit_sha、summary、test_evidence、verification_rounds（至少两轮，含command、exit_code为0、result及真实时间）、artifact_paths（本项目内待上传文件相对路径，无附件为空数组）和links。不得虚构验证或提交。调度器会复核当前HEAD、干净工作区、需求、授权及租约后上传并送验。
+- `summary` 写清实际交付。验收退回时逐项说明修改和复验，可另填 `rework_response`。
+- `test_evidence` 记录实际验证及限制。可附 `verification_rounds`，每项包含命令 `command`、整数退出码 `exit_code` 和实际结果 `result`。最后一次失败时修复后复验，不补造成功记录。
+- 按[交付前审校](delivery-review.md)核对本轮成果。可在 `delivery_review` 中记录审校和未核实项。
+- `artifact_paths` 是待上传文件相对项目根的路径列表，最多 20 个。文档和独立说明任务只提交本轮输出目录中的文件。调度器计算文件大小和摘要。可用 `links` 记录相关链接。
+- 普通目录模式 `folder-v1` 的 `changed_files` 列出本轮新增或修改的文件相对路径。执行器仅核对这些文件的本机摘要，不将其作为附件上传。
+- Git 仓库有代码变更时先验证并在本地提交。独立文档、独立说明和未改代码的工单、需求无需制造空提交。
 
-真实业务阻塞：status为blocked，填写相同身份字段和具体summary。不把可修正工具错误当业务阻塞。
+暂时的网络、命令或测试错误可重试。确实无法推进时，在返回的 `result_path` 同目录先写临时文件再原子替换，写入 `status=blocked`、具体的 `summary`、本轮 `run_id`、`requirements_sha256` 和真实 `thread_id`。旧版完整 JSON 仍可读取。
 
-有 rework 时，completed 必须填写非空字符串 rework_response，逐项说明本轮修改与复验情况。
-文档模式 commit_sha 留空，artifact_paths 列出本轮 artifacts 内的项目相对路径，document_artifacts 按相同顺序列出每项的 path、sha256 和 size（字节），保留 summary、test_evidence 和 verification_rounds。其他任务按原规则提交。
-
-文档任务交付要求如下。请交付可编辑的 Office 原件。说明书、手册和一般文档用 Word（.docx），数据表用 Excel（.xlsx），演示汇报用 PowerPoint（.pptx）。未指定格式时默认 Word。仅在明确要求时附加 PDF，不能只交 PDF。不要交付 Markdown（.md）、HTML、TXT 或 CSV。禁止仅修改后缀。首次派发及退回返工均包含交付要求。调度器先检查整批文件，格式不符返回 DOCUMENT_FORMAT_UNSUPPORTED，缺少可编辑原件返回 OFFICE_DOCUMENT_REQUIRED。Office 原件及 PDF 不受单文件 20 MiB 限制，仍需通过内容、解压安全和总存储配额检查。
+请交付可编辑的 Office 原件。说明书、手册和一般文档用 Word（.docx），数据表用 Excel（.xlsx），演示汇报用 PowerPoint（.pptx）。未指定格式时默认 Word。仅在明确要求时附加 PDF，不能只交 PDF。不要交付 Markdown（.md）、HTML、TXT 或 CSV。禁止仅修改后缀。首次派发及退回返工均包含交付要求。调度器先检查整批文件，格式不符返回 DOCUMENT_FORMAT_UNSUPPORTED，缺少可编辑原件返回 OFFICE_DOCUMENT_REQUIRED。Office 原件及 PDF 不受单文件 20 MiB 限制，仍需通过内容、解压安全和总存储配额检查。

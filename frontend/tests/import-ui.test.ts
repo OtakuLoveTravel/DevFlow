@@ -84,8 +84,10 @@ describe('导入用户界面',()=>{
    expect(html).not.toContain('class="el-pagination')
    expect(html).not.toContain('class="quick-filters')
    if(component===SettingsPanel){
-    expect(html).toContain('创建 Agent 凭证')
-    expect(html).not.toContain('搜索 Agent、成员、项目或权限')
+    expect(html).toContain('创建凭证')
+    expect(html).toContain('手动接入 MCP')
+    expect(html).not.toContain('在线 MCP')
+    expect(html).not.toContain('搜索凭证、成员、项目或权限')
    }
   }}finally{vi.unstubAllGlobals()}
  })

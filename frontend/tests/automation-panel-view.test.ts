@@ -56,7 +56,9 @@ it('每个阶段只保留一个筛选入口，缺项先展示下一步，暂停�
  const html=await render('member')
  expect(html).not.toContain('class="distribution"')
  expect(html).toContain('确认 AI 执行')
- expect(html).toContain('还有 2 项')
+ expect(html).not.toContain('还有 2 项')
+ expect(html).toContain('登记本机目录')
+ expect(html).toContain('请项目负责人填写 Git 地址')
  expect(html).not.toContain('未配置个人工作区')
  expect(html.match(/恢复任务/g)).toHaveLength(1)
 })
@@ -148,10 +150,17 @@ it.each(['frozen','ready'])('待交接任务显示进度链接，不允许指定
 
 it('多个项目可用同一份个人凭证，项目列表只给一个创建入口并保留逐项目核对',async()=>{
  relayFailure.projects=['Web','Docs'].map(name=>({id:name,name,credentials:[],workspace:false,repository:true}))
- const html=await render('member')
- const section=html.split('项目配置').at(-1)!
- expect(section.match(/创建凭证/g)).toHaveLength(1)
- expect(section).toContain('管理凭证')
- expect(section.match(/<details[^>]*class="project"/g)).toHaveLength(2)
+ relayFailure.projects.push({id:'old',name:'Paused',paused:true,credentials:[]})
+ relayFailure.extra=[{id:'doc',project_id:'Docs',phase:'ready',type:'document',confirmed:true,gaps:[],dispatch_device_ids:[]}]
+ const normal=await render('member')
+ expect(normal).toContain('没有可领取此任务的在线设备。')
+ expect(normal.split('项目目录').at(-1)).toContain('Docs')
+ expect(normal.split('项目目录').at(-1)).not.toContain('Web')
+ const html=await render('member','codex')
+ expect(html).not.toContain('Paused')
+ const section=html.split('项目目录').at(-1)!
+ expect(html.match(/创建凭证/g)).toHaveLength(1)
+ expect(html).toContain('管理凭证')
+ expect(section.match(/<div[^>]*class="project"/g)).toHaveLength(2)
  expect(section).toContain('Docs')
 })

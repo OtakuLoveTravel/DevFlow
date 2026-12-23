@@ -18,7 +18,8 @@ it('只输出已配置的订阅地址，要求本人启用且不带入凭证', (
   expect(prompt).toContain('https://devflow.test/agent-subscription')
   expect(prompt).toContain('首次订阅直接启用')
   expect(prompt).toContain('本人')
-  expect(prompt).toContain('固定调度会话中单独授权')
+  expect(prompt).toContain('无需逐个绑定项目')
+  expect(prompt).toContain('退回后自动返工')
   expect(subscriptionPrompt('https://devflow.test/agent-subscription','claude')).not.toContain('单独授权')
 })
 

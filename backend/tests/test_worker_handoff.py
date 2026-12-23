@@ -57,7 +57,7 @@ def test_scheduler_clears_previous_block_when_new_worker_is_attached(handoff):
 
 @pytest.mark.parametrize('changes', [
     {'run_id':'foreign'}, {'thread_id':'foreign'}, {'requirements_sha256':'stale'},
-    {'verification_rounds':[]}, {'commit_sha':'invalid'},
+    {'verification_rounds':[{'exit_code':1}]}, {'commit_sha':'invalid'},
 ])
 def test_invalid_local_outcome_never_submitted(handoff, changes):
     r, p, repo, _, root = handoff
@@ -280,3 +280,26 @@ def test_completion_ignores_foreign_paused_and_consumed_results(handoff):
     assert run(r.scan())['submitted']
     assert run(r.scan(completion=True))['skipped']
     assert r.wait_completion(r.config) == 'idle'
+
+
+def test_supervisor_submits_on_completion_then_wakes_scan_once(handoff):
+    r,p,repo,_,root=handoff
+    outcome(root,commit(repo))
+    assert not run(r.supervise())['issues']
+    assert r.state['jobs']['t1']['state']=='pending_review'
+    assert r.wait_completion(r.config)=='completion'
+    assert run(r.scan(completion=True))['submitted'][0]['delivery_id']=='d1'
+    assert run(r.scan(completion=True))['skipped']
+    assert len([a for name,a in p.calls if name=='submit_result'])==1
+
+
+def test_supervisor_replays_original_delivery_after_timeout(handoff):
+    r,p,repo,_,root=handoff
+    outcome(root,commit(repo))
+    p.timeout=True
+    assert run(r.supervise())['issues']
+    assert r.state['jobs']['t1']['intent']['name']=='submit_result'
+    run(r.supervise())
+    assert run(r.scan())['submitted']
+    attempts=[a for name,a in p.calls if name=='submit_result']
+    assert len(attempts)==2 and attempts[0]==attempts[1]

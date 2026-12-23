@@ -20,9 +20,9 @@ const renderer=createRenderer<object,object>({
  createElement:()=>({}),createText:()=>({}),createComment:()=>({}),parentNode:()=>null,nextSibling:()=>null,
  setText:()=>{},setElementText:()=>{},insert:()=>{},remove:()=>{},patchProp:()=>{}
 })
-function dialog(role:string){
+function dialog(role:string,target:Record<string,unknown>={id:'t'}){
  const {pinia,store}=account(role)
- const app=renderer.createApp({...DeviceManager,render:()=>h('div')},{tasks:[],target:{id:'t'}})
+ const app=renderer.createApp({...DeviceManager,render:()=>h('div')},{tasks:[],target})
  app.provide(ssrContextKey,{modules:new Set()});app.use(pinia);app.mount({})
  return {state:(app as any)._instance.setupState,store,app}
 }
@@ -61,5 +61,22 @@ it.each(['admin','member'])('%s 保留设备入口，确认时角色已变更则
  expect(fetch).toHaveBeenCalledTimes(2)
  expect(state.data).toBeNull()
  expect(state.task).toBeNull()
+ app.unmount()
+})
+
+it('只允许向当前任务授权的在线执行器派发，确认期间换版本不提交',async()=>{
+ const {state,app}=dialog('member',{id:'t',version:4,dispatch_device_ids:['ok','old','paused','offline']})
+ const worker={id:'ok',name:'OK',capabilities:['execute'],enabled:true,online:true}
+ state.data={devices:[worker,{...worker,id:'old',revoked:true},{...worker,id:'other'},
+   {...worker,id:'paused',paused:true},{...worker,id:'offline',online:false}],requests:[]}
+ state.task={id:'t',version:4,ai_execution_confirmed:true,status:'todo'}
+ expect(state.devices.map((d:any)=>d.id)).toEqual(['ok'])
+ let confirm!:()=>void
+ vi.mocked(ElMessageBox.confirm).mockImplementationOnce(()=>new Promise(resolve=>{confirm=()=>resolve('confirm')}))
+ const request=state.operate(worker,'send')
+ state.task={...state.task,version:5}
+ confirm()
+ await request
+ expect(fetch).toHaveBeenCalledTimes(2)
  app.unmount()
 })

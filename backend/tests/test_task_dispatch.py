@@ -638,8 +638,7 @@ def test_subscription_inline_remedies_match_customer_and_permissions(subscriptio
     data=client.get('/api/v1/automation?project_id=project').json()
     row=data['tasks'][0]
     assert row['customer_id']=='cust' and row['project_id']=='project'
-    assert row['phase']=='missing'
-    assert {item['action'] for item in row['remedies']}=={'branch','repository'}
+    assert row['phase']=='ready' and not row['remedies']
     assert not data['projects'][0]['can_manage']
     assert client.patch('/api/v1/projects/project/customers/cust',json={'git_branch':'master'}).status_code==403
 
@@ -663,3 +662,33 @@ def test_pending_assignment_is_rendered_with_current_details_without_number(rout
     assert task['number'] not in subject + body
     for text in ['按部门导出数据。\n与月报逐行核对。', '差异清单', '金额一致', '优先级：高', '2026-12-20', '上传附件']:
         assert text in body
+
+
+def test_subscription_matches_the_task_to_the_device_credential(subscription):
+    from task_center.devices import Device, timestamp
+    client, factory, task, key = subscription
+    with factory() as db:
+        db.add(Device(id='worker',credential_id=key['id'],client='codex',name='worker',version='1',
+                      capabilities=['execute'],key_hash='test',enabled=True,last_seen_at=timestamp()))
+        db.commit()
+    def current():
+        return client.get('/api/v1/automation').json()['tasks'][0]['dispatch_device_ids']
+    assert current() == ['worker']
+    with factory() as db:
+        db.get(AgentCredential,key['id']).task_types = ['document']
+        db.commit()
+    assert current() == []
+
+
+def test_document_requires_upload_scope_but_no_git(subscription):
+    client, factory, task, key = subscription
+    with factory() as db:
+        db.get(Project, 'project').git_url = None
+        db.get(Task,task['id']).type = 'document'
+        db.commit()
+    assert client.get('/api/v1/automation').json()['tasks'][0]['gaps'] == ['单个凭证还需授权上传产出']
+    with factory() as db:
+        cred = db.get(AgentCredential,key['id'])
+        cred.scopes = [*cred.scopes, 'files:write']
+        db.commit()
+    assert client.get('/api/v1/automation').json()['tasks'][0]['phase'] == 'ready'

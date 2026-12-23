@@ -6,10 +6,9 @@ import {ElMessage} from 'element-plus'
 import {useWorkspace} from '../stores/workspace'
 import {api,query} from '../api/client'
 import {fmtDate, types, type Row} from '../domain'
-import {agentScopeNames} from '../agentCredentialScopes'
 import {clients, type Client, clientSummary, isScopeGap, phaseNames, subscriptionPrompt, useAutomationData} from '../automation'
 
-import {availableDevice,backgroundDevice,backgroundMode,executionRows} from './subscriptionState'
+import {matchesTask,backgroundDevice,backgroundMode,executionRows,executionCredential} from './subscriptionState'
 import StageFilter from './StageFilter.vue'
 import TaskRequirements from './TaskRequirements.vue'
 import DeviceManager from './DeviceManager.vue'
@@ -28,7 +27,7 @@ const path = computed(() => '/automation' + query({
   project_id:store.projectId, customer_id:store.customerId, team_id:store.teamId,
 }))
 const {value:data, loading, error, refresh} = useAutomationData<{
-  as_of?:string, subscription_url:string|null, projects:Row[], tasks:Row[]
+  as_of?:string, subscription_url:string|null, projects:Row[], tasks:Row[], subscription_credentials?:Row[]
 }>(() => readExecution()?path.value:'', () => store.user?.id)
 const otherRows=ref<InstanceType<typeof WorkbenchRows>>()
 const targetDeviceTask=ref<Row>()
@@ -47,7 +46,15 @@ const {value:relays,error:relayError,refresh:refreshRelays}=useAutomationData<Ro
 const now=ref(Date.now())
 const workers=computed(()=>(localDevices.value?.devices||[]).filter(backgroundDevice))
 const runners=computed(()=>workers.value.filter(device=>device.client===client.value))
-const canAssign=computed(()=>!checking.value && !unverified.value && workers.value.some(availableDevice))
+function eligibleWorkers(task:Row){
+  return checking.value||unverified.value?[]:workers.value.filter(device=>matchesTask(task,device))
+}
+function dispatchHint(task:Row){
+  const eligible=eligibleWorkers(task)
+  if(!eligible.length)return t('没有可领取此任务的在线设备。')
+  if(eligible.every(device=>device.mode==='directed'))return t('设备只接收指定任务，请选择执行设备。')
+  return t('已授权，等待客户端核查并领取。')
+}
 const consent=ref(false)
 const unverified=computed(()=>deviceError.value||relayError.value)
 const checking=computed(()=>readExecution()&&(!localDevices.value||!Array.isArray(relays.value)))
@@ -115,6 +122,15 @@ const projectEdit = ref<Row>()
 const settings = ref('')
 const saving = ref(false)
 const projects = computed(()=>new Map(data.value?.projects?.map(p=>[p.id,p])))
+const projectSearch=ref('')
+const currentProjects=computed(()=>new Set(allTasks.value.filter(row=>!['review','paused','peer'].includes(row.phase)).map(row=>row.project_id)))
+const visibleProjects=computed(()=>{
+  const search=projectSearch.value.trim().toLowerCase()
+  return (data.value?.projects||[]).filter(p=>!p.paused&&
+    (guide.value?p.name.toLowerCase().includes(search):currentProjects.value.has(p.id)))
+})
+const executionKeys=computed(()=>data.value?.subscription_credentials?.filter(executionCredential)||[])
+watch(guide,()=>{projectSearch.value=''})
 watch([path,()=>store.user?.id,writable],()=>{
   phase.value=keyword.value=''
   guide.value=false
@@ -131,6 +147,9 @@ async function reload(){
   await Promise.all([refresh(),refreshDevices(),refreshRelays()])
   await nextTick()
   if(scope!==path.value || user!==store.user?.id)return
+  if(targetDeviceTask.value&&data.value){
+    targetDeviceTask.value=allTasks.value.find(row=>row.id===targetDeviceTask.value?.id)
+  }
   if(taskList.value)taskList.value.scrollTop=top||0
   if(projectList.value)projectList.value.scrollTop=side||0
 }
@@ -142,7 +161,7 @@ function repair(action:string,task?:Row){
   const customerId=task?(task.customer_id||''):store.customerId
   if(!writable.value)return
   if(action==='credential'){
-    if(task?.gaps?.some(isScopeGap))settings.value='mcp'
+    if(task?.gaps?.some((gap:string)=>isScopeGap(gap)||gap.startsWith('凭证未授权')))settings.value='mcp'
     else issueFor.value={projectId}
   }else if(action==='workspace'){
     entry.value={project_id:projectId,customer_id:customerId}
@@ -232,7 +251,8 @@ async function copyPrompt(){
           <p v-if="task.blocked_reason" class="warning">{{ t('受阻原因') }}　{{ task.blocked_reason }}</p>
           <p v-if="task.request" :class="{warning:task.phase==='dispatchIssue'}">
             {{task.deviceName||t('指定执行设备')}} · {{task.phase==='queued'?t('设备尚未领取'):task.timedOut?t('请求超时'):t('指定未生效')}}
-            · {{task.phase==='queued'?fmtDate(task.request.expires_at)+' '+t('到期'):t('可重新指定设备，或取消指定后恢复自动领取。')}}
+            · {{task.phase==='queued'?fmtDate(task.request.expires_at)+' '+t('到期'):task.request.reason?t(task.request.reason):t('可重新指定设备，或取消指定后恢复自动领取。')}}
+            <span v-if="task.phase==='queued'&&task.request.reason" class="warning">{{t(task.request.reason)}} · {{t('到期前由原设备自动重试。')}}</span>
           </p>
           <p v-else-if="task.relay">{{task.relayLabel}} · {{fmtDate(task.relay.expires_at)}} {{t('到期')}}</p>
           <p v-else-if="task.phase==='handoff'">
@@ -240,7 +260,9 @@ async function copyPrompt(){
             <RouterLink class="link" :to="{path:'/feature-05',query:{task:task.id}}">{{t('查看交接进度')}}</RouterLink>
           </p>
           <p v-else-if="task.phase==='stale'" class="warning">{{t('上次记录已到期，请刷新确认最新进展。')}}</p>
-          <p v-else-if="task.phase === 'ready'">{{ t('已授权，等待客户端核查并领取。') }}</p>
+          <p v-else-if="task.phase === 'ready'">{{dispatchHint(task)}}
+            <RouterLink v-if="!eligibleWorkers(task).length" class="link" to="/feature-01">{{t('我的设备')}}</RouterLink>
+          </p>
           <p v-else-if="task.phase === 'claimed'">{{t('已领取，等待首次进展。')}}</p>
           <p v-else-if="task.phase === 'running'">{{t('最近回报 ')}}{{fmtDate(task.last_report?.created_at)}} · {{task.progress}}%</p>
           <p v-else-if="task.phase === 'review'">{{ t('已送验，等待人工验收。') }}</p>
@@ -260,13 +282,13 @@ async function copyPrompt(){
           </details>
 
           <div class="actions task-actions">
-            <TaskRequirements v-if="task.phase==='missing'&&task.gaps?.length" :task="task"
+            <TaskRequirements v-if="['missing','dispatchIssue'].includes(task.phase)&&task.gaps?.length" :task="task"
               :can-manage="projects.get(task.project_id)?.can_manage" @repair="repair($event,task)"/>
             <button v-if="task.phase==='paused'&&task.allowed_actions?.includes('resume')" class="link" type="button" @click="showTask(task.id,'resume')">{{t('恢复任务')}}</button>
             <button v-if="!task.handoff_state&&task.allowed_actions?.includes('progress')" class="link" type="button" @click="showTask(task.id,'progress')">{{t('更新进展')}}</button>
             <button v-if="!task.handoff_state&&task.allowed_actions?.includes('submit')" class="link" type="button" @click="showTask(task.id,'submit')">{{t('提交验收')}}</button>
             <button v-if="writable&&task.request" class="link" type="button" @click="targetDeviceTask=task">{{t('管理指定设备')}}</button>
-            <button v-if="canAssign&&task.phase==='ready'&&task.confirmed" class="link" type="button" @click="targetDeviceTask=task">{{t('指定执行设备')}}</button>
+            <button v-if="task.phase==='ready'&&task.confirmed&&eligibleWorkers(task).length" class="link" type="button" @click="targetDeviceTask=task">{{t('指定执行设备')}}</button>
             <button v-if="writable && task.confirmed && task.allowed_actions?.includes('set_ai_execution')" class="link" type="button" @click="showTask(task.id,'set_ai_execution')">{{t('管理执行授权')}}</button>
             <button v-if="task.can_edit&&!(task.phase==='missing'&&task.remedies?.some((item:Row)=>item.action==='edit'))" class="link" type="button" @click="showTask(task.id,'edit')">{{ t('编辑任务') }}</button>
           </div>
@@ -289,15 +311,15 @@ async function copyPrompt(){
           <template v-else>
             <p v-if="!runners.length">{{t('尚未连接 {client} 后台设备。',{client:clients[client]})}}</p>
             <p v-for="runner in runners" :key="runner.id">{{runner.name}} · {{runner.online?t('在线'):t('离线')}} · {{backgroundMode(runner)}}</p>
-            <p>{{t('按本机目录和个人凭证扫描，忽略页面筛选。')}}</p>
+            <p>{{t('订阅跟随账号，在凭证允许的所有项目中领取已授权任务。')}}</p>
             <p>{{t('使用独立的个人凭证。密钥存入本机文件，不要发到对话里。')}}</p>
             <details>
               <summary>{{t('本机要求与排查')}}</summary>
-              <p v-if="client==='codex'">{{t('登录 Codex 桌面端并打开本机仓库。按绝对路径匹配 Codex 项目 ID，确认客户端可以创建项目会话和定时任务。')}}</p>
+              <p v-if="client==='codex'">{{t('登录 Codex 桌面端。订阅按个人工作区匹配项目，缺少项目时会尝试自动导入。')}}</p>
               <p v-else-if="client==='claude'">{{t('安装并登录 Claude Code，在项目目录运行 claude --help，确认支持 --print、--append-system-prompt、--session-id 和 --name。每项任务使用独立会话。')}}</p>
               <p v-else>{{t('安装并登录 CodeBuddy Code 命令行工具，在项目目录运行 codebuddy --help，确认支持 --print 和 --append-system-prompt。仅安装 IDE 插件无法启动任务。')}}</p>
               <p>{{t('凭证需允许读取、领取、更新进度和送验。项目留空会覆盖当前和后续有权限的项目。')}}</p>
-              <p>{{t('运行 scripts/check_client.py 自检。STARTUP_OK 表示最近扫描成功，SCAN_PENDING 表示仍在等待首轮扫描。若没有派发，检查执行人、AI 授权、执行说明和本地分支。')}}</p>
+              <p>{{t('运行 scripts/check_client.py 自检。未派发时检查设备、目录和任务授权。')}}</p>
               <p>{{t('更新前等在办任务结束，使用原目录和 --update。内网 HTTP 来源需本人确认。')}}</p>
             </details>
             <template v-if="canCopy">
@@ -326,29 +348,36 @@ async function copyPrompt(){
           <p v-if="newest">{{t('最近回报 ')}}{{fmtDate(newest)}}</p>
         </section>
         <section class="box scope">
-          <h3>{{t('项目配置')}}</h3>
-          <div v-if="writable" class="actions">
-            <button type="button" class="link" @click="settings='workspace'">{{t('个人工作区')}}</button>
-            <button type="button" class="link" @click="settings='mcp'">{{t('管理凭证')}}</button>
-            <button v-if="data.projects.some(project=>!project.credentials.length)" type="button" class="link" @click="repair('credential')">{{t('创建凭证')}}</button>
+          <div class="headline">
+            <h3>{{t('订阅凭证')}}</h3>
+            <button v-if="writable" type="button" class="link" @click="settings='mcp'">{{t('管理凭证')}}</button>
           </div>
-          <div class="project-list" role="region" tabindex="0" :aria-label="t('项目授权列表')">
-          <p v-if="!data.projects.length">{{ t('请联系项目负责人加入项目。') }}</p>
-          <details v-for="project in data.projects" :key="project.id" class="project">
-            <summary>
-              <b>{{ project.name }}{{ project.paused ? t(' · 已暂停') : '' }}</b>
-              <span>{{ project.repository ? t('仓库已登记') : t('未配置仓库') }} · {{ project.workspace ? t('目录已登记') : t('未登记目录') }} · {{project.credentials.length?t('已有凭证'):t('缺少凭证')}}</span>
-            </summary>
-            <div class="actions" v-if="writable">
-              <button v-if="!project.repository&&project.can_manage" type="button" class="link" @click="repair('repository',{project_id:project.id})">{{ t('维护 Git 地址') }}</button>
-              <button v-if="!project.workspace" type="button" class="link" @click="repair('workspace',{project_id:project.id,customer_id:store.customerId})">{{ t('登记本机目录') }}</button>
+          <p v-for="(key,index) in executionKeys" :key="index" class="credential">
+            {{key.name}} · {{key.all_projects?t('全部项目（含后续新增）'):t('{n} 个项目',{n:key.project_count})}}
+            <span v-if="key.task_types?.length"> · {{key.task_types.map((type:string)=>types[type]||type).join('、')}}</span>
+          </p>
+          <div v-if="writable&&!executionKeys.length" class="actions">
+            <span v-if="data.subscription_credentials?.length">{{t('凭证缺少执行权限')}}</span>
+            <button v-else type="button" class="link" @click="repair('credential')">{{t('创建凭证')}}</button>
+          </div>
+        </section>
+        <section class="box scope">
+          <div class="headline">
+            <h3>{{t('项目目录')}}</h3>
+            <button v-if="writable" type="button" class="link" @click="settings='workspace'">{{t('个人工作区')}}</button>
+          </div>
+          <p v-if="guide">{{t('优先使用客户目录，没有时使用项目目录。')}}</p>
+          <input v-if="guide" v-model="projectSearch" type="search" :aria-label="t('搜索项目')" :placeholder="t('搜索项目')">
+          <div class="project-list" role="region" :aria-label="t('项目目录')">
+            <p v-if="!data.projects.length">{{t('请联系项目负责人加入项目。')}}</p>
+            <p v-else-if="guide&&!visibleProjects.length">{{t('暂无匹配记录')}}</p>
+            <div v-for="project in visibleProjects" :key="project.id" class="project">
+              <span>{{project.name}}</span>
+              <button type="button" class="link" @click="repair('workspace',{project_id:project.id,customer_id:store.customerId})">
+                {{project.workspace?t('修改目录'):t('登记本机目录')}}
+              </button>
             </div>
-            <div class="credential" v-for="(key,index) in project.credentials" :key="index">
-              <b>{{ key.name }}</b>
-              <p>{{ key.task_types.length ? key.task_types.map((type:string) => types[type] || type).join(locale==='en-US'?', ':'、') : t('全部任务类型') }}</p>
-              <p>{{ key.scopes.map((scope:string) => agentScopeNames[scope] || scope).join(locale==='en-US'?', ':'、') }}</p>
-            </div>
-          </details>
+            <button v-if="!guide&&data.projects.some(p=>!p.paused&&!currentProjects.has(p.id))" type="button" class="link" @click="guide=true">{{t('全部在用项目')}}</button>
           </div>
         </section>
       </aside>
@@ -392,6 +421,7 @@ async function copyPrompt(){
 .tabs button[aria-pressed=true]{border-color:#166553;background:white;font-weight:600;color:#166553}
 aside{border-left:1px solid #dfe7e4}
 .scope{border-top:1px solid #dfe7e4}
+.scope input{box-sizing:border-box;width:100%;border:1px solid #ceded8;border-radius:5px;padding:7px 10px;color:inherit;background:white}
 .intro,.headline{justify-content:space-between}
 h2,h3,p{margin:0}h2{font-size:18px}h3{font-size:15px}
 p{margin-top:4px;font-size:13px;color:#667772}
@@ -407,8 +437,9 @@ a,summary{color:#166553;text-decoration:none;cursor:pointer}a:hover,summary:hove
 .columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(302px,30%);align-items:start;gap:8px}
 .empty{padding:32px 4px;text-align:center;border-top:1px solid #e3ece8}
 article,.project{border-top:1px solid #e3ece8;padding:12px 0}
-.project summary b{color:#213c32;font-size:14px}
-.project summary span{display:block;color:#64746e;margin:3px 0 0 15px}
+.project{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:9px 0;font-size:13px}
+.project button{flex:none}
+.project-list{margin-top:10px}
 .credential{margin:10px 0 4px 15px}
 article:last-child,.project:last-child{padding-bottom:0}
 .headline{align-items:baseline}.headline .title{flex:1 1 170px;min-width:0}.automation .link{background:none;border:0;padding:0;text-align:left;overflow-wrap:anywhere}

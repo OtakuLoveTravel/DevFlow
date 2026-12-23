@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend' / 'src'))
 from task_center.agent_runner.client import connect
+from task_center.agent_runner.projects import desktop_projects, open_workspace
 from task_center.agent_runner.runner import Runner, RunnerError, state_lock, validate_config, atomic_json
 
 
@@ -22,9 +23,11 @@ def parser():
         command = commands.add_parser(name)
         if name == 'scan':
             command.add_argument('--completion', action='store_true')
+            command.add_argument('--projects-stdin',action='store_true',
+                                 help='从标准输入读取 list_projects 的 JSON，按工作区自动匹配或导入项目')
             command.add_argument('--resume-authorized', action='store_true',
-                                 help='仅在固定调度会话中已获本人明确授权且客户端允许时领取返工任务')
-    for name in ('check', 'progress', 'block', 'submit', 'finish', 'attach', 'read-file', 'upload', 'recover'):
+                                 help='允许向已授权的原会话发送返工要求，否则按项目启动本轮会话')
+    for name in ('check', 'progress', 'block', 'submit', 'finish', 'attach', 'fresh-rework', 'read-file', 'upload', 'recover'):
         command = commands.add_parser(name)
         command.add_argument('--task', required=True)
         command.add_argument('--run', required=True)
@@ -47,23 +50,9 @@ def parser():
 
 async def execute(args, config):
     if args.command=='doctor':
-        from task_center.agent_runner.runner import git,canonical_remote
         import shutil
         if sys.version_info<(3,12):raise RunnerError('PYTHON_3_12_REQUIRED')
         if not shutil.which('git'):raise RunnerError('GIT_MISSING')
-        if not config.get('projects'):raise RunnerError('PROJECT_MAPPING_REQUIRED')
-        for mapping in config['projects'].values():
-            directory=Path(mapping['directory']).resolve()
-            if not directory.is_dir():raise RunnerError('PROJECT_DIRECTORY_MISSING')
-            root=git(directory,'rev-parse','--show-toplevel',optional=True)
-            if not root or Path(root).resolve()!=directory:raise RunnerError('WORKSPACE_NOT_REPO_ROOT')
-            url=git(directory,'remote','get-url','origin',optional=True)
-            if not url:raise RunnerError('GIT_REMOTE_MISSING')
-            if mapping.get('missing_remote'):raise RunnerError('GIT_URL_MISSING')
-            if mapping.get('expected_remote') and list(canonical_remote(url))!=mapping['expected_remote']:
-                raise RunnerError('GIT_REMOTE_MISMATCH')
-            if not git(directory,'branch','--show-current',optional=True):
-                raise RunnerError('GIT_BRANCH_MISSING')
     if args.command == 'doctor' and config.get('client','codex')!='codex':
         from task_center.agent_runner.cli_dispatch import executable
         executable(config['client'])
@@ -86,7 +75,8 @@ async def execute(args, config):
     if args.command == 'finish':
         return await Runner(config, None).finish(args.task,args.run,Path.cwd(),args.thread,json.loads(Path(args.evidence).read_text(encoding='utf-8-sig')))
     token = Path(config['token_file']).read_text(encoding='utf-8-sig').strip()
-    async with connect(config['mcp_url'], token, account_name=config.get('account_name')) as platform:
+    async with connect(config['mcp_url'], token, account_name=config.get('account_name'),
+                           user_id=config.get('user_id'),credential_id=config.get('credential_id')) as platform:
         runner = Runner(config, platform)
         if args.command == 'probe':
             await platform.call('list_my_tasks', {'status':['todo'], 'limit':1})
@@ -97,7 +87,8 @@ async def execute(args, config):
         if args.command == 'scan':
             if Path.cwd().resolve() != Path(config['controller_directory']).resolve():
                 raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
-            result = await runner.scan(allow_rework=args.resume_authorized, completion=args.completion)
+            result = await runner.scan(allow_rework=args.resume_authorized, completion=args.completion,
+                                       desktop=getattr(args,'desktop',None),open_project=open_workspace)
             # Recover the exact dispatch payload after output loss without re-dispatching it.
             if not result.get('skipped'):
                 atomic_json(Path(config['state_dir'])/'last-scan.json',result)
@@ -108,6 +99,10 @@ async def execute(args, config):
             if Path.cwd().resolve() != Path(config['controller_directory']).resolve():
                 raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
             return await runner.recover(args.task,args.run,args.confirm_worker_stopped,preserve_worktree=args.preserve_worktree)
+        if args.command == 'fresh-rework':
+            if Path.cwd().resolve()!=Path(config['controller_directory']).resolve():
+                raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
+            return await runner.fresh_rework(args.task,args.run,args.thread)
         if args.command == 'attach':
             return await runner.attach(args.task, args.run, args.thread)
         common = (args.task, args.run, Path.cwd(), args.thread)
@@ -130,6 +125,7 @@ def main():
         sys.stdout.reconfigure(encoding='utf-8')
     args = parser().parse_args()
     # Suppress HTTP/protocol logging, which can otherwise disclose inputs or URLs.
+    previous_logging = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     stage = 'config'
     try:
@@ -137,6 +133,11 @@ def main():
         config['_config_path'] = str(Path(args.config).resolve())
         stage = 'validation'
         validate_config(config)
+        if args.command=='scan' and args.projects_stdin:
+            try:
+                args.desktop=desktop_projects(sys.stdin.buffer)
+            except ValueError:
+                raise RunnerError('PROJECT_LIST_INVALID') from None
         if args.command == 'wait-completion':
             if config.get('client','codex') != 'codex' or Path.cwd().resolve() != Path(config['controller_directory']).resolve():
                 raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
@@ -156,6 +157,8 @@ def main():
     except Exception as error:
         print(json.dumps({'ok':False,'code':Runner.error_code(error)},ensure_ascii=False))
         return 1
+    finally:
+        logging.disable(previous_logging)
     return 0
 
 

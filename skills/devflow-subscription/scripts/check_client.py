@@ -80,6 +80,10 @@ def check(root, *, preflight=False):
         return 'SCAN_STALE'
     if (status.get('observed') or {}).get('issues'):
         return 'SCAN_HAS_ISSUES'
+    if client=='codex' and (status.get('observed') or {}).get('pending_projects'):
+        return 'PROJECT_IMPORT_PENDING'
+    if any(j.get('state') in ('claiming','dispatching','dispatch_uncertain') for j in status.get('jobs',[])):
+        return 'SESSION_BINDING_PENDING'
     return 'STARTUP_OK'
 
 

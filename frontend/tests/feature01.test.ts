@@ -10,6 +10,7 @@ vi.mock('../src/automation',()=>({
   useAutomationData:(path:()=>string)=>({
     value:shallowRef(path()==='/devices'
       ? {devices:[{id:'test',name:'Cursor Demo',version:'2.0.2',online:true,last_seen_at:'2026-12-13T16:01:02Z',client:'cursor',capabilities:['workbench']},
+        {id:'removed',name:'Old disconnected',version:'0.0.1',revoked:true,capabilities:['execute']},
         {id:'runner',name:'Mac',client:'codex',version:'1.0.0',mode:'automatic',enabled:true,online:true,capabilities:['execute']},
         {id:'paused',name:'Laptop',client:'claude',mode:'directed',enabled:true,paused:true,capabilities:['execute']}]}
       : {options:[{name:'Test key',credential_id:'a',project:'Demo',project_id:'p'}],
@@ -36,7 +37,9 @@ it.each(['zh-CN','en-US'] as const)('接入状态、订阅地址与五个安装�
   expect(html).toContain('href="/api/v1/integrations/help?lang='+language+'"')
   expect(html).toContain(language==='zh-CN'?'帮助与反馈':'Help and feedback')
   expect(html).toContain('2026-12-14 00:01:02')
-  expect(html).toContain(language==='zh-CN'?'最近上报版本':'Last reported version')
+  expect(html).toContain(language==='zh-CN'?'对话插件 2.0.2':'Chat plugin 2.0.2')
+  expect(html).toContain(language==='zh-CN'?'订阅执行器 1.0.0':'Subscription runner 1.0.0')
+  expect(html).not.toContain('Old disconnected')
   expect(html).toContain('href="/settings?tab=mcp"')
   expect(html).toContain('href="/automation"')
   for(const action of language==='zh-CN'?['暂停领取','恢复领取','切换为自动领取','仅接收指定任务']:['Pause claiming','Resume claiming','Switch to automatic claiming','Assigned requests only']){

@@ -183,7 +183,8 @@ async def cycle(config, children):
         completion = not scan and any(runner.completion_events())
         scan = scan or completion
         token = Path(config['token_file']).read_text(encoding='utf-8-sig').strip()
-        async with connect(config['mcp_url'],token,account_name=config.get('account_name')) as platform:
+        async with connect(config['mcp_url'],token,account_name=config.get('account_name'),
+                           user_id=config.get('user_id'),credential_id=config.get('credential_id')) as platform:
             runner.platform = platform
             if not scan:
                 try:

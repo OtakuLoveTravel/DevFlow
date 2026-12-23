@@ -82,17 +82,17 @@ def subscription():
         'plugin_subscription':{'manifest_url':base+'/agent-subscription/v2/manifest.json',
                                'install_url':base+'/install',
                                'clients':{client:base+'/agent-subscription/plugins/'+client+'/SKILL.md' for client in LABELS}},
-        'setup_fields':['account_name','personal_agent_key','local_project_mapping'],
+        'setup_fields':['account_name','personal_agent_key'],
         'clients':{'codex':'heartbeat','claude':'local_supervisor','codebuddy':'local_supervisor'},
         'task_policy':{'personal_execution_only':True,'human_ai_confirmation_required':True,'confirmation_scope':'task_and_user','instructions_field':'ai_instructions','unconfirmed_tasks_excluded':True},
-        'schedule':{'status':'ACTIVE','kind':'heartbeat','single_controller_thread':True,'scan_interval_seconds':1800,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'max_parallel_non_document':1,'rework':'original_thread','reconcile_local_completion':True,'worker_protocol':'local-files-v1','scan_project_bound':False,'worker_instructions':'skill'},
+        'schedule':{'status':'ACTIVE','kind':'heartbeat','single_controller_thread':True,'scan_interval_seconds':1800,'supervise_interval_seconds':60,'progress_interval_seconds':1800,'max_parallel_tasks':6,'max_parallel_code':1,'rework':'original_or_new_project_thread','workspace':'personal_task_directory','reconcile_local_completion':True,'worker_protocol':'local-files-v1','scan_project_bound':False,'worker_instructions':'skill'},
         'instructions':(
             '只安装插件时，在 plugin_subscription 中选择客户端，不启动后台执行。'
             '用户要求后台订阅时，先下载并校验同源 skill_url 和 bootstrap_url。'
             '用 --client 指定 codex、claude 或 codebuddy，使用本人独立凭证文件。'
             '首次订阅自动安装依赖、自检并注册本机服务，立即启用并扫描。更新用原目录和 --update，保留启停状态。'
             'Codex 复用唯一心跳，Claude Code 和 CodeBuddy Code 按各自的 schedule.json 运行本机监督服务。'
-            '用 check_client.py 核验首轮扫描。只领取本人已确认并填写 ai_instructions 的任务。')}
+            '用 check_client.py 核验首轮扫描。按本人授权任务的工作区自动识别项目，无需预先导入。')}
 
 
 @router.get('/agent-subscription/SKILL.md')

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 固定调度会话 | 本人唯一的无项目会话，Runner 在 `controller_directory` 执行 | 每 30 分钟扫描，任务完成时额外扫描，核对成果并送验，领取任务，创建和绑定开发会话 |
 | 租约监督服务 | 能访问个人配置和本机代码的用户进程 | 约每分钟复核授权、续租、检查本地成果和更新授权检查点，每 30 分钟按实际情况回报进度，无需调用模型 |
-| 开发会话 | 映射到目标仓库的本地 Codex 项目 | 读取已授权的本地任务单，开发、验证、中文 Git 本地提交并写成果文件 |
+| 开发会话 | 按个人工作区精确匹配的本机项目 | 读取已授权的本地任务单，开发、验证、中文 Git 本地提交并写成果文件 |
 
 客户端需要保持运行并能访问平台。电脑休眠或离线可能导致检查点或租约过期。恢复连接后先复核任务状态。监督脚本不会创建开发会话，纯服务器部署还需适配相应的调度器和项目会话工具。
 
@@ -39,7 +39,7 @@ python3 "$root/scripts/install_worker_skill.py" \
 | 位置 | 内容 |
 | --- | --- |
 | `$root/.subscription.json` | 订阅来源、安装包散列值、个人配置与调度文件位置 |
-| `$controller/config.json` | 个人身份、密钥文件引用、MCP 地址、项目映射、暂停选择、并发上限和 `state_dir` |
+| `$controller/config.json` | 个人身份、密钥文件引用、MCP 地址、暂停选择、并发上限和 `state_dir` |
 | `$controller/schedule.json` | 调度描述，注册后另保存实际 `automation_id` 和 `targetThreadId` |
 | `<state_dir>/state.json` | 当前任务、租约、未决请求、隔离、恢复上下文及历史 |
 | `<state_dir>/runner.lock` | 扫描、监督、恢复和更新共用的互斥锁 |
@@ -48,7 +48,7 @@ python3 "$root/scripts/install_worker_skill.py" \
 | `$controller/supervisor.stdout.log`、`supervisor.stderr.log` | macOS 用户服务的标准输出和错误日志 |
 | `<目标仓库>/.agent-tmp/devflow/<run_id>/` | `assignment.json`、`control.json`、独立材料和 `result.json` |
 
-首次安装的个人配置默认 `paused: false`、`worker_handoff: true`、`max_parallel_tasks: 6`、`max_runtime_seconds: 14400`。文档任务可以在各自的输出目录并行，其余任务在本订阅内跨仓库串行。同仓库的文档任务可与一个开发任务并行，未解除隔离的任务仍占用槽位。上限可按个人需要设置为 1 至 6。目标仓库须忽略 `.agent-tmp/devflow/`，交接路径不能有软链接或越出仓库。
+首次安装的个人配置默认 `paused: false`、`worker_handoff: true`、`max_parallel_tasks: 6`、`max_runtime_seconds: 14400`。独立文档与说明任务可在各自的输出目录并行，修改代码的任务在本订阅内串行。未解除隔离的记录保护原目录，其他目录仍可使用空闲名额。上限可按个人需要设置为 1 至 6。Git 仓库中，执行器仅在空的交接目录内创建忽略规则，不改根目录配置。交接路径不能有软链接或越出项目。
 
 ## 检查状态与注册调度
 
@@ -68,7 +68,7 @@ devflow_runner inspect
 1. 核对 `schedule.json`，通过客户端调度工具查重。先按已保存的 `automation_id` 查找，再按订阅来源、账户和固定会话核对。出现多个匹配时先排查，避免同时启用。
 2. 采用 `kind: heartbeat`、`destination: local`、`FREQ=MINUTELY;INTERVAL=30` 和本地执行环境。固定绑定唯一的无项目调度会话。已有 `targetThreadId` 时复用，仅在确认尚无该会话时创建一次。
 3. 首次注册直接启用，重新订阅保留原启停偏好。保存真实调度 ID 和会话 ID，回读客户端实际目标、频率、提示词和启停状态。每次唤醒在同一会话继续。更新订阅时同步开发技能和原调度，保留未要求改变的偏好。
-4. 恢复已暂停订阅时，先取得本人授权，核对平台、账户和映射，将个人配置的 `paused` 改为 `false`，移除本人 `state_dir` 下的 `PAUSED` 标记（如有）。启动并核对监督服务，最后启用半小时扫描并回读。无法维持监督时保持暂停。
+4. 恢复已暂停订阅时，先取得本人授权，核对平台、账户和个人工作区，将个人配置的 `paused` 改为 `false`，移除本人 `state_dir` 下的 `PAUSED` 标记（如有）。启动并核对监督服务，最后启用半小时扫描并回读。无法维持监督时保持暂停。
 
 ## 监督服务与暂停
 
@@ -103,22 +103,22 @@ cat "$controller/supervisor-health.json"
 
 ## 扫描、派发与成果
 
-下列命令用于已启用订阅。手动执行前先确认没有同轮调度正在处理。`supervise` 会访问平台、续租和核对成果。`scan` 还会送验已就绪的结果，并可能领取新任务。日常检查请使用 `status` 或 `inspect`。
+下列命令用于已启用订阅。`current-projects.json` 仅示例表示本轮 `list_projects` 的临时输入，实际调度直接传入标准输入，不保留本机项目清单。手动执行前先确认没有同轮调度正在处理。`supervise` 会访问平台、续租和核对成果。`scan` 还会送验已就绪的结果，并可能领取新任务。日常检查请使用 `status` 或 `inspect`。
 
 ```bash
 devflow_runner supervise
-devflow_runner scan
+devflow_runner scan --projects-stdin < "$controller/current-projects.json"
 ```
 
-领取时先排验收退回的任务，再排普通任务。各组均按紧急、高、中、低排序，同级按交付日期从早到晚排列，未设置日期的排在同级最后。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。
+已指定本机的任务优先，其次是退回和普通任务。各组均按紧急、高、中、低排序，同级按交付日期从早到晚排列，未设置日期的排在同级最后。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。
 
 1. Runner 分页读取任务，核实当前用户是主执行人或共同执行人、任务为 `todo` 或 `in_progress`、`ai_execution_confirmed` 为真、`ai_instructions` 非空、`allowed_actions` 包含 `claim_task`，并排除远程人工和禁止智能体执行的任务。草稿不自动发布。
-2. 对照 `execution_context.local_directory` 和本机映射，核实仓库根、`origin`、指定分支、工作区和交接目录。未指定分支时不自行切换。预取授权材料并检查任务单大小，材料读取失败时不领取。
+2. 从 `list_projects` 读取本机项目，将结果传入 `scan --projects-stdin`，按 `execution_context.local_directory` 匹配实际目录。若返回 `project_requests`，按[订阅说明](agent-subscription.md)打开对应目录并刷新项目列表，获得真实项目 ID 后再领取。代码任务核对仓库根、已登记的远端和分支。未指定分支时不自行切换。预取授权材料并检查任务单大小，材料读取失败时不领取。
 3. 先持久化请求，再以预期任务版本领取 900 秒租约。剩余时间不超过 300 秒时监督尝试续租。仅处理本次响应的 `dispatches`。在客户端项目列表中核对目标目录与 `target.projectId`，仅对 `action=create` 使用本地环境创建单独开发会话。标题用 `dispatch.title`，开场只展示业务信息。对旧长提示词，可在目标项目根运行配套技能的 `scripts/context.py --render <任务单绝对路径>`。
-4. 验收退回时，`action=resume` 只允许复用上轮原会话，先核对项目和空闲状态，绑定本轮执行后再向原会话发送本次退回意见和任务要求。无法确认时停止派发。新会话创建成功后，由调度会话执行 `devflow_runner attach --task "$task_id" --run "$run_id" --thread "$thread_id"`。其中任务与执行 ID 来自本次派发，`thread_id` 来自客户端实际返回。绑定临时失败时重试同一组 ID，禁止重新创建开发会话。
+4. 验收退回可用 `action=create` 直接新建本轮会话。获准向原会话发送消息时，`action=resume` 只允许复用上轮原会话，先核对项目和空闲状态，绑定本轮执行后再向原会话发送本次退回意见和任务要求。原会话忙碌或归档且尚未绑定时，用 `fresh-rework --task <任务ID> --run <执行ID> --thread <原会话ID>` 按原租约新建本轮会话。已绑定或发送结果未知时禁止重发。新会话创建成功后，由调度会话执行 `devflow_runner attach --task "$task_id" --run "$run_id" --thread "$thread_id"`。其中任务与执行 ID 来自本次派发，`thread_id` 来自客户端实际返回。绑定临时失败时重试同一组 ID，禁止重新创建开发会话。
 5. 开发会话在项目根运行已安装的 `devflow-task-worker/scripts/context.py --wait 20`，按真实 `CODEX_THREAD_ID` 核对任务单和检查点。`THREAD_BINDING_PENDING` 时在原会话等待并重查，最多 15 分钟。检查点有效期不超过 120 秒且不晚于租约到期。每轮关键操作、测试和提交前重新检查。失效、撤权、暂停或不匹配时停止操作。
-6. 开发会话遵循[开发技能](../skills/devflow-task-worker/SKILL.md)，按[成果格式](../skills/devflow-task-worker/references/result.md)先写同目录临时文件，再原子替换 `result.json`。开发会话不读密钥、不写中央状态、不直接访问平台。可修正的命令、补丁、编译及测试错误自行修复复验。真实阻塞才写 `blocked` 和具体原因。
-7. 监督或扫描核对身份、当前需求摘要、工作区和提交。文档模式仅核验独立输出目录的附件、大小和散列，其他任务造成的工作区和 HEAD 变化不作为文档任务的进度或失败依据，文档任务自身禁止提交 Git。代码任务提交须是当前 HEAD，相对起始版本有实际变化，且工作区干净。至少两轮真实验证，每轮记录命令、退出码 `0` 和实际结果。附件最多 20 个，每个须在项目内且非空。文档任务须含 DOCX、XLSX 或 PPTX 原件，PDF 可按要求附加。这四类可超过 20 MiB，其他文件不能超过 20 MiB。执行器上传获准附件，扫描通过 `submit_result` 送验后进入 `pending_review`，由人员验收。
+6. 开发会话遵循[开发技能](../skills/devflow-task-worker/SKILL.md)，按[成果格式](../skills/devflow-task-worker/references/result.md)用 `context.py --complete` 写入真实结果。开发会话不读密钥、不写中央状态、不直接访问平台。可修正的命令、补丁、编译及测试错误自行修复复验。真实阻塞才写 `blocked` 和具体原因。
+7. 监督或扫描核对身份、当前需求摘要、工作区和提交。文档模式仅核验独立输出目录的附件、大小和散列，其他任务造成的工作区和 HEAD 变化不作为文档任务的进度或失败依据，文档任务自身禁止提交 Git。Git 提交须是当前 HEAD，相对起始版本有实际变化。开工前的改动按 `protected_paths` 保留，本轮结束时复核文件、索引及状态，拒绝夹带或改写这些改动。普通目录按 `changed_files` 核对本轮修改时间和摘要。验证按实际情况记录，提供多轮记录时以最后复验结果为准。附件最多 20 个，每个须在项目内且非空。文档任务须含 DOCX、XLSX 或 PPTX 原件，PDF 可按要求附加。这四类可超过 20 MiB，其他文件不能超过 20 MiB。执行器上传获准附件，监督或扫描通过 `submit_result` 送验后进入 `pending_review`，由人员验收。
 
 新开发会话只走本地文件交接。旧执行记录使用的 `check`、`progress`、`read-file`、`upload`、`finish`、`submit` 等命令留作兼容，须按原任务、目录、执行和线程绑定使用。平台业务变更只走获准的 Runner/MCP 接口。不得用网页、人类账户、普通 REST 或数据库绕过权限，也不自动推送、部署或验收。
 

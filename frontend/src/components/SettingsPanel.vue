@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {t,locale} from '../i18n'
 import {dispatchLabel} from '../automation'
+import {validCredential,executionCredential} from './subscriptionState'
 import AgentCredentialPermissions from './AgentCredentialPermissions.vue'
 import {agentScopes as scopes,agentScopeNames as scopeNames} from '../agentCredentialScopes'
 import {useQuickKeywordPagination} from '../composables/useQuickFilters'
@@ -30,9 +31,37 @@ const credentialAccess=computed(()=>{
  return [actions,tasks,credential.source_file_ids_text?.trim()&&t('已指定来源文件')].filter(Boolean).join(' · ')
 })
 const credentialMembers=computed(()=>canManageAllCredentials.value?store.users:store.users.filter(user=>user.id===store.user?.id))
-const visibleCredentials=computed(()=>canManageAllCredentials.value?credentials.value:credentials.value.filter(row=>row.user_id===store.user?.id))
+const credentialNow=ref(Date.now())
+const week=7*86400000
+watch([credentials,credentialNow],([rows],_,cleanup)=>{
+  const now=Date.now()
+  let next=Infinity
+  for(const row of rows){
+    const expiry=Date.parse(row.expires_at)
+    if(expiry>now)next=Math.min(next,expiry-week>now?expiry-week:expiry)
+  }
+  if(!Number.isFinite(next))return
+  const timer=setTimeout(()=>{credentialNow.value=Date.now()},Math.min(2147483647,next-now))
+  cleanup(()=>clearTimeout(timer))
+})
+const visibleCredentials=computed(()=>credentials.value.filter(row=>
+  (canManageAllCredentials.value||row.user_id===store.user?.id)&&validCredential(row,Math.max(credentialNow.value,Date.now()))))
+function credentialKind(row:Row){
+  if(row.scopes?.includes('platform:account'))return t('按本人账号使用平台')
+  if(executionCredential(row))return t('后台执行')
+  if(row.scopes?.includes('workbench:execute')||row.id?.startsWith('pair_'))return t('对话插件')
+  if(row.id?.startsWith('oauth_'))return 'OAuth'
+  return t('自定义权限')
+}
 function credentialProjects(row:Row){return row.all_projects?t('全部项目（含后续新增）'):(row.project_ids||[]).map((id:string)=>nameOf(store.projects,id)).join('、')}
-const {keyword:credentialKeyword,quick:credentialQuick,quickOptions:credentialQuickOptions,filteredRows:filteredCredentials,page:credentialPage,pageSize:credentialSize,pagedRows:credentialRows,tableSort:credentialSort,onSortChange:onCredentialSortChange}=useQuickKeywordPagination(visibleCredentials,row=>[row.name,row.user_name||nameOf(store.users,row.user_id),credentialProjects(row),(row.scopes||[]).map((scope:string)=>scopeNames[scope]||scope),row.active?t('有效'):t('已吊销'),row.permanent||!row.expires_at?t('永久有效'):fmtDate(row.expires_at)],()=>[{value:'active',get label(){return t('有效凭证')},matches:(row:Row)=>row.active!==false&&(!row.expires_at||Date.parse(row.expires_at)>Date.now())},{value:'permanent',get label(){return t('永久有效')},matches:(row:Row)=>row.active!==false&&(row.permanent||!row.expires_at)},{value:'revoked',get label(){return t('已吊销')},matches:(row:Row)=>row.active===false},{value:'expired',get label(){return t('已到期')},matches:(row:Row)=>row.active!==false&&!!row.expires_at&&Date.parse(row.expires_at)<=Date.now()}])
+const {keyword:credentialKeyword,quick:credentialQuick,quickOptions:credentialQuickOptions,filteredRows:filteredCredentials,page:credentialPage,pageSize:credentialSize,pagedRows:credentialRows,tableSort:credentialSort,onSortChange:onCredentialSortChange}=useQuickKeywordPagination(
+ visibleCredentials,row=>[row.name,row.user_name||nameOf(store.users,row.user_id),credentialKind(row),credentialProjects(row),
+   (row.scopes||[]).map((scope:string)=>scopeNames[scope]||scope),!row.expires_at?t('永久有效'):fmtDate(row.expires_at)],()=>[
+   ...(canManageAllCredentials.value?[{value:'mine',label:t('我的凭证'),matches:(row:Row)=>row.user_id===store.user?.id}]:[]),
+   {value:'worker',label:t('后台执行'),matches:executionCredential},
+   {value:'soon',label:t('7 天内到期'),matches:(row:Row)=>Date.parse(row.expires_at)<=Math.max(credentialNow.value,Date.now())+week},
+   {value:'permanent',label:t('永久有效'),matches:(row:Row)=>!row.expires_at},
+ ])
 const viewer=computed(()=>store.user?.role==='viewer')
 const managed=computed(()=>!viewer.value&&isManager(store.user!))
 const connectionConfig=computed(()=>JSON.stringify({mcpServers:{'task-center':{type:'http',url:endpoint(),headers:{Authorization:t('Bearer <从安全存储读取密钥>')}}}},null,2))
@@ -76,7 +105,7 @@ async function saveCredential(){
  if(saving.value)return
  const useAccount=accountAccess.value&&!props.issueFor&&!viewer.value&&credential.user_id===store.user?.id
  if(!String(credential.name||'').trim()||(!useAccount&&!credential.scopes?.length)){
-  ElMessage.warning(props.issueFor?t('请填写凭证名称并选择权限'):t('请填写Agent名称并选择权限'))
+  ElMessage.warning(t('请填写凭证名称并选择权限'))
   return
  }
  saving.value=true
@@ -92,7 +121,7 @@ async function saveCredential(){
   token.value=result.token;tokenName.value=credential.name;credentialDialog.value=false;tokenDialog.value=true;if(props.issueFor){emit('issued');return}credentials.value=await api('/agent-credentials')}catch(e){ElMessage.error((e as Error).message)}finally{saving.value=false}}
 async function revoke(row:Row){try{await ElMessageBox.confirm(t('吊销后，此 Agent 将立即失去访问权限。历史任务与系统操作日志保留。'),t('吊销 Agent 凭证'),{type:'warning',confirmButtonText:t('确认吊销'),cancelButtonText:t('取消')});await api('/agent-credentials/'+row.id,'DELETE');credentials.value=await api('/agent-credentials');ElMessage.success(t('凭证已吊销'))}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error((e as Error).message)}}
 function canRotate(row:Row){
- return row.active&&!row.scopes?.includes('platform:account')&&!row.scopes?.includes('workbench:execute')&&!row.id?.startsWith('oauth_')
+ return row.active&&validCredential(row)&&!row.scopes?.includes('platform:account')&&!row.scopes?.includes('workbench:execute')&&!row.id?.startsWith('oauth_')
 }
 async function rotate(row:Row){if(saving.value||!canRotate(row))return;saving.value=true;try{const result=await api('/agent-credentials/'+row.id+'/rotate','POST',{});token.value=result.token;tokenName.value=row.name;tokenDialog.value=true;credentials.value=await api('/agent-credentials')}catch(e){ElMessage.error((e as Error).message)}finally{saving.value=false}}
 async function copy(value:string){try{await navigator.clipboard.writeText(value);ElMessage.success(t('已复制'))}catch{ElMessage.info(t('请手动选择并复制文本'))}}
@@ -109,7 +138,7 @@ onMounted(()=>{
  openCredential()
 })
 </script>
-<template><div v-if="!issueFor" class="panel settings-panel settings-workspace list-workspace"><el-tabs v-model="tab" @tab-change="load"><el-tab-pane :label="t('我的账号')" name="account"/><el-tab-pane v-if="!viewer" :label="t('个人工作区')" name="workspace"/><el-tab-pane v-if="store.user?.role==='admin'" :label="t('Excel 导入')" name="imports"/><el-tab-pane v-if="!viewer" :label="store.user?.role==='admin'?t('LLM 模型'):t('可用模型')" name="models"/><el-tab-pane v-if="managed" :label="t('发信账号')" name="mail"/><el-tab-pane v-if="managed" :label="t('通知队列')" name="notifications"/><el-tab-pane v-if="!viewer" :label="t('在线 MCP')" name="mcp"/><el-tab-pane v-if="store.user?.role==='admin'" :label="t('运行与备份')" name="operations"/><el-tab-pane v-if="store.user?.role==='admin'" :label="t('系统操作日志')" name="logs"/></el-tabs><div v-loading="loading" class="settings-content"><template v-if="tab==='account'"><AccountPanel/></template><template v-else-if="tab==='workspace'"><WorkspaceSettings><RouterLink v-if="!embedded" class="text-link" to="/automation">{{ t('查看任务订阅') }}</RouterLink></WorkspaceSettings></template><template v-else-if="tab==='imports'&&store.user?.role==='admin'"><ImportsPanel/></template>
+<template><div v-if="!issueFor" class="panel settings-panel settings-workspace list-workspace"><el-tabs v-model="tab" @tab-change="load"><el-tab-pane :label="t('我的账号')" name="account"/><el-tab-pane v-if="!viewer" :label="t('个人工作区')" name="workspace"/><el-tab-pane v-if="store.user?.role==='admin'" :label="t('Excel 导入')" name="imports"/><el-tab-pane v-if="!viewer" :label="store.user?.role==='admin'?t('LLM 模型'):t('可用模型')" name="models"/><el-tab-pane v-if="managed" :label="t('发信账号')" name="mail"/><el-tab-pane v-if="managed" :label="t('通知队列')" name="notifications"/><el-tab-pane v-if="!viewer" :label="t('订阅凭证')" name="mcp"/><el-tab-pane v-if="store.user?.role==='admin'" :label="t('运行与备份')" name="operations"/><el-tab-pane v-if="store.user?.role==='admin'" :label="t('系统操作日志')" name="logs"/></el-tabs><div v-loading="loading" class="settings-content"><template v-if="tab==='account'"><AccountPanel/></template><template v-else-if="tab==='workspace'"><WorkspaceSettings><RouterLink v-if="!embedded" class="text-link" to="/automation">{{ t('查看任务订阅') }}</RouterLink></WorkspaceSettings></template><template v-else-if="tab==='imports'&&store.user?.role==='admin'"><ImportsPanel/></template>
 <section v-else-if="tab==='models'&&store.user?.role!=='admin'" class="member-models">
  <p v-if="!loading&&!memberProviders.length" class="muted">{{t('暂无可用模型，请联系管理员配置。')}}</p>
  <div v-for="p in memberProviders" :key="p.name">
@@ -120,33 +149,38 @@ onMounted(()=>{
 <template v-else-if="tab==='models'"><div class="section-toolbar"><div><h3>{{ t('多模型连接') }}</h3><p class="muted">{{ t('模型凭证只在服务端读取；配置变更不改写历史对话。') }}</p></div><el-button type="primary" :loading="saving" @click="saveModels">{{ t('保存配置') }}</el-button></div><el-form label-position="top"><div class="provider-grid"><section v-for="p in config.providers" :key="p.name" class="provider-card"><div class="section-toolbar"><h3>{{p.name==='openai'?'OpenAI':'Anthropic'}}</h3><el-tag :type="p.configured?'success':'info'" size="small">{{p.configured?t('密钥已配置'):t('尚未配置密钥')}}</el-tag></div><el-form-item v-if="p.name==='openai'" :label="t('API 协议')"><el-select filterable v-model="p.api_mode"><el-option label="Responses API" value="responses"/><el-option :label="t('Chat Completions（兼容网关）')" value="chat_completions"/></el-select></el-form-item><el-form-item :class="{'provider-wide':p.name!=='openai'}" :label="t('API 地址')"><el-input v-model="p.base_url"/></el-form-item><el-form-item class="provider-wide" :label="t('允许使用的模型（逗号分隔）')"><el-input v-model="p.models_text" :placeholder="t('填写服务商支持的模型名')"/></el-form-item><el-form-item :label="t('密钥环境变量名')"><el-input v-model="p.api_key_env" placeholder="OPENAI_API_KEY"/></el-form-item><el-form-item :label="t('密钥文件路径（可选）')"><el-input v-model="p.api_key_file" placeholder="/run/secrets/model_key"/></el-form-item><el-form-item class="provider-wide" :label="t('明确允许向此供应商发送敏感材料的项目')"><el-select filterable v-model="p.sensitive_project_ids" multiple clearable :placeholder="t('默认无项目获准')"><el-option v-for="project in store.projectOptions" :key="project.id" :label="project.name" :value="project.id"/></el-select></el-form-item><el-button :loading="saving" :icon="Connection" @click="testModel(p)">{{ t('测试已保存配置') }}</el-button></section></div><div class="form-grid three settings-form"><el-form-item :label="t('默认供应商')"><el-select filterable v-model="config.default_provider"><el-option label="OpenAI" value="openai"/><el-option label="Anthropic" value="anthropic"/></el-select></el-form-item><el-form-item :label="t('默认模型')"><el-input v-model="config.default_model"/></el-form-item><el-form-item :label="t('超时（秒）')"><el-input-number v-model="config.timeout_seconds" :min="5" :max="300"/></el-form-item><el-form-item :label="t('最大并发')"><el-input-number v-model="config.max_concurrency" :min="1" :max="4"/></el-form-item><el-form-item :label="t('供应商域名允许名单')"><el-input v-model="modelHosts" placeholder="api.openai.com, api.anthropic.com"/></el-form-item><el-form-item :label="t('敏感材料策略')"><el-checkbox v-model="config.allow_sensitive">{{ t('开启敏感材料外发（仍须项目与供应商授权）') }}</el-checkbox></el-form-item></div></el-form><el-alert :title="t('未配置或供应商不可用时，手工创建、派发、验收与导出仍可使用。不同供应商不会静默降级。')" type="info" :closable="false"/></template><template v-else-if="tab==='mail'"><div class="section-toolbar"><div><h3>{{ t('个人发信账号') }}</h3><p class="muted">{{ t('仅请求发信权限，不读取收件箱。无可用账号时保留通知预览。') }}</p></div><el-button :icon="Plus" type="primary" @click="openMail()">{{ t('添加邮箱') }}</el-button></div><div class="list-search-toolbar"><el-input v-model="mailKeyword" clearable :placeholder="t('搜索名称、邮箱、SMTP 或授权团队')" :aria-label="t('搜索名称、邮箱、SMTP 或授权团队')"/><span class="muted small">{{ t('匹配') }} {{filteredMailAccounts.length}} {{ t('条') }}</span><QuickFilters v-model="mailQuick" :options="mailQuickOptions" :label="t('邮箱快捷筛选')"/></div><div class="settings-list-table"><el-table :data="mailRows" :empty-text="!mailAccounts.length&&!mailKeyword.trim()?t('尚未添加邮箱，任务通知保留在队列中'):t('暂无匹配记录')" height="100%"><el-table-column :label="t('发件账号')" min-width="210"><template #default="{row}"><b>{{row.name||row.email}}</b><div class="muted small">{{row.email}}</div></template></el-table-column><el-table-column prop="smtp_host" label="SMTP" min-width="160"/><el-table-column :label="t('授权团队')"><template #default="{row}">{{(row.team_ids||[]).map((id:string)=>nameOf(store.teams,id)).join('、')||t('未指定')}}</template></el-table-column><el-table-column :label="t('状态')" width="120"><template #default="{row}"><el-tag :type="row.status==='disabled'?'danger':row.verified_at?'success':'warning'" size="small">{{row.status==='disabled'?t('已停用'):row.verified_at?t('已验证'):t('待验证')}}</el-tag></template></el-table-column><el-table-column :label="t('操作')" min-width="295"><template #default="{row}"><el-button text type="primary" @click="openMail(row)">{{ t('编辑') }}</el-button><el-button text :loading="saving" @click="testMail(row)">{{ t('测试本人邮箱') }}</el-button><el-button text :disabled="saving" @click="openRoute(row)">{{ t('设置路由') }}</el-button><el-button text type="danger" @click="toggleMail(row)">{{row.status==='disabled'?t('启用'):t('停用')}}</el-button></template></el-table-column></el-table></div><el-pagination class="list-footer" v-model:current-page="mailPage" v-model:page-size="mailSize" :total="filteredMailAccounts.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper"/></template><template v-else-if="tab==='notifications'"><div class="section-toolbar"><div><h3>{{ t('通知与投递记录') }}</h3><p class="muted">{{ t('发送失败不会回滚工单；不确定是否已发送的记录需人工核对。') }}</p></div><el-button :icon="Refresh" @click="load">{{ t('刷新') }}</el-button></div><div class="list-search-toolbar"><el-input v-model="notificationKeyword" clearable :placeholder="t('搜索通知标题、收件人或状态')" :aria-label="t('搜索通知标题、收件人或状态')"/><span class="muted small">{{ t('匹配') }} {{filteredNotifications.length}} {{ t('条') }}</span><QuickFilters v-model="notificationQuick" :options="notificationQuickOptions" :label="t('通知快捷筛选')"/></div><div class="settings-list-table"><el-table :data="notificationRows" height="100%" :empty-text="t('暂无匹配记录')"><el-table-column prop="subject" :label="t('通知标题')" min-width="220"/><el-table-column :label="t('收件人')" min-width="180"><template #default="{row}">{{row.recipient||row.to_email||(row.recipients||[]).join(', ')}}</template></el-table-column><el-table-column :label="t('状态')" width="120"><template #default="{row}"><el-tag :type="row.status==='sent'?'success':row.status==='failed'||row.status==='uncertain'?'danger':'warning'" size="small">{{dispatchLabel(row)}}</el-tag></template></el-table-column><el-table-column prop="error" :label="t('最近错误')" min-width="160" show-overflow-tooltip/><el-table-column :label="t('操作')" width="240"><template #default="{row}"><el-button text type="primary" @click="notice=row">{{ t('预览') }}</el-button><el-button v-if="['failed','needs_attention','blocked','preview'].includes(row.status)" text @click="noticeAction(row,'retry')">{{ t('重试') }}</el-button><template v-if="row.status==='uncertain'"><el-button text @click="noticeAction(row,'resolve',true)">{{ t('确认已发送') }}</el-button><el-button text @click="noticeAction(row,'resolve',false)">{{ t('确认未发送') }}</el-button></template></template></el-table-column></el-table></div><el-pagination class="list-footer" v-model:current-page="notificationPage" v-model:page-size="notificationSize" :total="filteredNotifications.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper"/></template>
 <section v-else-if="tab==='mcp'" class="mcp-workspace">
  <header class="mcp-heading">
-  <h3>{{t('插件凭证')}}</h3>
+  <h3>{{t('订阅凭证')}}</h3>
   <div class="mcp-actions">
    <RouterLink v-if="!embedded" class="text-link" to="/automation">{{ t('查看任务订阅') }}</RouterLink>
-   <el-button type="primary" :icon="Plus" @click="openCredential">{{ t('创建 Agent 凭证') }}</el-button>
+   <el-button :loading="loading" @click="load">{{t('刷新')}}</el-button>
+   <el-button type="primary" :icon="Plus" @click="openCredential">{{ t('创建凭证') }}</el-button>
   </div>
  </header>
- <div class="mcp-connection">
+ <details class="mcp-guide">
+  <summary>{{t('手动接入 MCP')}}</summary>
   <div class="mcp-endpoint"><span>Streamable HTTP</span><code>{{endpoint()}}</code><el-button text :icon="CopyDocument" @click="copy(endpoint())">{{ t('复制') }}</el-button></div>
-  <details class="mcp-guide">
-   <summary>{{ t('接入流程') }}</summary>
-   <p>{{t('按账号授权后，用 platform_catalog 查看可用操作。任务凭证仅限已选的项目与权限。')}}</p>
-  </details>
- </div>
- <p v-if="!loading&&!visibleCredentials.length" class="muted" role="status">{{t('暂无 Agent 凭证')}}</p>
+ </details>
+ <p v-if="!loading&&!visibleCredentials.length" class="muted" role="status">{{t('暂无有效凭证')}}</p>
  <template v-if="visibleCredentials.length">
  <div class="mcp-filters">
-  <el-input v-model="credentialKeyword" clearable :placeholder="t('搜索 Agent、成员、项目或权限')" :aria-label="t('搜索 Agent、成员、项目或权限')"/><span class="muted small">{{ t('匹配') }} {{filteredCredentials.length}} {{ t('条') }}</span>
-  <QuickFilters v-model="credentialQuick" :options="credentialQuickOptions" :label="t('MCP凭证快捷筛选')"/>
+  <el-input v-model="credentialKeyword" clearable :placeholder="t('搜索凭证、成员、项目或权限')" :aria-label="t('搜索凭证、成员、项目或权限')"/><span class="muted small">{{ t('匹配') }} {{filteredCredentials.length}} {{ t('条') }}</span>
+  <QuickFilters v-model="credentialQuick" :options="credentialQuickOptions" :label="t('订阅凭证筛选')"/>
  </div>
  <div class="mcp-table">
   <el-table :data="credentialRows" :default-sort="credentialSort" @sort-change="onCredentialSortChange" height="100%" :empty-text="t('暂无匹配记录')">
-   <el-table-column prop="name" :label="t('Agent 名称')" min-width="150"/>
+   <el-table-column prop="name" :label="t('凭证名称')" min-width="150"/>
    <el-table-column :label="t('代表成员')" min-width="120"><template #default="{row}">{{row.user_name||nameOf(store.users,row.user_id)}}</template></el-table-column>
-   <el-table-column :label="t('授权范围')" min-width="360"><template #default="{row}"><div>{{credentialProjects(row)}}</div><div class="muted small">{{(row.scopes||[]).map((s:string)=>scopeNames[s]||s).join(' · ')}}</div></template></el-table-column>
+   <el-table-column :label="t('用途')" min-width="115"><template #default="{row}">{{credentialKind(row)}}</template></el-table-column>
+   <el-table-column :label="t('授权范围')" min-width="230"><template #default="{row}">
+     <details class="credential-scope">
+       <summary>{{row.all_projects||row.project_ids?.length<=2?credentialProjects(row):t('{n} 个项目',{n:row.project_ids?.length||0})}}</summary>
+       <p v-if="!row.all_projects&&row.project_ids?.length>2">{{credentialProjects(row)}}</p>
+       <p v-if="row.task_types?.length">{{row.task_types.map((key:string)=>types[key]||key).join(' · ')}}</p>
+       <p class="muted small">{{(row.scopes||[]).map((s:string)=>scopeNames[s]||s).join(' · ')}}</p>
+     </details>
+   </template></el-table-column>
    <el-table-column prop="expires_at" :label="t('到期时间')" sortable="custom" width="174"><template #default="{row}">{{row.permanent||!row.expires_at?t('永久有效'):fmtDate(row.expires_at)}}</template></el-table-column>
-   <el-table-column :label="t('状态')" width="96"><template #default="{row}"><el-tag :type="row.active?'success':'info'" size="small">{{row.active?t('有效'):t('已吊销')}}</el-tag></template></el-table-column>
-   <el-table-column :label="t('操作')" :width="locale==='en-US'?278:190"><template #default="{row}"><AgentCredentialPermissions v-if="!row.scopes?.includes('platform:account')" :credential="row" @updated="load"/><el-button text type="primary" :disabled="!canRotate(row)" @click="rotate(row)">{{ t('轮换密钥') }}</el-button><el-button text type="danger" :disabled="!row.active" @click="revoke(row)">{{ t('吊销') }}</el-button></template></el-table-column>
+   <el-table-column :label="t('操作')" :width="locale==='en-US'?278:190"><template #default="{row}"><AgentCredentialPermissions v-if="!row.scopes?.includes('platform:account')" :credential="row" @updated="load"/><el-button text type="primary" v-if="canRotate(row)" @click="rotate(row)">{{ t('轮换密钥') }}</el-button><el-button text type="danger" :disabled="!row.active" @click="revoke(row)">{{ t('吊销') }}</el-button></template></el-table-column>
   </el-table>
  </div>
  <el-pagination v-if="filteredCredentials.length>10" class="list-footer" v-model:current-page="credentialPage" v-model:page-size="credentialSize" :total="filteredCredentials.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next, jumper"/>
@@ -158,12 +192,12 @@ onMounted(()=>{
 <el-dialog class="compact-editor-dialog" align-center v-model="mailDialog" :close-on-press-escape="!saving" :show-close="!saving" :title="mailEdit?t('编辑发信账号'):t('添加发信账号')" width="min(880px,96vw)" :close-on-click-modal="false"><el-form label-position="top" :disabled="saving" @submit.prevent="saveMail"><div class="form-grid"><el-form-item :label="t('显示名称')"><el-input v-model="mail.name"/></el-form-item><el-form-item :label="t('发件邮箱')"><el-input v-model="mail.email" type="email"/></el-form-item><el-form-item :label="t('SMTP 主机')"><el-input v-model="mail.smtp_host" placeholder="smtp.example.com"/></el-form-item><el-form-item :label="t('端口')"><el-input-number v-model="mail.smtp_port" :min="1" :max="65535"/></el-form-item><el-form-item :label="t('连接加密')"><el-select filterable v-model="mail.security"><el-option label="STARTTLS" value="starttls"/><el-option label="TLS" value="tls"/></el-select></el-form-item><el-form-item :label="t('认证方式')"><el-select filterable v-model="mail.auth_type"><el-option :label="t('授权码 / 应用密码')" value="password"/><el-option label="OAuth2" value="oauth2"/></el-select></el-form-item></div><el-form-item :label="t('授权团队')"><el-select filterable v-model="mail.team_ids" multiple><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item><el-form-item v-if="store.user?.role==='admin'" :label="t('凭证环境变量名')"><el-input v-model="mail.secret_env" :placeholder="t('推荐：SMTP_AUTH_CODE')"/></el-form-item><el-form-item v-if="store.user?.role==='admin'" :label="t('凭证文件路径')"><el-input v-model="mail.secret_file" :placeholder="t('可选：/run/secrets/smtp_code')"/></el-form-item><el-form-item :label="t('直接保存授权码（服务端加密，留空不改）')"><el-input v-model="mail.secret" type="password" show-password autocomplete="new-password" :placeholder="t('授权码，不是邮箱登录密码')"/></el-form-item><template v-if="mail.auth_type==='oauth2'"><el-form-item label="OAuth Token URL"><el-input v-model="mail.oauth_token_url"/></el-form-item><div class="form-grid"><el-form-item label="Client ID"><el-input v-model="mail.oauth_client_id"/></el-form-item><el-form-item v-if="store.user?.role==='admin'" :label="t('Client Secret 环境变量')"><el-input v-model="mail.oauth_client_secret_env"/></el-form-item></div></template><p class="muted small">{{ t('SMTP 主机须在服务端出口允许名单中；授权码经服务端加密保存。') }}</p><div class="dialog-actions"><el-button @click="mailDialog=false">{{ t('取消') }}</el-button><el-button native-type="submit" type="primary" :loading="saving">{{ t('保存账号') }}</el-button></div></el-form></el-dialog>
 <el-dialog class="compact-editor-dialog" align-center :model-value="!!routing" :title="t('配置发信路由')" width="min(620px,96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="beforeCloseRoute" @close="closeRoute"><el-alert v-if="routeError" :title="routeError" type="error" :closable="false"/><el-form label-position="top" :disabled="saving" @submit.prevent="saveRoute"><p>{{routing?.email}}</p><div class="form-grid"><el-form-item :label="t('设为团队默认账号')"><el-select filterable v-model="routeForm.team_id" clearable><el-option v-for="t in store.teams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item><el-form-item :label="t('指定项目发件账号')"><el-select filterable v-model="routeForm.project_id" clearable><el-option v-for="p in store.projectOptions" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item></div><p class="muted small">{{ t('所选团队与项目将一并保存；任一项校验失败，两项均不会修改。') }}</p><div class="dialog-actions"><el-button :disabled="saving" @click="closeRoute">{{ t('取消') }}</el-button><el-button native-type="submit" type="primary" :loading="saving" :disabled="saving">{{ t('保存路由') }}</el-button></div></el-form></el-dialog>
 <el-dialog v-model="credentialDialog" :close-on-press-escape="!saving" :show-close="!saving"
-  :title="issueFor?t('创建个人凭证 · {name}',{name:store.user?.name||nameOf(store.users,store.user?.id)}):t('创建 Agent 凭证')"
+  :title="issueFor?t('创建个人凭证 · {name}',{name:store.user?.name||nameOf(store.users,store.user?.id)}):t('创建凭证')"
   :width="issueFor?'min(660px,96vw)':'min(920px,96vw)'" class="compact-editor-dialog" align-center :close-on-click-modal="false">
   <el-form label-position="top" :disabled="saving" @submit.prevent="saveCredential">
     <div :class="{'form-grid':!issueFor}">
-      <el-form-item :label="issueFor?t('凭证名称'):t('Agent 名称')">
-        <el-input v-model="credential.name" :placeholder="issueFor?t('例如：办公电脑'):t('例如：研发工作站 Agent')"/>
+      <el-form-item :label="t('凭证名称')">
+        <el-input v-model="credential.name" :placeholder="t('例如：办公电脑')"/>
       </el-form-item>
       <el-form-item v-if="!issueFor" :label="t('代表成员')">
         <el-select v-model="credential.user_id" filterable :disabled="!canManageAllCredentials" @change="accountAccess=false">
@@ -254,19 +288,18 @@ onMounted(()=>{
 .mcp-workspace{display:flex;flex-direction:column;flex:1 0 auto;min-height:0;gap:10px}
 .mcp-workspace>*{flex-shrink:0}
 .mcp-heading,.mcp-actions,.mcp-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px}
+.credential-scope summary{cursor:pointer;color:#166553}
+.credential-scope p{margin:6px 0}
 .mcp-heading{justify-content:space-between}
 .mcp-heading h3{margin:0;font-size:15px}
 .mcp-heading p{margin:3px 0 0;font-size:12px}
 .mcp-actions .text-link{font-size:12px}
-.mcp-connection{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 16px;padding:5px 12px;background:#f4f8f6;border:1px solid #dceae3;border-radius:7px}
 .mcp-endpoint{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:10px}
 .mcp-endpoint>span{font-size:11px;color:#506e61;letter-spacing:0}
 .mcp-endpoint code{font-size:12px;color:#205d47;overflow-wrap:anywhere}
 .mcp-endpoint .el-button{margin-left:0}
-.mcp-guide{color:#246c59;font-size:12px;overflow-wrap:anywhere}
-.mcp-guide[open]{flex-basis:100%}
+.mcp-guide{flex:none;color:#246c59;font-size:12px;overflow-wrap:anywhere}
 .mcp-guide summary{cursor:pointer;width:fit-content;line-height:26px}
-.mcp-guide p{margin:4px 0 6px;line-height:1.6}
 .mcp-workspace .el-alert{margin:0;padding:5px 10px;height:auto}
 .mcp-workspace :deep(.el-alert__title){line-height:18px;font-size:12px}
 .mcp-filters .el-input{width:min(340px,100%)}

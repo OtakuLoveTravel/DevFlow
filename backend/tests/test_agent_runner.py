@@ -549,7 +549,7 @@ def test_finish_rejects_incomplete_evidence_and_preserves_worker(setup_runner):
     from task_center.agent_runner.runner import RunnerError
     r,p,repo,_=setup_runner;commit(repo,'初始：基线')
     d=run(r.scan())['dispatches'][0];run(r.worker_check('t1',d['run_id'],repo,'thread'))
-    e=evidence(commit(repo));e['verification_rounds']=e['verification_rounds'][:1]
+    e=evidence(commit(repo));e.update(verification_rounds=[],test_evidence='')
     with pytest.raises(RunnerError,match='VERIFICATION_REQUIRED'):run(r.finish('t1',d['run_id'],repo,'thread',e))
     assert r.state['jobs']['t1']['state']=='running'
     assert not any(n=='submit_result' for n,a in p.calls)
@@ -621,3 +621,56 @@ def test_upload_error_exposes_only_safe_code(status, body, expected, retry):
     with pytest.raises(PlatformError) as error:
         run(client.put('/api/v1/agent/uploads/id', b'evidence'))
     assert error.value.code == expected and error.value.retryable == retry
+
+
+@pytest.mark.parametrize('code', ['VERSION_CONFLICT', 'LEASE_CONFLICT', 'DEPENDENCY_BLOCKED'])
+def test_rejected_claim_does_not_lock_the_next_task(setup_runner, code):
+    from task_center.agent_runner.client import PlatformError
+    runner, platform, _, _ = setup_runner
+    original = platform.call
+    async def call(name, args):
+        if name == 'claim_task' and args['task_id'] == 't1':
+            raise PlatformError(code)
+        if name == 'list_my_tasks' and 'todo' in args['status']:
+            return {'items': [platform.task, {**platform.task, 'id': 't2'}]}
+        if name == 'get_task':
+            return {**platform.task, 'id': args['task_id']}
+        return await original(name, args)
+    platform.call = call
+    result = run(runner.scan())
+    assert result['issues'] == [{'task_id': 't1', 'code': code}]
+    assert [d['task_id'] for d in result['dispatches']] == ['t2']
+    assert set(runner.state['jobs']) == {'t2'}
+
+
+def test_uncertain_claim_keeps_original_request(setup_runner):
+    from task_center.agent_runner.client import PlatformError
+    runner, platform, _, _ = setup_runner
+    original = platform.call
+    async def call(name, args):
+        if name == 'claim_task':
+            raise PlatformError('RUN_RESERVED', retryable=True)
+        return await original(name, args)
+    platform.call = call
+    assert not run(runner.scan())['dispatches']
+    job = runner.state['jobs']['t1']
+    assert job['quarantined'] and job['intent']['args']['request_id']
+
+
+def test_directed_report_error_does_not_interrupt_scan(setup_runner):
+    from task_center.agent_runner.client import PlatformError
+    runner, platform, _, _ = setup_runner
+    runner.state['device_key'] = 'a' * 32
+    original = platform.call
+    async def call(name, args):
+        if name == 'list_my_tasks' and 'todo' in args['status']:
+            invalid = {**platform.task, 'id':'unmapped', 'project_id':'unmapped',
+                       'dispatch':{'available':True,'run_request_id':'stale'}}
+            return {'items':[invalid, platform.task]}
+        if name == 'report_preflight':
+            raise PlatformError('RUN_NOT_FOUND')
+        return await original(name, args)
+    platform.call = call
+    result = run(runner.scan())
+    assert [d['task_id'] for d in result['dispatches']] == ['t1']
+    assert any(i['code']=='RUN_NOT_FOUND' for i in result['issues'])
