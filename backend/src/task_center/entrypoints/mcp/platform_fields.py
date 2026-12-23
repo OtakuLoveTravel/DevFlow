@@ -3,7 +3,7 @@ from functools import lru_cache
 
 from task_center.core.errors import AppError
 
-_PERSON = 'name username role active skills available responsibilities'
+_PERSON = 'name username gender role active skills available responsibilities'
 _PROJECT = 'name description git_url manager_ids mail_account_id status'
 _TASK = ('title type priority project_id owner_team_id customer_id assignee_id acceptor_id owner_ids collaborator_ids '
          'description acceptance_criteria deliverable execution_mode start_date due_date test_date review_date '
@@ -26,7 +26,7 @@ _TASK_ACTION = {
     'return_accepted': _REVIEW, 'record_test': 'actual_test_at note', 'release': 'actual_release_at note',
 }
 _FIELDS = {
-    'account.language': 'locale', 'account.email_request': 'email', 'users.initial_email': 'email',
+    'account.gender': 'gender', 'account.language': 'locale', 'account.email_request': 'email', 'users.initial_email': 'email',
     'users.create': _PERSON + ' email must_change_password', 'users.update': _PERSON + ' email',
     'teams.create': 'name manager_id', 'teams.update': 'name default_mail_account_id',
     'teams.replace_members': 'expected_members members', 'teams.add_member': 'user_id role',
@@ -80,7 +80,7 @@ TASK_FILTERS = ('mine mine_history project_id team_id customer_id assignee_id st
 
 
 _REQUIRED = {
-    'users.create':'name', 'teams.create':'name', 'projects.create':'name',
+    'account.gender':'gender', 'users.create':'name', 'teams.create':'name', 'projects.create':'name',
     'teams.replace_members':'expected_members members', 'projects.replace_members':'expected_members members',
     'teams.add_member':'user_id', 'projects.add_member':'user_id', 'projects.authorize_team':'team_id',
     'leave.create':'start_date end_date', 'templates.create':'name type', 'milestones.create':'project_id name',
@@ -124,6 +124,8 @@ def _form_schema(action):
 
 
 def _property(key):
+    if key == 'gender':
+        return {'enum':['male', 'female', None]}
     if key in ('members', 'expected_members'):
         return {'type':'array', 'items':{'type':'object', 'properties':{
             'user_id':{'type':'string'}, 'role':{'enum':['member','manager']}}, 'required':['user_id','role']}}

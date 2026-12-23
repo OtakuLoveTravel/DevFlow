@@ -165,3 +165,16 @@ it('工牌说明可核对的工作状态，避免给成员贴情绪标签',async
  expect(html).toContain('进行中 · 并行 1 · 排队 1')
  expect(html).not.toMatch(/冒烟了|摸鱼中|思考中|抓狂中|每人一席|如何归座/)
 })
+
+it('按账号性别分配整套角色，同组超过四人也不跨组，未设置不挤占匹配角色',()=>{
+ const staff=Array.from({length:17},(_,i)=>desk(String(i)))
+ for(const [i,d] of staff.entries())d.profile!.gender=i===0?null:i%2?'male':'female'
+ const cast=castFor(staff)
+ expect(castFor([...staff].reverse())).toEqual(cast)
+ for(const [gender,pool] of [['male',[0,2,5,7]],['female',[1,3,4,6]]] as const){
+  const looks=staff.filter(d=>d.profile!.gender===gender).map(d=>cast.get(d.id))
+  expect(looks.sort()).toEqual([...pool,...pool].sort())
+ }
+ staff[1].profile!.gender='female'
+ expect([1,3,4,6]).toContain(castFor(staff).get('1'))
+})

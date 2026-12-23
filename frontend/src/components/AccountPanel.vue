@@ -1,14 +1,26 @@
 <script setup lang="ts">
 import {t} from '../i18n'
+import AccountGender from './AccountGender.vue'
 import {reactive,ref} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api} from '../api/client'
 import {useWorkspace} from '../stores/workspace'
 
 const store=useWorkspace()
-const pending=ref<''|'email'|'code'|'password'>('')
+const pending=ref<''|'gender'|'email'|'code'|'password'>('')
 const email=ref(store.user?.email_verified?'':store.user?.email||''),token=ref(''),requested=ref('')
 const password=reactive({current:'',next:'',confirm:''})
+async function saveGender(gender:string|null){
+ const user=store.user
+ if(!user||pending.value||gender===(user.gender??null))return
+ pending.value='gender'
+ try{
+  await api('/auth/gender','POST',{gender})
+  await store.refresh()
+  ElMessage.success(t('性别已保存'))
+ }catch(e){ElMessage.error((e as Error).message)}
+ finally{pending.value=''}
+}
 async function request(){
  if(pending.value)return
  const address=email.value.trim()
@@ -56,6 +68,10 @@ async function changePassword(){
    <el-descriptions :column="1" border>
     <el-descriptions-item :label="t('姓名')">{{store.user?.name}}</el-descriptions-item>
     <el-descriptions-item v-if="store.user?.username" :label="t('用户名')">{{store.user.username}}</el-descriptions-item>
+    <el-descriptions-item :label="t('性别')">
+     <AccountGender :model-value="store.user?.gender" :disabled="!!pending" @update:model-value="saveGender"/>
+     <span class="muted small"> {{t('用于匹配虚拟办公室人物')}}</span>
+    </el-descriptions-item>
     <el-descriptions-item :label="t('邮箱')">
      {{store.user?.email||t('未绑定')}}
      <el-tag v-if="store.user?.email" :type="store.user?.email_verified?'success':'warning'">{{store.user?.email_verified?t('已验证'):t('未验证')}}</el-tag>

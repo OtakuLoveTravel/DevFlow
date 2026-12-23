@@ -16,6 +16,7 @@ class User(Base):
     active = Column(Boolean, default=True); email_verified = Column(Boolean, default=False)
     skills = Column(JSON, default=list); weekly_capacity = Column(Integer, default=2400); available = Column(Boolean, default=True)
     locale = Column(String(5), nullable=True)
+    gender = Column(String(6), nullable=True)
     responsibilities = Column(Text, default="")
 
 class WebSession(Base):

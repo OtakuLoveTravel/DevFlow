@@ -15,8 +15,19 @@ from task_center import identity, organization, leave
 
 router=APIRouter(prefix='/api/v1')
 
-def user_public(user):
-    data=serialize(user);data.pop('password_hash',None);data.pop('locale',None);return data
+def user_public(user, *, include_gender=False):
+    data = serialize(user)
+    for key in ('password_hash', 'locale'):
+        data.pop(key, None)
+    if not include_gender:
+        data.pop('gender', None)
+    return data
+
+
+def account_gender(value: object) -> str | None:
+    if value not in (None, 'male', 'female'):
+        raise AppError('INVALID_GENDER', '性别无效', 422)
+    return value
 
 def allowed_users(db,actor,visible_project_ids=None):
     if reads_organization(actor):return list(db.scalars(select(User)))
@@ -47,10 +58,20 @@ def login(data:dict,response:Response,request:Request,db=Depends(get_db)):
 def me(request:Request,actor=Depends(get_principal),db=Depends(get_db)):
     if actor.delegated_by:
         user = db.get(User,actor.id)
-        return {**user_public(user), 'locale':user.locale}
+        return {**user_public(user, include_gender=True), 'locale':user.locale}
     token=request.cookies.get(session_cookie(),'');session=db.scalar(select(WebSession).where(WebSession.token_hash==hashlib.sha256(token.encode()).hexdigest()))
     user = db.get(User, actor.id)
-    return {**user_public(user), 'locale': user.locale, 'csrf_token': session.csrf}
+    return {**user_public(user, include_gender=True), 'locale': user.locale, 'csrf_token': session.csrf}
+
+
+@router.post('/auth/gender')
+def save_gender(data: dict, actor=Depends(get_principal), db=Depends(get_db)) -> dict:
+    if set(data) != {'gender'}:
+        raise AppError('INVALID_GENDER', '性别无效', 422)
+    gender = account_gender(data['gender'])
+    db.get(User, actor.id).gender = gender
+    db.commit()
+    return {'gender': gender}
 
 
 @router.post('/auth/locale')
@@ -138,7 +159,7 @@ def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
         customer_query = customer_query.where(Customer.id.in_([link['customer_id'] for link in links]))
     people = allowed_users(db, actor, ids)
     account = next(person for person in people if person.id == actor.id)
-    user = {**user_public(account), 'locale': account.locale}
+    user = {**user_public(account, include_gender=True), 'locale': account.locale}
     user['managed_project_ids'] = [p['id'] for p in projects
                                    if actor.role == 'admin' or (actor.role != 'viewer' and actor.id in p['manager_ids'])]
     user['managed_team_ids'] = [t['id'] for t in teams if actor.role == 'admin' or (actor.role != 'viewer' and any(
@@ -148,7 +169,7 @@ def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
         'customers': customers,
         'recent_task_choices': recent_task_choices(db, actor, ids, {c['id'] for c in customers}),
         'project_customers': links, 'user': user, 'teams': teams, 'projects': projects,
-        'users': [user_public(u) for u in people],
+        'users': [user_public(u, include_gender=actor.role == 'admin' or u.id == actor.id) for u in people],
         'templates': [serialize(t) for t in db.scalars(select(FieldTemplate))],
         'leave_periods': leave.periods(db, actor, compact=True),
         'milestones': [serialize(x) for x in db.scalars(select(Milestone).where(Milestone.project_id.in_(ids)))],
@@ -156,7 +177,7 @@ def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
 
 
 @router.get('/users')
-def users(actor=Depends(get_principal),db=Depends(get_db)):return [user_public(u) for u in allowed_users(db,actor)]
+def users(actor=Depends(get_principal),db=Depends(get_db)):return [user_public(u, include_gender=actor.role == 'admin' or u.id == actor.id) for u in allowed_users(db,actor)]
 
 @router.post('/users')
 def create_user(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
@@ -168,8 +189,8 @@ def create_user(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     if role not in ('admin','manager','member','viewer'):raise AppError('VALIDATION_ERROR','角色无效')
     if not isinstance(data.get('skills',[]),list) or not all(isinstance(s,str) for s in data.get('skills',[])):raise AppError('VALIDATION_ERROR','技能必须为字符串列表')
     if not isinstance(data.get('active',True),bool):raise AppError('VALIDATION_ERROR','账号启用状态须为布尔值')
-    user=User(email=email,username=username,active=data.get('active',True),must_change_password=True if initial else bool(data.get('must_change_password',bool(username))),name=name,password_hash=hash_password(password),role=role,skills=data.get('skills',[]),email_verified=False,responsibilities=str(data.get('responsibilities',''))[:10000],available=bool(data.get('available',True)))
-    db.add(user);identity.commit_identity(db);return user_public(user)
+    user=User(gender=account_gender(data.get('gender')),email=email,username=username,active=data.get('active',True),must_change_password=True if initial else bool(data.get('must_change_password',bool(username))),name=name,password_hash=hash_password(password),role=role,skills=data.get('skills',[]),email_verified=False,responsibilities=str(data.get('responsibilities',''))[:10000],available=bool(data.get('available',True)))
+    db.add(user);identity.commit_identity(db);return user_public(user, include_gender=actor.role == 'admin' or user.id == actor.id)
 
 @router.patch('/users/{ident}')
 def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
@@ -184,6 +205,8 @@ def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_d
         target_in_project=db.scalar(select(ProjectMember.id).where(ProjectMember.user_id==ident,ProjectMember.project_id.in_(managed_projects)))
         target_in_team=db.scalar(select(TeamMember.id).where(TeamMember.user_id==ident,TeamMember.team_id.in_(managed_teams)))
         if (ident!=actor.id and not (target_in_project or target_in_team)) or set(data)-profile:raise AppError('FORBIDDEN','仅可维护获授权成员的职责、技能和可用性',403)
+    if 'gender' in data:
+        user.gender = account_gender(data['gender'])
     if 'email' in data:
         incoming_email=identity.normalize_email(data['email'],optional=True)
         if incoming_email!=identity.normalize_email(user.email,optional=True):raise AppError('VALIDATION_ERROR','邮箱须由本人通过验证码绑定')
@@ -212,7 +235,7 @@ def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_d
     if data.get('password'):
         if not isinstance(data['password'],str) or not 8<=len(data['password'])<=1024:raise AppError('VALIDATION_ERROR','密码至少8位')
         user.password_hash=hash_password(data['password']);user.must_change_password=True;identity.revoke_credentials(db,ident)
-    db.add(AuditEvent(actor_id=actor.id,action='user.update',details={'user_id':ident,'fields':list(data)}));identity.commit_identity(db);return user_public(user)
+    db.add(AuditEvent(actor_id=actor.id,action='user.update',details={'user_id':ident,'fields':list(data)}));identity.commit_identity(db);return user_public(user, include_gender=actor.role == 'admin' or user.id == actor.id)
 
 @router.get('/organization/mail-senders')
 def organization_mail_senders(actor=Depends(get_principal),db=Depends(get_db)):

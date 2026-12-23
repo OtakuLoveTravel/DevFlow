@@ -246,3 +246,11 @@ def test_personal_card_follows_live_navigation_role(accounts,mcp_db):
         db.query(TeamMember).filter_by(user_id='alice').update({'role':'member'})
         db.commit()
     assert manager_pages.isdisjoint(pages())
+
+
+def test_gender_uses_account_authority(accounts):
+    admin, member = accounts
+    assert post(member, 'account.gender', 'own-gender', {'gender': 'female'})['gender'] == 'female'
+    blocked(post, member, 'users.update', 'other-gender', {'gender': 'male'}, ids={'ident': 'bob'})
+    assert post(admin, 'users.update', 'set-gender', {'gender': 'male'}, ids={'ident': 'bob'})['gender'] == 'male'
+    assert post(member, 'account.gender', 'clear-gender', {'gender': None})['gender'] is None

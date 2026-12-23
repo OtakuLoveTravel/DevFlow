@@ -15,15 +15,25 @@ export function appearance(id:string){
  return n>>>0
 }
 
-// 先给同一批可见成员分配形象，再做本地筛选。相同账号不因任务变化而换装。
+// 对应 OfficeFigure 中的整套坐姿、步态和交接画格。
+const maleLooks=[0,2,5,7]
+const femaleLooks=[1,3,4,6]
+const allLooks=[0,1,2,3,4,5,6,7]
+
 export function castFor(desks:OfficeDesk[]){
  const cast=new Map<string,number>()
- const used=new Set<number>()
- for(const id of desks.map(d=>d.id).sort()){
-  if(used.size===8)used.clear()
-  let look=appearance(id)%8
-  while(used.has(look))look=(look+1)%8
-  used.add(look)
+ const counts=allLooks.map(()=>0)
+ // 已设置的成员先选，未设置者沿用全套素材，不从姓名推断。
+ const ordered=[...desks].sort((a,b)=>Number(!!b.profile?.gender)-Number(!!a.profile?.gender)
+  ||(a.id<b.id?-1:a.id>b.id?1:0))
+ for(const {id,profile} of ordered){
+  const pool=profile?.gender==='male'?maleLooks:profile?.gender==='female'?femaleLooks:allLooks
+  const min=Math.min(...pool.map(i=>counts[i]))
+  const start=appearance(id)%pool.length
+  let slot=start
+  while(counts[pool[slot]]!==min)slot=(slot+1)%pool.length
+  const look=pool[slot]
+  counts[look]++
   cast.set(id,look)
  }
  return cast
