@@ -14,10 +14,12 @@ from task_center.core.security import get_principal, Principal
 from task_center.entrypoints.mcp.models import AgentCredential, TaskLease, IdempotencyRecord, new_id, now
 from task_center.models import AuditEvent, Task, User
 from task_center.services import TaskService, ai_execution_ready
+from task_center.workspace import busy_code_tasks
 
 router = APIRouter(prefix='/api/v1', tags=['本人执行设备'])
 EXECUTE = {'tasks:read','tasks:write','tasks:claim','results:submit'}
 ONLINE_SECONDS = 180
+REQUEST_SECONDS = 45 * 60
 
 
 class Device(Base):
@@ -166,7 +168,7 @@ def create_request(db, actor, args):
         previous.status = 'cancelled'
         db.flush()
     row = RunRequest(task_id=task.id, device_id=device.id, request_id=rid, user_id=actor.id,
-                     expected_version=version, expires_at=timestamp(45*60))
+                     expected_version=version, expires_at=timestamp(REQUEST_SECONDS))
     db.add(row)
     db.flush()
     audit(db, actor, 'request', device.id, row.id)
@@ -192,6 +194,26 @@ def cancel_request(db, actor, ident, task_id=None):
 
 def key_hash(value):
     return sha256(value.encode()).hexdigest() if value else ''
+
+
+def _pending_for_device(db, actor, credential, device):
+    pending = list(db.scalars(select(RunRequest).join(Task).where(
+        RunRequest.device_id == device.id, RunRequest.user_id == actor.id, RunRequest.status == 'pending',
+        RunRequest.expires_at > now(), RunRequest.expected_version == Task.version)))
+    if not pending or not device.enabled or device.paused:
+        return bool(pending)
+    # 等待同目录或本执行器的在途开发任务时不消耗派单窗口。只在本人设备心跳时续期，
+    # 每五分钟至多写一次。离线、已过期、变更版本、预检失败的请求不能借此恢复。
+    cutoff = timestamp(REQUEST_SECONDS - 5*60)
+    waiting = {r.task_id:r for r in pending if not r.reason and r.expires_at < cutoff}
+    for ident in busy_code_tasks(db, actor.id, list(waiting), serial_credential_id=credential.id):
+        try:
+            task = authorized_task(db, actor, credential, ident)
+            check_subscription_task(credential, task)
+        except AppError:
+            continue
+        waiting[ident].expires_at = timestamp(REQUEST_SECONDS)
+    return True
 
 
 def heartbeat(db, actor, credential, args):
@@ -221,10 +243,7 @@ def heartbeat(db, actor, credential, args):
     # Heartbeats carry no business result. Bound the per-minute replay cache.
     db.execute(delete(IdempotencyRecord).where(IdempotencyRecord.credential_id == credential.id,
         IdempotencyRecord.tool == 'device_heartbeat', IdempotencyRecord.created_at < timestamp(-3600)))
-    pending = db.scalar(select(RunRequest.id).join(Task).where(RunRequest.device_id == device.id,
-        RunRequest.status == 'pending', RunRequest.expires_at > now(),
-        RunRequest.expected_version == Task.version).limit(1))
-    return {**public_device(device, credential), 'has_pending':bool(pending)}
+    return {**public_device(device, credential), 'has_pending':_pending_for_device(db, actor, credential, device)}
 
 
 def check_interactive_device(db, credential):
@@ -279,8 +298,12 @@ def dispatch_page(db, credential, rows):
     device = device_for(db, credential)
     reserved = {r.task_id:r for r in db.scalars(select(RunRequest).where(
         RunRequest.task_id.in_([item['id'] for item in rows]), RunRequest.status.in_(['pending','failed'])))}
+    busy = busy_code_tasks(db, credential.user_id, [r['id'] for r in rows
+                           if r['type'] in ('development','bug') and r['status'] in ('todo','in_progress')])
     for row in rows:
         row['dispatch'] = _availability(db,device,db.get(Task,row['id']),reserved.get(row['id']))
+        if row['id'] in busy and row['dispatch']['available']:
+            row['dispatch'].update(available=False, waiting_for_workspace=True)
 
 
 def _availability(db, device, task, row):
@@ -290,7 +313,7 @@ def _availability(db, device, task, row):
     if not device or device.id != row.device_id:
         return {'available':False}
     return {'available': device.enabled and not device.paused and public_request(row)['status'] == 'pending' and row.expected_version == task.version,
-            'run_request_id':row.id}
+            'run_request_id':row.id, 'requested_at':row.created_at}
 
 
 def list_devices(db, actor, credential=None):
@@ -396,8 +419,8 @@ def cancel_run(ident:str, db=Depends(get_db), actor=Depends(get_principal)):
     return result
 
 
-def workbench_dispatch_options(db, credential, actor, page, stages):
-    """Only for TaskService-authorized executor rows. create_request revalidates every write."""
+def workbench_dispatch_options(db, credential, actor, page):
+    """Each entry is an authorized executor row and whether it is free of holds."""
     from task_center.entrypoints.mcp.service import _credential_projects
     if not page or not credential or not {'tasks:dispatch', 'tasks:read'}.issubset(credential.scopes):
         return {}
@@ -419,7 +442,7 @@ def workbench_dispatch_options(db, credential, actor, page, stages):
         projects = _credential_projects(db,key,user)
         available.append((device.id, projects, key.task_types, 'files:write' in key.scopes))
     result = {}
-    for row, phase in page:
+    for row, free in page:
         ident = row['id']
         held = reserved.get(ident)
         actions, devices = [], []
@@ -431,8 +454,8 @@ def workbench_dispatch_options(db, credential, actor, page, stages):
             if (held.device_id not in disconnected and held.status == 'pending' and not held.reason
                     and held.expected_version == row['version'] and held.expires_at > now()):
                 continue
-        if (row['status'] not in ('todo','in_progress') or not row['agent_executable']
-                or row['blocked_reason'] or phase == 'peer' or stages[ident].get('handoff_state') or stages[ident]['lease_expires_at']):
+        if (not free or row['status'] not in ('todo','in_progress') or not row['agent_executable']
+                or row['blocked_reason']):
             continue
         devices.extend(device for device, projects, kinds, upload in available if row['project_id'] in projects
                        and (not kinds or row['type'] in kinds)

@@ -46,6 +46,19 @@ def board(token,**kwargs):
     return dispatch(token,'get_workbench',kwargs)['data']
 
 
+def test_card_defaults_to_five_but_keeps_full_counts_and_explicit_limit(mcp_db):
+    for n in range(7):
+        published_task(mcp_db,title=f'分页用例 {n}')
+    token = key(mcp_db)
+    first = board(token)
+    assert len(first['items']) == 5
+    assert first['counts']['all'] == 7
+    second = board(token,cursor=first['next_cursor'])
+    assert second['counts'] == first['counts']
+    assert len(second['items']) == 2 and second['next_cursor'] is None
+    assert [t['id'] for t in first['items']+second['items']] == [t['id'] for t in board(token,limit=100)['items']]
+
+
 def intent(token,row,action,request_id='once',**kwargs):
     args = dict(task_id=row['id'],expected_version=row['version'],request_id=request_id,action=action,**kwargs)
     return dispatch(token,'create_task_intent',args)['data']

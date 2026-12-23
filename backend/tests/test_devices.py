@@ -10,7 +10,7 @@ from task_center.devices import (Device, RunRequest, device_action, request_run,
                                  devices, timestamp)
 from task_center.entrypoints.mcp.models import TaskLease
 from task_center.entrypoints.mcp.service import dispatch, issue_credential
-from task_center.models import Task
+from task_center.models import Task, UserWorkspace
 from test_agent_runner import setup_runner, run
 from test_mcp import mcp_db, published_task
 
@@ -43,6 +43,71 @@ def check_error(code, func, *args, **kwargs):
 def action(ctx,device,operation,principal='alice'):
     with ctx['factory']() as db:
         return device_action(device['id'],operation,db,ctx[principal])
+
+
+@pytest.mark.parametrize('project,same_device,extend', [
+    ('p1', True, True), ('p1', False, True), ('p2', True, True), ('p2', False, False),
+])
+def test_only_live_requests_waiting_for_the_workspace_or_device_keep_their_place(
+        mcp_db, project, same_device, extend):
+    from task_center.entrypoints.mcp.models import AgentCredential
+    from task_center.models import ProjectMember, ProjectTeam
+    worker = mcp_db['token']
+    plugin = client(mcp_db, dispatcher=True)
+    target = worker if same_device else client(mcp_db)
+    if not same_device:
+        register(worker)
+    device = register(target)
+    with mcp_db['factory']() as db:
+        db.add(UserWorkspace(user_id='alice', project_id='p1', local_directory='/work/p1'))
+        if project=='p2':
+            db.add(ProjectMember(project_id='p2', user_id='alice', role='member'))
+            db.add(ProjectTeam(project_id='p2', team_id='team1'))
+            db.add(UserWorkspace(user_id='alice', project_id='p2', local_directory='/work/p2'))
+            db.get(AgentCredential, mcp_db['credential_id']).project_ids=['p1','p2']
+        db.commit()
+    first = published_task(mcp_db, title='在途开发', project_id=project)
+    active = call(worker, 'claim_task', task_id=first['id'], expected_version=first['version'], device_key=KEY)
+    requests = {}
+    names = ['waiting','expired','changed','failed']
+    if same_device:  # 主执行器另有文档上传权限。
+        names.append('document')
+    for name in names:
+        task = published_task(mcp_db, title=name, type='document' if name=='document' else 'development')
+        requests[name] = call(plugin, 'request_run', task_id=task['id'], expected_version=task['version'],
+                              device_id=device['id'])['id']
+    soon = timestamp(60)
+    with mcp_db['factory']() as db:
+        for name, ident in requests.items():
+            request = db.get(RunRequest, ident)
+            request.expires_at = timestamp(-1) if name=='expired' else soon
+            if name=='changed':
+                db.get(Task,request.task_id).version += 1
+            if name=='failed':
+                request.reason = '预检失败'
+        db.commit()
+    action(mcp_db,device,'pause')
+    register(target)
+    with mcp_db['factory']() as db:
+        assert db.get(RunRequest, requests['waiting']).expires_at == soon
+    action(mcp_db,device,'resume')
+    register(target)
+    with mcp_db['factory']() as db:
+        waiting = db.get(RunRequest, requests['waiting'])
+        assert waiting.status == 'pending'
+        if extend:
+            assert waiting.expires_at > timestamp(40*60)
+        else:
+            assert waiting.expires_at == soon
+        assert db.get(RunRequest, requests['expired']).expires_at < timestamp()
+        for name in requests.keys() - {'waiting','expired'}:
+            assert db.get(RunRequest, requests[name]).expires_at == soon
+        waiting.expires_at = soon
+        db.commit()
+    call(worker,'release_claim',task_id=first['id'],lease_id=active['lease_id'],lease_version=active['lease_version'])
+    register(target)
+    with mcp_db['factory']() as db:
+        assert db.get(RunRequest, requests['waiting']).expires_at == soon
 
 
 def test_workbench_batches_dispatch_and_filters_device_authorizations(mcp_db):
@@ -93,6 +158,8 @@ def test_directed_claim_is_exclusive_versioned_and_idempotent(mcp_db):
     args = {'task_id':task['id'],'expected_version':task['version']}
     row, = dispatch(plugin, 'get_workbench', {'view':'execute'})['data']['items']
     assert 'request_run' in row['allowed_actions'] and row['dispatch_device_ids']==[device['id']]
+    detail = dispatch(plugin, 'get_task', {'task_id':task['id']})['data']
+    assert 'request_run' in detail['allowed_actions'] and detail['dispatch_device_ids']==row['dispatch_device_ids']
     check_error('FORBIDDEN', call,token,'request_run',**args,device_id=device['id'])
     attempt = dict(**args, device_id=device['id'],request_id='r1')
     req = call(plugin,'request_run',**attempt)
@@ -101,6 +168,8 @@ def test_directed_claim_is_exclusive_versioned_and_idempotent(mcp_db):
     pending, = dispatch(plugin, 'get_workbench', {'view':'execute'})['data']['items']
     assert 'request_run' not in pending['allowed_actions'] and 'cancel_run' in pending['allowed_actions']
     assert pending['dispatch_device_ids']==[]
+    detail = dispatch(plugin, 'get_task', {'task_id':task['id']})['data']
+    assert 'cancel_run' in detail['allowed_actions'] and 'request_run' not in detail['allowed_actions']
     assert register(token)['has_pending']
     assert KEY not in str(dispatch(plugin,'list_devices')['data'])
     check_error('DEVICE_CONFLICT', register,token,device_key='b'*32)

@@ -18,6 +18,7 @@ from sqlalchemy.exc import OperationalError
 
 from task_center.core import database
 from task_center import devices, handoff, codex_relay
+from task_center.workspace import busy_code_tasks
 from task_center.core.errors import AppError
 from task_center.core.security import Principal
 from task_center.models import AuditEvent, File, Milestone, PlanVersion, Project, ProjectMember, ProjectTeam, Task, TaskCollaborator, TaskEvent, TaskFile, Team, User, Customer, ProjectCustomer
@@ -851,8 +852,9 @@ def _submit_batch_item(db, credential, actor, item):
     else:
         if item.get('file_ids'):
             raise AppError('LEASE_REQUIRED', '含附件请先领取任务并审校产出', 409)
+        # 已完成的成果在同一保存点内领取并送验，不会启动另一个开发会话。
         claim = _execute(db, credential, actor, 'claim_task_direct',
-                         dict(task_id=task.id, expected_version=item['expected_version']))
+                         dict(task_id=task.id, expected_version=item['expected_version']), submission_only=True)
         submission.update(lease_id=claim['lease_id'], expected_version=claim['version'])
     # 批次持有 SQLite 写锁，只在这里复查说明。附件在领取后用独立只读调用审校。
     review = _execute(db, credential, actor, 'review_delivery',
@@ -887,7 +889,7 @@ def _submit_results_batch(db, credential, actor, items):
     return dict(items=receipts, submitted=submitted, failed=len(items)-submitted)
 
 
-def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, relay=None):
+def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, relay=None, submission_only=False):
     if name == 'submit_results_batch':
         return _submit_results_batch(db, credential, actor, a['items'])
     if name in codex_relay.TOOLS:
@@ -1025,6 +1027,14 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
             actions.append('update_task')
         if task_executor(db, task, actor.id) and task.status in ('todo', 'in_progress') and ai_execution_ready(task, actor.id) and db.get(Project,task.project_id).status!='paused':
             held = result['execution_lease']
+            if tool_visible('request_run', credential) and not codex_relay.active(db, task):
+                free = not held and not handoff.pending(db, task.id)
+                options = devices.workbench_dispatch_options(db, credential, actor, [(result, free)])
+                if task.id in options:
+                    extra, result['dispatch_device_ids'] = options[task.id]
+                    actions.extend(extra)
+            if not held and task.type in ('development','bug') and busy_code_tasks(db, actor.id, [task.id]):
+                result['waiting_for_workspace'] = True
             if not held and tool_visible('claim_task_direct', credential):
                 try:
                     devices.check_interactive_device(db, credential)
@@ -1034,8 +1044,11 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
                     pass
                 else:
                     if not devices.reservation(db, task.id):
-                        actions.extend(['claim_task_direct', 'submit_results_batch'])
-            elif not held and 'tasks:claim' in credential.scopes and devices.dispatch_info(db, credential, task)['available']:
+                        if not result.get('waiting_for_workspace'):
+                            actions.append('claim_task_direct')
+                        actions.append('submit_results_batch')
+            elif (not held and not result.get('waiting_for_workspace') and 'tasks:claim' in credential.scopes
+                  and devices.dispatch_info(db, credential, task)['available']):
                 actions.append('claim_task')
             elif held and held['owned_by_me']:
                 if 'tasks:claim' in credential.scopes:
@@ -1134,6 +1147,8 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
         existing = db.scalar(select(TaskLease).where(TaskLease.task_id == task.id))
         if lease_is_current(db, existing, task):
             raise AppError('LEASE_CONFLICT', '任务已有有效执行租约', 409)
+        if not submission_only and task.type in ('development','bug') and busy_code_tasks(db, actor.id, [task.id]):
+            raise AppError('WORKSPACE_BUSY', '同一工作区已有任务在执行，送验或释放后可继续领取', 409)
         if task.assignee_id is None:
             service.action(task.id,'claim',{'expected_version':task.version})
         if task.status == 'todo':

@@ -8,9 +8,9 @@ from task_center import devices
 from task_center.core.errors import AppError
 from task_center.entrypoints.mcp.models import TaskLease
 from task_center.entrypoints.mcp.service import authenticate, dispatch, tool_visible, update_credential_scopes
-from task_center.models import AuditEvent, Delivery, Task
+from task_center.models import AuditEvent, Delivery, Task, UserWorkspace
 from task_center.services import TaskService
-from test_devices import call, register
+from test_devices import KEY, call, register, client as device_client
 from test_interactive_workbench import paired, get_task
 from test_mcp import mcp_db, published_task
 from test_office_plugin_contract import session_for
@@ -37,6 +37,81 @@ def target(task):
 def delivery(task, **kwargs):
     return {**target(task), 'summary': task['title'] + '已完成', 'test_evidence': '复测两条样本，结果和原表一致',
             'delivery_review': '核对样本与导出结果', **kwargs}
+
+
+def test_chat_claim_defers_subscription_without_losing_targeted_request(delegated, mcp_db):
+    first = published_task(mcp_db, title='对话处理中')
+    second = published_task(mcp_db, title='等待订阅', type='bug')
+    doc = published_task(mcp_db, title='独立文档', type='document')
+    worker = mcp_db['token']
+    device = register(worker)
+    with mcp_db['factory']() as db:
+        db.add(UserWorkspace(user_id='alice', project_id='p1', local_directory='/work/p1'))
+        db.commit()
+    req = call(device_client(mcp_db, dispatcher=True), 'request_run', device_id=device['id'], **target(second))
+    claim = call(delegated, CLAIM, **target(first))
+    page = {t['id']:t for t in dispatch(worker,'list_my_tasks',{})['data']['items']}
+    assert not page[second['id']]['dispatch']['available']
+    assert page[doc['id']]['dispatch']['available']
+    assert 'claim_task' not in get_task(worker,second)['allowed_actions']
+    args = dict(**target(second), device_key=KEY, run_request_id=req['id'])
+    # 先查列表后发生抢占时，写入也必须在同一事务内复核，并回滚定向标记。
+    with pytest.raises(AppError) as exc:
+        call(worker,'claim_task',**args)
+    assert exc.value.code == 'WORKSPACE_BUSY'
+    with mcp_db['factory']() as db:
+        assert db.get(devices.RunRequest,req['id']).status == 'pending'
+        assert db.get(Task,second['id']).status == 'todo'
+    assert call(delegated,'submit_result',**delivery(claim,lease_id=claim['lease_id']))['status']=='pending_review'
+    assert 'claim_task' in get_task(worker,second)['allowed_actions']
+    assert call(worker,'claim_task',**args)['lease_id']
+
+
+def test_subscription_prevents_second_chat_but_not_completed_delivery(delegated, mcp_db):
+    first = published_task(mcp_db, title='订阅处理中')
+    second = published_task(mcp_db, title='已完成的修复')
+    worker = mcp_db['token']
+    register(worker)
+    with mcp_db['factory']() as db:
+        db.add(UserWorkspace(user_id='alice', project_id='p1', local_directory='~/p1'))
+        db.commit()
+    running = call(worker,'claim_task',device_key=KEY,**target(first))
+    row = next(r for r in board(delegated)['items'] if r['id']==second['id'])
+    for info in (row,get_task(delegated,second)):
+        assert not {CLAIM,'start_here'}.intersection(info['allowed_actions'])
+        assert BATCH in info['allowed_actions']
+    with pytest.raises(AppError) as exc:
+        call(delegated,CLAIM,**target(second))
+    assert exc.value.code=='WORKSPACE_BUSY'
+    assert call(delegated,BATCH,items=[delivery(second)])['submitted']==1
+    assert get_task(worker,first)['execution_lease']['lease_id']==running['lease_id']
+
+
+def test_simultaneous_chat_and_subscription_claims_share_one_code_directory(delegated, mcp_db):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    worker = mcp_db['token']
+    register(worker)
+    with mcp_db['factory']() as db:
+        db.add(UserWorkspace(user_id='alice', project_id='p1', local_directory='/work/p1'))
+        db.commit()
+    chat = published_task(mcp_db,title='对话领取')
+    auto = published_task(mcp_db,title='订阅领取')
+    ready = Barrier(2)
+    def compete(args):
+        token, tool, task = args
+        ready.wait(timeout=5)
+        try:
+            return call(token,tool,**task)['status']
+        except AppError as error:
+            return error.code
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(compete, [(delegated,CLAIM,target(chat)),
+                                         (worker,'claim_task',dict(target(auto),device_key=KEY))]))
+    assert sorted(results) == ['WORKSPACE_BUSY','in_progress']
+    with mcp_db['factory']() as db:
+        assert len(list(db.scalars(select(TaskLease).where(TaskLease.active)))) == 1
 
 
 def test_explicit_codex_grant_only(client, paired, mcp_db):

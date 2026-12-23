@@ -46,9 +46,10 @@ async def test_discovery_matches_connection(client, mcp_db, host, execute):
         assert 'platform_catalog' not in tools
         assert all('/platform/' not in str(r.uri) for r in (await session.list_resources()).resources)
         uri = str(tools['get_workbench'].meta['ui']['resourceUri'])
-        assert uri.endswith('-r2112')
-        for suffix in ('', '-r211', '-r212', '-r213', '-r214', '-r215', '-r216', '-r217', '-r218', '-r219', '-r2110', '-r2111', '-r2112'):
-            html = (await session.read_resource(uri.removesuffix('-r2112') + suffix)).contents[0].text
+        revision = '-r' + VERSION.replace('.', '')
+        assert uri.endswith(revision)
+        for suffix in ('', '-r211', '-r212', '-r213', '-r214', '-r215', '-r216', '-r217', '-r218', '-r219', '-r2110', '-r2111', '-r2112', revision):
+            html = (await session.read_resource(uri.removesuffix(revision) + suffix)).contents[0].text
             assert "version:'" + VERSION + "'" in html
             config = json.loads(html.split('const config=', 1)[1].splitlines()[0])
             assert ('claim_codex_relay' in config['tools']) == relay
@@ -200,8 +201,10 @@ async def test_account_only_mcp_tools_use_current_account(client, mcp_db, host):
         assert set(tools) == {'platform_catalog','platform_query','platform_execute','platform_receipt'}
         assert tools['platform_execute'].annotations.destructive_hint
         uri = tools['platform_catalog'].meta['ui']['resourceUri']
+        assert str(uri).endswith('-r' + VERSION.replace('.', ''))
         assert [str(r.uri) for r in (await session.list_resources()).resources] == [uri]
         html = (await session.read_resource(uri)).contents[0].text
+        assert (await session.read_resource('ui://devflow/platform/v1')).contents[0].text == html
         assert 'platform_catalog' in html and 'platform_execute' not in html
         assert 'tasks.list' in html and '__DEVFLOW_HOST__' not in html
         assert 'local-test-only' not in html
@@ -224,7 +227,7 @@ def test_workbench_delegated_claim_and_publish_use_direct_tools(tmp_path):
     from pathlib import Path
     source = (Path(__file__).parents[1]/'src/task_center/entrypoints/mcp/workbench-v2.html').read_text()
     direct = source[source.index('async function directTask('):source.index('async function intent(')]
-    draw = source[source.index('function draw(){'):source.index('function apply(page,')]
+    draw = source[source.index('function draw(list,'):source.index('function checkPage(')]
     script = """
 const assert=require('node:assert/strict')
 const config={work:true,tools:['claim_task_direct','publish_task','create_task_intent']}
@@ -243,17 +246,17 @@ const items=[
 ]
 """ + direct + draw + """
 ;(async()=>{
-  draw()
+  draw(list,items,items)
   assert.deepEqual(calls,[])
   assert(!buttons.has('开始'))
-  await buttons.get('直接领取')()
+  await buttons.get('在此对话领取')()
   await buttons.get('直接发布')()
   assert.deepEqual(calls,[['claim_task_direct',{task_id:'a',expected_version:4}],
                           ['publish_task',{task_id:'b',expected_version:3}]])
   config.tools=['create_task_intent']
   buttons.clear()
-  draw()
-  assert(buttons.has('开始')&&!buttons.has('直接领取')&&!buttons.has('直接发布'))
+  draw(list,items,items)
+  assert(buttons.has('开始')&&!buttons.has('在此对话领取')&&!buttons.has('直接发布'))
 })().catch(e=>{console.error(e);process.exitCode=1})
 """
     subprocess.run(['node', '-'], input=script, text=True, check=True, cwd=tmp_path, timeout=10)

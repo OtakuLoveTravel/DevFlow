@@ -293,6 +293,61 @@ def test_supervisor_submits_on_completion_then_wakes_scan_once(handoff):
     assert len([a for name,a in p.calls if name=='submit_result'])==1
 
 
+def test_wait_during_submission_does_not_exit_idle_before_receipt(handoff):
+    """等待进程恰好在监督进程写入送验意图、收到平台回执之前读取快照。"""
+    import time
+    from task_center.agent_runner.runner import Runner, state_lock
+    r,p,repo,clock,root=handoff
+    clock[0]=r.state['last_regular_scan_at']=time.time()
+    outcome(root,commit(repo))
+    p.timeout=True
+    assert run(r.supervise())['issues']
+    submitting=Runner(r.config,None).state['jobs']['t1']
+    assert submitting['state']=='ready_to_submit' and submitting['completion_seen']=='ready'
+    assert submitting['intent']['name']=='submit_result'
+
+    def receive_ack(delay):
+        assert 0 < delay <= 5
+        with state_lock(r.root):
+            assert not run(Runner(r.config,p).supervise())['issues']
+
+    assert Runner.wait_completion(r.config,receive_ack)=='completion'
+    assert p.task['status']=='pending_review'
+    p.task=dict(p.task,id='t2',number='TC-2',status='todo',execution_lease=None)
+    next_runner=Runner(r.config,p)
+    scan=run(next_runner.scan(completion=True))
+    assert [j['task_id'] for j in scan['submitted']]==['t1']
+    assert [j['task_id'] for j in scan['dispatches']]==['t2']
+    attempts=[a for name,a in p.calls if name=='submit_result']
+    assert len(attempts)==2 and attempts[0]==attempts[1]
+    assert run(next_runner.scan(completion=True))['skipped']
+
+
+def test_queue_fetch_failure_does_not_consume_submission_or_resubmit(handoff):
+    import time
+    from task_center.agent_runner.runner import Runner
+    r,p,repo,clock,root=handoff
+    clock[0]=r.state['last_regular_scan_at']=time.time()
+    outcome(root,commit(repo))
+    assert not run(r.supervise())['issues']
+    original=p.call
+    async def fail_queue(name,args):
+        if name=='list_my_tasks' and 'todo' in args['status']:
+            raise TimeoutError('queue unavailable')
+        return await original(name,args)
+    p.call=fail_queue
+    with pytest.raises(TimeoutError):
+        run(r.scan(completion=True))
+    # 失败后即使另一个操作写回了本地状态，成功送验的信号也不能丢。
+    r.save()
+    p.call=original
+    r=Runner(r.config,p)
+    assert r.wait_completion(r.config)=='completion'
+    assert run(r.scan(completion=True))['submitted'][0]['delivery_id']=='d1'
+    assert run(r.scan(completion=True))['skipped']
+    assert len([a for name,a in p.calls if name=='submit_result'])==1
+
+
 def test_supervisor_replays_original_delivery_after_timeout(handoff):
     r,p,repo,_,root=handoff
     outcome(root,commit(repo))

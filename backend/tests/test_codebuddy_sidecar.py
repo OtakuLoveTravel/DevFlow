@@ -140,11 +140,12 @@ const send=(method,params={})=>receive({jsonrpc:'2.0',id:42,method,params})
   await send('ui/initialize')
   await send('ui/notifications/initialized')
   assert.equal(calls.at(-1),'platform_catalog')
-  await send('tools/call',{name:'platform_query',arguments:{action:'tasks.list',limit:10,offset:0,query:{mine_view:'pending'}}})
+  await send('tools/call',{name:'platform_query',arguments:{action:'tasks.list',limit:5,offset:0,query:{mine_view:'pending'}}})
   assert.equal(calls.at(-1),'platform_query')
   const before=calls.length
   for(const params of [{name:'platform_execute'},{name:'claim_task'},{name:'platform_query',arguments:{action:'users.list'}},
-    {name:'platform_query',arguments:{action:'tasks.list',limit:10,offset:0,query:{mine_view:'all',user_id:'other'}}}]){
+    {name:'platform_query',arguments:{action:'tasks.list',limit:10,offset:0,query:{mine_view:'pending'}}},
+    {name:'platform_query',arguments:{action:'tasks.list',limit:5,offset:0,query:{mine_view:'all',user_id:'other'}}}]){
     await send('tools/call',params)
     assert.equal(replies.at(-1).error.code,-32601)
   }

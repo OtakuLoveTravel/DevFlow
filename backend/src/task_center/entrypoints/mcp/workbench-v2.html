@@ -8,41 +8,50 @@
 :root{color-scheme:light dark;--ink:#233932;--muted:#5b7069;--line:#dae5e0;--subtle:#eef5f2;--accent:#09634e;--warn:#97432a;--bg:#fff}
 @media(prefers-color-scheme:dark){:root{--ink:#e7edea;--muted:#abbeb7;--line:#3c4f48;--subtle:#253d34;--accent:#8bddbd;--warn:#ffb5a0;--bg:#18251f}}
 *{box-sizing:border-box}
-body{font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--ink);margin:0;padding:12px 15px;overflow-wrap:anywhere}
-header,nav,.row,footer{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+body{font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--ink);margin:0;padding:6px 12px;overflow-wrap:anywhere}
+header,nav,.row,footer{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
 button,input,textarea,select{color:inherit;font:inherit;max-width:100%;border-radius:4px}
 button,summary,a{cursor:pointer;color:var(--accent)}
-button{border:0;padding:4px 0;background:none;font-size:13px}
+button{border:0;padding:2px 0;min-height:24px;background:none;font-size:13px}
 a{text-decoration:underline;text-underline-offset:3px}
 button:hover,summary:hover{text-decoration:underline;text-underline-offset:3px}
 button:disabled{opacity:.55;cursor:default}
-input,select,textarea{padding:5px 7px;border:1px solid var(--line);background:var(--bg);min-width:0}
+input,select,textarea{padding:4px 6px;border:1px solid var(--line);background:var(--bg);min-width:0}
 textarea{resize:vertical;width:100%}
-header{border-bottom:1px solid var(--line);margin-bottom:12px}
+header{border-bottom:1px solid var(--line);margin-bottom:5px}
 header nav{margin-right:auto}
-header nav button{padding:6px 0 9px;font-size:15px;color:var(--muted);border-radius:0;border-bottom:2px solid transparent}
+header nav button{padding:5px 0 6px;font-size:14px;color:var(--muted);border-radius:0;border-bottom:2px solid transparent}
 button[aria-pressed=true]{border-color:var(--accent);font-weight:600;color:var(--accent)}
-.primary{background:#10654e;color:#fff;padding:5px 10px}
+.primary{background:#10654e;color:#fff;padding:4px 9px}
 #search input,#search select{flex:1 1 105px}
 #search{font-size:13px}
-#filters{padding:7px 0;gap:4px}
-#filters button{white-space:nowrap;padding:4px 7px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+#filters{padding:4px 0;gap:2px}
+#filters button{white-space:nowrap;padding:2px 6px;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
 #filters button[aria-pressed=true]{background:var(--subtle);color:var(--accent)}
 main{border-top:1px solid var(--line)}
-article{padding:13px 0;border-bottom:1px solid var(--line)}
-h2,h3,p,ol{margin:4px 0}
-h2{font-size:15px;line-height:1.5;flex:1 1 150px}
+article{padding:7px 0 6px;border-bottom:1px solid var(--line)}
+h2,h3,p,ol{margin:3px 0}
+h2{font-size:14px;line-height:1.45;flex:1 1 150px;margin:0;min-width:0}
 h3{font-size:14px}
 p{white-space:pre-wrap}
 small,.quiet,time,footer,label{font-size:12px;color:var(--muted)}
-article .row{gap:4px 14px}
+article .row{gap:2px 12px}
+.task-title{align-items:baseline}
+.task-title input{margin:0;align-self:center}
+.task-meta{margin:2px 0 0}
+.task-actions{font-size:13px;margin-top:2px}
+.task-actions:empty{display:none}
+.task-actions>details{margin:0;min-width:0}
+.task-actions>details[open]{flex-basis:100%}
+.task-actions summary,.task-actions>a{line-height:24px}
+.task-actions .evidence{font-size:14px}
 .stage{color:var(--accent);font-size:12px}
 .warn{color:var(--warn)}
 details{font-size:13px;margin:5px 0}
 summary{width:fit-content}
 ol{padding-inline-start:22px}
 .evidence{border-left:2px solid var(--line);padding-left:12px;margin:8px 0}
-#notice{color:var(--accent);font-size:13px;padding:7px 0}
+#notice{color:var(--accent);font-size:13px;padding:4px 0}
 #notice.warn{color:var(--warn)}
 #notice:empty{display:none}
 #draft{padding:8px 0 15px;border-bottom:1px solid var(--line);margin-bottom:12px}
@@ -60,18 +69,32 @@ label>*{color:var(--ink);font-size:14px}
 .checks li{margin:5px 0}
 .checks small{display:block}
 .review-alert{margin:9px 0;border-left:2px solid currentColor;padding-left:9px}
-footer{justify-content:space-between;padding-top:7px}
+footer{justify-content:space-between;padding-top:5px}
+.pager{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.pager button{padding:2px 7px;border:1px solid var(--line)}
+.pager button:enabled:hover{background:var(--subtle);text-decoration:none}
+.pager .range{padding:0 4px;white-space:nowrap}
+.pager .warn{flex-basis:100%;text-align:center}
+.page-items+.pager{margin-top:6px}
 [hidden]{display:none!important}
-@media(max-width:430px){body{padding:9px}header nav button{font-size:14px}nav,header{gap:5px 10px}header{padding-bottom:5px}}
-#quick{margin:0 0 10px}
-#shortcuts{gap:5px;margin:8px 0}
+@media(max-width:480px){
+  body{padding:5px 8px}
+  nav,header,#search{gap:4px 8px}
+  #search select{flex:1 1 calc(50% - 5px)}
+  #search input{flex:1 1 55%}
+  footer .pager{order:-1;flex-basis:100%}
+}
+#quick{margin:0 0 5px}
+#quick>summary{line-height:24px}
+#shortcuts{gap:4px;margin:5px 0}
 #shortcuts button{border:1px solid var(--line);padding:3px 8px;border-radius:5px}
 #shortcuts button[aria-pressed=true]{background:var(--subtle);border-color:var(--accent)}
-#toolbox{padding:10px 12px;background:var(--subtle);border-radius:8px;margin-bottom:12px}
+#toolbox{padding:6px 9px;background:var(--subtle);border-radius:5px;margin-bottom:6px}
 #toolbox h2{margin-right:auto}
 #toolbox .results{max-height:285px;overflow:auto}
-#toolbox .results p{padding:5px 0;border-bottom:1px solid var(--line)}
-#toolbox .row{margin:4px 0}
+#toolbox .results p{padding:4px 0;margin:0;border-bottom:1px solid var(--line)}
+#toolbox .row{margin:2px 0}
+.steps{flex-basis:100%;min-width:0}
 #toolbox select{flex:1;min-width:min(130px,100%)}
 </style>
 </head>
@@ -104,7 +127,7 @@ footer{justify-content:space-between;padding-top:7px}
     <label class="wide">完成要求<textarea id="criteria" rows="2"></textarea></label>
     <label class="wide">交付物<input id="deliverable"></label>
   </fieldset>
-  <section id="preview" hidden><h3>核对草稿</h3><p id="context"></p><ol id="batch"></ol></section>
+  <section id="preview" hidden><h3>核对草稿</h3><p id="context"></p><div id="batch"></div></section>
   <div class="row"><button type="button" class="primary" id="save">预览草稿</button><button type="button" id="edit" hidden>继续编辑</button><button type="button" id="cancel">取消</button></div>
 </form>
 <form class="row" id="search" hidden>
@@ -120,7 +143,7 @@ footer{justify-content:space-between;padding-top:7px}
 <div id="notice" role="status" aria-live="polite"></div>
 <div class="quiet" id="fallback"></div>
 <main aria-label="任务列表"><p class="quiet">正在读取任务…</p></main>
-<footer><time id="time"></time><button id="more" hidden>下一页</button><a id="site" target="_blank" rel="noopener noreferrer">在平台打开</a></footer>
+<footer><time id="time"></time><nav class="pager" id="taskPages" hidden></nav><a id="site" target="_blank" rel="noopener noreferrer">在平台打开</a></footer>
 <script>
 'use strict'
 const config=__DEVFLOW_HOST__
@@ -167,7 +190,6 @@ const staticLabels={
   "更多工具": "More tools",
   "任务列表": "Task list",
   "正在读取任务…": "Loading tasks…",
-  "下一页": "Next",
   "在平台打开": "Open DevFlow"
 }
 // Keep references to the original shell only. RPC results are always rendered verbatim.
@@ -193,8 +215,9 @@ const statusNames=()=>({ready:ui('待领取','Awaiting claim'),missing:ui('待�
 const taskKinds=()=>({ticket:ui('工单','Ticket'),bug:ui('缺陷','Bug'),development:ui('开发任务','Development'),document:ui('文件任务','File task'),requirement:ui('需求','Requirement')})
 const actionNames=()=>({start_here:ui('在此对话处理','Start in this chat'),update_progress:ui('回报进度','Update progress'),submit_result:ui('送验','Submit for review'),renew_claim:ui('续期','Extend'),release_claim:ui('释放任务','Release task'),publish:ui('发布','Publish'),authorize:ui('授权执行','Authorize execution'),revoke:ui('撤销授权','Revoke access'),accept:ui('验收通过','Accept'),reject:ui('退回','Return'),return_accepted:ui('退回返工','Return for revision'),create:ui('创建','Create'),start:ui('开始','Start'),progress:ui('进展','Progress'),submit:ui('送验','Submit for review'),pause:ui('暂停','Pause'),resume:ui('恢复','Resume'),reassign:ui('改派','Reassign'),release:ui('上线','Release'),record_test:ui('测试','Test')})
 const pending=new Map(),attempts=new Map()
-let serial=0,cap={},canCall=false,items=[],query={view:'execute'},cursor=null,counts={},generation=0
-let projects=[],choicesVersion=0,preview=null,writing=false,initialized=false
+const PAGE_SIZE=5
+let serial=0,cap={},canCall=false,query={view:'execute'},counts={},generation=0
+let projects=[],choicesVersion=0,preview=null,writing=false,initialPage=null
 function node(tag,text,css){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(css)n.className=css;return n}
 function button(label,handler,css){
   const b=node('button',label,css)
@@ -205,6 +228,93 @@ function button(label,handler,css){
     try{await handler(b)}catch(e){report(e.message,true)}finally{b.disabled=false}
   }
   return b
+}
+// A host can supply up to 100 rows in its initial result. Page through those first,
+// then continue with the server's own cursor. Previous pages never need another RPC.
+function paginate(out,data,paint,{nav,fetchPage,active=()=>true}={}){
+  const bar=nav||node('nav',null,'pager')
+  const body=nav?out:node('div',null,'page-items')
+  if(!nav)out.append(body,bar)
+  const previous=node('button',ui('上一页','Previous')),next=node('button',ui('下一页','Next'))
+  const range=node('span',null,'range'),error=node('span',null,'warn')
+  previous.type=next.type='button'
+  if(nav){previous.id='prev';next.id='more'}
+  range.setAttribute('aria-live','polite')
+  error.setAttribute('role','alert')
+  bar.setAttribute('aria-label',nav?ui('任务分页','Task pages'):ui('记录分页','Record pages'))
+  bar.removeAttribute('aria-busy')
+  bar.replaceChildren(previous,range,next,error)
+  const rows=[],starts=[0],positions=new Map(),seen=new Set()
+  function append(items){
+    for(const item of items){
+      // The task order can change between cursor requests. Preserve the latest version only.
+      if(nav&&item.id){
+        if(positions.has(item.id)){rows[positions.get(item.id)]=item;continue}
+        positions.set(item.id,rows.length)
+      }
+      rows.push(item)
+    }
+  }
+  append(data.items)
+  let token=data.next,total=data.total,page=0,busy=false
+  const more=()=>fetchPage&&token!=null&&token!==''
+  const end=()=>starts[page+1]??Math.min(starts[page]+PAGE_SIZE,rows.length)
+  function drawPage(){
+    const start=starts[page],stop=end()
+    body.replaceChildren()
+    paint(body,rows.slice(start,stop),rows,start)
+    const count=total??(!more()?rows.length:null)
+    range.textContent=(stop?(start+1)+'–'+stop:'0')+(count==null?'':' / '+count)
+    bar.hidden=!start&&stop>=rows.length&&!more()
+    previous.disabled=page===0
+    next.disabled=stop>=rows.length&&!more()
+    error.hidden=true
+  }
+  previous.onclick=()=>{
+    if(busy||!page||!active())return
+    page--;drawPage()
+    body.closest('.results')?.scrollTo(0,0)
+  }
+  next.onclick=async()=>{
+    if(busy||next.disabled||!active())return
+    const start=end()
+    if(page===starts.length-1&&rows.length-start<PAGE_SIZE&&more()){
+      busy=true;previous.disabled=next.disabled=true
+      error.hidden=true;bar.setAttribute('aria-busy','true')
+      try{
+        const result=await fetchPage(token)
+        if(!active()||!next.isConnected)return
+        append(result.items)
+        total=result.total??total
+        seen.add(token)
+        token=seen.has(result.next)?null:result.next
+      }catch(e){
+        if(active()&&next.isConnected){error.textContent=e.message;error.hidden=false}
+        return
+      }finally{
+        busy=false
+        if(next.isConnected)bar.removeAttribute('aria-busy')
+        previous.disabled=!page;next.disabled=false
+      }
+    }
+    if(start<rows.length)starts[++page]=start
+    drawPage()
+    body.closest('.results')?.scrollTo(0,0)
+  }
+  drawPage()
+}
+function lines(out,items,format){
+  if(!items?.length)return
+  paginate(out,{items},(body,rows)=>{
+    for(const item of rows)body.append(node('p',format(item).filter(Boolean).join(' · ')))
+  })
+}
+function taskPreview(out,items,label){
+  paginate(out,{items},(body,rows,all,start)=>{
+    const ol=node('ol');ol.start=start+1
+    for(const row of rows)ol.append(node('li',label(row)))
+    body.append(ol)
+  })
 }
 // MCP hosts can prohibit native form submission. All operations use the host's RPC channel.
 function bindForm(form,submit,run){
@@ -451,7 +561,7 @@ async function showWorkspace(tool,choice,controls,out){
     try{await fetchProjects();if(choice.isConnected)options(choice,projects,ui('选择项目','Select a project'),true)}catch{}
     if(!choice.isConnected)return
   }
-  let offset=0,selected='projects',currentReportProject='',canChange=false,canSettings=false
+  let selected='projects',currentReportProject='',canChange=false,canSettings=false
   const isReport=['get_weekly_report','get_monthly_report'].includes(tool)
   if(isReport){
     dates.type='date'
@@ -484,13 +594,11 @@ async function showWorkspace(tool,choice,controls,out){
       review.append(link(ui('打开本人确认页','Open secure confirmation'),url))
     }),review)
   }
-  function showRows(data,append=false){
-    if(!append)out.replaceChildren()
-    const tasks=data.items||[]
+  function showRows(out,tasks){
     const stamp=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)?Date.parse(value+'T00:00:00Z'):NaN
     const bounds=tasks.flatMap(item=>[stamp(item.start),stamp(item.end)]).filter(Number.isFinite)
     const lo=bounds.length?Math.min(...bounds):null, hi=bounds.length?Math.max(...bounds)+86400000:null
-    if(data.section==='schedule'&&lo!==null)out.append(node('p',
+    if(selected==='schedule'&&lo!==null)out.append(node('p',
       new Date(lo).toISOString().slice(0,10)+' → '+new Date(hi-86400000).toISOString().slice(0,10),'quiet'))
     for(const item of tasks){
       const p=node('p')
@@ -502,7 +610,7 @@ async function showWorkspace(tool,choice,controls,out){
         out.append(button(ui('改名','Rename'),()=>showWorkspaceChange(item.kind==='project'?'rename_project':'rename_team',item.id,item.title,editor)),editor)
       }
       if(item.start||item.end)out.append(node('div',[item.start||'—',item.end||'—'].join(' → '),'quiet'))
-      if(data.section==='schedule'&&lo!==null){
+      if(selected==='schedule'&&lo!==null){
         const from=stamp(item.start),to=stamp(item.end)
         if(Number.isFinite(from)&&Number.isFinite(to)&&to>=from){
           const row=node('div'),bar=node('div')
@@ -525,14 +633,12 @@ async function showWorkspace(tool,choice,controls,out){
       if(item.counts)out.append(node('p',Object.entries(item.counts).map(([state,count])=>(names[state]||state)+' '+count).join(' · '),'quiet'))
     }
     if(!out.childElementCount)out.append(node('p',ui('暂无可见记录。','No visible records.')))
-    offset=data.next_offset
-    if(Number.isInteger(offset))out.append(button(ui('下一页','Next page'),async b=>{await readPage(true);b.remove()}))
   }
-  async function readPage(append=false){
+  async function readPage(){
     const ticket=++panelGeneration,project_id=choice.value
-    if(!append)out.replaceChildren()
+    out.replaceChildren()
     if(!project_id){out.textContent=ui('请选择授权项目。','Choose an authorized project.');return}
-    if(!append)out.textContent=ui('读取中…','Loading…')
+    out.textContent=ui('读取中…','Loading…')
     try{
       if(tool==='get_workspace_section'){
         if(selected==='settings'){
@@ -544,7 +650,9 @@ async function showWorkspace(tool,choice,controls,out){
           showWorkspaceChange('set_model_timeout','model_config',data.timeout_seconds,editor)
           return
         }
-        const data=await call(tool,{project_id,section:selected,offset:append?offset:0})
+        const section=selected
+        const read=offset=>call(tool,{project_id,section,offset,limit:PAGE_SIZE})
+        const data=await read(0)
         if(ticket!==panelGeneration)return
         if(selected==='projects'){
           sections.replaceChildren()
@@ -557,34 +665,44 @@ async function showWorkspace(tool,choice,controls,out){
           sections.value=selected
           if(!sections.isConnected)controls.insertBefore(sections,refresh)
         }
-        showRows(data,append)
+        const page=data=>({items:data.items||[],next:data.next_offset})
+        out.replaceChildren()
+        paginate(out,page(data),showRows,{active:()=>ticket===panelGeneration,fetchPage:async offset=>page(await read(offset))})
       }else if(tool==='get_team_flow'){
         const data=await call(tool,{project_id})
         if(ticket!==panelGeneration)return
         out.replaceChildren()
-        for(const desk of data.desks||[]){
-          out.append(node('h3',desk.name))
-          for(const item of [desk.current,...(desk.parallel||[]),...(desk.queue||[]),...(desk.waiting||[])].filter(Boolean)){
+        const desks=(data.desks||[]).flatMap(desk=>{
+          const work=[desk.current,...(desk.parallel||[]),...(desk.queue||[]),...(desk.waiting||[])].filter(Boolean)
+          return (work.length?work:[null]).map(item=>({desk,item}))
+        })
+        if(desks.length)paginate(out,{items:desks},(body,rows)=>{
+          let current
+          for(const {desk,item} of rows){
+            if(current!==desk){body.append(node('h3',desk.name));current=desk}
+            if(!item)continue
             const row=node('div',null,'row')
             row.append(node('span',[item.number,item.title,names[item.status]||item.status].filter(Boolean).join(' · ')))
             const task=(data.nodes||[]).find(n=>n.id===item.id)
             if(task&&advertised('get_node_activity'))row.append(button(ui('步骤明细','Steps'),async()=>{
               const detail=await call('get_node_activity',{project_id,run_id:task.run_id,node_id:task.id})
-              if(ticket!==panelGeneration)return
-              const lines=(detail.steps||[]).slice(-10).map(step=>[verbs[step.action]||step.action,timestamp(step.at)].filter(Boolean).join(' · '))
-              row.querySelector('pre')?.remove()
-              row.append(node('pre',lines.join('\n')||ui('暂无步骤记录。','No step records.')))
+              if(ticket!==panelGeneration||!row.isConnected)return
+              row.querySelector('.steps')?.remove()
+              const steps=node('div',null,'steps')
+              if(!detail.steps?.length)steps.textContent=ui('暂无步骤记录。','No step records.')
+              else lines(steps,detail.steps.slice().reverse(),step=>[verbs[step.action]||step.action,timestamp(step.at)])
+              row.append(steps)
             }))
-            out.append(row)
+            body.append(row)
           }
-        }
+        })
         if(!out.childElementCount)out.append(node('p',ui('暂无可见工位。','No visible desks.')))
         if(data.cursor&&advertised('list_flow_events')){
           const log=node('div',null,'results')
           let cursor=data.cursor
           const check=button(ui('查看新增事件','Check new events'),async()=>{
             try{
-              const events=await call('list_flow_events',{run_id:project_id,cursor,limit:20})
+              const events=await call('list_flow_events',{run_id:project_id,cursor,limit:PAGE_SIZE})
               if(ticket!==panelGeneration)return
               cursor=events.next_cursor
               log.replaceChildren()
@@ -621,14 +739,14 @@ async function showWorkspace(tool,choice,controls,out){
         if(ticket!==panelGeneration)return
         out.replaceChildren()
         out.append(node('h3',week?ui('周报','Weekly report'):ui('月报','Monthly report')))
-        for(const item of data.items||[])out.append(node('p',[item.number,item.title,names[item.status]||item.status].filter(Boolean).join(' · ')))
+        lines(out,data.items,item=>[item.number,item.title,names[item.status]||item.status])
         if(!data.items?.length)out.append(node('p',ui('该周期暂无可见成果。','No visible results for this period.')))
         exportReport(tool,reportArgs,out,ticket)
       }
     }catch(error){
       if(ticket!==panelGeneration)return
       const line=node('p',[error.message,error.requestId].filter(Boolean).join(' · '),'warn')
-      if(append)out.append(line);else out.replaceChildren(line)
+      out.replaceChildren(line)
     }
   }
   const refresh=button(ui('读取','Load'),()=>readPage())
@@ -666,8 +784,8 @@ async function showPanel([tool,title,hint],trigger){
     if(/^[A-Za-z0-9_-]{1,128}$/.test(r.task_id))out.append(link(ui('在虚拟办公室回放','Replay in virtual office'),config.base+'/office?task='+r.task_id))
   }
   const args=()=>{
-    if(tool==='get_today_plan')return {limit:10}
-    if(tool==='get_notifications')return {filter:choice.value,limit:20}
+    if(tool==='get_today_plan')return {limit:PAGE_SIZE,offset:0}
+    if(tool==='get_notifications')return {filter:choice.value,limit:PAGE_SIZE}
     if(tool==='get_handoff')return {task_id:choice.value}
     if(tool==='extract_material')return {project_id:choice.value,text:text.value.trim(),source:'minutes'}
     if(tool==='get_daily_report')return {day:date.value}
@@ -690,17 +808,28 @@ async function showPanel([tool,title,hint],trigger){
       out.replaceChildren()
       if(tool==='get_today_plan'){
         const groups={running:ui('待办','To do'),waiting:ui('等待','Waiting'),review:ui('待验收','Awaiting review'),notes:ui('私人速记','Private notes'),done:ui('已完成','Done'),later:ui('稍后','Later')}
-        for(const [key,label] of Object.entries(groups)){
-          const rows=data[key]||[]
-          if(!rows.length)continue
-          out.append(node('h3',label+' · '+(data.counts?.[key]??rows.length)))
-          for(const r of rows)line(data.focus?.includes(r.id)?ui('★ 重点','★ Priority'):'',r.number,r.title||r.text,r.due_date)
-        }
-        if(data.next_offset!=null)line(ui('每组仅展示前 10 条。','Showing the first 10 in each group.'))
+        const page=value=>({
+          items:Object.keys(groups).flatMap(key=>(value[key]||[]).map(row=>({key,row}))),
+          total:value.counts&&Object.values(value.counts).reduce((sum,count)=>sum+count,0),
+          next:value.next_offset
+        })
+        const first=page(data)
+        if(first.items.length)paginate(out,first,(body,rows)=>{
+          let group
+          for(const {key,row} of rows){
+            if(key!==group){
+              group=key
+              body.append(node('h3',groups[key]+' · '+(data.counts?.[key]??data[key].length)))
+            }
+            body.append(node('p',[data.focus?.includes(row.id)?ui('★ 重点','★ Priority'):'',row.number,row.title||row.text,row.due_date].filter(Boolean).join(' · ')))
+          }
+        },{active:()=>ticket===panelGeneration,fetchPage:async offset=>page(await call(tool,{limit:PAGE_SIZE,offset}))})
       }else if(tool==='get_notifications'){
         const labels={assigned:ui('待接手','New assignment'),review:ui('待验收','Awaiting review'),due:ui('临期','Due soon'),stale:ui('待更新','Needs update'),blocked:ui('受阻','Blocked'),failed:ui('失败','Failed'),authorization:ui('待授权','Needs approval'),returned:ui('退回','Return'),unknown:ui('待核实','Needs verification'),following:ui('关注','Following'),reminder:ui('提醒','Reminder')}
-        for(const n of data.items)line(n.read?ui('已读','Read'):ui('未读','Unread'),labels[n.kind]||n.kind,n.number,n.title,timestamp(n.updated_at))
-        if(data.next_cursor)line(ui('仅展示前 20 条，共 ','Showing the first 20 of ')+data.total+ui(' 条。','.'))
+        const page=value=>({items:value.items,total:value.total,next:value.next_cursor})
+        if(data.items.length)paginate(out,page(data),(body,rows)=>{
+          for(const n of rows)body.append(node('p',[n.read?ui('已读','Read'):ui('未读','Unread'),labels[n.kind]||n.kind,n.number,n.title,timestamp(n.updated_at)].filter(Boolean).join(' · ')))
+        },{active:()=>ticket===panelGeneration,fetchPage:async cursor=>page(await call(tool,{...args(),cursor}))})
       }else if(tool==='get_handoff'){
         if(receipt)drawReceipt(receipt)
         if(config.tools.includes('get_execution_status')){
@@ -708,7 +837,7 @@ async function showPanel([tool,title,hint],trigger){
             const execution=await call('get_execution_status',args())
             if(ticket!==panelGeneration)return
             const states={starting:ui('正在开始','Starting'),running:ui('进行中','In progress'),waiting:ui('等待中','Waiting'),stopping:ui('正在停止','Stopping'),stopped:ui('已停止','Stopped'),failed:ui('失败','Failed'),succeeded:ui('步骤成功','Step succeeded'),unknown:ui('状态未知','Unknown status')}
-            for(const s of (execution.sessions||[]).slice(0,5))line(s.session_alias,s.step_id,states[s.state]||ui('状态未知','Unknown status'),s.summary,timestamp(s.occurred_at))
+            lines(out,execution.sessions,s=>[s.session_alias,s.step_id,states[s.state]||ui('状态未知','Unknown status'),s.summary,timestamp(s.occurred_at)])
           }catch{if(ticket!==panelGeneration)return;line(ui('当前无法读取会话步骤。','Session steps are unavailable.'))}
         }
         const h=data.snapshot
@@ -720,14 +849,16 @@ async function showPanel([tool,title,hint],trigger){
         if(h.evidence?.remaining)line(ui('未完成','Remaining'),h.evidence.remaining)
         if(h.evidence?.next)line(ui('下一步','Next step'),h.evidence.next)
       }else if(tool==='extract_material'){
-        for(const r of data.items)line('#'+r.line,r.title,r.after?.length?ui('依赖 ','Depends on ')+r.after.join('、'):'',r.warnings?.includes('untrusted_instruction')?ui('可疑指令，请核对','Review suspicious instructions'):'')
+        lines(out,data.items,r=>['#'+r.line,r.title,r.after?.length?ui('依赖 ','Depends on ')+r.after.join('、'):'',r.warnings?.includes('untrusted_instruction')?ui('可疑指令，请核对','Review suspicious instructions'):''])
         if(data.truncated)line(ui('材料已截断，请分段提取。','Notes truncated. Split them into smaller sections.'))
       }else if(tool==='get_daily_report'){
+        const activity=[]
         for(const p of data.projects)for(const t of p.items){
           const evidence=t.evidence.map(e=>verbs[e.kind]||e.kind)
           if(t.accepted_at&&!evidence.includes(ui('验收通过','Accept')))evidence.push(ui('验收通过','Accept'))
-          if(evidence.length)line(t.number,t.title,evidence.join('、'))
+          if(evidence.length)activity.push([t.number,t.title,evidence.join('、')])
         }
+        lines(out,activity,row=>row)
         exportReport(tool,args(),out,ticket)
       }else{
         drawConnection(out,data)
@@ -995,29 +1126,31 @@ function history(task){
   box.append(node('summary',[ui('执行记录','Execution history'),task.last_report_at?ui('最近回报 ','Last update ')+timestamp(task.last_report_at):'',
     latest?ui('交付 v','Delivery v')+latest.version:task.delivery_id?ui('已有交付','Delivery available'):''].filter(Boolean).join(' · ')))
   if(!versions.length)box.append(node('p',task.delivery_id?ui('请在本人确认页核对交付。','Check the delivery on the confirmation page.'):ui('没有可展示的交付版本。','No delivery versions available.'),'quiet'))
-  for(const [index,d] of versions.entries()){
-    const part=node('section',null,'evidence')
-    const previous=versions[index+1]
-    part.append(node('h3',ui('交付 v','Delivery v')+d.version+' · '+timestamp(d.created_at)),node('p',d.summary))
-    if(previous){
-      const changed=[['summary',ui('交付说明','Delivery summary')],['test_evidence',ui('验证证据','Test evidence')],['delivery_review',ui('审校记录','Review notes')]]
-        .filter(([k])=>previous[k]!==d[k]).map(([,label])=>label)
-      if(d.attachments_changed)changed.push(ui('附件','Attachments'))
-      if(d.links_changed)changed.push(ui('链接','Links'))
-      part.append(node('p',ui('与 v','Compared with v')+previous.version+ui(' 相比，',', ')+(changed.length?changed.join('、')+ui('有变更',' changed'):ui('交付内容相同','delivery unchanged')),'quiet'))
+  if(versions.length)paginate(box,{items:versions},(body,rows,all,start)=>{
+    for(const [index,d] of rows.entries()){
+      const previous=versions[start+index+1]
+      const part=node('section',null,'evidence')
+      part.append(node('h3',ui('交付 v','Delivery v')+d.version+' · '+timestamp(d.created_at)),node('p',d.summary))
+      if(previous){
+        const changed=[['summary',ui('交付说明','Delivery summary')],['test_evidence',ui('验证证据','Test evidence')],['delivery_review',ui('审校记录','Review notes')]]
+          .filter(([k])=>previous[k]!==d[k]).map(([,label])=>label)
+        if(d.attachments_changed)changed.push(ui('附件','Attachments'))
+        if(d.links_changed)changed.push(ui('链接','Links'))
+        part.append(node('p',ui('与 v','Compared with v')+previous.version+ui(' 相比，',', ')+(changed.length?changed.join('、')+ui('有变更',' changed'):ui('交付内容相同','delivery unchanged')),'quiet'))
+      }
+      if(d.file_count||d.link_count)part.append(node('p',[d.file_count?ui('附件 ','Attachments ')+d.file_count+ui(' 个',''):'',d.link_count?ui('链接 ','Links ')+d.link_count+ui(' 条',''):''].filter(Boolean).join(' · '),'quiet'))
+      if(d.test_evidence)part.append(node('p',ui('验证 · ','Tests · ')+d.test_evidence))
+      if(d.delivery_review)part.append(node('p',ui('审校记录 · ','Review notes · ')+d.delivery_review))
+      for(const hint of d.delivery_review_hints||[])part.append(node('p',hint,'warn'))
+      for(const r of d.reviews||[])part.append(node('p',[verbs[r.result]||r.result,timestamp(r.created_at),r.reason].filter(Boolean).join(' · '),r.result==='accept'?'quiet':'warn'))
+      body.append(part)
     }
-    if(d.file_count||d.link_count)part.append(node('p',[d.file_count?ui('附件 ','Attachments ')+d.file_count+ui(' 个',''):'',d.link_count?ui('链接 ','Links ')+d.link_count+ui(' 条',''):''].filter(Boolean).join(' · '),'quiet'))
-    if(d.test_evidence)part.append(node('p',ui('验证 · ','Tests · ')+d.test_evidence))
-    if(d.delivery_review)part.append(node('p',ui('审校记录 · ','Review notes · ')+d.delivery_review))
-    for(const hint of d.delivery_review_hints||[])part.append(node('p',hint,'warn'))
-    for(const r of d.reviews||[])part.append(node('p',[verbs[r.result]||r.result,timestamp(r.created_at),r.reason].filter(Boolean).join(' · '),r.result==='accept'?'quiet':'warn'))
-    box.append(part)
-  }
+  })
   if(canCall&&config.projects&&advertised('list_task_events')&&task.confirmed&&query.view==='execute'){
     const log=node('ol')
     let after
     box.append(log,button(ui('加载操作记录','Load history'),async b=>{
-      const page=await call('list_task_events',{task_id:task.id,limit:20,...(after?{after_event_id:after}:{})})
+      const page=await call('list_task_events',{task_id:task.id,limit:PAGE_SIZE,...(after?{after_event_id:after}:{})})
       for(const ev of page.items){
         log.append(node('li',[timestamp(ev.created_at),verbs[ev.action]||ev.action,ev.details?.reason||ev.details?.note].filter(Boolean).join(' · ')))
         after=ev.id
@@ -1036,7 +1169,7 @@ async function directTask(task,tool){
      (claim?receipt.status!=='in_progress'||!receipt.lease_id:receipt.status!=='todo'||receipt.version===task.version))
     throw Error(ui('未收到匹配的操作回执，请刷新核对。','Unexpected receipt. Refresh to verify.'))
   await load(query)
-  report(task.number+' · '+(claim?ui('已直接领取','Claimed'):ui('已发布','Published')))
+  report(task.number+' · '+(claim?ui('已在当前对话领取','Claimed in this chat'):ui('已发布','Published')))
 }
 async function intent(task,action,box){
   const args={task_id:task.id,expected_version:task.version,action}
@@ -1073,6 +1206,7 @@ async function intent(task,action,box){
 }
 async function chooseDevice(task,action,box){
   const data=await call('list_devices',{})
+  if(!box.isConnected)return
   const request=data.requests.find(r=>r.task_id===task.id&&['pending','failed','expired'].includes(r.status))
   box.replaceChildren()
   if(request)box.append(node('p',request.reason||ui('等待设备预检。','Waiting for device checks.'),'quiet'))
@@ -1087,15 +1221,20 @@ async function chooseDevice(task,action,box){
   }
   const devices=data.devices.filter(d=>task.dispatch_device_ids?.includes(d.id)&&d.online&&d.enabled&&!d.paused&&!d.revoked&&d.capabilities.includes('execute'))
   if(!devices.length){box.append(node('p',ui('没有在线的执行器。请检查设备连接或暂停状态。','No executors online. Check device connectivity and paused status.')));return}
+  async function enqueue(device){
+    if(!device)throw Error(ui('请选择执行设备。','Select a device.'))
+    const receipt=await write('request_run',{task_id:task.id,device_id:device,expected_version:task.version})
+    if(!box.isConnected)return
+    await load(query)
+    if(receipt?.task_id!==task.id||receipt.device_id!==device||receipt.expected_version!==task.version||receipt.status!=='pending')
+      throw Error(ui('请刷新核对派单状态。','Refresh to check dispatch status.'))
+    report(task.number+ui(' 已排队，等待订阅扫描。',' queued for the next subscription scan.'))
+  }
+  if(!request&&task.dispatch_device_ids.length===1)return enqueue(devices[0].id)
   const select=node('select')
   select.setAttribute('aria-label',ui('选择执行设备','Select device'))
   options(select,devices,ui('选择执行设备','Select device'),true)
-  box.append(select,button(ui('提交到设备','Dispatch to device'),async()=>{
-    if(!select.value)throw Error(ui('请选择执行设备。','Select a device.'))
-    await write('request_run',{task_id:task.id,device_id:select.value,expected_version:task.version})
-    await load(query)
-    report(task.number+ui(' 已派单，等待本机预检。',' dispatched. Waiting for device checks.'))
-  }))
+  box.append(select,button(ui('提交到设备','Dispatch to device'),()=>enqueue(select.value)))
 }
 const batchChosen=new Map()
 let batchGeneration=0
@@ -1114,9 +1253,8 @@ function drawBatch(){
     const preview=await call('preview_selected_task_drafts',{tasks:selected})
     if(ticket!==batchGeneration||!result.isConnected)return
     result.replaceChildren(node('h3',ui('拟发布 ','About to publish ')+preview.count+ui(' 条草稿',' drafts')))
-    const list=node('ol')
-    for(const task of preview.items||[])list.append(node('li',task.number+' · '+task.title+' · v'+task.version))
-    result.append(list,button(ui('生成本人确认请求','Prepare owner approval'),async()=>{
+    taskPreview(result,preview.items||[],task=>task.number+' · '+task.title+' · v'+task.version)
+    result.append(button(ui('生成本人确认请求','Prepare owner approval'),async()=>{
       const grant=await write('create_batch_publish_intent',{tasks:selected})
       if(ticket!==batchGeneration||!result.isConnected)return
       const prefix=config.base+'/devflow-batch-publish/'
@@ -1128,17 +1266,16 @@ function drawBatch(){
     }))
   }),result)
 }
-function draw(){
-  drawFilters()
+function draw(list,visible,items){
   if(!batchAvailable())batchChosen.clear()
   const available=new Map(items.filter(t=>t.status==='draft'&&t.allowed_actions?.includes('publish')).map(t=>[t.id,t.version]))
   for(const [id,v] of batchChosen)if(available.get(id)!==v)batchChosen.delete(id)
   drawBatch()
-  list.replaceChildren()
   if(!items.length)list.append(node('p',ui('当前条件下没有任务。','No matching tasks.'),'quiet'))
-  for(const t of items){
+  for(const t of visible){
     const row=node('article')
-    const title=node('div',null,'row')
+    const title=node('div',null,'row task-title')
+    const actions=node('div',null,'row task-actions'),box=node('div')
     if(batchAvailable()&&available.has(t.id)){
       const check=node('input');check.type='checkbox';check.checked=batchChosen.has(t.id)
       check.setAttribute('aria-label',ui('选中草稿 ','Select draft ')+(t.number||t.title))
@@ -1150,7 +1287,9 @@ function draw(){
       inChat&&t.phase==='missing'?ui('可在对话处理','Ready in chat'):names[t.phase]||names[t.status]||t.status
     title.append(node('h2',t.title),node('span',stage,t.phase==='blocked'?'warn':'stage'))
     const meta=[t.number,[t.project,t.customer].filter(Boolean).join(' / '),kinds[t.type]||t.type,t.due_date?t.due_date+ui(' 截止',' due'):'']
-    row.append(title,node('p',meta.filter(Boolean).join(' · '),'quiet'))
+    if((t.phase==='running'||t.status==='in_progress')&&Number.isFinite(t.progress))
+      meta.push(ui('进度 ','Progress ')+t.progress+'%')
+    row.append(title,node('p',meta.filter(Boolean).join(' · '),'quiet task-meta'))
     if(t.relay){
       row.append(node('p',ui('Codex 自动接力 · ','Codex auto handoff · ')+(relayStatus(t.relay)||ui('状态待核对','Check status'))+ui(' · 剩余 ',' · ')+t.relay.remaining_handoffs+ui(' 次 · ',' remaining · ')+timestamp(t.relay.expires_at)+ui(' 到期',' expiry'),'stage'))
     }
@@ -1160,24 +1299,22 @@ function draw(){
       const label=inChat||t.lease_expires_at?ui('后台执行缺项','Background requirements'):ui('待补充','Requirements')
       needs.append(node('summary',label+' · '+t.gaps.length),node('p',t.gaps.join(english?', ':'、'),'quiet'),
         link(ui('查看任务订阅','Task subscriptions'),config.base+'/automation'))
-      row.append(needs)
+      actions.append(needs)
       if(inChat&&!delegatedClaim&&!t.lease_expires_at)row.append(node('p',ui('本人确认后，可在此对话处理。','Confirm to work in this chat.'),'quiet'))
     }
-    if(t.phase==='running'||t.status==='in_progress')row.append(node('p',ui('进度 ','Progress ')+t.progress+'%','quiet'))
     if(t.lease_expires_at)row.append(node('p',ui('当前对话可处理至 ','This chat can work until ')+timestamp(t.lease_expires_at),'quiet'))
     if(config.work&&advertised('create_task_intent')&&t.allowed_actions?.includes('resume_here'))
       row.append(node('p',ui('交接已就绪。请在目标对话中说“接力 ','Handoff ready. In the target chat, say “Resume ')+t.number+ui('”，核对工作区和提交后确认。','”, check the workspace and commit, then confirm.'),'quiet'))
     const last=t.delivery?.reviews?.at(-1)
     if(last&&['reject','return_accepted'].includes(last.result))row.append(node('p',verbs[last.result]+' · '+last.reason,'warn'))
     else if(t.return_reason)row.append(node('p',ui('退回原因 · ','Return reason · ')+t.return_reason,'warn'))
-    if(t.last_report_at||t.delivery_id||t.deliveries?.length)row.append(history(t))
-    const actions=node('div',null,'row'),box=node('div')
+    if(t.last_report_at||t.delivery_id||t.deliveries?.length)actions.append(history(t))
     if(canCall){
       for(const action of t.allowed_actions||[]){
         if(config.work&&advertised(action)&&advertised('get_task')&&(action!=='submit_result'||advertised('review_delivery'))&&['update_progress','submit_result','renew_claim','release_claim'].includes(action))
           actions.append(button(verbs[action],()=>workForm(t,action,box)))
         if(action==='start_here'&&delegatedClaim){
-          actions.append(button(ui('直接领取','Claim now'),()=>directTask(t,'claim_task_direct')))
+          actions.append(button(ui('在此对话领取','Claim in this chat'),()=>directTask(t,'claim_task_direct')))
           continue
         }
         if(action==='publish'&&config.work&&config.tools?.includes('publish_task')){
@@ -1188,7 +1325,7 @@ function draw(){
           actions.append(button(config.tools?.includes('apply_task_decision')&&['accept','authorize'].includes(action)
             ? (action==='accept'?ui('直接验收通过','Accept now'):ui('直接确认 AI 执行','Authorize AI now')):verbs[action],()=>intent(t,action,box),['reject','return_accepted'].includes(action)?'warn':''))
         if(config.dispatch&&advertised('list_devices')&&advertised(action)&&['request_run','cancel_run'].includes(action))
-          actions.append(button(action==='request_run'?ui('指定设备','Assign device'):ui('取消派单','Cancel dispatch'),()=>chooseDevice(t,action,box)))
+          actions.append(button(action==='request_run'?ui('交给订阅','Send to subscription'):ui('取消派单','Cancel dispatch'),()=>chooseDevice(t,action,box)))
       }
     }
     const validId=typeof t.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(t.id)
@@ -1201,9 +1338,8 @@ function draw(){
             box.replaceChildren()
             const task=(snapshot.nodes||[]).find(item=>item.id===t.id)
             if(!task){box.append(node('p',ui('暂无可见的执行记录。','No visible execution record.')));return}
-            for(const desk of snapshot.desks||[])box.append(node('p',desk.name,'quiet'))
-            for(const step of (task.steps||[]).slice(-10))box.append(node('p',
-              [verbs[step.action]||step.action,timestamp(step.at)].filter(Boolean).join(' · ')))
+            lines(box,snapshot.desks,desk=>[desk.name])
+            lines(box,task.steps?.slice().reverse(),step=>[verbs[step.action]||step.action,timestamp(step.at)])
             if(!box.childElementCount)box.append(node('p',ui('暂无可见的执行记录。','No visible execution record.')))
           }catch(error){box.replaceChildren(node('p',[error.message,error.requestId].filter(Boolean).join(' · '),'warn'))}
         }))
@@ -1212,30 +1348,63 @@ function draw(){
     if(t.status==='draft'&&validId)actions.append(link(ui('在平台编辑','Edit in DevFlow'),config.base+'/tasks/'+t.id))
     row.append(actions,box);list.append(row)
   }
-  $('more').hidden=!cursor||!canCall
 }
-function apply(page,append=false){
+function checkPage(page){
   if(!page||!page.counts||!Array.isArray(page.items))throw Error(ui('未收到有效工作台数据，请刷新。','Invalid workbench response. Refresh the list.'))
-  query.view=page.view||'execute'
-  items=append?[...new Map([...items,...page.items].map(t=>[t.id,t])).values()]:page.items
-  counts=page.counts;cursor=page.next_cursor
-  $('time').textContent=page.as_of?ui('更新于 ','Updated ')+timestamp(page.as_of):''
-  draw()
 }
-async function load(args=query,append=false){
+function pageData(page){
+  counts=page.counts
+  drawFilters()
+  $('time').textContent=page.as_of?ui('更新于 ','Updated ')+timestamp(page.as_of):''
+  const phase=query.phase||(query.view==='review'?'review':'all')
+  return {items:page.items,next:page.next_cursor,total:counts[phase]}
+}
+function requestArgs(args){
+  const clean={view:args.view||'execute',limit:PAGE_SIZE}
+  for(const key of ['q','project_id','customer_id','team_id','phase'])if(args[key])clean[key]=args[key]
+  return clean
+}
+function apply(page){
+  checkPage(page)
+  query=requestArgs({...query,view:page.view||query.view})
+  const ticket=generation
+  const active=()=>ticket===generation
+  const fetchPage=async cursor=>{
+    const result=await call('get_workbench',{...query,cursor})
+    if(!active())return
+    checkPage(result)
+    return pageData(result)
+  }
+  paginate(list,pageData(page),draw,{nav:$('taskPages'),active,fetchPage:canCall?fetchPage:null})
+}
+function clearTasks(){
+  list.replaceChildren()
+  $('taskPages').hidden=true
+  $('taskPages').replaceChildren()
+  $('taskPages').removeAttribute('aria-busy')
+  $('time').textContent=''
+  batchChosen.clear();drawBatch()
+  counts={};drawFilters()
+}
+function loadingTasks(pending){
+  // A person can be both executor and reviewer. Ignore actions on the old view in flight.
+  for(const area of [list,$('batchPublish'),$('taskPages')])area.inert=pending
+  if(pending)list.setAttribute('aria-busy','true')
+  else list.removeAttribute('aria-busy')
+}
+async function load(args=query){
   if(!canCall)return
   closePanel()
   const ticket=++generation
-  list.setAttribute('aria-busy','true')
+  loadingTasks(true)
   report(ui('正在刷新…','Refreshing…'))
   try{
-    const clean={view:args.view||'execute',limit:20}
-    for(const key of ['q','project_id','customer_id','team_id','phase'])if(args[key])clean[key]=args[key]
-    const page=await call('get_workbench',{...clean,...(append&&cursor?{cursor}:{})})
+    const clean=requestArgs(args)
+    const page=await call('get_workbench',clean)
     if(ticket!==generation)return
-    query=clean;apply(page,append);report('')
-  }catch(e){if(ticket===generation){list.replaceChildren();items=[];cursor=null;counts={};drawFilters();$('more').hidden=true;report(e.message,true)}}
-  finally{if(ticket===generation)list.removeAttribute('aria-busy')}
+    query=clean;apply(page);report('')
+  }catch(e){if(ticket===generation){clearTasks();report(e.message,true)}}
+  finally{if(ticket===generation)loadingTasks(false)}
 }
 function filterCustomers(){
   const links=new Map()
@@ -1290,7 +1459,6 @@ $('filterCustomer').onchange=filter
 bindForm($('search'),$('find'),filter)
 $('clear').onclick=async()=>{await load({view:query.view});reflect()}
 $('reload').onclick=()=>load()
-$('more').onclick=()=>load(query,true)
 for(const tab of $('views').children)tab.onclick=()=>load({...query,view:tab.dataset.view,phase:''})
 async function formOptions(){
   const pid=$('project').value
@@ -1357,7 +1525,8 @@ bindForm($('draft'),$('save'),async()=>{
   if(!preview){
     try{
       preview=collectDrafts()
-      $('batch').replaceChildren(...preview.map(t=>node('li',t.title)))
+      $('batch').replaceChildren()
+      taskPreview($('batch'),preview,t=>t.title)
       $('context').textContent=['project','customer','team','kind','assignee','acceptor']
         .filter(k=>$(k).value).map(k=>$(k).selectedOptions[0]?.text).concat(
           $('due').value?$('due').value+ui(' 截止',' due'):ui('未填截止日','No due date'),
@@ -1392,13 +1561,16 @@ window.addEventListener('message',e=>{
   if(m.method==='ui/notifications/tool-result'){
     closePanel()
     ++generation
-    list.removeAttribute('aria-busy')
-    try{apply(read(m.params));report('');initialized=true}
-    catch(err){list.replaceChildren();report(err.message,true)}
+    loadingTasks(false)
+    try{
+      const page=read(m.params)
+      apply(page);report('')
+      if(!canCall)initialPage=page
+    }catch(err){initialPage=null;clearTasks();report(err.message,true)}
   }
   if(m.method==='ui/resource-teardown'){closePanel();++generation;send({id:m.id,result:{}})}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.12'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.13'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   localize(result.hostContext?.locale||config.locale)
   cap=result.hostCapabilities||{}
   canCall=Boolean(cap.serverTools)
@@ -1412,7 +1584,7 @@ rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.12'},appCapabilities:{
   $('reload').hidden=!canCall;$('search').hidden=!canCall
   if(canCall&&config.projects&&advertised('list_projects'))loadProjectFilters()
   if(canCall&&Array.isArray(config.tools)&&(config.sidebarTools===true||!/codebuddy/i.test(result.hostInfo?.name||'')))enableShortcuts(config.tools)
-  if(initialized)draw()
+  if(initialPage){apply(initialPage);initialPage=null}
   new ResizeObserver(()=>send({method:'ui/notifications/size-changed',params:{height:document.body.offsetHeight}})).observe(document.body)
 }).catch(err=>{
   list.replaceChildren()

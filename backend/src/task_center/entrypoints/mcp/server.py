@@ -26,6 +26,7 @@ from starlette.responses import JSONResponse
 from task_center.core import database
 from task_center.core.errors import AppError
 from task_center.agent_oauth import challenge, check_transport
+from task_center.agent_plugins import VERSION as PLUGIN_VERSION
 from .service import load_extensions, tool_visible, WRITE_TOOLS, authenticate, dispatch, token_digest
 from .tools import TOOL_DESCRIPTIONS, TOOL_SCHEMAS
 
@@ -40,7 +41,8 @@ def bearer(headers):
 
 
 UI_MIME = 'text/html;profile=mcp-app'
-PLATFORM_URI = 'ui://devflow/platform/v1'
+UI_REVISION = '-r' + PLUGIN_VERSION.replace('.', '')
+PLATFORM_URI = 'ui://devflow/platform/v1' + UI_REVISION
 WORKBENCH = Path(__file__).with_name('workbench.html').read_text(encoding='utf-8')
 
 
@@ -50,8 +52,8 @@ def _resource_uri(scopes):
         mode += '-dispatch' if 'tasks:dispatch' in scopes else ''
         mode += '-projects' if 'tasks:read' in scopes else ''
         mode += '-work' if 'workbench:execute' in scopes else ''
-        return f'ui://devflow/workbench/v2/{mode}-r2112'
-    return f'ui://devflow/workbench/v1/{mode}'
+        return f'ui://devflow/workbench/v2/{mode}{UI_REVISION}'
+    return f'ui://devflow/workbench/v1/{mode}{UI_REVISION}'
 
 
 async def _identity(ctx):
@@ -77,7 +79,7 @@ async def _list_resources(ctx, params):
 async def _read_resource(ctx, params):
     credential = await _identity(ctx)
     scopes = set(credential.scopes)
-    if str(params.uri) == PLATFORM_URI and tool_visible('platform_catalog', credential):
+    if str(params.uri) in {PLATFORM_URI, 'ui://devflow/platform/v1'} and tool_visible('platform_catalog', credential):
         from task_center.agent_subscription import _plugin_base
         from .platform_catalog import PAGES
         config = json.dumps({'base': _plugin_base(), 'paths': list(PAGES)}).replace('<', r'\u003c')
@@ -86,10 +88,10 @@ async def _read_resource(ctx, params):
             types.TextResourceContents(uri=params.uri, mimeType=UI_MIME, text=html.replace('__DEVFLOW_HOST__', config))
         ])
     current = _resource_uri(scopes)
-    supported = {current}
-    if current.endswith('-r2112'):
-        base = current.removesuffix('-r2112')
-        supported.update({base, *(base + suffix for suffix in ('-r211','-r212','-r213','-r214','-r215','-r216','-r217','-r218','-r219','-r2110','-r2111'))})
+    base = current.removesuffix(UI_REVISION)
+    supported = {current, base}
+    if 'workbench:read' in scopes:
+        supported.update(f'{base}-r21{patch}' for patch in range(1,13))
     if not scopes.intersection({'workbench:read', 'tasks:read'}) or str(params.uri) not in supported:
         raise MCPError(-32002, '工作台资源不存在')
     if 'workbench:read' in scopes:
@@ -190,7 +192,9 @@ def get_mcp_server():
         '仅执行本人明确委托的操作。更新前读取 version，写入传唯一 request_id。'
         '有 platform_catalog 时可按页面路径、模块或关键词查本人可用操作，再按 action 查参数并用 platform_query 或 platform_execute。'
         '待确认仅返回原链接，绝不索要密码、凭证或验证码，用 platform_receipt 核对结果。'
-        '本人已委托且工具可用时，直接用 claim_task_direct 领取、submit_results_batch 批量送验，不再逐项确认。'
+        '用户说接任务、直接领取或按顺序执行时，先核对 get_workbench 的 dispatch_device_ids 和 list_devices，优先用 request_run 交给本人在线订阅。'
+        '排队后由订阅扫描并启动项目会话，勿重复领取。仅明确在当前对话处理时才用 claim_task_direct。'
+        '已完成的成果按委托用 submit_results_batch 批量送验，不再逐项确认。'
         '单项用 submit_result 送验。新增仅产生草稿。已委托的验收和 AI 执行确认优先使用 apply_task_decision。'
         '已委托直接发布和编辑时，按本人明确指令先用 get_task 核对版本与 allowed_actions，再用 publish_task 或 edit_task。'
         '普通任务凭证的管理操作需要 tasks:manage，范围限本人已有权限。自动订阅不发布或验收，不自行改派、合并或部署。')

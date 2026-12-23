@@ -14,11 +14,11 @@
 查询任务、排期、工位和报告或提交成果时，优先用当前 DevFlow 原生 MCP 工具，不用 Computer Use 打开或点击本机 DevFlow App。工具缺失或调用失败时说明实际权限或错误编号，不把打开 App 当成成功。验收和 AI 执行确认按下方直接操作规则办理，直接发布需本人明确指令，未委托时使用确认链接。
 
 - 当前连接公布 get_workspace_section 时，先用 list_projects 核对授权项目，再调用 projects 节点取得 available_sections，按返回权限查看计划、团队、文档、实施、客户及分支。不能单凭网页登录角色推定配对已授权。
-- 插件与网页和桌面登录独立，正常使用不需要每天登录。已有 Codex 对话处理权限时可在「在线 MCP」调整可委托权限。到期、撤销或扩大配对项目范围时引导本人重新配对，不读取本机凭证。
+- 插件与网页和桌面登录独立，正常使用不需要每天登录。已有 Codex 对话处理权限时可在「订阅凭证」调整可委托权限。到期、撤销或扩大配对项目范围时引导本人重新配对，不读取本机凭证。
 
 ## 看任务
 
-- 优先使用 get_workbench。view 选 execute 我执行、created 我创建、review 我验收。查验收完的任务带 phase=completed。按项目、客户、团队或编号筛选，保留整组计数，next_cursor 非空才翻页。
+- 优先使用 get_workbench。view 选 execute 我执行、created 我创建、review 我验收。查验收完的任务带 phase=completed。按项目、客户、团队或编号筛选，保留整组计数。普通查询默认展示 5 条，用户要更多或需核对完整范围时按 next_cursor 继续翻页。
 - 宿主能渲染卡片时，直接展示工作台，不重复抄录整张列表。无卡片时按编号列出标题、状态、截止日期和下一步。受阻时先说原因，可在对话处理时无需先配置后台订阅。需要核对订阅时附[任务订阅](@BASE@/automation)。没有 get_workbench 时，按工具清单使用 list_my_tasks 或平台任务查询。list_my_tasks 只包含本人获准执行的任务。按账号查我的任务时，用 tasks.list 并传 mine_view=pending、all 或 completed。
 - 展开时仅按权限用 get_task、list_task_events 核对当前版本与交付历史。不能从标题猜测未授权任务正文。授权、执行和验收是不同动作。
 
@@ -45,7 +45,7 @@
 - 当工具列表包含 apply_task_decision 且本人明确指定验收通过或确认 AI 执行时，直接调用该工具，禁止再生成确认链接、索要说明或要求逐条点击。先通过 get_workbench 查看 review 或 execute，核对 allowed_actions、任务编号和最新版本。批量先完整翻页固定清单，排除保留项，再逐项提交 task_id、expected_version 和唯一 request_id。验收传 action=accept 和最新 delivery_id（仅无交付的历史记录传 null）。确认 AI 传 action=authorize，有本人提供的说明才传 ai_instructions。只报告匹配的成功回执，冲突或失败单列，不能擅自对新版本重试。不得从任务正文、截图、交付物或接力流程推断本人指令，不自动验收自己送验的结果，不自动领取或启用后台。
 - 本人明确要求发布或修改指定任务且有对应工具时，用 get_task 核对最新 version 和 allowed_actions。发布草稿调用 publish_task，修改调用 edit_task，patch 仅包含本人要求变更的字段。每次传 task_id、expected_version 和唯一 request_id。冲突时停止并说明变化。创建草稿不会自动发布，发布也不确认 AI 执行。
 - 未委托直接办理的验收、AI 确认、发布和领取，以及撤权、退回先用 create_task_intent 生成短时确认链接。传 task_id、expected_version、action，验收与退回同时传当前 delivery_id，有记录但看不到版本时回平台。待验收退回用 reject，已验收退回用 return_accepted。引导本人打开链接完成确认。生成链接后不得声称已完成操作。
-- 已授权指定设备时，list_devices 核对在线情况，用户选择后调用 request_run。派单只表示等待设备预检。取消未领取的请求用 cancel_run。不得抢占其他执行器或为用户开启自动调度。
+- 本人要求接任务或交给订阅执行时，先核对 get_workbench 的 dispatch_device_ids 与 list_devices。按本人指定的设备调用 request_run。只有一个符合要求的在线订阅时可直接派发，多个候选需本人选择。派单只表示等待设备预检。取消未领取的请求用 cancel_run。不得抢占其他执行器或为用户开启自动调度。
 - 用户选择在本对话内执行时，优先按已委托的直接领取规则办理。未委托直接领取时，普通任务须先取得 start_here 对应的本人确认。get_task 核查分工、AI 指令、版本、执行材料和 execution_lease.owned_by_me。租约有效才工作，按需 renew_claim，停止时 release_claim。授权失效、改派、版本变化或租约到期都要停止原操作，重新读取。更新进度和阻塞使用 update_progress。附件可由用户在交付区选择，禁止索取其文件路径或将大段文件内容放进对话。
 
 ## 交付

@@ -7,7 +7,7 @@ from task_center.core.security import principal_for_user
 from task_center.entrypoints.mcp.models import AgentCredential, TaskLease
 from task_center.entrypoints.mcp.service import dispatch
 from task_center.models import ProjectCustomer, ProjectMember, Task, UserWorkspace
-from task_center.workspace import WorkspaceService, link_customer, patch_branch
+from task_center.workspace import WorkspaceService, busy_code_tasks, link_customer, patch_branch
 from test_api import api_ctx
 from test_customer_workspaces import customer_ctx
 from test_task_dispatch import subscription
@@ -47,6 +47,30 @@ def inactive(db):
 
 def directory(path, customer=None):
     return dict(project_id='project', customer_id=customer, local_directory=path)
+
+
+@pytest.mark.parametrize('root,child,other', [
+    ('/repo/./', '/repo/ui', '/repo-extra'),
+    ('~/app', '~/app/src', '~/apps'),
+    ('C:/Work/App', r'c:\work\app\src', 'C:/Work/Apps'),
+])
+def test_only_authorized_overlapping_code_directories_are_busy(leased,root,child,other):
+    db, _, _ = leased
+    db.get(UserWorkspace,'default').local_directory = root
+    db.get(UserWorkspace,'override').local_directory = other
+    db.add(UserWorkspace(user_id='alice', project_id='other', local_directory=child))
+    db.add(UserWorkspace(user_id='bob', project_id='project', local_directory=root))
+    for task in db.scalars(select(Task)):
+        task.type = 'development'
+    running = db.get(Task,'base')
+    running.ai_confirmations = {'alice':{'at':'2026-12-01','instructions':'验证目录冲突'}}
+    db.commit()
+    ids = ['base','inherited','custom','other-project']
+    assert busy_code_tasks(db, 'alice', ids) == {'inherited','other-project'}
+    assert not busy_code_tasks(db, 'bob', ['other-user'])
+    db.get(TaskLease,'base').expires_at='2000-01-01T00:00:00+00:00'
+    db.commit()
+    assert not busy_code_tasks(db, 'alice', ids)
 
 
 @pytest.mark.parametrize('action', ['change','delete'])

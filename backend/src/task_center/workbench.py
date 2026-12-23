@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from task_center import codex_relay, devices, handoff
+from task_center.workspace import busy_code_tasks
 from task_center.agent_subscription import public_base
 from task_center.automation import subscription_overview
 from task_center.core.database import get_db
@@ -201,6 +202,8 @@ def _interactive_page(db, credential, page, stages):
         devices.RunRequest.task_id.in_(ids), devices.RunRequest.status.in_(['pending','failed']))))
     blocked = _blocked_dependencies(db, ids)
     direct = tool_visible('claim_task_direct', credential)
+    busy = busy_code_tasks(db, credential.user_id, [r['id'] for r, _ in page
+                           if r['type'] in ('development','bug') and r['status'] in ('todo','in_progress')])
     from task_center.execution_records import Handoff
     transfers = {r.task_id:r for r in db.execute(select(
         Handoff.task_id, Handoff.state, Handoff.user_id, Handoff.version
@@ -224,9 +227,11 @@ def _interactive_page(db, credential, page, stages):
                     actions.append('submit_results_batch')
                 result[ident] = (actions,stage['lease_expires_at'])
         elif not stage['blocked_reason'] and ident not in reserved and ident not in blocked:
-            actions = ['resume_here' if transfer else 'start_here']
+            actions = [] if ident in busy else ['resume_here' if transfer else 'start_here']
             if direct and not transfer:
-                actions.extend(['claim_task_direct', 'submit_results_batch'])
+                if ident not in busy:
+                    actions.append('claim_task_direct')
+                actions.append('submit_results_batch')
             result[ident] = (actions, None)
     return result
 
@@ -370,12 +375,15 @@ def workbench(db, actor, args, credential=None, *, due_first=False):
         start = next((i+1 for i,(row,_) in enumerate(filtered) if row['id']==cursor),None)
         if start is None:
             raise AppError('VALIDATION_ERROR','分页游标已失效，请刷新列表')
-    limit = args.get('limit',20)
+    limit = args.get('limit',5 if credential else 20)
     items = []
     page = filtered[start:start+limit]
     interactive = _interactive_page(db,credential,page,stages) if view == 'execute' else {}
-    dispatch_options = (devices.workbench_dispatch_options(db,credential,actor,page,stages)
-                        if view == 'execute' else {})
+    dispatch_options = {}
+    if credential and view == 'execute' and 'tasks:dispatch' in credential.scopes:
+        candidates = [(row, phase != 'peer' and not stages[row['id']].get('handoff_state')
+                       and not stages[row['id']]['lease_expires_at']) for row,phase in page]
+        dispatch_options = devices.workbench_dispatch_options(db,credential,actor,candidates)
     prompts = _codex_prompt_tasks(db,human,page,stages) if view == 'execute' and not credential else None
     histories, latest = _page_deliveries(db,page,human.id,credential)
     for row,group in page:

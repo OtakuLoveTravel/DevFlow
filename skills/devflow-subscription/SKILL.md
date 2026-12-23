@@ -15,6 +15,8 @@ description: Use when a user supplies a DevFlow task-platform subscription URL, 
 
 交互插件不运行下面的执行器安装流程，不创建定时任务、不扫描仓库、不拿执行器密钥。仅在用户明确要求本机自动执行时，为智能体配置个人订阅凭证。只要求预览时保持执行关闭。
 
+在普通对话中说「接任务」「直接领取」或「按顺序执行」时，优先用 DevFlow 插件的 `get_workbench` 和 `list_devices` 核对本人已授权的订阅。设备明确且可用时按指定顺序逐项 `request_run`，由原调度会话扫描并启动项目会话。排队后不要重复领取或另起调度。只有本人明确选择在当前对话处理或提交已有成果时，才走插件的对话领取流程。
+
 ## 首次订阅自动执行器
 
 1. 读取用户指定的订阅清单，核对 `schema_version`、`base_url`、`skill_url`、`bootstrap_url`、`profile_url`、`mcp_url` 和 `bundle_url`。所有地址须与指定来源的协议、主机和端口一致。遇到跳转、来源不符、URL 内含凭证或校验失败时停止。远程默认使用 HTTPS。受信内网确需 HTTP 时，只能由操作人在安装或升级时显式设置 `DEVFLOW_TRUSTED_HTTP_ORIGIN`，值仅含协议、私有 IP 字面量和端口，不带路径或末尾斜杠。仅信任完全匹配的来源，不自动设置例外，不改变已有运行配置。
@@ -91,7 +93,7 @@ Codex 按更新后的 `schedule.json` 修订原调度，保留原目标会话、
 
 ## 自动执行范围与派发
 
-已指定本机的任务优先，其次是退回和普通任务。各组均按紧急、高、中、低排序，同级按交付日期从早到晚排列，未设置日期的排在同级最后。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。
+优先按派单时间处理指定给本机的任务。其余任务先处理退回，再处理普通任务，同组按优先级和交付日期排序。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。
 
 验收通过并核对交付 ID 后，Runner 将本地记录移入历史。固定调度会话和开发会话不自动删除。退回仅依据本轮最新交付及其退回意见，不按标题或最近会话猜测。
 
@@ -101,7 +103,7 @@ Codex 按更新后的 `schedule.json` 修订原调度，保留原目标会话、
 4. 仅处理本次 `dispatches`。Codex 遇到 `action=resume` 时用 read_thread 核对原会话、项目和空闲状态。若原会话忙碌、归档或不可用，且尚未绑定、发送，在调度目录运行 `fresh-rework --task <任务ID> --run <执行ID> --thread <原会话ID>`，按返回的 `action=create` 新建本轮会话。原会话可用并有消息授权时，先 attach 绑定原会话，再用 send_message_to_thread 发送本轮 prompt 一次。已绑定或发送结果不确定时不得重新派发。
 5. 只有 Codex 的 `action=create` 才按以下步骤新建。再次核对客户端项目 ID 和目录，以 `dispatch.target.projectId` 和本地环境创建独立开发会话，标题直接使用 `dispatch.title`。在目标项目根用已安装的 `devflow-task-worker/scripts/context.py --render <任务单绝对路径>` 渲染开场信息，将输出原样作为提示词。开场只显示任务来源、功能、人工说明、业务描述和验收要求，不拼接任务编号、命令、路径或成果协议。开发会话必须属于匹配的本机目录。
 6. 获得真实 `threadId` 后执行 `attach --task <任务ID> --run <执行ID> --thread <真实线程ID>`。遇到临时网络或权限问题，只重试同一组 ID 的绑定。创建结果不确定时保持隔离并核对原会话，不重复派发。
-7. Codex 每轮扫描成功并完成全部派发和绑定后，在同一调度目录用同一 Runner 执行 `wait-completion`，保持本轮会话，等待同一进程输出。reason 为 completion 或 periodic 时立即执行 `scan --completion --projects-stdin`（返工授权规则同上），按原规则处理本轮派发并再次等待。每次送验成功只接力一次。暂无可领任务就结束本次接力，等原定时扫描。不要自行循环调用 scan。接力扫描返回 RUNNER_BUSY 时等待监督操作结束后重试同一条命令，最多等待 60 秒。idle、paused、timeout、命令最终失败或派发不确定时结束本轮，保留原定时心跳。CLI 由监督进程自动处理。
+7. Codex 每轮扫描成功并完成全部派发和绑定后，在同一调度目录用同一 Runner 执行 `wait-completion`，保持本轮会话，等待同一进程输出。reason 为 completion 或 periodic 时立即执行 `scan --completion --projects-stdin`（返工授权规则同上），按原规则处理本轮派发并再次等待。送验回执到达后即扫描补位，每项回执仅处理一次。即使本轮没有新派发，也要用 wait-completion 判断是否仍有任务在执行或送验中。返回 idle 时才按空闲结束，等原定时扫描。不要自行循环调用 scan。接力扫描返回 RUNNER_BUSY 时等待监督操作结束后重试同一条命令，最多等待 60 秒。idle、paused、timeout、命令最终失败或派发不确定时结束本轮，保留原定时心跳。CLI 由监督进程自动处理。
 
 ## 开发交接、验证与送验
 

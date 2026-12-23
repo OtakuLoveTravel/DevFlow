@@ -5,22 +5,23 @@
 <title>DevFlow · 我的任务</title>
 <style>
 :root{color-scheme:light dark;--accent:light-dark(#006f56,#7adcc5);--line:light-dark(#d5e5e0,#34584f);--dim:light-dark(#526b63,#acc7bd)}
-body{margin:0;padding:14px;font:14px/1.6 system-ui;color:light-dark(#17382f,#effaf6)}
-header,nav,.row{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
-h1{font-size:17px;margin:0 auto 0 0}
-button,select,input,textarea{border:1px solid var(--line);color:inherit;background:transparent;padding:6px 10px;border-radius:7px;font:inherit;box-sizing:border-box}
+body{margin:0;padding:7px 10px;font:14px/1.45 system-ui;color:light-dark(#17382f,#effaf6)}
+header,nav,.row{display:flex;gap:4px 7px;flex-wrap:wrap;align-items:center}
+h1{font-size:15px;margin:0 auto 0 0}
+button,select,input,textarea{border:1px solid var(--line);color:inherit;background:transparent;padding:4px 8px;border-radius:4px;font:inherit;box-sizing:border-box}
 button{font-size:13px;color:var(--accent);cursor:pointer}
 button:disabled{opacity:.6;cursor:wait}
 button.active,button:hover{background:light-dark(#e2f4ee,#143c32)}
 .primary{background:#006f56;color:white}.primary:hover{background:#075842}
 #scope,small{font-size:12px;color:var(--dim)}
-#scope{margin:5px 0 12px}
-article,form{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+#scope{margin:4px 0 6px}
+article,form{border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
 summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}summary span{float:right;font-weight:500;font-size:12px;color:var(--accent)}
 p{margin:6px 0;overflow-wrap:anywhere;white-space:pre-line}
 label{display:block;margin:8px 0}
 select,input,textarea{display:block;width:100%;background:Canvas}
-#notice{color:var(--accent)}#more{margin-top:10px}
+#notice{color:var(--accent)}#notice:empty{display:none}#more{margin-top:7px}
+[hidden]{display:none!important}
 </style>
 <header><h1>我的任务</h1><button id="reload">刷新</button><button id="add" class="primary" hidden>＋ 新增任务</button></header>
 <div id="scope">仅显示本人已授权的任务 · 统计范围为当前已加载列表</div>
@@ -40,7 +41,8 @@ select,input,textarea{display:block;width:100%;background:Canvas}
 'use strict'
 const $=id=>document.getElementById(id)
 const labels={draft:'草稿',todo:'待执行',in_progress:'执行中',pending_review:'待验收',paused:'已暂停',completed:'已完成',cancelled:'已终止'}
-let rows=[],phase='',cursor=null,query={},serial=0,epoch=0,projects=[],attempt
+const PAGE_SIZE=5
+let rows=[],phase='',cursor=null,query={},serial=0,epoch=0,projects=[],attempt,shown=PAGE_SIZE,canCall=false
 const pending=new Map()
 const send=data=>parent.postMessage({jsonrpc:'2.0',...data},'*')
 function rpc(method,params){
@@ -73,11 +75,11 @@ function draw(){
   for(const [key,n] of counts){
     const b=node('button',(key?(labels[key]||key):'全部')+' '+n)
     b.className=phase===key?'active':''
-    b.onclick=()=>{phase=key;draw()}
+    b.onclick=()=>{phase=key;shown=PAGE_SIZE;draw()}
     $('filters').append(b)
   }
-  for(const t of rows){
-    if(phase&&phase!==t.status)continue
+  const visible=rows.filter(t=>!phase||phase===t.status)
+  for(const t of visible.slice(0,shown)){
     const article=node('article',''),details=node('details',''),title=node('summary',t.title)
     title.prepend(node('span',labels[t.status]||t.status))
     details.append(title,node('small',[t.number,t.customer_name,t.due_date&&t.due_date+' 截止'].filter(Boolean).join(' · ')))
@@ -86,25 +88,30 @@ function draw(){
     article.append(details);list.append(article)
   }
   if(!rows.length)list.append(node('p','当前范围没有任务。未确认的任务请在「任务订阅」中查看。'))
-  $('more').hidden=!cursor
+  $('more').hidden=visible.length<=shown&&!(cursor&&canCall)
+  $('more').onclick=()=>{
+    if(visible.length>shown){shown+=PAGE_SIZE;draw()}
+    else if(cursor&&canCall)load(true)
+  }
 }
 function applyPage(page,append){
   const items=new Map((append?rows:[]).map(t=>[t.id,t]))
   for(const row of page.items)items.set(row.id,row)
+  shown=append?shown+PAGE_SIZE:PAGE_SIZE
   rows=[...items.values()];cursor=page.next_cursor;draw()
 }
 async function load(append){
   const ticket=++epoch
-  report('正在读取…')
+  $('more').disabled=true;report('正在读取…')
   try{
-    const args={...query}
+    const args={...query,limit:PAGE_SIZE}
     if(append)args.cursor=cursor
     const page=await call('list_my_tasks',args)
     if(ticket===epoch){applyPage(page,append);report('')}
-  }catch(e){if(ticket===epoch){rows=[];cursor=null;draw();report(e.message)}}
+  }catch(e){if(ticket===epoch){if(!append){rows=[];cursor=null;draw()}report(e.message)}}
+  finally{if(ticket===epoch)$('more').disabled=false}
 }
 $('reload').onclick=()=>load(false)
-$('more').onclick=()=>load(true)
 function options(el,items){
   el.replaceChildren(new Option('请选择',''))
   for(const [id,label] of items)el.add(new Option(label,id))
@@ -156,7 +163,7 @@ window.addEventListener('message',e=>{
   if(pending.has(m.id)&&!m.method){pending.get(m.id)(m);pending.delete(m.id);return}
   if(m.method==='ui/notifications/tool-input')query=m.params?.arguments||{}
   if(m.method==='ui/notifications/tool-result'){
-    ++epoch
+    ++epoch;phase='';$('more').disabled=false
     try{applyPage(read(m.params),false);report('')}
     catch(err){rows=[];cursor=null;draw();report(err.message)}
   }
@@ -164,7 +171,9 @@ window.addEventListener('message',e=>{
 })
 rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'1.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   send({method:'ui/notifications/initialized',params:{}})
-  $('reload').hidden=!result.hostCapabilities?.serverTools
+  canCall=Boolean(result.hostCapabilities?.serverTools)
+  $('reload').hidden=!canCall
+  if(rows.length)draw()
   $('add').hidden=$('reload').hidden||!CAN_CREATE
   new ResizeObserver(()=>send({method:'ui/notifications/size-changed',params:{height:document.body.offsetHeight}})).observe(document.body)
 }).catch(err=>report(err.message))

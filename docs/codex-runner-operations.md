@@ -110,7 +110,9 @@ devflow_runner supervise
 devflow_runner scan --projects-stdin < "$controller/current-projects.json"
 ```
 
-已指定本机的任务优先，其次是退回和普通任务。各组均按紧急、高、中、低排序，同级按交付日期从早到晚排列，未设置日期的排在同级最后。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。
+优先按派单时间处理指定给本机的任务。其余任务先处理退回，再处理普通任务，同组按优先级和交付日期排序。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。
+
+固定调度会话完成派发和绑定后运行 `devflow_runner wait-completion`。收到 `completion` 或 `periodic` 时重新读取本机项目，执行 `devflow_runner scan --completion --projects-stdin` 并处理返回的派发。没有新派发也要检查是否仍有任务在执行或送验。送验成功即可领取下一项，无需等待人工验收。详见[订阅、交付和退回](agent-subscription.md#订阅交付和退回)。
 
 1. Runner 分页读取任务，核实当前用户是主执行人或共同执行人、任务为 `todo` 或 `in_progress`、`ai_execution_confirmed` 为真、`ai_instructions` 非空、`allowed_actions` 包含 `claim_task`，并排除远程人工和禁止智能体执行的任务。草稿不自动发布。
 2. 从 `list_projects` 读取本机项目，将结果传入 `scan --projects-stdin`，按 `execution_context.local_directory` 匹配实际目录。若返回 `project_requests`，按[订阅说明](agent-subscription.md)打开对应目录并刷新项目列表，获得真实项目 ID 后再领取。代码任务核对仓库根、已登记的远端和分支。未指定分支时不自行切换。预取授权材料并检查任务单大小，材料读取失败时不领取。

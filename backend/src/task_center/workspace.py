@@ -73,6 +73,38 @@ def _effective_directory(directories, project_id, customer_id):
     return str(PureWindowsPath(path))
 
 
+def busy_code_tasks(db, user_id, task_ids, *, serial_credential_id=None):
+    """同一人的插件、订阅共用工作区。仅续期排队请求时还检查本设备的串行名额。"""
+    from task_center.entrypoints.mcp.service import lease_is_current
+
+    if not task_ids:
+        return set()
+    code = Task.type.in_(('development', 'bug'))
+    leases = select(TaskLease, Task).join(Task, Task.id == TaskLease.task_id).where(
+        TaskLease.assignee_id == user_id, TaskLease.active, code, Task.status.in_(('todo', 'in_progress')))
+    running = {task:lease.credential_id for lease, task in db.execute(leases) if lease_is_current(db, lease, task)}
+    if not running:
+        return set()
+    candidates = list(db.scalars(select(Task).where(Task.id.in_(task_ids), code)))
+    if serial_credential_id and serial_credential_id in running.values():
+        # 执行器一次只运行一个开发任务，其他项目也在等该设备释放名额。
+        return {task.id for task in candidates if task not in running}
+    projects = {task.project_id for task in running} | {task.project_id for task in candidates}
+    directories = {(row.project_id, row.customer_key):row.local_directory
+                   for row in db.scalars(select(UserWorkspace).where(
+                       UserWorkspace.user_id == user_id, UserWorkspace.project_id.in_(projects)))}
+
+    def directory(task):
+        path = _effective_directory(directories, task.project_id, task.customer_id)
+        if path:
+            return PurePosixPath(path) if path.startswith(('/', '~/')) else PureWindowsPath(path)
+
+    occupied = {task.id:path for task in running if (path := directory(task))}
+    return {task.id for task in candidates if (path := directory(task)) and any(
+        task.id != ident and (path.is_relative_to(other) or other.is_relative_to(path))
+        for ident, other in occupied.items())}
+
+
 class WorkspaceService:
     def __init__(self,db,actor):self.db,self.actor=db,actor
 

@@ -34,7 +34,7 @@ async function rpc(method,params,signal,key) {
 
 // The sidebar can browse the catalog and page through the signed-in user's tasks.
 function ownTasks(args) {
-  return args?.action==='tasks.list' && args.limit===10 && Number.isSafeInteger(args.offset) && args.offset>=0 &&
+  return args?.action==='tasks.list' && args.limit===5 && Number.isSafeInteger(args.offset) && args.offset>=0 &&
     Object.keys(args).length===4 && ['pending','completed'].includes(args.query?.mine_view) &&
     Object.keys(args.query).length===1
 }
@@ -99,7 +99,7 @@ function activate(context) {
           if (method==='ui/notifications/initialized') {
             if (ready) return
             ready = true
-            const result = account ? await call('platform_catalog',{}) : await call('get_workbench',{view:'execute',limit:20})
+            const result = account ? await call('platform_catalog',{}) : await call('get_workbench',{view:'execute',limit:5})
             return send({method:'ui/notifications/tool-result',params:result})
           }
           if (!Number.isSafeInteger(id) && typeof id!=='string') return

@@ -67,7 +67,7 @@ CORRECTABLE_RESULTS = {
     'UPLOAD_FORMAT_UNSUPPORTED','UPLOAD_FILE_REJECTED','CHANGED_FILES_REQUIRED','CHANGED_FILE_INVALID',
 }
 CLAIM_REJECTIONS = STOP_CODES | {
-    'VERSION_CONFLICT', 'DEPENDENCY_BLOCKED', 'RUN_RESERVED', 'RUN_REQUIRED', 'RUN_NOT_ALLOWED',
+    'VERSION_CONFLICT', 'WORKSPACE_BUSY', 'DEPENDENCY_BLOCKED', 'RUN_RESERVED', 'RUN_REQUIRED', 'RUN_NOT_ALLOWED',
     'DEVICE_CONFLICT', 'DEVICE_DISABLED', 'DEVICE_OFFLINE', 'HANDOFF_PENDING', 'HANDOFF_BLOCKED',
     'RELAY_RESERVED', 'INVALID_TRANSITION', 'TASK_BLOCKED', 'PROJECT_PAUSED', 'SCOPE_REQUIRED',
 }
@@ -95,9 +95,11 @@ PRIORITY_RANK = {'urgent': 0, 'high': 1, 'normal': 2, 'low': 3}
 
 
 def claim_order(row):
-    # MCP pages by updated_at and id. Preserve that stable order for otherwise equal tasks.
+    # 指定任务按派单顺序执行。旧服务未返回时间时沿用优先级和期限。
+    dispatch = row.get('dispatch', {})
     due = row.get('due_date') or ''
-    return (not row.get('returned_for_changes'), PRIORITY_RANK.get(row.get('priority'), 2),
+    return (not dispatch.get('run_request_id'), dispatch.get('requested_at') or '',
+            not row.get('returned_for_changes'), PRIORITY_RANK.get(row.get('priority'), 2),
             not due, due)
 
 
@@ -194,7 +196,9 @@ class Runner:
         """Wake the scheduler for new results or a delivery already sent by the supervisor."""
         for job in self.state['jobs'].values():
             if job['state'] == 'pending_review' and job.get('submission_unreported'):
-                marker = 'submitted'
+                # 只有成功读完队列并完成补位才消费回执。中途快照中的旧标记不能吞掉它。
+                yield job, 'submitted'
+                continue
             elif job['state'] == 'dispatch_uncertain' and job.get('dispatch_pending'):
                 marker = 'dispatch_pending'
             elif job['state'] == 'ready_to_submit':
@@ -238,14 +242,17 @@ class Runner:
                 return 'paused'
             if any(runner.completion_events()):
                 return 'completion'
-            if not any(
-                    j['state'] == 'running' and j.get('thread_id') or j.get('dispatch_pending') and j.get('intent')
-                    for j in runner.state['jobs'].values()):
+            # 监督进程在上传、送验或重放时会先保存 ready，再保存平台回执。
+            # 两次写入之间仍有任务在途，不能让固定调度会话提前结束。
+            jobs = runner.state['jobs'].values()
+            submitting = any(j['state'] == 'ready_to_submit' for j in jobs)
+            if not submitting and not any((j['state'] == 'running' and j.get('thread_id'))
+                                          or (j.get('dispatch_pending') and j.get('intent')) for j in jobs):
                 return 'idle'
             if runner.periodic_due():
                 return 'periodic'
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or wait(min(60, remaining)):
+            if remaining <= 0 or wait(min(5 if submitting else 60, remaining)):
                 return 'timeout'
 
     def document_task(self, task):
@@ -844,7 +851,7 @@ class Runner:
         self._device = await self.platform.call('device_heartbeat', {
             'request_id':str(uuid.uuid4()), 'client':client, 'device_key':self.state['device_key'],
             'name':self.config.get('device_name') or f"{client} · {hashlib.sha256(self.state['device_key'].encode()).hexdigest()[:6]}",
-            'version':'2.0.1', 'enabled':True, 'capabilities':['execute','preflight','delivery']})
+            'version':'2.0.2', 'enabled':True, 'capabilities':['execute','preflight','delivery']})
         self._device_seen = self.now()
         return self._device
 
@@ -931,14 +938,16 @@ class Runner:
         regular = not completion or self.periodic_due()
         previous = self.state.get('last_regular_scan_at', self.state.get('last_scan_at', 0))
         for job, marker in events:
-            job['completion_seen'] = marker
+            if marker != 'submitted':
+                job['completion_seen'] = marker
         limit = parallel_limit(self.config)
         reviewed = {ident for ident,job in self.state['jobs'].items() if job['state']=='pending_review'}
         supervision = await self.supervise()
         result = {'dispatches': [], 'submitted':[], 'drafts': [], 'issues': list(supervision['issues'])}
-        for job in self.state['jobs'].values():
-            if job['state']=='pending_review' and job.pop('submission_unreported',False):
-                result['submitted'].append({'task_id':job['task_id'], 'status':'pending_review', 'delivery_id':job.get('delivery_id')})
+        submitted = [job for job in self.state['jobs'].values()
+                     if job['state']=='pending_review' and job.get('submission_unreported')]
+        for job in submitted:
+            result['submitted'].append({'task_id':job['task_id'], 'status':'pending_review', 'delivery_id':job.get('delivery_id')})
         drafts = await self.pages(['draft'])
         result['drafts'] = [{'id': t['id'], 'number': t.get('number'), 'title': t['title']} for t in drafts]
         rows = await self.pages(['todo', 'in_progress', 'pending_review'])
@@ -946,9 +955,9 @@ class Runner:
         if allow_dispatch and not self._device_blocked:
             await self.retry_pending_dispatches(result,desktop,open_project,allow_rework)
         # Rank the full queue before assigning the limited worker slots.
-        for row in sorted(rows, key=lambda r:(not r.get('dispatch',{}).get('run_request_id'), claim_order(r))):
+        for row in sorted(rows, key=claim_order):
             dispatch = row.get('dispatch', {})
-            if not dispatch.get('available', True) or getattr(self, '_device_blocked', False):
+            if row.get('execution_lease') or not dispatch.get('available', True) or getattr(self, '_device_blocked', False):
                 continue
             if not allow_dispatch:
                 if dispatch.get('run_request_id'):
@@ -974,6 +983,8 @@ class Runner:
                         for j in self.state['jobs'].values()):
                     continue
                 task = await self.platform.call('get_task', {'task_id': ident})
+                if task.get('execution_lease') or task.get('waiting_for_workspace'):
+                    continue
                 if (task.get('id') != ident or task.get('project_id')!=row['project_id'] or task.get('status') not in {'todo','in_progress'}
                         or not includes_executor(task, self.config['user_id'])
                         or task.get('ai_execution_confirmed') is not True
@@ -1075,10 +1086,15 @@ class Runner:
                 result['dispatches'].append(await self.expose_dispatch(job, materials))
             except Exception as error:
                 code = self.error_code(error)
+                if code == 'WORKSPACE_BUSY' and self.state['jobs'].get(ident) is previous_job:
+                    # 预检和领取之间有其他会话先取得目录。原派单仍有效，下一轮重新核对。
+                    continue
                 result['issues'].append({'task_id': ident, 'code':code})
                 current = self.state['jobs'].get(ident)
                 if current is previous_job:
                     await self.preflight_failure(row, code, result['issues'])
+        for job in submitted:
+            job.pop('submission_unreported', None)
         self.state['last_scan_at'] = self.now()
         self.state['last_regular_scan_at'] = self.state['last_scan_at'] if regular else previous
         self.state['observed'] = {'draft_count': len(drafts), 'task_count': len(rows), 'issues': result['issues'],
@@ -1270,7 +1286,11 @@ class Runner:
                 if not job.get('dispatch_pending'):
                     await self.publish_assignment(job)
             except Exception as error:
-                job['last_error'] = self.error_code(error)
+                code = self.error_code(error)
+                if code == 'WORKSPACE_BUSY' and self.state['jobs'].get(job['task_id']) is not job:
+                    # 断线重放已确认领取未生效，replay 已归还名额。保留定向请求等待下一轮。
+                    continue
+                job['last_error'] = code
                 issues.append({'task_id': job['task_id'], 'code': job['last_error']})
                 self.save()
                 if job['state']=='claiming' or job['state']=='ready_to_submit':

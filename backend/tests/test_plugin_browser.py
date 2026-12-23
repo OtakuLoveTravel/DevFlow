@@ -32,19 +32,30 @@ def test_sandboxed_workbench(tmp_path, desktop):
     _browser_check(tmp_path, 'plugin_browser.cjs', ['--desktop'] if desktop else [])
 
 
+@pytest.mark.parametrize('script', ['workbench_pagination.cjs', 'workbench_shortcuts.cjs'])
+def test_inline_workbench(tmp_path, script):
+    subprocess.run(['node', str(Path(__file__).with_name(script).resolve())],
+                   cwd=tmp_path, env=_browser_env(tmp_path), check=True, timeout=60)
+
+
 def test_workspace_layout(tmp_path):
     # Only a private, newly seeded database is exposed. No saved sessions or native profile.
     _browser_check(tmp_path, 'workspace_browser.cjs', [])
 
 
-def _browser_check(tmp_path, script, flags):
-    assert (ROOT/'frontend/dist/index.html').is_file(), '先在 frontend 执行 npm run build'
+def _browser_env(tmp_path):
     env = {k:v for k,v in os.environ.items() if k in {
         'PATH','NODE_PATH','SYSTEMROOT','SystemRoot','TEMP','TMP','TMPDIR','LANG','PLAYWRIGHT_BROWSERS_PATH'}}
     env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), DEVFLOW_TEST_PYTHON=sys.executable,
                PYTHONPATH=str(ROOT/'backend/src'), PYTHON_DOTENV_DISABLED='1',
                TASK_CENTER_DISABLE_SCHEDULER='1', TASK_CENTER_SEED_DEMO='1', TASK_CENTER_DEMO_LOCALE='zh-CN',
                TASK_CENTER_DATA_DIR=str(tmp_path/'demo'), DEVFLOW_NO_BROWSER='1')
+    return env
+
+
+def _browser_check(tmp_path, script, flags):
+    assert (ROOT/'frontend/dist/index.html').is_file(), '先在 frontend 执行 npm run build'
+    env = _browser_env(tmp_path)
     file = Path(__file__).resolve()
     if script == 'workspace_browser.cjs' and os.getenv('DEVFLOW_TEST_WINDOWS_PACKAGES') == '1':
         # Only the local build products. Never inherit the developer's release directory.

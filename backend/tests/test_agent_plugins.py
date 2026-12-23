@@ -48,6 +48,9 @@ def test_plugin_archive(name, tmp_path):
     instructions = (root/'instructions.md').read_text(encoding='utf-8')
     assert BASE+'/automation' in instructions
     if client == 'codex':
+        skill = (root/'skills/devflow/SKILL.md').read_text(encoding='utf-8')
+        assert instructions in skill and '优先交给 Codex 订阅' in skill
+        assert 'dispatch_device_ids' in skill and 'request_run' in skill and '此操作不会新开会话' in skill
         for label, path in [('任务订阅', '/automation'), ('插件与设备', '/feature-01'), ('Codex 自动接力', '/automation?relay=1')]:
             assert f'[{label}]({BASE}{path})' in instructions
 

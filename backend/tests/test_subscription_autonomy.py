@@ -31,6 +31,86 @@ class Platform:
 
 
 @pytest.mark.parametrize('directed',[True,False])
+def test_five_jobs_open_one_session_per_submission_in_queue_order(mcp_db,setup_runner,directed):
+    local,_,repo,_=setup_runner
+    local.config.update(worker_handoff=True,user_id='alice')
+    runner=Runner(local.config,Platform(mcp_db['token']))
+    commit(repo,'基线')
+    with mcp_db['factory']() as db:
+        db.get(Project,'p1').git_url='https://git.example/repo.git'
+        db.add(UserWorkspace(user_id='alice',project_id='p1',local_directory=str(repo)))
+        db.commit()
+    # 反向创建并把最紧急的一项排在最后，验证指定顺序优先于普通排序。
+    tasks=[published_task(mcp_db,title=f'第 {i} 项',due_date=f'2027-01-0{i}',priority='urgent' if i==5 else 'low')
+           for i in range(5,0,-1)][::-1]
+    device=run(runner.device_heartbeat())
+    if directed:
+        plugin=client(mcp_db,dispatcher=True)
+        for task in tasks:
+            call(plugin,'request_run',task_id=task['id'],expected_version=task['version'],device_id=device['id'])
+    else:
+        tasks.insert(0,tasks.pop())  # 自动领取先取紧急项，其余按截止日期。
+    scan=run(runner.scan())
+    regular=runner.state['last_regular_scan_at']
+    runs=set()
+    for n,task in enumerate(tasks):
+        assert not scan['issues'],scan
+        launch,=scan['dispatches']
+        assert launch['task_id']==task['id'] and launch['target']['projectId']=='desktop-p1'
+        assert launch['action']=='create' and not launch.get('thread_id') and launch['run_id'] not in runs
+        runs.add(launch['run_id'])
+        thread=f'project-thread-{n}'
+        run(runner.attach(task['id'],launch['run_id'],thread))
+        assert run(runner.scan(completion=True))['skipped']
+        job=runner.state['jobs'][task['id']]
+        outcome(runner.handoff_root(job),commit(repo,task['title']),thread_id=thread,
+                verification_rounds=[],delivery_review='')
+        # 两种时序交替出现。监督先完成送验，或等待进程先发现成果文件。
+        if n%2==0:
+            assert not run(runner.supervise())['issues']
+        assert Runner.wait_completion(local.config,lambda _:pytest.fail('漏掉完成信号'))=='completion'
+        runner=Runner(local.config,Platform(mcp_db['token']))
+        scan=run(runner.scan(completion=True))
+        assert [s['task_id'] for s in scan['submitted']]==[task['id']]
+        assert runner.state['last_regular_scan_at']==regular
+    assert not scan['issues'] and not scan['dispatches']
+    assert Runner.wait_completion(local.config)=='idle'
+    assert run(runner.scan(completion=True))['skipped']
+    with mcp_db['factory']() as db:
+        assert sorted(db.scalars(select(Delivery.task_id)))==sorted(t['id'] for t in tasks)
+        assert all(t.status=='pending_review' for t in db.scalars(select(Task)))
+        assert not db.scalar(select(TaskLease).where(TaskLease.active))
+
+
+@pytest.mark.parametrize('race',['list','details','claim','replay'])
+def test_occupied_workspace_waits_without_failing_or_quarantining(setup_runner,race):
+    from task_center.agent_runner.client import PlatformError
+    runner,platform,_,_=setup_runner
+    runner.state['device_key']=KEY
+    platform.task['dispatch']={'available':True,'run_request_id':'targeted'}
+    if race=='replay':
+        runner.state['jobs']['t1']={'state':'claiming','task_id':'t1','quarantined':True,
+            'intent':{'name':'claim_task','args':{'task_id':'t1','request_id':'initial','run_request_id':'targeted'}}}
+    original=platform.call
+
+    async def call_with_race(name,args):
+        if race=='list' and name=='list_my_tasks' and 'todo' in args['status']:
+            return {'items':[{**platform.task,'execution_lease':{'owned_by_me':False}}]}
+        if race=='details' and name=='get_task':
+            return {**platform.task,'allowed_actions':[],'waiting_for_workspace':True}
+        if race in ('claim','replay') and name=='claim_task':
+            raise PlatformError('WORKSPACE_BUSY')
+        assert name!='report_preflight'
+        return await original(name,args)
+
+    platform.call=call_with_race
+    scan=run(runner.scan())
+    assert not scan['issues'] and not scan['dispatches'] and not runner.state['jobs'],scan
+    platform.call=original
+    assert run(runner.scan())['dispatches'][0]['task_id']=='t1'
+
+
+@pytest.mark.parametrize('directed',[True,False])
 def test_one_confirmation_to_review_across_expired_lease(mcp_db,setup_runner,directed):
     local,_,repo,_=setup_runner
     local.config.update(worker_handoff=True,user_id='alice')

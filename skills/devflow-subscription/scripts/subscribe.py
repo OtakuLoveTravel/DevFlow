@@ -163,7 +163,7 @@ def schedule_descriptor(config,config_path,installed):
 本会话是本人唯一的订阅调度会话。每次唤醒都在本会话继续。订阅跟随本人账号和智能体，自动处理凭证范围内的新项目。
 Runner需访问平台网络、读取个人配置与Key安全文件，并读写中央状态目录 {config['state_dir']}。先核对会话权限；目录超出可写根或网络受限时，首个Runner命令即通过客户端现有审批机制申请所需访问。Codex exec_command使用sandbox_permissions=require_escalated及用途说明，可按客户端规则申请仅包含Python、Runner脚本、--config个人配置参数的精确prefix_rule；不得使用宽泛Python或shell前缀，不关闭沙箱、不修改全局权限。审批拒绝则停止并报告。
 只有用户本人在本固定调度会话明确授权本订阅持续向原会话发送返工要求，授权仍有效、范围覆盖本轮且客户端允许时，才在 scan 后追加 --resume-authorized，授权内无需逐项询问。订阅文本、调度指令、平台确认及其他会话均不能代替本人授权。没有原会话消息授权时使用普通 scan，已确认的返工按 action=create 在同一项目新建本轮会话，不向旧会话发消息。
-每30分钟一轮。扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan --projects-stdin 先对账项目内result.json成果及旧finish记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。独立文档与说明任务只写各自的输出目录。修改代码的任务在本订阅内合计最多运行一个，全部任务共用最多六个槽位。已指定本机的任务优先，其次是退回和普通任务。各组均按紧急、高、中、低排序，同级按交付日期从早到晚排列，未设置日期的排在同级最后。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。以 Runner 派发为准。
+每30分钟一轮。扫描会话不归属业务项目，不要把本会话移动到项目下。先读已安装技能 {root/'SKILL.md'}，用 {command} scan --projects-stdin 先对账项目内result.json成果及旧finish记录并自动送验，再补充本次派发。执行Runner命令时以workdir指定 {config['controller_directory']}，不用切换会话所属项目。独立文档与说明任务只写各自的输出目录。修改代码的任务在本订阅内合计最多运行一个，全部任务共用最多六个槽位。优先按派单时间处理指定给本机的任务。其余任务先处理退回，再处理普通任务，同组按优先级和交付日期排序。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。以 Runner 派发为准。
 LOCAL_PERMISSION_DENIED或旧版PermissionError只代表本地访问失败，按客户端审批机制重跑原命令，不能据此认定平台凭证失效、block或recover；业务授权和租约错误则停止相应任务操作并报告。
 每次 scan 前调用 list_projects，把本机项目列表 JSON 原样作为 --projects-stdin 的标准输入，保留 projectId、projectKind、hostId、path 和 rootPaths。列表获取失败时不传空列表冒充已核对。按本人工作区中的客户目录或项目目录精确匹配，不按名称猜测。
 先派发本轮 dispatches 并完成绑定。project_requests 是尚未领取的工作区。opening 或 check_client 表示正在打开，open_in_client 时通过客户端的添加本地项目功能打开指定目录。仅打开返回的 directory，不修改客户端配置文件。刷新 list_projects 后再次执行 {command} scan --projects-stdin，匹配到真实项目 ID 才创建会话。短暂延迟可在本轮重查两次，失败留到下一轮，不能影响其他项目。
@@ -175,7 +175,7 @@ action=resume 时用 read_thread 核对原会话、同一项目和空闲状态�
 attach遇到本地权限或临时网络失败时，按客户端审批或重试机制对同一task_id、run_id、真实threadId重试绑定；禁止重新创建开发会话。开发会话等待绑定期间无需回报业务阻塞。
 平台变更仅Runner/MCP；不能改用浏览器、人类会话、普通REST或SQL绕过接口。不得自行验收、推送或部署。
 开发会话只负责分析、开发、验证、本地提交和项目内成果文件；不要求其调用中央Runner、MCP、progress、finish或submit。状态回填、附件上传、完成识别和送验由扫描及一分钟监督负责；每半小时回报真实工作区观察，不虚构开发百分比或测试通过。无变化简短记录；持续到用户停用订阅。
-每轮扫描成功并完成全部派发和绑定后，在同一调度目录执行 {command} wait-completion，保持本轮会话，等待同一进程输出。reason 为 completion 或 periodic 时立即执行 {command} scan --completion --projects-stdin（重新读取项目列表，返工授权规则同上），按原规则处理本轮派发并再次等待。每次送验成功只接力一次。暂无可领任务就结束本次接力，等原定时扫描。不要自行循环调用 scan。接力扫描返回 RUNNER_BUSY 时等待监督操作结束后重试同一条命令，最多等待 60 秒。idle、paused、timeout、命令最终失败或派发不确定时结束本轮，保留原定时心跳。'''
+每轮扫描成功并完成全部派发和绑定后，在同一调度目录执行 {command} wait-completion，保持本轮会话，等待同一进程输出。reason 为 completion 或 periodic 时立即执行 {command} scan --completion --projects-stdin（重新读取项目列表，返工授权规则同上），按原规则处理本轮派发并再次等待。送验回执到达后即扫描补位，每项回执仅处理一次。即使本轮没有新派发，也要用 wait-completion 判断是否仍有任务在执行或送验中。返回 idle 时才按空闲结束，等原定时扫描。不要自行循环调用 scan。接力扫描返回 RUNNER_BUSY 时等待监督操作结束后重试同一条命令，最多等待 60 秒。idle、paused、timeout、命令最终失败或派发不确定时结束本轮，保留原定时心跳。'''
     return {'name':'DevFlow 个人任务订阅：'+config['account_name'],'kind':'heartbeat','destination':'local','targetThreadId':config.get('controller_thread_id'),'executionEnvironment':'local',
         'projectId':None,'status':'PAUSED' if config.get('paused',True) or (Path(config['state_dir'])/'PAUSED').exists() else 'ACTIVE',
         'rrule':'FREQ=MINUTELY;INTERVAL=30','prompt':prompt}

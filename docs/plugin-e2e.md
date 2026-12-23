@@ -10,9 +10,13 @@
 DEVFLOW_PLUGIN_E2E=1 .venv/bin/python -m pytest -q backend/tests/test_plugin_e2e.py
 DEVFLOW_PLUGIN_E2E=1 DEVFLOW_REAL_CODEBUDDY=1 .venv/bin/python -m pytest -q backend/tests/test_plugin_e2e.py
 DEVFLOW_PLUGIN_BROWSER=1 .venv/bin/python -m pytest -q backend/tests/test_plugin_browser.py
+node backend/tests/workbench_pagination.cjs
+node backend/tests/workbench_shortcuts.cjs
 ```
 
 浏览器用例要求 Chrome 及 Node 可解析的 playwright-core，可通过 NODE_PATH 指定依赖目录。桌面和触屏用例在沙箱 iframe 中模拟宿主，接通实际服务与桥接，覆盖草稿、授权、领取、附件、审校、送验和验收后退回。
+
+`workbench_pagination.cjs` 使用合成数据检查 73 条任务分页、窄屏布局、跨页勾选、切换筛选、失败重试和订阅设备选择。它只记录模拟的派发请求，不会启动实际订阅。
 
 不设置 `DEVFLOW_PLUGIN_E2E=1` 时默认跳过，避免日常单元测试启动临时服务。可加 `-k 2025`、`-k 2026` 或 `-k installer` 分别验证两版 MCP 和安装器。不需要已有 DevFlow 服务、真实账号或外部模型。
 

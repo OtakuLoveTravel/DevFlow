@@ -29,13 +29,7 @@ async function layout(page,label) {
    for(const el of [document.documentElement,main,...main.querySelectorAll('*')]){
      if(!visual(el))continue
      const bounds=el.getBoundingClientRect(), css=getComputedStyle(el)
-     // The office drawing pans horizontally. Its seats are checked one by one after scrolling.
-     const pane=el.matches('button.of-seat')&&el.closest('.of-scroll')
-     const canPan=pane&&['auto','scroll'].includes(getComputedStyle(pane).overflowX)
-       &&pane.scrollWidth>pane.clientWidth
-       &&bounds.left>=pane.getBoundingClientRect().left-pane.scrollLeft-1
-       &&bounds.right<=pane.getBoundingClientRect().left-pane.scrollLeft+pane.scrollWidth+1
-     if(!canPan&&el.matches('button, a, input, select, textarea, summary')&&css.visibility!=='hidden'&&bounds.width>4
+     if(el.matches('button, a, input, select, textarea, summary')&&css.visibility!=='hidden'&&bounds.width>4
        &&(bounds.left< -2||bounds.right>innerWidth+2))out.push('clipped '+el.tagName+' '+el.className)
      if(el.matches('.feature-workspace, .page-body, .page-content, main.main, .relay-panel, .topbar, .desktop-home, .page-guide, .material-entry')&&el.scrollWidth-el.clientWidth>2)
        out.push('overflow '+el.className+' '+(el.scrollWidth-el.clientWidth))
@@ -46,12 +40,12 @@ async function layout(page,label) {
  assert.deepEqual(stats,[],label+': '+stats.slice(0,8).join(', '))
 }
 async function reachableDesks(page){
- const seats=page.locator('.of-scroll .of-seat')
+ const seats=page.locator('.office .viewport .of-seat')
  assert.ok(await seats.count()>0)
  for(const seat of await seats.all()){
    await seat.scrollIntoViewIfNeeded()
    assert.ok(await seat.evaluate(btn=>{
-     const pane=btn.closest('.of-scroll').getBoundingClientRect(),r=btn.getBoundingClientRect()
+     const pane=btn.closest('.office .viewport').getBoundingClientRect(),r=btn.getBoundingClientRect()
      return r.left>=Math.max(0,pane.left)-1 && r.right<=Math.min(innerWidth,pane.right)+1 &&
        btn.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))
    }), 'desk must be visible and clickable after scrolling')
@@ -281,7 +275,7 @@ async function run(browser,desktop){
     await page.waitForURL(base+'/feature-02')
     await page.locator('.personal-plan .day-list').waitFor()
   }
-  const pages=[...checks,...(desktop?[['automation?relay=1','.relay-panel','relay']]:[]),['office','.office .filters','office']]
+  const pages=[...checks,...(desktop?[['automation?relay=1','.relay-panel','relay']]:[]),['office','.office .station','office']]
   for(const [route,selector,name] of pages){
     await page.setViewportSize(opts.viewport)
     await page.goto(base+'/'+route)
@@ -298,27 +292,20 @@ async function run(browser,desktop){
     await page.locator('.page-body [role=alert]').filter({visible:true}).first().waitFor({state:'hidden'})
     await layout(page,name)
     if(name==='office'){
-      const views=page.locator('.office .filters select').first()
-      if(await views.inputValue()==='floor'){
-        await page.locator('.floor button').first().waitFor()
-        await layout(page,'office-overview')
-        if(desktop)await sample(page,'office-overview')
-        const appearance=page.getByRole('button',{name:'布局与外观'})
-        const settings=page.locator('#office-display')
-        assert.ok(!await settings.isVisible())
-        await appearance.click()
-        assert.equal(await settings.locator('select:visible').count(),3)
-        for(const width of (desktop?[700]:[820,390,320])){
-          await page.setViewportSize({width,height:700})
-          await layout(page,'floor '+width)
-        }
-        await page.setViewportSize(opts.viewport)
-        await appearance.click()
-        await page.getByRole('button',{name:'查看动画与回放'}).click()
-        assert.equal(await views.inputValue(),'scene')
-      }
-      await page.locator('.of-room .of-seat').first().waitFor()
-      await layout(page,'scene')
+      const office=page.locator('.office')
+      assert.equal(await office.locator('#office-display,.filters,.office-inbox,.of-summary').count(),0)
+      assert.equal(await office.getByRole('button',{name:/布局与外观|查看动画与回放|适应全图/}).count(),0)
+      await office.locator('.workstation .figure').first().waitFor()
+      await reachableDesks(page)
+      await office.locator('.station').first().click()
+      await page.getByRole('dialog').getByRole('button',{name:'工作队列',exact:true}).waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByRole('dialog').waitFor({state:'hidden'})
+      await office.getByRole('button',{name:'查找与记录'}).click()
+      await page.getByRole('dialog').getByRole('searchbox').waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByRole('dialog').waitFor({state:'hidden'})
+      await layout(page,'office')
     }
     if(name==='handoff'){
       await page.locator('.execution aside button').filter({hasText:'TC-DEMO-011'}).click()

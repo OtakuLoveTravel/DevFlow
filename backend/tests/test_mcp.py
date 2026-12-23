@@ -203,10 +203,12 @@ async def test_official_sdk_client_lists_and_creates_tasks(mcp_db, protocol):
                     assert 'submit_result' in {tool.name for tool in tools.tools}
                     workbench = next(t for t in tools.tools if t.name == 'list_my_tasks')
                     uri = workbench.meta['ui']['resourceUri']
-                    assert uri == 'ui://devflow/workbench/v1/drafts'
+                    from task_center.agent_plugins import VERSION
+                    assert uri == 'ui://devflow/workbench/v1/drafts-r'+VERSION.replace('.', '')
                     resources = await client.list_resources()
                     assert [r.uri for r in resources.resources] == [uri]
                     ui = (await client.read_resource(uri)).contents[0]
+                    assert (await client.read_resource('ui://devflow/workbench/v1/drafts')).contents[0].text == ui.text
                     assert ui.mime_type == 'text/html;profile=mcp-app'
                     assert 'ui/initialize' in ui.text and 'CAN_CREATE' not in ui.text
                     assert mcp_db['token'] not in ui.text
@@ -826,7 +828,8 @@ async def test_workbench_rechecks_permissions_for_cached_uri(mcp_db):
     with pytest.raises(MCPError):
         await _read_resource(ctx, cached)
     readonly = (await _list_resources(ctx, None)).resources[0]
-    assert readonly.uri.endswith('/read')
+    from task_center.agent_plugins import VERSION
+    assert readonly.uri.endswith('/read-r'+VERSION.replace('.', ''))
     assert '||!false' in (await _read_resource(ctx, readonly)).contents[0].text
 
 

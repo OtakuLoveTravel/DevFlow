@@ -14,7 +14,7 @@
 
 ## 2. Agent 身份与授权
 
-所有成员均可在「系统设置→在线MCP」创建独立 Agent 身份，绑定本人、已授权项目范围、允许任务类型、scope 与有效期。普通成员仅可查看、创建、轮换和吊销代表自己的凭证，管理员代建的本人凭证也在本人列表中；只有组织管理员可查看全部或代表其他有效成员创建凭证。
+所有成员均可在「系统设置 → 订阅凭证」创建独立 Agent 身份，绑定本人、已授权项目范围、允许任务类型、scope 与有效期。普通成员仅可查看、创建、轮换和吊销代表自己的凭证，管理员代建的本人凭证也在本人列表中；只有组织管理员可查看全部或代表其他有效成员创建凭证。
 
 执行权不得超过代表成员及发行人当前有效授权；自建凭证不要求主管角色。凭证所属按`user_id`判断，不能借`created_by`访问其他成员凭证。凭证明文仅在创建或轮换时显示一次，列表不返回密钥或摘要，数据库保存摘要。有限期、永久有效、轮换、过期、停用和立即吊销规则继续生效。
 
@@ -45,14 +45,16 @@ scope 与对象授权同时成立才允许操作。任务 ID、文件 ID、lease
 | edit_task | request_id、task_id、expected_version、patch | 需tasks:manage及本人编辑权限；执行范围变化撤销AI确认及旧租约 |
 | start_task | request_id、task_id、expected_version | 需tasks:manage及本人开始权限；不授予编码授权或执行租约 |
 | complete_task | request_id、task_id、expected_version、delivery_id、reason（可选） | 需tasks:manage及本人验收权限；只验收最新交付，不允许普通执行者自验收 |
-| list_my_tasks | project_id、status[]、updated_since、cursor、limit | 默认自己的任务，可返回未到期租约、当前版本、下一页游标 |
+| get_workbench | view、phase、project_id、customer_id、q、cursor、limit | 插件每页默认 5 条，counts 保留各阶段总数。按 next_cursor 继续读取 |
+| list_my_tasks | project_id、status[]、updated_since、cursor、limit | 返回本人获准执行的任务、有效租约、当前版本、派发状态和下一页游标 |
+| request_run | task_id、device_id、expected_version、request_id | 交给本人在线订阅，pending 表示已排队。设备预检后另行领取 |
 | get_task | task_id | 字段、标准、计划、协作者、可读附件索引、最新交付、allowed_actions |
 | list_task_events | task_id、after_event_id、limit | 事件增量，用于轮询同步；无权时不泄漏事件存在性 |
 | create_task | request_id、task | 新增 draft，返回 task_id、task_number、version |
 | draft_tasks | request_id、project_id、drafts[] | 每条带 client_item_id；批次校验后原子创建，重复请求返回相同映射 |
 | update_task | request_id、task_id、expected_version、patch、lease_id（发布后必填） | 草稿可更新获准字段；发布后只准执行说明、证据等白名单，禁止改负责人/计划/标准 |
 | recommend_assignees | project_id、task_id 或需求字段 | 仅返回获准项目候选、原因、并列标记；不派发 |
-| claim_task_direct | request_id、task_id、expected_version | 委托领取普通任务，固定 15 分钟，不支持指定设备、接力或接手交接 |
+| claim_task_direct | request_id、task_id、expected_version | 在当前对话领取普通任务，固定 15 分钟，不新建会话，不支持指定设备、接力或接手交接 |
 | submit_results_batch | request_id、items[] | 已授权的普通任务，每批 1 到 20 项，按输入顺序返回每项送验回执 |
 | claim_task | request_id、task_id、expected_version、lease_seconds | 原子获取执行租约；必须是已分配给代表成员且允许 Agent 执行的任务 |
 | renew_claim | request_id、task_id、lease_id、lease_version、lease_seconds | 仅当前持有人续租，返回新 lease_version 与到期时间 |
@@ -207,17 +209,21 @@ prepare_upload → 用相同 Agent Bearer 对受控端点上传 → complete_upl
 
 任务管理必须由用户明确委托；自动订阅仍使用list_my_tasks，只扫描本人执行或共同执行且人工确认AI执行的任务，不自动发布草稿或调用complete_task。提交成果仍使用submit_result，要求有效租约及结果授权，止于pending_review。管理读取不等于执行授权；不能通过tasks:manage自行确认AI执行。
 
-本人可在系统设置→在线MCP→权限，为原Key增加tasks:manage，密钥不变。该操作使用人类登录和CSRF保护的PATCH /api/v1/agent-credentials/{id}/scopes，提交scopes和expected_scopes；仅本人或组织管理员可修改，Agent Bearer不可调用。旧Key不自动增加权限；移除scope使该Key现有租约失效，增加scope不撤销原租约。所有任务操作继续记录代表成员及Agent凭证审计。
+本人可在系统设置 → 订阅凭证 → 权限，为原Key增加tasks:manage，密钥不变。该操作使用人类登录和CSRF保护的PATCH /api/v1/agent-credentials/{id}/scopes，提交scopes和expected_scopes；仅本人或组织管理员可修改，Agent Bearer不可调用。旧Key不自动增加权限；移除scope使该Key现有租约失效，增加scope不撤销原租约。所有任务操作继续记录代表成员及Agent凭证审计。
 
 ## 插件与审校扩展
 
 详见[插件安装指南](agent-plugins.md)。原自动执行订阅沿用 v1 清单、个人凭证和既有 MCP 工具。无需追加工作台权限。
 
-- 持有 `workbench:read` 时，`get_workbench` 返回按权限区分的 `ui://devflow/workbench/v2/{mode}` 工作台。支持执行、创建和验收视图。新建草稿仍检查创建权限。
+- 持有 `workbench:read` 时，`get_workbench` 返回按权限区分的 `ui://devflow/workbench/v2/{mode}-r2113` 工作台。支持执行、创建和验收视图。新建草稿仍检查创建权限。
 - `create_task_intent` 生成短期请求。网页端核对登录身份、任务版本与相关交付版本，由本人提交 `POST /api/v1/workbench/intents/{id}/confirm`。仅打开链接不会执行。已验收退回使用 `return_accepted`，要求有权管理任务或为原验收人，且填写原因。
 - `workbench:execute` 配合执行权限使用。未委托直接领取时须由本人确认本轮领取。交互工作台可在租约内检查交付、回报与送验。审校提示 `quality_warnings` 可省略，至多 10 条，每条至多 150 字符。旧客户端仍可按原字段送验。
 
-没有工作台权限时，`list_my_tasks` 的 `_meta.ui.resourceUri` 指向按权限区分的 `ui://devflow/workbench/v1/read` 或 `ui://devflow/workbench/v1/drafts`。通过 `resources/list` 和 `resources/read` 获取 HTML。读取时重新校验凭证范围。UI 不能替代工具的权限校验，密钥不进入页面。
+没有工作台权限时，`list_my_tasks` 的 `_meta.ui.resourceUri` 指向按权限区分的 `ui://devflow/workbench/v1/read-r2113` 或 `ui://devflow/workbench/v1/drafts-r2113`。通过 `resources/list` 和 `resources/read` 获取 HTML。读取时重新校验凭证范围。UI 不能替代工具的权限校验，密钥不进入页面。
+
+仅本人账号工作台使用 `ui://devflow/platform/v1-r2113`。宿主应使用当前工具声明的资源地址。旧版缓存地址仍须符合当前凭证的权限。
+
+定向派发的目标设备可从 `list_my_tasks` 的 `dispatch.requested_at` 读取派单时间。本人其他开发或缺陷任务占用同一工作区时，`dispatch.available` 为 false，详情可返回 `waiting_for_workspace`。领取时发生同类冲突返回 `WORKSPACE_BUSY`，保留原派单。没有取得租约时不得启动开发会话。
 
 `submit_result` 新增可选的 `delivery_review`，提供时应为 1 至 500 个字符的非空白字符串。描述本轮实际审校内容、改动和未核实项。迁移 0026 按交付版本保存自述及系统生成的 `delivery_review_hints` 提示列表。旧版记录不推断已审校。该字段不替代验证证据，不增加验收权限。
 
