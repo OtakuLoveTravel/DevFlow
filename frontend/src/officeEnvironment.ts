@@ -41,14 +41,17 @@ export function useOfficeEnvironment(ready:()=>boolean){
  return environment
 }
 
-export function useTime(interval:number){
- const time=ref(Date.now())
- let timer:number
+// 同步服务端时差时立即重读时钟，之后按校准过的整秒或整分调度，避免首帧落到上一分钟。
+export function useTime(interval:number,offset:()=>number){
+ const time=ref(Date.now()+offset())
+ let timer:number|undefined
  function tick(){
-  time.value=Date.now()
+  window.clearTimeout(timer)
+  time.value=Date.now()+offset()
   timer=window.setTimeout(tick,interval-time.value%interval+10)
  }
  onMounted(tick)
+ watch(offset,tick)
  onUnmounted(()=>window.clearTimeout(timer))
  return time
 }
@@ -93,7 +96,8 @@ export function environmentAt(env:OfficeEnvironment,utc:number){
  const altitude=sunlight(env,utc)
  const weather=env.weather&&Math.abs(utc/1000-env.weather.at)<=3600?env.weather:null
  const sky=conditions(weather?.code)
- const cloudy=limit(Math.max((weather?.cloud??0)/100,sky==='storm'?1:['rain','snow','fog','overcast'].includes(sky)?.85:0))
+ const hazy=['rain','snow','fog','overcast'].includes(sky)
+ const cloudy=limit(Math.max((weather?.cloud??0)/100,sky==='storm' ? 1 : hazy ? .85 : 0))
  const night=limit((4-altitude)/12)
  const sunset=limit(1-Math.abs(altitude-2)/12)*(1-cloudy*.83)
  const lamps=limit(Math.max(night*1.2,cloudy*.54,sunset*.55))

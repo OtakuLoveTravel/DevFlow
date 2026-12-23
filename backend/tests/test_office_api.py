@@ -8,6 +8,22 @@ from test_mcp import mcp_db, published_task
 from test_plugin_pairing import login
 
 
+def test_office_environment_requires_login_and_ignores_browser_city(mcp_db, monkeypatch):
+    monkeypatch.setenv('TASK_CENTER_OFFICE_CITY', '测试城市')
+    monkeypatch.setenv('TASK_CENTER_OFFICE_LOCATION', '30.66,104.07,Asia/Shanghai')
+    monkeypatch.setenv('TASK_CENTER_OFFICE_WEATHER', 'off')
+    client = TestClient(app)
+    url = '/api/v1/office/environment'
+    assert client.get(url).status_code == 401
+    login(client)
+    response = client.get(url, params={'city': '另一城市'})
+    assert response.status_code == 200
+    assert response.headers['cache-control'] == 'no-store'
+    assert response.json()['city'] == '测试城市'
+    assert response.json()['timezone'] == 'Asia/Shanghai'
+    assert response.json()['weather'] is None
+
+
 def test_office_requires_login_and_respects_project(mcp_db):
     task = published_task(mcp_db)
     client = TestClient(app)

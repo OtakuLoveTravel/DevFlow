@@ -4,12 +4,13 @@ import {locale,t} from '../i18n'
 import type {OfficeDesk,OfficeHandoff} from '../office'
 import {deskState} from '../officeMotion'
 import {appearance,castFor} from '../officeRoster'
+import type {OfficeEnvironment} from '../officeEnvironment'
 import OfficeMap from './OfficeMap.vue'
 
 const props=defineProps<{
  desks:OfficeDesk[];department:string;masked:boolean;cast?:Map<string,number>
  handoffs?:OfficeHandoff[];authorized?:OfficeHandoff[];selected?:string;replay?:OfficeHandoff;historyMode?:boolean
- inboxCount?:number;acceptedBy?:string
+ inboxCount?:number;acceptedBy?:string;environment?:OfficeEnvironment
 }>()
 defineEmits<{select:[id:string]}>()
 const tr=(zh:string,en:string)=>locale.value==='en-US'?en:zh
@@ -70,7 +71,7 @@ const stats=computed(()=>{
    </span>
    <slot/>
   </div>
-  <OfficeMap :rows="rows" :department="masked?'':department" :masked="masked" :selected="masked?undefined:selected"
+  <OfficeMap :rows="rows" :environment="environment" :department="masked?'':department" :masked="masked" :selected="masked?undefined:selected"
    :handoffs="masked?[]:handoffs" :authorized="masked?[]:authorized" :replay="masked?undefined:replay"
    :history-mode="historyMode" :inbox-count="masked?undefined:inboxCount" @select="$emit('select',$event)">
    <slot name="empty"/>
@@ -89,7 +90,7 @@ const stats=computed(()=>{
 .typing{--dot:#1caa86}.blocked{--dot:#dc5b45}.review{--dot:#f19b24}
 .counts b{color:#1c3835;font-size:15px;font-variant-numeric:tabular-nums}
 @container(max-width:620px){
- .scene-info{inset:9px auto auto 10px;max-width:calc(100% - 20px);border-radius:16px}
+ .scene-info{inset:9px auto auto 10px;max-width:calc(100% - 70px);border-radius:16px}
  .counts{gap:0 12px;padding:7px 11px;font-size:11px;border-radius:15px}
  .counts .people:not(:only-child){padding-inline-end:8px}
  .counts span{gap:3px}.counts b{font-size:13px}

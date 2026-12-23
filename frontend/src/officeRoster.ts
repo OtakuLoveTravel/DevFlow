@@ -96,7 +96,7 @@ export function floorPlan<D extends OfficeDesk>(desks:D[],department:string,
   band.depth=Math.max(band.depth,room.rows.length)
  }
  const rows=bands.reduce((sum,b)=>sum+b.depth,0)
- const panorama=Math.round(Math.max(116,Math.min(height*.32,width*.152)))
+ const panorama=Math.round(Math.max(116,width*.152))
  const heading=narrow?34:42
  const free=height-panorama-bands.length*heading-12
  const pitch=Math.max(250,free/Math.max(1,rows))

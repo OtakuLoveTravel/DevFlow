@@ -1,7 +1,7 @@
 import {it,expect} from 'vitest'
 import {createSSRApp,h} from 'vue'
 import {renderToString} from 'vue/server-renderer'
-import {castFor,floorPlan,teamList,inDepartment} from '../src/officeRoster'
+import {castFor,floorPlan,teamList,inDepartment,plateHeight} from '../src/officeRoster'
 import OfficeFloor from '../src/components/OfficeFloor.vue'
 import type {OfficeDesk} from '../src/office'
 const desk=(id:string):OfficeDesk=>({id,name:'成员姓名'+id,complete:true,current:null,queue:[],waiting:[],
@@ -141,7 +141,8 @@ it('窄屏、短屏和宽屏图形与工牌都在所属区域内，每人仅出�
    const seats=plan.rooms.flatMap(r=>r.seats)
    expect(new Set(seats.map(s=>s.desk.id)).size).toBe(count)
    const header=plan.narrow?34:42
-   const label=plan.narrow?38:31
+   const label=plateHeight
+   expect(seats.every(s=>s.size===240&&s.size*5/6===200)).toBe(true)
    for(const room of plan.rooms){
     expect(room.seats.every(s=>{
      const h=s.size*5/6+label

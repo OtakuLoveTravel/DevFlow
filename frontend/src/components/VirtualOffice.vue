@@ -13,6 +13,7 @@ import {downstreamLabels} from '../officeNext'
 import OfficeDirectory from './OfficeDirectory.vue'
 import DeskActivity from './DeskActivity.vue'
 import OfficeFloor from './OfficeFloor.vue'
+import {useOfficeEnvironment} from '../officeEnvironment'
 import {castFor,teamList,inDepartment} from '../officeRoster'
 import OfficeInbox from './OfficeInbox.vue'
 import OfficeTemplates from './OfficeTemplates.vue'
@@ -20,6 +21,7 @@ import OfficeTemplates from './OfficeTemplates.vue'
 const store=useWorkspace(), router=useRouter()
 const project=ref(''), selected=ref(''), loading=ref(false), error=ref('')
 const snapshot=shallowRef<OfficeSnapshot|null>(null)
+const environment=useOfficeEnvironment(()=>!!snapshot.value)
 const events=shallowRef<OfficeHandoff[]>([])
 const filter=ref(''), mode=ref('all'), screen=ref(false), tools=ref(false)
 const replayId=ref('')
@@ -306,7 +308,7 @@ onUnmounted(()=>{
   <button v-if="screen&&!snapshot" @click="screen=false">{{t('退出大屏')}}</button>
   <template v-if="snapshot">
    <p v-if="missing&&!screen" role="alert">{{tr('所选任务不可用或不在当前可见范围内。','The selected task is unavailable or outside your access.')}}</p>
-   <OfficeFloor :key="String(screen)" :desks="desks" :cast="cast" :handoffs="events" :authorized="snapshot.handoffs"
+   <OfficeFloor :key="String(screen)" :desks="desks" :environment="environment" :cast="cast" :handoffs="events" :authorized="snapshot.handoffs"
     :department="department" :masked="screen" :selected="drawer?chosen?.id:undefined" :history-mode="point>=0"
     :replay="point>=0?handover:undefined" :inbox-count="point<0?snapshot.unassigned?.length:undefined"
     :accepted-by="!liveRecheck&&event?.action==='accept'?event.actor_id:undefined" @select="inspect">
@@ -398,6 +400,13 @@ onUnmounted(()=>{
         :lanes="key==='项目泳道'" :positions="key==='岗位实例'" @select="inspect" @open="open"/>
       </details>
       <details><summary>{{t('查看流程模板与预演')}}</summary><OfficeTemplates/></details>
+      <small v-if="environment.city">
+       {{environment.city}} · {{environment.timezone||tr('本机时间','Local time')}}
+       <template v-if="environment.weather">
+        · {{environment.weather.temperature}} °C · <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>
+       </template>
+       <template v-else> · {{tr('暂无天气数据','Weather unavailable')}}</template>
+      </small>
       <small>{{t('同步于 {time}',{time:clock(snapshot.as_of)})}}</small>
      </div>
     </el-drawer>

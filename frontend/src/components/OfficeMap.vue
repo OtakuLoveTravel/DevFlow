@@ -3,20 +3,24 @@ import {computed,ref,onMounted,onUnmounted,watch,nextTick} from 'vue'
 import {locale,t} from '../i18n'
 import type {OfficeDesk,OfficeHandoff} from '../office'
 import {floorPlan,plateHeight} from '../officeRoster'
-import {walkingStops,walkRoute,receivingSide} from '../officeWalk'
+import {walkingStops,walkRoute,receivingSide,inboxStop} from '../officeWalk'
 import {useMapTrips} from '../officeMapTrips'
+import OfficeLoft from './OfficeLoft.vue'
+import {environmentAt,useTime,type OfficeEnvironment} from '../officeEnvironment'
 import OfficeProps from './OfficeProps.vue'
 import OfficeWorkstation from './OfficeWorkstation.vue'
 
 type Seat=OfficeDesk & {pose:string;badge:string;look:number;variant:number;hint:string}
 const props=defineProps<{rows:Seat[];handoffs?:OfficeHandoff[];authorized?:OfficeHandoff[];department:string;
- masked:boolean;selected?:string;historyMode?:boolean;replay?:OfficeHandoff;inboxCount?:number}>()
+ environment?:OfficeEnvironment;masked:boolean;selected?:string;historyMode?:boolean;replay?:OfficeHandoff;inboxCount?:number}>()
 defineEmits<{select:[id:string]}>()
 const tr=(zh:string,en:string)=>locale.value==='en-US'?en:zh
 const titles=computed(()=>({
  owner:tr('老板办公室','Owner’s office'),general:tr('总经理办公室','General manager'),
  manager:tr('经理办公室','Manager’s office'),reception:tr('前台','Reception'),office:tr('未显示部门','No visible team')
 }))
+const minute=useTime(60000,()=>props.environment?.offset??0)
+const light=computed(()=>environmentAt(props.environment??{},minute.value))
 const viewport=ref<HTMLElement>()
 const size=ref<{width:number;height:number}>()
 // 屏外工位保留按钮和工牌，离开可视区的角色不继续绘制。滚动时提前加载相邻的一排。
@@ -27,15 +31,17 @@ function nearViewport(y:number,width:number){
  return y>=scrollBand.value-margin&&y<=scrollBand.value+(size.value?.height??900)+margin+160
 }
 const plan=computed(()=>floorPlan(props.rows,props.department,size.value))
-const {trips,finish}=useMapTrips(props)
+const {trips,finish,reduced}=useMapTrips(props)
 function seatStyle(x:number,y:number,artWidth:number){
  return {left:(x-artWidth/2)+'px',top:(y-artWidth*5/12-plateHeight/2)+'px',width:artWidth+'px'}
 }
 function sending(id:string){return trips.value.find(t=>t.event.from_id===id)}
 function receiver(id:string){return trips.value.find(t=>t.event.to_id===id)}
-function mark(id:string,flag:'offering'|'arrived'){
+function mark(id:string,take?:number){
  const trip=trips.value.find(t=>t.event.id===id)
- if(trip)trip[flag]=true
+ if(!trip)return
+ if(take===undefined)trip.arrived=true
+ else trip.partner.take=take
 }
 function status(d:Seat){
  const trip=sending(d.id)
@@ -50,9 +56,7 @@ const walks=computed(()=>{
  return trips.value.flatMap(trip=>{
   const origin=stops.get(trip.event.from_id),target=stops.get(trip.event.to_id)
   if(!origin||!target&&trip.event.to_id!=='@inbox')return []
-  const to=target?receivingSide(target.spot):{...origin.spot,room:-1,direction:1,
-   seat:{x:plan.value.width-86,y:plan.value.panorama+12},front:plan.value.panorama+18,
-   lane:plan.value.panorama+18,right:plan.value.width-26,left:plan.value.width-26}
+  const to=target?receivingSide(target.spot):inboxStop(origin.spot,plan.value.panorama)
   return [{trip,desk:origin.desk,journey:{id:trip.event.id,origin:origin.spot,target:to,path:walkRoute(origin.spot,to)}}]
  })
 })
@@ -76,22 +80,8 @@ watch([()=>props.selected,()=>size.value?.width],async()=>{
  <div class="viewport" ref="viewport" @scroll.passive="onScroll" :aria-label="t('虚拟办公室')" role="region">
   <OfficeProps/>
   <div class="plan" :class="{extended:size&&plan.height>size.height+1,narrow:plan.narrow}"
-   :style="{height:plan.height+'px','--sky':plan.panorama+'px'}">
-   <div class="loft" aria-hidden="true">
-    <div class="sky">
-     <svg viewBox="0 0 100 52">
-      <g class="drift">
-       <rect x="43" y="26" width="27" height="16" rx="8" fill="#d98849"/>
-       <rect x="46" y="28" width="21" height="10" rx="5" fill="#e8fbff"/>
-       <path d="M27 20Q8 2 9 10L12 21V32Q11 36 30 27" fill="#eb7852"/>
-       <ellipse cx="55" cy="21" rx="39" ry="15.5" fill="#fff5de"/>
-       <path d="M29 10Q15 21 29 32Q2 20 29 10M46 6Q34 21 46 36L38 35Q26 21 38 7ZM77 8Q89 21 77 34Q111 20 77 8" fill="#ff885c"/>
-       <ellipse cx="55" cy="21" rx="39" ry="15.5" fill="url(#df-round)" opacity=".71"/>
-       <path d="M48 11L63 11" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
-      </g>
-     </svg>
-    </div>
-   </div>
+   :style="{height:plan.height+'px',minWidth:plan.width+'px','--sky':plan.panorama+'px',...light.style}">
+   <OfficeLoft :environment="environment??{}" :light="light" :extended="!!size&&plan.height>size.height+1"/>
    <div v-if="inbox" class="inbox">{{t('公共收件位')}} {{inboxCount}}</div>
    <slot v-if="!rows.length"/>
    <section v-for="room in plan.rooms" :key="room.id+'-'+room.number" class="room"
@@ -112,10 +102,10 @@ watch([()=>props.selected,()=>size.value?.width],async()=>{
      :style="seatStyle(cx-room.x,cy-room.y,artWidth)"
      :aria-pressed="selected===d.id" :aria-label="d.hint" :disabled="masked||historyMode"
      :title="d.hint" @click="$emit('select',d.id)">
-     <OfficeWorkstation v-if="nearViewport(cy,artWidth)||sending(d.id)" :mirror="mirrored" :variant="d.variant" :look="d.look"
-      :pose="d.pose" :offering="receiver(d.id)?.offering" :received="receiver(d.id)?.arrived"
+     <OfficeWorkstation v-if="nearViewport(cy,artWidth)||sending(d.id)" :mirror="mirrored" :still="reduced" :variant="d.variant" :look="d.look"
+      :pose="d.pose" :partner="receiver(d.id)?.partner" :received="receiver(d.id)?.arrived"
       :journey="walks.find(w=>w.desk.id===d.id)?.journey"
-      @offer="mark($event,'offering')" @arrived="mark($event,'arrived')" @done="finish"/>
+      @offer="mark" @arrived="mark" @done="finish"/>
      <span v-else class="placeholder"></span>
      <span class="plate"><i></i><strong>{{d.name}}</strong><small>{{status(d)}}</small></span>
     </button>
@@ -131,22 +121,9 @@ watch([()=>props.selected,()=>size.value?.width],async()=>{
 <style scoped>
 .viewport{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;scroll-padding-top:68px;scrollbar-width:thin}
 .plan{position:relative;overflow:hidden;isolation:isolate;background-color:#eeebd8;background-image:linear-gradient(#a5a98124 1px,transparent 1px),linear-gradient(90deg,#a5a98120 1px,transparent 1px),linear-gradient(127deg,#efeedf,#fff3d8 43%,#efe9d7);background-size:235px 139px,235px 139px,100% 100%}
-.loft{--position:center;position:absolute;inset:0;pointer-events:none}
-/* 保持窗景和家具比例，宽窄屏只延展下面的地面。两段在素材高度的 42.5% 处相接。 */
-.loft:before,.loft:after{content:"";position:absolute;left:0;right:0;background-image:url(../assets/office/loft.webp);background-repeat:no-repeat}
-.loft:before{top:0;height:calc(var(--sky)*1.335);background-size:max(100%,765px) 235.294%;background-position:var(--position) top}
-.loft:after{top:calc(var(--sky)*1.335 - 1px);bottom:0;background-size:max(100%,765px) 173.92%;background-position:var(--position) bottom}
-.extended .loft{height:calc(var(--sky)*3.72);mask-image:linear-gradient(black 58%,transparent 90%)}
-.narrow .loft{--position:22%}
-/* 只在两块中窗内漂过，窗框始终在飞艇前面。 */
-.sky{position:absolute;z-index:1;pointer-events:none;top:calc(var(--sky)*.076);width:100%;height:calc(var(--sky)*.35);
- mask-image:linear-gradient(90deg,transparent 32%,black 32.1% 49.6%,transparent 49.7% 50.5%,black 50.6% 67.3%,transparent 67.4%)}
-.sky svg{position:absolute;width:5.3%;height:auto;left:0;top:0;opacity:.9;animation:float-by 34s linear -8s infinite}
-.drift{animation:drift 6.5s ease-in-out infinite}
-@keyframes float-by{from{transform:translateX(470%)}72%,100%{transform:translateX(1300%)}}
-@keyframes drift{50%{transform:translateY(7px)}}
-@container(max-width:860px){.sky{display:none}}
-@media(prefers-reduced-motion:reduce){.sky{display:none}}
+.plan:before{content:"";position:absolute;inset:0;background:rgba(18,30,60,calc(.65*var(--night) + .12*var(--cloud)))}
+.station:before{content:"";position:absolute;inset:-30% -19% 0;background:radial-gradient(ellipse,#ffcf878f,transparent 70%);opacity:var(--lamps);pointer-events:none}
+.workstation{position:relative}
 .room{position:absolute}
 .sign,.plate,.inbox,.handoff{display:flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap;box-sizing:border-box;line-height:1.3;width:max-content}
 .sign{position:absolute;top:5px;left:50%;transform:translateX(-50%);max-width:100%;font-size:15px;line-height:22px;margin:0;padding:5px 14px;border-radius:10px;

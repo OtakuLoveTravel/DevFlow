@@ -82,7 +82,7 @@ def office_environment() -> dict:
     city = os.getenv("TASK_CENTER_OFFICE_CITY", "").strip()
     location = os.getenv("TASK_CENTER_OFFICE_LOCATION", "").strip()
     country = os.getenv("TASK_CENTER_OFFICE_COUNTRY", "").strip().upper()
-    online = os.getenv("TASK_CENTER_OFFICE_WEATHER", "on").lower() != "off"
+    online = os.getenv("TASK_CENTER_OFFICE_WEATHER", "on").strip().lower() != "off"
     config = (city, location, country, online)
 
     def result(site, weather, retry):

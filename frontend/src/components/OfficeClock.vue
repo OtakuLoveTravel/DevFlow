@@ -2,8 +2,8 @@
 import {computed} from 'vue'
 import {officeTime,useTime,type OfficeEnvironment} from '../officeEnvironment'
 const props=defineProps<{environment:OfficeEnvironment}>()
-const tick=useTime(1000)
-const clock=computed(()=>officeTime(tick.value+(props.environment.offset??0),props.environment.timezone))
+const tick=useTime(1000,()=>props.environment.offset??0)
+const clock=computed(()=>officeTime(tick.value,props.environment.timezone))
 </script>
 
 <template>

@@ -1,6 +1,9 @@
 import {it,expect} from 'vitest'
-import {floorPlan} from '../src/officeRoster'
-import {walkingStops,walkFrame,walkRoute} from '../src/officeWalk'
+import {floorPlan,figureScale} from '../src/officeRoster'
+import {walkingStops,receivingSide,walkRoute,inboxStop} from '../src/officeWalk'
+
+import {makeJourney} from '../src/officeGait'
+import {bodyPose} from '../src/officeBody'
 
 function seats(counts:number[],width=1244){
  const desks=counts.flatMap((count,i)=>Array.from({length:count},(_,index)=>({
@@ -14,14 +17,23 @@ function seats(counts:number[],width=1244){
 
 it('跨部门沿共享通道前往对方的工位，递出文件后原路空手返回',()=>{
  const {at}=seats([6,1])
- const a=at('0-4'),b=at('1-0')
+ const a=at('0-4'),b=receivingSide(at('1-0'))
  const path=walkRoute(a,b)
  expect(path).toEqual([a.seat,{x:a.seat.x,y:a.lane},{x:b.seat.x,y:a.lane},b.seat])
- expect(walkFrame(path,0,2000)).toMatchObject({...a.seat,hand:0})
- expect(walkFrame(path,2300,2000)).toMatchObject({...b.seat,walking:false})
- expect(walkFrame(path,2620,2000)).toMatchObject({hand:1,reach:1,walking:false})
- expect(walkFrame(path,3200,2000)).toMatchObject({returning:true,hand:1,reach:0})
- expect(walkFrame(path,4850,2000)).toMatchObject({...a.seat,done:true,walking:false})
+ const tour=makeJourney({id:'deliver',origin:a,target:b,path})
+ const {sample,arrived,returning,seating,duration}=tour
+ expect(sample(0)).toMatchObject({dx:expect.closeTo(0),dy:expect.closeTo(0),stand:0,carrying:false,seated:true})
+ expect(sample(tour.rise)).toMatchObject({stand:1,carrying:true,received:false})
+ expect(sample(arrived)).toMatchObject({carrying:true,reach:0,stand:1,take:0})
+ expect(a.chair.x+sample(arrived).dx*a.direction*figureScale).toBeCloseTo(b.seat.x)
+ expect(a.chair.y+sample(arrived).dy*figureScale).toBeCloseTo(b.seat.y)
+ expect(sample(arrived+750)).toMatchObject({take:1,reach:1,received:false,carrying:true})
+ expect(sample(arrived+960)).toMatchObject({take:1,reach:1,received:true,carrying:false})
+ expect(sample(returning)).toMatchObject({take:0,reach:0,carrying:false})
+ expect(sample(seating)).toMatchObject({stand:1,carrying:false})
+ expect(sample(duration)).toMatchObject({dx:expect.closeTo(0),dy:expect.closeTo(0),stand:0,seated:true,done:true})
+ expect(bodyPose('typing',sample(duration)).transform).toEqual(bodyPose('typing').transform)
+ expect(bodyPose('typing',sample(duration)).cell).toBe(0)
 })
 it('同排直接经过桌前，跨排从靠近的侧边通行',()=>{
  const {at}=seats([6])
@@ -45,13 +57,26 @@ it('手机、横屏和多部门下的任意两席可双向到达，路线平直�
   const {stops,plan}=seats([6,1,4,2],width)
   for(const {spot:a} of stops.values())for(const {spot:b} of stops.values()){
    if(a===b)continue
-   const path=walkRoute(a,b)
+   const target=receivingSide(b)
+   expect(target.seat.x).toBeGreaterThanOrEqual(target.spine)
+   expect(target.seat.x).toBeLessThanOrEqual(width-target.spine)
+   const path=walkRoute(a,target)
    expect(path.every(({x,y},i)=>x>0&&x<width&&y>plan.panorama&&y<plan.height&&
     (!i||(path[i-1].x===x)!==(path[i-1].y===y)))).toBe(true)
-   expect(path.at(-1)).toEqual(b.seat)
-   const out=walkFrame(path,620,2000),back=walkFrame(path,4230,2000)
-   expect(back.x).toBeCloseTo(out.x)
-   expect(back.y).toBeCloseTo(out.y)
+   expect(path.at(-1)).toEqual(target.seat)
+   const trip=makeJourney({id:'round-trip',origin:a,target,path})
+   const out=trip.sample(trip.rise+620),back=trip.sample(trip.seating-620)
+   expect(back.dx).toBeCloseTo(out.dx)
+   expect(back.dy).toBeCloseTo(out.dy)
   }
+ }
+})
+it('窄屏送往公共收件位时，人物和举起的文件留在画面内',()=>{
+ for(const width of [252,276,390,1024]){
+  const {plan,at}=seats([6,1],width)
+  const origin=at('0-4'),target=inboxStop(origin,plan.panorama)
+  expect(target.seat.y).toBeGreaterThan(250*figureScale)
+  expect(width-target.seat.x).toBeGreaterThan(135*figureScale)
+  expect(walkRoute(origin,target).at(-1)).toEqual(target.seat)
  }
 })
