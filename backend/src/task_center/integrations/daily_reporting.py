@@ -12,6 +12,7 @@ from task_center.core.security import Principal, principal_for_user
 from task_center.integrations.personal_reporting import personal_scope
 from task_center.integrations.records import ReportSnapshot, now, latest_snapshot
 from task_center.integrations.reporting import SHANGHAI, display_time, effective_completion_time, in_period, task_report_view
+from task_center.integrations.stage_content import _recorded
 from task_center.models import TaskEvent, Team, User
 from task_center.services import TaskService
 
@@ -131,6 +132,9 @@ class DailyScope:
 
     def _facts(self, day):
         start, end = day.isoformat(), (day + timedelta(days=1)).isoformat()
+        # 所有事实共用一次取样的截止时刻，次日计划仍按排期日期判断。
+        period = dict(start=start, end=end, cutoff=now())
+        through_day = dict(period, start=None)
         tasks = {i:t for i,t in self.tasks.items() if t['status'] not in ('paused', 'cancelled', 'draft')}
         events = defaultdict(list)
         names = dict(self.db.execute(select(User.id, User.name)).all())
@@ -138,7 +142,7 @@ class DailyScope:
         if self.subject:
             query = query.where(TaskEvent.actor_id == self.user_id)
         for event in self.db.scalars(query.order_by(TaskEvent.created_at)):
-            if in_period(event.created_at, start, end):
+            if _recorded(event.created_at, period):
                 details = event.details or {}
                 events[event.task_id].append(dict(action=PROGRESS[event.action], at=event.created_at,
                                                   actor_name=names.get(event.actor_id, '历史成员'),
@@ -149,11 +153,13 @@ class DailyScope:
         for tid, task in tasks.items():
             created = task.get('created_at')
             finished = effective_completion_time(task) if task['status'] == 'accepted' else None
-            open_task = task['status'] != 'accepted' and in_period(created, None, end)
+            if finished and not _recorded(finished, through_day):
+                finished = None
+            open_task = task['status'] != 'accepted' and _recorded(created, through_day)
             planned = (task['start_date'] == end or task['due_date'] == end
                        or (task['start_date'] or '9999-12-31') < end < (task['due_date'] or ''))
             matches = {
-                'added': in_period(created, start, end),
+                'added': _recorded(created, period),
                 'completed': in_period(finished, start, end),
                 'progressed': bool(events[tid]),
                 'blocked': open_task and bool(task['blocked_reason']),
@@ -170,7 +176,7 @@ class DailyScope:
             rows.append(dict(row, events=events[tid], completed_at=finished))
         totals = {key:len(ids) for key,ids in sections.items()}
         totals['total'] = len(rows)
-        return dict(date=start, next_date=end, timezone='Asia/Shanghai', cutoff=now(), snapshot=False,
+        return dict(date=start, next_date=end, timezone='Asia/Shanghai', cutoff=period['cutoff'], snapshot=False,
                     team_id=self.team.id, team_name=self.team.name, subject_user_id=self.user_id,
                     subject_user_name=self.subject.name if self.subject else None, _project_ids=self.projects,
                     report_type='personal' if self.subject else 'team', sections=sections, tasks=rows, totals=totals)
@@ -178,7 +184,7 @@ class DailyScope:
 
 def daily_content(data: dict, english: bool) -> dict:
     """正文与 Word 共用同一份日报快照。分类可能重叠，按任务归入唯一章节。"""
-    from task_center.integrations.stage_content import _brief, _recorded, evidence_excerpt
+    from task_center.integrations.stage_content import _brief, evidence_excerpt
     from task_center.integrations.weekly_mail import text
 
     personal = data['report_type'] == 'personal'

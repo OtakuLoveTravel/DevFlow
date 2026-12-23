@@ -277,6 +277,72 @@ describe('项目工作流真实组件交互',()=>{
 
 
 describe('新建任务附件选择',()=>{
+ it('接近上限时重新选中同一附件不占名额，保留第20份同名不同内容的文件',async()=>{
+  const save=vi.fn()
+  const {state,app}=mount(TaskForm,{onSave:save})
+  Object.assign(state.form,{title:'队列容量',customer_id:'c'})
+  const csv=(value:string)=>new File([value],'data.csv',{lastModified:1700000000000})
+  const first=csv('x,1'),second=csv('x,2')
+  state.addAttachments([...Array.from({length:18},(_,i)=>new File(['x'],i+'.txt')),first])
+  const checking=state.addAttachments([csv('x,1'),second])
+  state.submit()
+  expect(save).not.toHaveBeenCalled()
+  await checking
+  expect(state.attachments).toHaveLength(20)
+  expect(state.attachments[18].file).toBe(first)
+  expect(state.attachments[19].file).toBe(second)
+  await state.addAttachments([csv('x,3')])
+  expect(state.attachments).toHaveLength(20)
+  state.submit()
+  expect(save).toHaveBeenCalledOnce()
+  expect(save.mock.calls[0]![1][19].file).toBe(second)
+  app.unmount()
+ })
+ it('关闭建单弹窗后不再启动队列中未开始的文件核对',async()=>{
+  const {state,app}=mount(TaskForm)
+  const files=['x,1','x,2','x,3'].map(text=>new File([text],'data.csv',{lastModified:1700000000000}))
+  const read=vi.spyOn(files[2]!,'arrayBuffer')
+  const checking=state.addAttachments(files)
+  app.unmount()
+  await checking
+  expect(read).not.toHaveBeenCalled()
+ })
+ it('核对同名附件时移除原件不误删剩余文件，读取内容失败也保留待重试的附件',async()=>{
+  const {state,app}=mount(TaskForm)
+  const csv=()=>new File(['x,1'],'data.csv',{lastModified:1700000000000})
+  const first=csv(),second=csv(),unreadable=csv()
+  const checking=state.addAttachments([first,second])
+  state.removeAttachment(state.attachments[0].uid)
+  await checking
+  expect(state.attachments).toHaveLength(1)
+  expect(state.attachments[0].file).toBe(second)
+  vi.spyOn(unreadable,'arrayBuffer').mockRejectedValueOnce(new Error('文件暂不可读'))
+  await state.addAttachments([unreadable])
+  expect(unreadable.arrayBuffer).toHaveBeenCalledOnce()
+  expect(state.attachments.map((row:any)=>row.file)).toEqual([second,unreadable])
+  expect(writes()).toHaveLength(0)
+  app.unmount()
+ })
+ it('选择、拖放和粘贴同名同大小同修改时间的不同内容时，保存仍带齐每一份',async()=>{
+  const save=vi.fn()
+  const {state,app}=mount(TaskForm,{onSave:save})
+  Object.assign(state.form,{title:'对照附件',customer_id:'c'})
+  const [first,second,third]=['x,1','x,2','x,3'].map(text=>new File([text],'data.csv',{lastModified:1700000000000}))
+  const input={files:[first],value:'data.csv'}
+  state.selectAttachments({target:input})
+  state.dropAttachments({dataTransfer:{files:[second,first]},preventDefault:vi.fn()})
+  state.pasteAttachments({clipboardData:{files:[third]},preventDefault:vi.fn()})
+  expect(input.value).toBe('')
+  expect(state.attachments).toHaveLength(3)
+  state.removeAttachment(state.attachments[1].uid)
+  state.addAttachments([second])
+  state.submit()
+  expect(save).toHaveBeenCalledOnce()
+  const queue=save.mock.calls[0]![1]
+  expect(await Promise.all(queue.map(({file}:{file:File})=>file.text()))).toEqual(['x,1','x,3','x,2'])
+  expect(writes()).toHaveLength(0)
+  app.unmount()
+ })
  it('多文件选择保留本地队列，移除与保存传递不提前写请求',async()=>{
   const {state,app}=mount(TaskForm);await flush();const a=new File(['需求内容'],'需求.md',{type:'text/plain',lastModified:1}),b=new File(['说明'],'说明.txt',{type:'text/plain',lastModified:2});state.addAttachments([a,b]);expect(state.attachments).toHaveLength(2);state.addAttachments([a]);expect(state.attachments).toHaveLength(2);expect(writes()).toHaveLength(0);state.removeAttachment(state.attachments[0].uid);expect(state.attachments.map((row:any)=>row.file.name)).toEqual(['说明.txt']);const save=vi.fn();(app as any)._instance.vnode.props={onSave:save};state.form.title='附件任务';state.form.customer_id='c';state.form.owner_team_id='t';state.submit();expect(save).toHaveBeenCalled();expect(save.mock.calls[0]![1][0].file.name).toBe('说明.txt');app.unmount()
  })
@@ -727,6 +793,51 @@ it('关联 GitHub Issue 时去掉唯一客户的自动预填，内部草稿不�
  state.form.customer_id='only'
  state.attachIssue({kind:'issue',url})
  expect(state.form.customer_id).toBe('only')
+ app.unmount()
+})
+
+it('关联 Issue 的内部草稿改为缺陷后仍可无客户保存，类型材料保持隔离',async()=>{
+ const save=vi.fn()
+ const {state,app}=mount(TaskForm,{onSave:save},'member',store=>{store.customers=[{id:'only'}]})
+ const url='https://github.com/example/devflow/issues/2'
+ state.form.title='保留手填标题'
+ state.form.fields.design='开发方案'
+ state.attachIssue({kind:'issue',url:url+'?from=issue',title:'外部标题',criteria:'支持导出'})
+ state.form.type='bug'
+ await nextTick()
+ state.form.fields.symptom='缺列'
+ state.submit()
+ expect(save).toHaveBeenCalledOnce()
+ expect(save.mock.calls[0]![0]).toMatchObject({
+  type:'bug',customer_id:null,title:'保留手填标题',acceptance_criteria:'支持导出'
+ })
+ expect(save.mock.calls[0]![0].fields).toEqual({github_issue_url:url,symptom:'缺列'})
+ app.unmount()
+})
+
+it('手选客户的草稿换绑 Issue 再切回原类型，保存最新来源且不恢复已清除的旧链接',async()=>{
+ const save=vi.fn()
+ const {state,app}=mount(TaskForm,{onSave:save},'member',store=>{store.customers=[{id:'only'}]})
+ const base='https://github.com/example/devflow/issues/'
+ state.form.title='核对来源'
+ state.selectCustomer('only')
+ state.form.fields.design='开发方案'
+ state.attachIssue({kind:'issue',url:base+'2'})
+ state.form.type='bug'
+ await nextTick()
+ state.form.fields.symptom='复现步骤'
+ state.submit()
+ expect(save.mock.calls[0]![0]).toMatchObject({customer_id:'only',fields:{github_issue_url:base+'2'}})
+ state.attachIssue({kind:'issue',url:base+'3'})
+ state.form.type='development'
+ await nextTick()
+ state.submit()
+ expect(save.mock.calls[1]![0].customer_id).toBe('only')
+ expect(save.mock.calls[1]![0].fields).toEqual({design:'开发方案',github_issue_url:base+'3'})
+ delete state.form.fields.github_issue_url
+ state.form.type='bug'
+ await nextTick()
+ expect(state.form.fields).toEqual({symptom:'复现步骤'})
  app.unmount()
 })
 

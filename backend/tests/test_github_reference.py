@@ -4,7 +4,7 @@ import pytest
 import httpx
 
 from task_center.core.errors import AppError
-from task_center.github_reference import github_reference, parse_github_reference, preview_reference
+from task_center.github_reference import acceptance_criteria, github_reference, parse_github_reference, preview_reference
 from test_mcp import mcp_db, published_task
 
 
@@ -28,6 +28,49 @@ def test_issue_returns_literal_title_and_acceptance_only_from_explicit_section()
     row=github_reference(ref,transport=httpx.MockTransport(mock))
     assert row['criteria']=='- 旧和新附件都能打开'
     assert row['description'].startswith('Bug details')
+
+
+def test_issue_preview_keeps_spaced_items_and_wrapped_exceptions():
+    ref = parse_github_reference('https://github.com/example/devflow/issues/23')
+    body = ('## 验收要求：\r\n\r\n- [ ] 导出全部列，\r\n  但排除内部备注。\r\n'
+            '  \r\n- [x] 支持批量\r\n  最多 100 条。\r\n\r\n## 备注\r\n- 内部说明')
+
+    def respond(request):
+        return httpx.Response(200, json={'title': '导出', 'body': body})
+
+    preview = github_reference(ref, transport=httpx.MockTransport(respond))
+    assert preview['description'] == body
+    assert preview['criteria'] == '- [ ] 导出全部列，\n  但排除内部备注。\n- [x] 支持批量\n  最多 100 条。'
+
+
+@pytest.mark.parametrize('boundary', ['Notes:', '   ### Notes', '   > quoted', '   ~~~txt', '       sample code'])
+def test_criteria_keep_numbered_items_but_stop_at_non_list_content(boundary):
+    body = ('Definition of Done:\n1. Export\n   only visible rows\n\n\n2) Download\n'
+            + boundary + '\n- Not a requirement')
+    assert acceptance_criteria(body) == '1. Export\n   only visible rows\n2) Download'
+
+
+def test_criteria_ignore_examples_until_the_matching_fence_closes():
+    body = ('~~~~md\n~~~\n## Acceptance Criteria\n- Example only\n~~~~\n'
+            '## Acceptance Criteria\n* Real requirement\n\n+ Also required\n\nNotes:\n- Unrelated')
+    assert acceptance_criteria(body) == '* Real requirement\n+ Also required'
+    assert acceptance_criteria('Description\n- First\n  only a note\n\n- Second') == ''
+
+
+def test_criteria_preserve_nested_lists_and_resume_the_parent_qualifier():
+    body = ('## 验收标准\n- 导出选中记录\n  1. 表格\n     保留列名\n  2. 文本\n'
+            '     - 使用 UTF-8\n\n  两种格式均排除内部备注。\n\n- 允许取消\n\n'
+            '其他说明不属于验收条件。\n- 无关条目')
+    assert acceptance_criteria(body) == (
+        '- 导出选中记录\n  1. 表格\n     保留列名\n  2. 文本\n'
+        '     - 使用 UTF-8\n  两种格式均排除内部备注。\n- 允许取消'
+    )
+
+
+def test_criteria_limits_count_items_instead_of_wrapped_lines():
+    items = [f'- Requirement {i}\n  only for this project' for i in range(31)]
+    assert acceptance_criteria('## 验收标准\n' + '\n\n'.join(items)) == '\n'.join(items[:30])
+    assert acceptance_criteria('完成条件\n- ' + '甲' * 4100) == '- ' + '甲' * 3998
 
 
 def test_pull_links_to_exact_head_and_never_infers_ci():

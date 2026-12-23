@@ -4,9 +4,9 @@ import GitHubReferencePicker from './GitHubReferencePicker.vue'
 import { applyIssuePreview,githubIssueField,normalizeGitHubReference,type GitHubReference } from '../githubReference'
 import { t as tr } from '../i18n'
 
-import {exceedsAttachmentLimit,type PendingAttachment} from '../composables/useDraftAttachments'
+import {exceedsAttachmentLimit,findDuplicateAttachment,type PendingAttachment} from '../composables/useDraftAttachments'
 import {newRequestId} from '../browserCrypto'
-import {computed,reactive,ref,watch} from 'vue';import {ElMessage} from 'element-plus';import {useWorkspace} from '../stores/workspace';import {type Row,types,taskGuides,taskFieldDefinitions,applyRecommendationBatch,applyTaskTemplate,systemTaskFieldKeys} from '../domain'
+import {computed,onScopeDispose,reactive,ref,watch} from 'vue';import {ElMessage} from 'element-plus';import {useWorkspace} from '../stores/workspace';import {type Row,types,taskGuides,taskFieldDefinitions,applyRecommendationBatch,applyTaskTemplate,systemTaskFieldKeys} from '../domain'
 import PrioritySelect from './PrioritySelect.vue'
 const props=defineProps<{initial?:Row;busy?:boolean;savedDraftId?:string}>(),emit=defineEmits(['save','cancel']);const store=useWorkspace()
 const form=reactive<Row>({title:'',execution_mode:'standard',type:'development',priority:'normal',...(props.initial?{customer_id:null,project_id:props.initial.project_id||store.projectId||store.projects[0]?.id||''}:store.taskDefaults),owner_team_id:store.teamId||store.teams[0]?.id||'',owner_ids:store.user?.id?[store.user.id]:[],assignee_id:'',acceptor_id:'',description:'',deliverable:'',acceptance_criteria:'',start_date:'',due_date:'',test_date:'',review_date:'',release_date:'',require_file:false,fields:{},collaborator_ids:[],milestone_id:''})
@@ -20,15 +20,42 @@ function selectCustomer(id?:string){
 watch(()=>props.initial,value=>{if(value)Object.assign(form,JSON.parse(JSON.stringify(value)));if(!form.fields)form.fields={}},{immediate:true})
 const attachments=ref<PendingAttachment[]>([]),attachmentInput=ref<HTMLInputElement>()
 const attachmentAccept='.txt,.md,.csv,.json,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg'
-function addAttachments(files:File[]){
+let checkingDuplicates:Promise<void>|undefined
+const waitingForSpace=ref(0)
+const attachmentChecks=new AbortController()
+onScopeDispose(()=>attachmentChecks.abort())
+async function checkDuplicate(uid:string,file:File,candidates:PendingAttachment[]){
+ const pending=()=>!attachmentChecks.signal.aborted&&!props.busy&&attachments.value.some(row=>row.uid===uid&&row.status==='pending')
+ if(!pending())return
+ const live=candidates.filter(row=>attachments.value.includes(row))
+ const original=await findDuplicateAttachment(file,live,attachmentChecks.signal)
+ if(original&&pending()&&attachments.value.includes(original))removeAttachment(uid)
+}
+async function addAttachments(files:File[]){
  if(props.busy)return
  for(const file of files){
   if(!file.size){ElMessage.warning(file.name+tr('：不能上传空文件'));continue}
   if(!attachmentAccept.split(',').includes('.'+file.name.split('.').at(-1)?.toLowerCase())){ElMessage.warning(file.name+tr('：不支持该文件类型'));continue}
   if(exceedsAttachmentLimit(file)){ElMessage.warning(file.name+tr('：单文件不能超过20 MiB'));continue}
-  if(attachments.value.some(row=>row.file.name===file.name&&row.file.size===file.size&&row.file.lastModified===file.lastModified))continue
+  if(attachments.value.some(row=>row.file===file))continue
+  // 队列已满时先等同名文件核对完，避免重复项挤掉后面的有效附件。
+  if(attachments.value.length>=20&&checkingDuplicates){
+   waitingForSpace.value++
+   try{await checkingDuplicates}finally{waitingForSpace.value--}
+   if(props.busy||attachmentChecks.signal.aborted)return
+  }
   if(attachments.value.length>=20){ElMessage.warning(tr('每个任务最多选择20个附件'));break}
-  attachments.value.push({uid:newRequestId(),file,status:'pending',error:''})
+  const candidates=attachments.value.filter(row=>row.file.name===file.name&&row.file.size===file.size)
+  const uid=newRequestId()
+  attachments.value.push({uid,file,status:'pending',error:''})
+  if(!candidates.length)continue
+  // 只串行核对可能重复的文件。选择时先保留两份，保存时上传器还会核验一次。
+  checkingDuplicates=(checkingDuplicates||Promise.resolve()).then(()=>checkDuplicate(uid,file,candidates))
+ }
+ const pending=checkingDuplicates
+ if(pending){
+  await pending
+  if(checkingDuplicates===pending)checkingDuplicates=undefined
  }
 }
 function pasteAttachments(event:ClipboardEvent){
@@ -47,8 +74,11 @@ const materialsByType=new Map<string,Row>()
 watch(()=>form.type,(current,previous)=>{
  templateId.value=''
  if(props.initial?.id)return
- materialsByType.set(previous,form.fields)
- form.fields=materialsByType.get(current)||{}
+ // Issue 来源属于整份草稿，不能随类型材料一起缓存或恢复旧链接。
+ const {[githubIssueField]:issue,...materials}=form.fields
+ materialsByType.set(previous,materials)
+ form.fields={...materialsByType.get(current)}
+ if(issue)form.fields[githubIssueField]=issue
 })
 const availableTemplates=computed(()=>store.templates.filter(t=>t.type===form.type))
 const editableFields=computed(()=>taskFieldDefinitions(form.type,form.fields||{}).filter(field=>!systemTaskFieldKeys.includes(field.key)&&['string','undefined'].includes(typeof form.fields[field.key])))
@@ -99,7 +129,7 @@ function attachIssue(value:GitHubReference){
  Object.assign(form,preview)
  if(suggestedCustomer&&form.customer_id===suggestedCustomer)selectCustomer()
 }
-function submit(){if(props.busy)return;if(!store.projects.length)return;if(!form.owner_ids?.length){ElMessage.warning(tr('请选择任务负责人'));return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning(tr('请填写标题、项目和主责团队'));return}if(customerRequired.value&&!String(form.customer_id||'').trim()){ElMessage.warning(tr('请选择所属客户'));return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=defaultReviewer.value?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
+function submit(){if(props.busy||waitingForSpace.value)return;if(!store.projects.length)return;if(!form.owner_ids?.length){ElMessage.warning(tr('请选择任务负责人'));return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning(tr('请填写标题、项目和主责团队'));return}if(customerRequired.value&&!String(form.customer_id||'').trim()){ElMessage.warning(tr('请选择所属客户'));return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=defaultReviewer.value?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
 </script>
 <template>
 <p v-if="!store.projects.length&&!savedDraftId&&!initial?.id">{{tr('请联系项目负责人加入项目，加入后刷新页面。')}}</p>
@@ -139,7 +169,7 @@ function submit(){if(props.busy)return;if(!store.projects.length)return;if(!form
  <section v-if="!initial?.id" class="task-attachment-picker" @dragover.prevent @drop="dropAttachments"><div class="attachment-heading"><b>{{ tr('任务附件') }}</b><el-button :disabled="busy||attachments.length>=20" @click="attachmentInput?.click()">{{ tr('选择附件') }}</el-button><span class="muted small">{{tr('可拖入或粘贴截图或文件，保存草稿时上传。')}}</span>
    <details class="attachment-help"><summary>{{tr('附件要求')}}</summary><span>{{tr('最多20个附件，DOCX、XLSX、PPTX 和 PDF 可超过20 MiB，其他文件每个不超过20 MiB')}}</span></details>
    <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :aria-label="tr('选择任务附件')" :disabled="busy" @change="selectAttachments"/></div>
-  <ul v-if="attachments.length" class="attachment-list"><li v-for="item in attachments" :key="item.uid"><span class="attachment-name" :title="item.file.name">{{item.file.name}}</span><span class="muted small">{{(item.file.size/1024).toFixed(1)}} KB</span><span :class="{'attachment-error':item.status==='failed'}">{{{pending:tr('待上传'),uploading:tr('上传中'),uploaded:tr('已上传'),failed:tr('上传失败')}[item.status]}}</span><span v-if="item.error" class="attachment-error">{{item.error}}</span><el-button text :disabled="busy||item.status==='uploaded'||item.status==='uploading'" @click="removeAttachment(item.uid)">{{ tr('移除') }}</el-button></li></ul><el-alert v-if="savedDraftId" :title="tr('草稿已保存。上传失败的附件可以重试，成功的不会重复上传；关闭后可在任务详情继续添加。')" type="info" :closable="false"/></section><div class="dialog-actions compact-form-footer"><el-button  :disabled="busy" @click="emit('cancel')">{{ tr('取消') }}</el-button><el-button type="primary" native-type="submit" :disabled="!store.projects.length||noCustomers" :loading="busy">{{initial?.staged?tr('保存建议'):tr('保存草稿')}}</el-button></div></el-form></template>
+  <ul v-if="attachments.length" class="attachment-list"><li v-for="item in attachments" :key="item.uid"><span class="attachment-name" :title="item.file.name">{{item.file.name}}</span><span class="muted small">{{(item.file.size/1024).toFixed(1)}} KB</span><span :class="{'attachment-error':item.status==='failed'}">{{{pending:tr('待上传'),uploading:tr('上传中'),uploaded:tr('已上传'),failed:tr('上传失败')}[item.status]}}</span><span v-if="item.error" class="attachment-error">{{item.error}}</span><el-button text :disabled="busy||item.status==='uploaded'||item.status==='uploading'" @click="removeAttachment(item.uid)">{{ tr('移除') }}</el-button></li></ul><el-alert v-if="savedDraftId" :title="tr('草稿已保存。上传失败的附件可以重试，成功的不会重复上传；关闭后可在任务详情继续添加。')" type="info" :closable="false"/></section><div class="dialog-actions compact-form-footer"><el-button  :disabled="busy" @click="emit('cancel')">{{ tr('取消') }}</el-button><el-button type="primary" native-type="submit" :disabled="!store.projects.length||noCustomers" :loading="busy||waitingForSpace>0">{{initial?.staged?tr('保存建议'):tr('保存草稿')}}</el-button></div></el-form></template>
 
 <style scoped>
 .task-title-input{grid-column:span 3}

@@ -35,6 +35,18 @@ const writes=(path:string)=>vi.mocked(fetch).mock.calls.filter(([p,o])=>String(p
 beforeEach(()=>{stored=[];draft=null;failName='';loseResponse=false;vi.stubGlobal('document',{hidden:false});vi.stubGlobal('fetch',vi.fn(server))})
 afterEach(()=>vi.unstubAllGlobals())
 describe('新任务附件上传与重试',()=>{
+ it('同批同名等长且修改时间相同的文件按实际内容去重，响应丢失与再次保存都不重传',async()=>{
+  const queue:PendingAttachment[]=['x,1','x,2','x,1'].map((content,index)=>({
+   uid:String(index),file:new File([content],'data.csv',{lastModified:1700000000000}),status:'pending'
+  }))
+  loseResponse=true
+  await uploadDraftAttachments('draft-one',queue)
+  expect(queue.map(item=>item.fileId)).toEqual(['file-1','file-2','file-1'])
+  expect(stored.map(row=>row.sha256)).toEqual(['x,1','x,2'].map(value=>createHash('sha256').update(value).digest('hex')))
+  await uploadDraftAttachments('draft-one',queue)
+  expect(writes('/api/v1/files')).toHaveLength(2)
+  expect(queue.map(item=>item.status)).toEqual(['uploaded','uploaded','uploaded'])
+ })
  it('内网 HTTP 无 subtle 时仍按完整 SHA-256 核验内容和丢失的上传响应',async()=>{
   vi.stubGlobal('crypto',{getRandomValues:crypto.getRandomValues.bind(crypto)})
   loseResponse=true

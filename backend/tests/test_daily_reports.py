@@ -13,9 +13,9 @@ from task_center import extended
 from task_center.core import database
 from task_center.core.errors import AppError
 from task_center.core.security import principal_for_user
-from task_center.integrations import mail
+from task_center.integrations import daily_reporting, mail
 from task_center.integrations.records import MailAccount, Notification, ReportSnapshot, ReportSubscription
-from task_center.models import ProjectMember, Task, TaskEvent, Team, WorkLog
+from task_center.models import ProjectMember, Task, TaskEvent, Team, User, WorkLog
 from task_center.report_subscriptions import add_subscription, change_subscription, list_subscriptions
 
 DAILY = '/api/v1/reports/daily'
@@ -71,6 +71,70 @@ def test_beijing_day_facts_scope_and_frozen_history(api_ctx):
         db.commit()
     assert client.get(DAILY+'/history', params={'team_id':'team'}).json() == []
     assert client.get(DAILY, params=dict(PARAMS, snapshot_id=saved['snapshot_id'])).status_code in (403, 404)
+
+
+def test_daily_completion_cutoff_is_inclusive_and_refresh_preserves_snapshot(api_ctx, monkeypatch):
+    client, login, factory, _ = api_ctx
+    login('admin')
+    noon = '2026-12-11T04:00:00+00:00'
+    monkeypatch.setattr(daily_reporting, 'now', lambda: noon)
+    before, exact, after, accepted_later, date_only, tomorrow = [make_task(client)['id'] for _ in range(6)]
+    with factory() as db:
+        for tid, stamp in [
+            (before, '2026-12-11T03:59:59Z'), (exact, '2026-12-11T12:00:00+08:00'),
+            (after, '2026-12-11T04:00:01Z'), (accepted_later, '2026-12-11T02:00:00Z'),
+            (date_only, '2026-12-11'), (tomorrow, '2026-12-11T16:00:00Z'),
+        ]:
+            task = db.get(Task, tid)
+            task.status, task.created_at = 'accepted', '2026-12-10T02:00:00Z'
+            task.completed_at, task.accepted_at = stamp, None
+        # 实际验收时间优先于更早的来源完成时间。该任务同时出现在“新增”中。
+        task = db.get(Task, accepted_later)
+        task.created_at, task.accepted_at = '2026-12-11T01:00:00Z', '2026-12-11T04:00:00.001Z'
+        db.commit()
+
+    team = dict(PARAMS, report_type='team')
+    response = client.post(DAILY+'/generate', json=team)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved['cutoff'] == noon
+    assert set(saved['sections']['completed']) == {before, exact, date_only}
+    assert saved['totals']['completed'] == 3
+    assert saved['sections']['added'] == [accepted_later]
+    assert next(row for row in saved['tasks'] if row['id'] == accepted_later)['completed_at'] is None
+    assert set(client.get(DAILY, params=dict(PARAMS, user_id='alice')).json()['sections']['completed']) == {
+        before, exact, date_only,
+    }
+
+    monkeypatch.setattr(daily_reporting, 'now', lambda: '2026-12-11T04:00:01Z')
+    with factory() as db:
+        scope = daily_reporting.DailyScope(db, principal_for_user(db.get(User, 'admin')), 'team', 'team', None)
+        updated = scope.report(PARAMS['date'], generate=True, refresh=True)
+        db.commit()
+    assert set(updated['sections']['completed']) == {before, exact, after, accepted_later, date_only}
+    assert updated['revision'] == 2 and updated['supersedes_id'] == saved['snapshot_id']
+    assert client.get(DAILY, params=dict(team, snapshot_id=saved['snapshot_id'])).json() == saved
+
+
+def test_daily_cutoff_applies_to_creation_and_progress_but_keeps_next_day_plans(api_ctx, monkeypatch):
+    client, login, factory, _ = api_ctx
+    login('admin')
+    monkeypatch.setattr(daily_reporting, 'now', lambda: '2026-12-11T04:00:00Z')
+    ongoing, future = [make_task(client)['id'] for _ in range(2)]
+    with factory() as db:
+        for tid, stamp in [(ongoing, '2026-12-11T04:00:00Z'), (future, '2026-12-11T04:00:01Z')]:
+            task = db.get(Task, tid)
+            task.status, task.created_at, task.due_date = 'in_progress', stamp, '2026-12-12'
+        for stamp in ['2026-12-11T12:00:00+08:00', '2026-12-11T04:00:01Z']:
+            db.add(TaskEvent(task_id=ongoing, actor_id='alice', action='progress', created_at=stamp))
+        db.commit()
+    response = client.get(DAILY, params=dict(PARAMS, report_type='team'))
+    assert response.status_code == 200, response.text
+    report = response.json()
+    for section in ('added', 'progressed', 'next_day'):
+        assert report['sections'][section] == [ongoing]
+    assert report['totals']['total'] == 1
+    assert [e['at'] for e in report['tasks'][0]['events']] == ['2026-12-11T12:00:00+08:00']
 
 
 def test_empty_day_and_invalid_inputs(api_ctx):

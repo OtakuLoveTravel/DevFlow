@@ -57,30 +57,45 @@ def _clean(value,limit):
 
 
 def acceptance_criteria(body):
-    selected=[]
-    started=False
-    in_fence=False
-    for line in body.splitlines():
-        if re.match(r'^\s{0,3}(?:```|~~~)',line):
-            if started:
-                break
-            in_fence=not in_fence
+    """只提取明确验收标题下的列表，保留条目中的缩进续行。"""
+    selected = []
+    started = False
+    fence = ''
+    content_indents = []
+    item_count = 0
+    for raw in body.splitlines():
+        line = raw.expandtabs(4).rstrip()
+        text = line.lstrip()
+        if not text:
             continue
-        if in_fence:
-            continue
+        indent = len(line) - len(text)
         if not started:
-            started=bool(_TITLE.fullmatch(line.strip()))
+            # 示例中的标题不算验收章节。闭合围栏须同字符且不短于起始围栏。
+            if indent >= 4:
+                continue
+            if fence:
+                if text.startswith(fence) and not text.strip(fence[0]):
+                    fence = ''
+            elif opening := re.match(r'`{3,}|~{3,}', text):
+                fence = opening.group()
+            else:
+                started = bool(_TITLE.fullmatch(text))
             continue
-        if re.match(r'^\s{0,3}#{1,6}\s+',line):
+        # 子列表结束后，缩进可能回到父条目的正文列。再多缩进四列属于代码块。
+        while content_indents and indent < content_indents[-1]:
+            content_indents.pop()
+        parent_indent = content_indents[-1] if content_indents else 0
+        if indent >= parent_indent + 4 or re.match(r'#{1,6}(?:\s|$)|>|`{3,}|~{3,}', text):
             break
-        if re.match(r'^\s*(?:[-*+]|\d+[.)])\s+',line):
-            selected.append(line.strip())
-        elif not line.strip() and selected:
+        marker = re.match(r'(?:[-*+]|\d+[.)])\s+', text)
+        if marker:
+            if item_count >= 30:
+                break
+            item_count += 1
+            content_indents.append(indent + marker.end())
+        elif not content_indents:
             break
-        elif line.strip():
-            break
-        if len(selected)>=30:
-            break
+        selected.append(line)
     return '\n'.join(selected)[:4000]
 
 

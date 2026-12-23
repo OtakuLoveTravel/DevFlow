@@ -21,6 +21,17 @@ async function fileHash(file:File){
  if(!pending){pending=file.arrayBuffer().then(sha256Hex);hashes.set(file,pending)}
  try{return await pending}catch(error){hashes.delete(file);throw error}
 }
+/** 选择和上传共用同一份摘要。读取失败的文件留在队列，保存时允许重试。 */
+export async function findDuplicateAttachment(file:File,candidates:PendingAttachment[],signal:AbortSignal){
+ if(signal.aborted||!candidates.length)return
+ const hash=await fileHash(file).catch(()=>undefined)
+ if(!hash)return
+ for(const row of candidates){
+  if(signal.aborted)return
+  const previous=await fileHash(row.file).catch(()=>undefined)
+  if(previous===hash)return row
+ }
+}
 function match(record:Row,item:PendingAttachment){return record.kind==='source'&&record.shared===true&&record.sensitive!==true&&record.ready!==false&&record.filename===normalizedFilename(item.file)&&Number(record.size)===item.file.size&&record.sha256?.toLowerCase()===item.sha256}
 async function currentFiles(taskId:string){const rows=await api('/files'+query({task_id:taskId}));if(!Array.isArray(rows))throw new Error(t('附件清单格式异常，暂不重复上传，请稍后重试'));return rows as Row[]}
 function completed(item:PendingAttachment,record:Row){item.status='uploaded';item.fileId=record.id;delete item.error}
