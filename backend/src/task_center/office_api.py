@@ -8,6 +8,13 @@ from task_center.core.security import Principal, get_principal
 router = APIRouter(prefix='/api/v1')
 
 
+@router.get('/office/environment')
+def environment(actor: Principal = Depends(get_principal)) -> dict:
+    from task_center.office_environment import office_environment
+
+    return office_environment()
+
+
 @router.get('/team-flow')
 def office_snapshot(
     project_id: str | None = Query(default=None, min_length=1),

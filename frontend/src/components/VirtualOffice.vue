@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,nextTick,onMounted,onUnmounted,ref,shallowRef,watch} from 'vue'
+import {computed,onMounted,onUnmounted,ref,shallowRef,watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {api,query} from '../api/client'
 import {locale,t} from '../i18n'
@@ -12,31 +12,23 @@ import OfficeDecisions from './OfficeDecisions.vue'
 import {downstreamLabels} from '../officeNext'
 import OfficeDirectory from './OfficeDirectory.vue'
 import DeskActivity from './DeskActivity.vue'
-import {officeDemo} from '../officeDemo'
 import OfficeFloor from './OfficeFloor.vue'
-import {preferences,teamList,inDepartment} from '../officeRoster'
-import OfficeScene from './OfficeScene.vue'
+import {castFor,teamList,inDepartment} from '../officeRoster'
 import OfficeInbox from './OfficeInbox.vue'
 import OfficeTemplates from './OfficeTemplates.vue'
 
 const store=useWorkspace(), router=useRouter()
-const demoHtml=computed(()=>officeDemo(locale.value))
 const project=ref(''), selected=ref(''), loading=ref(false), error=ref('')
 const snapshot=shallowRef<OfficeSnapshot|null>(null)
 const events=shallowRef<OfficeHandoff[]>([])
-const filter=ref(''), mode=ref('all'), screen=ref(false), demo=ref(false)
+const filter=ref(''), mode=ref('all'), screen=ref(false), tools=ref(false)
 const replayId=ref('')
 const tr=(zh:string,en:string)=>locale.value==='en-US'?en:zh
 const department=ref(''),role=ref('')
-const preferenceKey='office-display:'+store.user?.id
-const settings=ref(preferences(null))
-try{settings.value=preferences(localStorage.getItem(preferenceKey))}catch{/* Storage unavailable */}
-watch(settings,value=>{
- try{localStorage.setItem(preferenceKey,JSON.stringify(value))}catch{/* Keep in memory */}
-},{deep:true})
-const view=ref('floor'),drawer=ref(false),tab=ref('工作队列'),showDisplay=ref(false)
+const drawer=ref(false),tab=ref('工作队列')
+const filtered=computed(()=>!!(project.value||department.value||role.value||filter.value||mode.value!=='all'))
+const cast=computed(()=>castFor(snapshot.value?.desks??[]))
 const focused=ref(''),lastSync=ref('')
-const sceneRoot=ref<HTMLElement>()
 const requested=computed(()=>{
  const route=router?.currentRoute?.value
  if(route?.path!=='/office'||!('task' in route.query))return undefined
@@ -65,21 +57,30 @@ function showRequested(){
  if(id===undefined||screen.value||!snapshot.value)return
  if(!id||!snapshot.value.nodes.some(n=>n.id===id)){missing.value=true;return}
  clearFilters()
- view.value='scene'
  focused.value=id
  selected.value=linkedDesk.value?.id??''
  tab.value='步骤回放'
  drawer.value=true
- void nextTick(()=>{
-  if(focused.value===id&&drawer.value&&!screen.value)
-   sceneRoot.value?.querySelector<HTMLElement>('.of-seat[aria-pressed="true"]')?.scrollIntoView({block:'nearest'})
- })
 }
 function inspect(id:string){
  if(screen.value||point.value>=0)return
+ tools.value=false
  if(!desks.value.some(d=>d.id===id))clearFilters()
  if(id!==selected.value)focused.value=''
  selected.value=id;tab.value='工作队列';drawer.value=true
+}
+function confirmSearch(e:KeyboardEvent){
+ if(e.isComposing)return
+ // 关闭抽屉会把焦点还给查找按钮，避免同一个回车再次激活它。
+ e.preventDefault()
+ tools.value=false
+}
+function startReplay(){
+ const steps=new Set(timeline.value.map(s=>s.id))
+ const record=recent.value.find(h=>h.recorded!==false&&h.step_id&&steps.has(h.step_id))
+ tools.value=false
+ clearFilters()
+ replayId.value=record?.step_id??timeline.value.at(-1)?.id??''
 }
 function seek(offset:number){
  const at=point.value<0?timeline.value.length-1:point.value
@@ -90,7 +91,15 @@ const timeline=computed(()=>(linkedNode.value?[linkedNode.value]:snapshot.value?
  .sort((a,b)=>a.at.localeCompare(b.at)||a.id.localeCompare(b.id)))
 const point=computed(()=>timeline.value.findIndex(s=>s.id===replayId.value))
 const event=computed(()=>timeline.value[point.value<0?timeline.value.length-1:point.value])
-const all=computed(()=>(point.value>=0&&snapshot.value?historicalDesks(snapshot.value,replayId.value):snapshot.value?.desks??[]).map(d=>{
+const seating=computed(()=>{
+ const data=snapshot.value
+ if(!data)return []
+ if(point.value<0)return data.desks
+ // 回放仅用当前有权查看的团队关系确定位置，不把当前队列、假期或会话带入历史。
+ const profiles=new Map(data.desks.map(d=>[d.id,d.profile]))
+ return historicalDesks(data,replayId.value).map(d=>({...d,profile:profiles.get(d.id)}))
+})
+const all=computed(()=>seating.value.map(d=>{
  if(!screen.value&&point.value<0){
   const today=calendarDay(new Date())
   const leave=store.leaveByUser.get(d.id)?.find(period=>overlapsLeave(period,today,today))
@@ -106,7 +115,7 @@ const departments=computed(()=>teamList(roster.value))
 function clearFilters(){
  department.value='';role.value='';filter.value='';mode.value='all'
 }
-const desks=computed(()=>(view.value==='scene'&&!screen.value?all.value:roster.value).filter(d=>{
+const desks=computed(()=>((focused.value||point.value>=0)&&!screen.value?all.value:roster.value).filter(d=>{
  if(!inDepartment(d,department.value))return false
  if(role.value==='lead'){
   if(!d.profile?.teams.some(team=>team.role==='manager'&&(!department.value||department.value===team.id)))return false
@@ -114,37 +123,32 @@ const desks=computed(()=>(view.value==='scene'&&!screen.value?all.value:roster.v
  const items=[d.current,...d.parallel??[],...d.queue,...d.waiting].filter(Boolean)
  const q=filter.value.trim().toLowerCase()
  if(q&&![d.name,...(d.profile?.teams.map(team=>team.name)??[]),...items.flatMap(i=>[i?.number,i?.title,i?.position,i?.mode,...(i?.sessions??[]).flatMap(s=>[s.session_alias,s.step_id,s.client])])].some(v=>v?.toLowerCase().includes(q)))return false
- return mode.value==='all'||mode.value==='blocked'&&d.waiting.some(i=>i.blocked)||
+ return mode.value==='all'||mode.value==='blocked'&&items.some(i=>i?.blocked)||
   mode.value==='review'&&items.some(i=>i?.role==='review')||mode.value==='working'&&d.current||
   mode.value==='lost'&&items.some(i=>i?.sessions?.some(s=>s.current&&s.state==='unknown'))||
   mode.value==='waiting'&&d.waiting.length>0
 }))
-const visible=computed(()=>screen.value?all.value.map((d,i)=>({
- ...d,queue:d.queue.map(i=>({...i,number:''})),waiting:d.waiting.map(i=>({...i,number:''})),name:t('工位')+' '+(i+1),current:d.current?{...d.current,title:'',position:null,number:t('进行中')}:null
-})):all.value)
-const memberView=computed(()=>view.value==='floor'||screen.value||view.value==='members'||view.value==='scene')
-watch([view,screen,project],()=>{clearFilters();showDisplay.value=false;drawer.value=false;missing.value=false},{flush:'sync'})
+watch([screen,project],()=>{
+ events.value=[]
+ clearFilters();tools.value=false;drawer.value=false;missing.value=false;replayId.value=''
+},{flush:'sync'})
 watch(drawer,open=>{if(!open)focused.value=''},{flush:'sync'})
 watch(requested,()=>{
  if(router.currentRoute.value.path!=='/office')return
- drawer.value=false;focused.value='';selected.value='';missing.value=false;replayId.value=''
+ tools.value=false;drawer.value=false;focused.value='';selected.value='';missing.value=false;replayId.value=''
  routePending=requested.value!==undefined
  if(requested.value!==undefined&&project.value){project.value='';return}
  if(requested.value!==undefined){clear();void refresh()}
 })
 watch(snapshot,data=>{
  if(!data)return
+ if(replayId.value&&point.value<0)replayId.value=''
  if(department.value&&department.value!=='@other'&&!departments.value.some(([id])=>id===department.value))department.value=''
  if(drawer.value&&focused.value){
   if(!linkedNode.value){drawer.value=false;selected.value='';missing.value=true}
   else selected.value=linkedDesk.value?.id??''
  }else if(drawer.value&&!desks.value.some(d=>d.id===selected.value))drawer.value=false
 })
-const counts=computed(()=>({
- running:desks.value.filter(d=>d.current).length,
- queue:desks.value.reduce((sum,d)=>sum+d.queue.length,0),
- waiting:desks.value.reduce((sum,d)=>sum+d.waiting.length,0)
-}))
 const mine=computed(()=>all.value.find(d=>d.id===store.user?.id)??null)
 const chosen=computed(()=>{
  if(drawer.value&&focused.value)return linkedDesk.value
@@ -222,6 +226,7 @@ const sections=computed(()=>[
 let controller:AbortController|undefined, timer:number|undefined
 function clear(){
  replayId.value=''
+ tools.value=false
  drawer.value=false
  snapshot.value=null
  events.value=[]
@@ -247,7 +252,7 @@ async function refresh(){
    window.location.reload()
    return
   }
-  events.value=point.value>=0?[]:newHandoffs(snapshot.value?.handoffs??null,data.handoffs,snapshot.value?.as_of)
+  events.value=screen.value||point.value>=0?[]:newHandoffs(snapshot.value?.handoffs??null,data.handoffs,snapshot.value?.as_of)
   const first=!snapshot.value
   lastSync.value=data.as_of
   snapshot.value=data
@@ -273,169 +278,175 @@ function reset(){
  void refresh()
 }
 watch(project,reset)
+function exitWall(e:KeyboardEvent){
+ if(e.key==='Escape'&&screen.value)screen.value=false
+}
 function visibilityChanged(){
  if(document.hidden){routePending=routePending||!!focused.value;stop();clear()}
  else void refresh()
 }
 onMounted(()=>{
  document.addEventListener('visibilitychange',visibilityChanged)
+ document.addEventListener('keydown',exitWall)
  void refresh()
 })
 onUnmounted(()=>{
  stop()
  document.removeEventListener('visibilitychange',visibilityChanged)
+ document.removeEventListener('keydown',exitWall)
 })
 </script>
 
 <template>
- <div ref="sceneRoot" class="office" :class="{wall:screen}">
-  <header>
-   <select v-if="!screen" v-model="project" :aria-label="t('筛选项目')">
-    <option value="">{{ t('全部项目') }}</option>
-    <option v-for="p in store.projectOptions" :key="p.id" :value="p.id">{{p.name}}</option>
-   </select>
-   <template v-if="!screen&&snapshot&&view==='floor'">
-    <button class="office-action" @click="view='scene'">{{tr('查看动画与回放','Animation and replay')}}</button>
-    <button :aria-expanded="showDisplay" aria-controls="office-display" @click="showDisplay=!showDisplay">{{tr('布局与外观','Layout and appearance')}}</button>
-   </template>
-   <button v-if="!screen&&view==='scene'" class="office-action" @click="view='floor';replayId=''">{{tr('返回团队总览','Team overview')}}</button>
-   <span class="sync" v-if="snapshot">{{t('可见工位 {count}',{count:desks.length})}}　{{t('同步于 {time}',{time:clock(snapshot.as_of)})}}</span>
-   <button type="button" :disabled="loading" @click="refresh">{{loading&&!snapshot?t('加载中'):t('刷新')}}</button>
-  </header>
-  <p class="empty" v-if="!snapshot&&!error" role="status">{{t('正在读取工位')}}</p>
-  <p v-if="error"  role="alert">{{t(error)}} <span v-if="lastSync">{{t('同步于 {time}',{time:clock(lastSync)})}}</span></p>
+ <div class="office" :class="{wall:screen}">
+  <p v-if="!snapshot&&!error" class="empty" role="status">{{t('正在读取工位')}}</p>
+  <p v-if="error" role="alert">{{t(error)}} <span v-if="lastSync">{{t('同步于 {time}',{time:clock(lastSync)})}}</span>
+   <button type="button" :disabled="loading" @click="refresh">{{t('刷新')}}</button>
+  </p>
   <button v-if="screen&&!snapshot" @click="screen=false">{{t('退出大屏')}}</button>
   <template v-if="snapshot">
    <p v-if="missing&&!screen" role="alert">{{tr('所选任务不可用或不在当前可见范围内。','The selected task is unavailable or outside your access.')}}</p>
-   <header class="filters">
-    <select v-if="!screen" v-model="view" :aria-label="t('展示方式')" @change="replayId=''">
-     <option value="floor">{{tr('团队总览','Team overview')}}</option>
-     <option value="scene">{{t('虚拟办公室')}}</option>
-     <option value="members">{{t('员工列表')}}</option>
-     <option value="positions">{{t('岗位实例')}}</option>
-     <option value="projects">{{t('项目泳道')}}</option>
-    </select>
-    <template v-if="!screen&&(view==='floor'||view==='members')">
-     <select v-model="department" :aria-label="tr('部门','Department')">
-      <option value="">{{tr('全部部门','All departments')}}</option>
-      <option v-for="[id,name] in departments" :key="id" :value="id">{{name}}</option>
-      <option v-if="roster.some(d=>!d.profile?.teams.length)" value="@other">{{tr('未显示部门','No visible team')}}</option>
-     </select>
-     <select v-model="role" :aria-label="tr('角色','Role')">
-      <option value="">{{tr('全部角色','All roles')}}</option>
-      <option value="lead">{{tr('部门负责人','Team lead')}}</option>
-      <option v-for="(name,key) in {admin:'管理员',manager:'主管',member:'成员',viewer:'只读成员'}" :key="key" :value="key">{{t(name)}}</option>
-     </select>
+   <OfficeFloor :key="String(screen)" :desks="desks" :cast="cast" :handoffs="events" :authorized="snapshot.handoffs"
+    :department="department" :masked="screen" :selected="drawer?chosen?.id:undefined" :history-mode="point>=0"
+    :replay="point>=0?handover:undefined" :inbox-count="point<0?snapshot.unassigned?.length:undefined"
+    :accepted-by="!liveRecheck&&event?.action==='accept'?event.actor_id:undefined" @select="inspect">
+    <button v-if="screen" class="lens" type="button" :aria-label="t('退出大屏')" :title="t('退出大屏')" @click="screen=false">
+     <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5L19 19M5 19L19 5"/></svg>
+    </button>
+    <button v-else-if="point<0" type="button" class="lens" :class="{filtered}" :aria-label="tr('查找与记录','Find and review')"
+     :title="tr('查找与记录','Find and review')" @click="tools=true">
+     <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="M16 16L21 21"/></svg>
+    </button>
+    <template #empty>
+     <div class="vacant" role="status">
+      {{!screen&&filtered?t('没有符合条件的工位'):tr('暂无可见工位','No visible desks')}}
+      <button v-if="!screen&&filtered" @click="clearFilters();project=''">{{t('清除筛选')}}</button>
+     </div>
     </template>
-    <input v-if="!screen&&memberView" v-model="filter" type="search" :placeholder="t('员工、岗位、工具、任务或会话')" :aria-label="t('员工、岗位、工具、任务或会话')">
-    <select v-if="memberView" v-model="mode" :aria-label="t('工位筛选')">
-     <option value="all">{{t('全部工位')}}</option>
-     <option value="working">{{t('进行中')}}</option>
-     <option value="blocked">{{t('阻塞')}}</option>
-     <option value="review">{{t('待验收')}}</option>
-     <option value="lost">{{t('信号未知')}}</option>
-     <option value="waiting">{{tr('等待处理','Waiting')}}</option>
-    </select>
-    <small v-if="!screen&&view==='members'">{{t('工作工位')}} {{counts.running}} · {{t('排队项')}} {{counts.queue}} · {{t('等待项')}} {{counts.waiting}}</small>
-    <button v-if="!screen&&memberView&&(department||role||filter||mode!=='all')&&desks.length" @click="clearFilters">{{t('清除筛选')}}</button>
-    <button class="wall-toggle" @click="screen=!screen;filter='';demo=false;replayId=''">{{screen?t('退出大屏'):t('脱敏大屏')}}</button>
-   </header>
-   <header v-if="!screen&&view==='floor'" v-show="showDisplay" id="office-display" class="display">
-    <label>{{tr('布局','Layout')}} <select v-model="settings.layout">
-     <option value="map">{{tr('办公分布图','Floor plan')}}</option><option value="auto">{{tr('自动列表','Auto list')}}</option><option value="teams">{{tr('部门分区','Departments')}}</option>
-     <option value="grid">{{tr('工位网格','Desk grid')}}</option><option value="compact">{{tr('紧凑总览','Compact')}}</option>
-    </select></label>
-    <label>{{tr('人物样式','Avatars')}} <select v-model="settings.portrait">
-     <option value="studio">{{tr('插画','Illustration')}}</option><option value="pixel">{{tr('像素','Pixel')}}</option><option value="initial">{{tr('姓名首字','Initials')}}</option>
-    </select></label>
-    <label>{{tr('工位配色','Desk colours')}} <select v-model="settings.theme">
-     <option value="mint">{{tr('薄荷','Mint')}}</option><option value="oak">{{tr('暖木','Oak')}}</option><option value="night">{{tr('深蓝','Midnight')}}</option>
-    </select></label>
-   </header>
-   <div class="empty" v-if="memberView&&!desks.length&&all.length">{{t('没有符合条件的工位')}} <button @click="clearFilters">{{t('清除筛选')}}</button></div>
-   <OfficeDecisions v-if="!screen&&point<0" :snapshot="snapshot" @task="open"
-    @execution="id=>router.push({path:'/feature-05',query:{task:id}})"/>
-   <OfficeFloor v-if="view==='floor'||(screen&&view!=='scene')" :desks="desks" :handoffs="screen?[]:events" :authorized="screen?[]:snapshot.handoffs" :department="department" :settings="settings" :masked="screen" @select="inspect"/>
-   <OfficeDirectory v-else-if="!screen&&view!=='scene'" :snapshot="snapshot" :desks="desks" :projects="store.projectOptions.map(p=>({id:p.id,name:p.name}))" :lanes="view==='projects'" :positions="view==='positions'" @select="inspect" @open="open"/>
-   <OfficeScene v-else :key="String(screen)" :desks="visible"
-    :matches="desks.length===all.length?undefined:desks.map(d=>d.id)"
-    :accepted-by="!liveRecheck&&event?.action==='accept'?event.actor_id:undefined"
-    :inbox-count="point<0?snapshot.unassigned?.length:undefined" :handoffs="screen?[]:events"  :authorized="snapshot.handoffs" :selected="chosen?.id??''" :replay="!screen&&point>=0?handover:undefined" :history-mode="point>=0" :masked="screen" @select="inspect">
-    <div class="of-summary" v-if="!screen&&event">
-     <div><small>{{t(point<0?'最新进展':'历史')}}</small>
+   </OfficeFloor>
+    <div class="of-summary" v-if="!screen&&point>=0&&event">
+     <div><small>{{t('历史')}}</small>
       <strong>{{event.node.number}} {{event.delivery_version?'v'+event.delivery_version:handover?.version?'v'+handover.version:''}} · {{livePhase||[names.get(event.actor_id),t(actions[event.action]??event.action)].join(' ')}} · {{event.node.title}}</strong>
      </div>
-     <div><small>{{t('下一步 · 接手人')}}</small><strong>{{nextStep}}</strong>
-      <details v-if="downstream.length>1" :key="event.id" class="next-steps">
-       <summary>{{locale==='en-US'?'Other follow-up tasks':'其他后续任务'}} ({{downstream.length-1}})</summary>
-       <div v-for="item in downstream.slice(1)" :key="item">{{item}}</div>
-      </details></div>
+     <div><small>{{t('下一步 · 接手人')}}</small><strong>{{nextStep}}</strong></div>
      <nav>
       <button :disabled="point===0||timeline.length<2" @click="seek(-1)" :aria-label="t('上一步')">←</button>
-      <button :disabled="point<0||point===timeline.length-1" @click="seek(1)" :aria-label="t('下一步')">→</button>
+      <button :disabled="point===timeline.length-1" @click="seek(1)" :aria-label="t('下一步')">→</button>
       <time>{{clock(event.at)}}</time>
-      <input type="range" min="0" :max="timeline.length-1" :value="point<0?timeline.length-1:point" :aria-label="t('回看工作事件')"
+      <input type="range" min="0" :max="timeline.length-1" :value="point" :aria-label="t('回看工作事件')"
        @input="replayId=timeline[Number(($event.target as HTMLInputElement).value)]?.id??''"/>
-      <span>{{point<0?timeline.length:point+1}} / {{timeline.length}}</span>
-      <button v-if="point>=0" @click="replayId=''">{{t('回到最新')}}</button>
+      <span>{{point+1}} / {{timeline.length}}</span>
+      <button @click="replayId=''">{{t('回到最新')}}</button>
      </nav>
     </div>
-   </OfficeScene>
    <template v-if="!screen&&point<0">
-   <el-drawer v-if="chosen&&drawer" v-model="drawer" size="min(620px,96vw)" :title="store.assignmentLabel(chosen)">
-    <header class="tabs">
-     <button v-for="key in focused?['步骤回放','会话与尝试','交付版本']:['工作队列','步骤回放','会话与尝试','交付版本','交接记录']" :key="key" :aria-pressed="tab===key" @click="tab=key">{{t(key)}}</button>
-    </header>
-    <template v-if="tab==='工作队列'">
-     <p class="empty" v-if="!sections.some(g=>g.items.length)">{{t('无可见在办')}}</p>
-     <section v-for="group in sections.filter(g=>g.items.length)" :key="group.label">
-      <h4>{{group.label}} ({{group.items.length}})</h4>
-      <button class="item" v-for="item in group.items" :key="item.id" @click="open(item.id)">
-       <span>{{item.number}} · {{item.title}}</span>
-       <small>{{rechecks.has(item.id)?tr('交付待复核','Recheck delivery'):item.transfer?t(item.transfer==='ready'?'已停机，等待接力':'交接冻结，等待停机'):item.needs_claim?t('待认领'):item.blocked?t('阻塞'):item.role==='review'?t('待验收'):statusLabel(item.status)}}
-        <span v-if="item.execution && executionLabels[item.execution.state]"> · {{t(executionLabels[item.execution.state])}}</span>
-        · {{clock(item.updated_at)}}
-       </small>
+    <el-drawer v-if="tools" v-model="tools" size="min(580px,96vw)" :title="tr('查找与记录','Find and review')">
+     <div class="lookup">
+      <header class="filters">
+       <input v-model="filter" type="search" :placeholder="t('员工、岗位、工具、任务或会话')" :aria-label="t('员工、岗位、工具、任务或会话')" @keydown.enter="confirmSearch"/>
+       <select v-model="project" :aria-label="t('筛选项目')">
+        <option value="">{{ t('全部项目') }}</option>
+        <option v-for="p in store.projectOptions" :key="p.id" :value="p.id">{{p.name}}</option>
+       </select>
+       <select v-model="department" :aria-label="tr('部门','Department')">
+        <option value="">{{tr('全部部门','All departments')}}</option>
+        <option v-for="[id,name] in departments" :key="id" :value="id">{{name}}</option>
+        <option v-if="roster.some(d=>!d.profile?.teams.length)" value="@other">{{tr('未显示部门','No visible team')}}</option>
+       </select>
+       <select v-model="role" :aria-label="tr('角色','Role')">
+        <option value="">{{tr('全部角色','All roles')}}</option>
+        <option value="lead">{{tr('部门负责人','Team lead')}}</option>
+        <option v-for="(name,key) in {admin:'管理员',manager:'主管',member:'成员',viewer:'只读成员'}" :key="key" :value="key">{{t(name)}}</option>
+       </select>
+       <select v-model="mode" :aria-label="t('工位筛选')">
+        <option value="all">{{t('全部工位')}}</option>
+        <option value="working">{{t('进行中')}}</option>
+        <option value="blocked">{{t('阻塞')}}</option>
+        <option value="review">{{t('待验收')}}</option>
+        <option value="lost">{{t('信号未知')}}</option>
+        <option value="waiting">{{tr('等待处理','Waiting')}}</option>
+       </select>
+      </header>
+      <header>
+       <small>{{t('可见工位 {count}',{count:desks.length})}}</small>
+       <button v-if="filtered" @click="clearFilters();project=''">{{t('清除筛选')}}</button>
+       <button v-if="timeline.length" class="replay" @click="startReplay">{{tr('交接回放','Replay handoffs')}}</button>
+       <button @click="screen=true">{{t('脱敏大屏')}}</button>
+      </header>
+      <OfficeDecisions :snapshot="snapshot" @task="open" @execution="id=>router.push({path:'/feature-05',query:{task:id}})"/>
+      <details v-if="event" class="progress">
+       <summary>{{t('最新进展')}}</summary>
+       <strong>{{event.node.number}} · {{event.node.title}}</strong>
+       <p>{{livePhase||[names.get(event.actor_id),t(actions[event.action]??event.action)].join(' ')}}</p>
+       <small>{{t('下一步 · 接手人')}}</small>
+       <p>{{nextStep}}</p>
+       <p v-for="item in downstream.slice(1)" :key="item">{{item}}</p>
+      </details>
+      <details v-if="recent.length">
+       <summary>{{t('交接记录')}} ({{recent.length}})</summary>
+       <div class="recent">
+        <button class="item" v-for="e in recent" :key="e.id" @click="openRecord(e)">
+         <span>{{e.number}} {{t(actions[e.kind??'submit']??e.kind??'')}} {{e.version?'v'+e.version:''}} · {{names.get(e.from_id)}} → {{e.recorded===false?t('历史接收人未知'):names.get(e.to_id)}}</span>
+         <small>{{clock(e.at)}}</small>
+        </button>
+       </div>
+      </details>
+      <OfficeInbox v-if="store.user" :desk="mine" @open="open"/>
+      <details v-for="key in ['员工列表','岗位实例','项目泳道']" :key="key">
+       <summary>{{t(key)}}</summary>
+       <OfficeDirectory :snapshot="snapshot" :desks="desks" :projects="store.projectOptions.map(p=>({id:p.id,name:p.name}))"
+        :lanes="key==='项目泳道'" :positions="key==='岗位实例'" @select="inspect" @open="open"/>
+      </details>
+      <details><summary>{{t('查看流程模板与预演')}}</summary><OfficeTemplates/></details>
+      <small>{{t('同步于 {time}',{time:clock(snapshot.as_of)})}}</small>
+     </div>
+    </el-drawer>
+    <el-drawer v-if="chosen&&drawer" v-model="drawer" size="min(620px,96vw)" :title="store.assignmentLabel(chosen)">
+     <header class="tabs">
+      <button v-for="key in focused?['步骤回放','会话与尝试','交付版本']:['工作队列','步骤回放','会话与尝试','交付版本','交接记录']" :key="key" :aria-pressed="tab===key" @click="tab=key">{{t(key)}}</button>
+     </header>
+     <template v-if="tab==='工作队列'">
+      <p class="empty" v-if="!sections.some(g=>g.items.length)">{{t('无可见在办')}}</p>
+      <section v-for="group in sections.filter(g=>g.items.length)" :key="group.label">
+       <h4>{{group.label}} ({{group.items.length}})</h4>
+       <button class="item" v-for="item in group.items" :key="item.id" @click="open(item.id)">
+        <span>{{item.number}} · {{item.title}}</span>
+        <small>{{rechecks.has(item.id)?tr('交付待复核','Recheck delivery'):item.transfer?t(item.transfer==='ready'?'已停机，等待接力':'交接冻结，等待停机'):item.needs_claim?t('待认领'):item.blocked?t('阻塞'):item.role==='review'?t('待验收'):statusLabel(item.status)}}
+         <span v-if="item.execution && executionLabels[item.execution.state]"> · {{t(executionLabels[item.execution.state])}}</span>
+         · {{clock(item.updated_at)}}
+        </small>
+       </button>
+      </section>
+     </template>
+     <template v-else-if="tab==='交接记录'">
+      <p v-if="!history.length">{{t('暂无可见交接记录')}}</p>
+      <button class="item" v-for="h in history" :key="h.id" @click="openRecord(h)">
+       {{h.number}} {{t(actions[h.kind??'submit']??h.kind??'')}} {{h.version?'v'+h.version:''}} · {{names.get(h.from_id)}} → {{h.recorded===false?t('历史接收人未知'):names.get(h.to_id)}} · {{clock(h.at)}}
       </button>
-     </section>
-    </template>
-    <template v-else-if="tab==='交接记录'">
-     <p v-if="!history.length">{{t('暂无可见交接记录')}}</p>
-     <button class="item" v-for="h in history" :key="h.id" @click="openRecord(h)">
-      {{h.number}} {{t(actions[h.kind??'submit']??h.kind??'')}} {{h.version?'v'+h.version:''}} · {{names.get(h.from_id)}} → {{h.recorded===false?t('历史接收人未知'):names.get(h.to_id)}} · {{clock(h.at)}}
-     </button>
-    </template>
-    <DeskActivity v-else :snapshot="snapshot" :desk="chosen" :initial="focused" :linked="!!focused" :tab="tab" @open="open"/>
-   </el-drawer>
-   <details v-if="recent.length">
-    <summary>{{t('交接记录')}} ({{recent.length}})</summary>
-    <div class="recent">
-     <button class="item" v-for="e in recent" :key="e.id" @click="openRecord(e)">
-      <span>{{e.number}} {{t(actions[e.kind??'submit']??e.kind??'')}} {{e.version?'v'+e.version:''}} · {{names.get(e.from_id)}} → {{e.recorded===false?t('历史接收人未知'):names.get(e.to_id)}}</span>
-      <small>{{clock(e.at)}}</small>
-     </button>
-    </div>
-   </details>
-   <OfficeInbox v-if="store.user" :desk="mine" @open="open"/>
+     </template>
+     <DeskActivity v-else :snapshot="snapshot" :desk="chosen" :initial="focused" :linked="!!focused" :tab="tab" @open="open"/>
+    </el-drawer>
    </template>
   </template>
-  <button v-if="!screen" class="demo" @click="demo=!demo">{{demo?t('关闭演示'):t('合成演示 · 18 个时点与 11 次递送')}}</button>
-  <iframe v-if="demo&&!screen" sandbox="allow-scripts" :title="t('合成演示')" :srcdoc="demoHtml" style="width:100%;height:850px;border:0"></iframe>
-  <details v-if="!screen"><summary>{{t('查看流程模板与预演')}}</summary><OfficeTemplates/></details>
  </div>
 </template>
 <style scoped>
-.office{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;color:#1d302c;font-size:14px;line-height:1.5;padding-bottom:16px}
-.office.wall{position:fixed;inset:0;z-index:5000;background:white;padding:16px;overflow:auto;align-content:start}
+.office{display:flex;flex-direction:column;flex:1 1 auto;min-height:360px;gap:6px;color:#1d302c;font-size:14px;line-height:1.5}
+.office.wall{position:fixed;inset:0;z-index:5000;background:white;padding:12px;overflow:auto}
+.lens{position:relative;border:0;flex:none;width:40px;height:40px;border-radius:50%;background:transparent;display:grid;place-items:center;pointer-events:auto;color:#1e564e}
+.lens:before{content:"";position:absolute;left:-2px;height:18px;width:1px;background:#30473e2b}
+.lens svg{width:20px;height:20px;stroke:currentColor;stroke-width:2;stroke-linecap:round;fill:none}
+.lens.filtered:after{content:'';position:absolute;right:2px;top:0;width:9px;height:9px;background:#ef9c39;border-radius:50%;border:2px solid white}
+.vacant{pointer-events:auto;position:absolute;top:60%;left:50%;transform:translate(-50%,-50%);background:#fffef1ef;padding:12px 18px;border-radius:14px;text-align:center}
+.vacant button,[role=alert] button{color:#166553;border:0;background:none}
+.lookup{display:flex;flex-direction:column;gap:16px}
+.lookup .filters{display:grid;grid-template-columns:1fr 1fr}
+.lookup .filters input{grid-column:1/-1}
+.lookup .replay{margin-inline-start:auto}
 header,.item,.of-summary nav{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 header span,small,.of-summary nav,.empty{font-size:13px;color:#667772}
-.display label{font-size:13px;color:#526e65}
-.display{gap:8px 20px;padding:4px 0}
-header .office-action,header button[aria-expanded=true]{color:#116552;font-weight:600}
-header button[aria-expanded=true]{border-color:#6fa397}
 header input{flex:1 1 185px;min-width:0}
-header select{max-width:min(240px,100%);text-overflow:ellipsis}
-.sync,.wall-toggle{margin-inline-start:auto}
+header select{max-width:100%;text-overflow:ellipsis}
 button,select,input{font:inherit;min-width:0;max-width:100%;box-sizing:border-box}
 button,summary,select{cursor:pointer}
 header button,header select,header input,.of-summary button,.empty button{border:1px solid #dfe7e4;border-radius:6px;background:white;color:#1d302c;padding:5px 10px;min-height:32px}
@@ -445,8 +456,7 @@ header.tabs{gap:4px;border-bottom:1px solid #dfe7e4;padding-bottom:8px}
 .tabs button{font-size:13px;border-color:transparent}
 .tabs button[aria-pressed=true]{background:#eaf5f1;color:#166553;font-weight:600}
 .of-summary{padding:10px 14px;display:grid;grid-template-columns:3fr 2fr;gap:8px 16px;color:#1d302c;overflow-wrap:anywhere}
-.next-steps summary{cursor:pointer;color:var(--accent);padding:4px 0}
-.next-steps div{padding:3px 0}
+.progress p{margin:4px 0 8px}
 .of-summary strong{display:block;font-weight:500}
 .of-summary nav{grid-column:1/-1;font-variant-numeric:tabular-nums}
 .of-summary input{flex:1;min-width:80px;accent-color:#166553}
@@ -455,24 +465,15 @@ header.tabs{gap:4px;border-bottom:1px solid #dfe7e4;padding-bottom:8px}
 .office-inbox,details{min-width:0;overflow-wrap:anywhere}
 details{border-top:1px solid #dfe7e4;padding:10px 0 0}
 h4{margin:16px 0 4px;font-size:13px;color:#667772}
-.item,.demo,details>button{font:inherit;text-align:left;justify-content:space-between;border:0;background:none;padding:8px 0;width:100%;color:#166553;overflow-wrap:anywhere}
+.item,details>button{font:inherit;text-align:left;justify-content:space-between;border:0;background:none;padding:8px 0;width:100%;color:#166553;overflow-wrap:anywhere}
 .item+.item{border-top:1px solid #dfe7e4}
 .item span{min-width:0}
-.demo{width:fit-content}
 .recent{min-width:0}
 summary{font-weight:600}details[open] summary{margin-bottom:8px}
 .empty{margin:0;padding:16px 0;text-align:center}
 [role=alert]{margin:0;color:#994522}
 @media(max-width:720px){
  .of-summary{grid-template-columns:minmax(0,1fr)}
- header select{flex:1 1 125px;max-width:100%}
- .filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
- .filters input,.filters small{grid-column:1/-1}
- .filters select,.filters button{width:100%}
- .display label{display:grid;gap:3px;flex:1 1 85px;min-width:0}
- .display select{width:100%;padding-inline:4px}
- header input{order:3;flex-basis:100%}
- .sync{order:4;flex-basis:100%}
  .office.wall{padding:8px}
  .of-summary nav{gap:5px}
 }

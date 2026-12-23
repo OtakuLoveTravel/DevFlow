@@ -1,60 +1,42 @@
-import {computed,onMounted,onUnmounted,ref,watch,type Ref} from 'vue'
+import {computed,onMounted,onUnmounted,ref,shallowRef,watch} from 'vue'
 import type {OfficeDesk,OfficeHandoff} from './office'
 import {deliveryQueue} from './officeMotion'
-import {walkRoute,type WalkSeat} from './officeWalk'
 
-function locate(button:HTMLElement,root:HTMLElement,scale:number,hall:number):WalkSeat {
- const bounds=root.getBoundingClientRect()
- function rect(el:HTMLElement){
-  const b=el.getBoundingClientRect()
-  return {x:(b.left-bounds.left)/scale,y:(b.top-bounds.top)/scale,w:b.width/scale,h:b.height/scale}
- }
- const room=button.closest<HTMLElement>('.room')!
- const r=rect(room),station=rect(button),pod=rect(button.closest<HTMLElement>('.pod')!)
- const top=room.classList.contains('reverse')
- const x=station.x+station.w/2,side=x<pod.x+pod.w/2?-1:1
- const upper=station.y+station.h/2<pod.y+pod.h/2-25||top&&pod.h<250
- const corridor=top?r.y-hall/2:r.y+r.h+hall/2
- return {
-  seat:{x:x+side*51,y:station.y+71},
-  aisle:{x:side<0?pod.x-25:pod.x+pod.w+25,y:upper?pod.y-10:pod.y+pod.h+36},
-  door:{x:r.x+r.w/2,y:top?r.y+48:r.y+r.h-10},
-  hall:Math.round(corridor),room:room.offsetTop*100000+room.offsetLeft
- }
-}
+import {makeJourney,type BodyFrame,type Journey} from './officeGait'
 
-type Trip={event:OfficeHandoff;path:{x:number;y:number}[];direction:number;arrived:boolean}
-export function useMapTrips(props:{rows:OfficeDesk[];handoffs?:OfficeHandoff[];authorized?:OfficeHandoff[]},
- root:Ref<HTMLElement|undefined>,scale:Ref<number>,plan:Ref<{hall:number;spine:number;width:number;height:number}>){
+type Trip={event:OfficeHandoff;arrived:boolean;offering:boolean}
+
+export function useMapTrips(props:{rows:OfficeDesk[];handoffs?:OfficeHandoff[];authorized?:OfficeHandoff[];replay?:OfficeHandoff;historyMode?:boolean}){
  const queue=deliveryQueue(),trips=ref<Trip[]>([]),reduced=ref(false)
- const ids=computed(()=>new Set(props.rows.map(d=>d.id)))
- const visible=computed(()=>(props.authorized??[]).filter(e=>e.recorded!==false&&e.from_id!==e.to_id&&ids.value.has(e.from_id)&&ids.value.has(e.to_id)))
- const latest=computed(()=>visible.value.at(-1))
- function start(event:OfficeHandoff){
-  const el=root.value
-  if(!el||!scale.value||reduced.value)return
-  const stations=Array.from(el.querySelectorAll<HTMLElement>('.station'))
-  const from=stations.find(s=>s.dataset.uid===event.from_id),to=stations.find(s=>s.dataset.uid===event.to_id)
-  if(!from||!to)return
-  const seat=(b:HTMLElement)=>locate(b,el,scale.value,plan.value.hall)
-  const destination=seat(to)
-  const path=walkRoute(seat(from),destination,plan.value.spine)
-  trips.value.push({event,path,direction:destination.aisle.x<destination.seat.x?1:-1,arrived:false})
- }
+ const visible=computed(()=>{
+  const ids=new Set(props.rows.map(d=>d.id))
+  return new Set((props.authorized??[]).filter(e=>e.recorded!==false&&e.from_id!==e.to_id&&ids.has(e.from_id)&&
+   (ids.has(e.to_id)||e.to_id==='@inbox')).map(e=>e.id))
+ })
  function drain(){
-  for(const e of queue.takeFree(trips.value.map(t=>t.event)))start(e)
+  for(const event of queue.takeFree(trips.value.map(t=>t.event)))trips.value.push({event,arrived:false,offering:false})
  }
  function finish(id:string){
   trips.value=trips.value.filter(t=>t.event.id!==id)
-  drain()
+  if(!props.historyMode)drain()
  }
- let lastLayout=''
+ let replaying:string|undefined
  function sync(){
-  const layout=JSON.stringify(props.rows.map(d=>[d.id,d.profile?.position,d.profile?.role,d.profile?.teams.map(t=>[t.id,t.role])]))
-  if(layout!==lastLayout){trips.value=[];lastLayout=layout}
-  const allowed=new Set(visible.value.map(e=>e.id))
-  queue.sync(props.rows,props.handoffs??[],allowed)
-  trips.value=trips.value.filter(t=>allowed.has(t.event.id))
+  if(props.historyMode){
+   queue.clear()
+   const event=props.replay
+   if(!event||reduced.value||!visible.value.has(event.id)){
+    replaying=undefined
+    trips.value=[]
+   }else if(replaying!==event.id){
+    replaying=event.id
+    trips.value=[{event,arrived:false,offering:false}]
+   }
+   return
+  }
+  if(replaying){trips.value=[];replaying=undefined}
+  queue.sync(props.rows,props.handoffs??[],visible.value)
+  trips.value=trips.value.filter(t=>visible.value.has(t.event.id))
   if(reduced.value){queue.clear();trips.value=[]}
   else drain()
  }
@@ -62,13 +44,33 @@ export function useMapTrips(props:{rows:OfficeDesk[];handoffs?:OfficeHandoff[];a
  function motion(){reduced.value=media.matches;sync()}
  onMounted(()=>{media=window.matchMedia('(prefers-reduced-motion: reduce)');media.addEventListener('change',motion);motion()})
  onUnmounted(()=>media?.removeEventListener('change',motion))
- watch([()=>props.handoffs,visible],sync,{flush:'post'})
- // 改变窗宽可能把横排的房间重新排成纵列。按新门口和工位重新定位正在播放的交接。
- watch(plan,(current,previous)=>{
-  if(!trips.value.length||current.width===previous.width&&current.height===previous.height)return
-  const active=trips.value
-  trips.value=[]
-  for(const trip of active)start(trip.event)
- },{flush:'post'})
- return {trips,finish,latest,reduced,replay:()=>{if(latest.value&&!trips.value.length)start(latest.value)}}
+ watch([()=>props.handoffs,visible,()=>props.historyMode,()=>props.replay],sync,{flush:'post'})
+ return {trips,finish}
+}
+
+// 每次递送只更新出发工位自己的关节，其他工位仅接收伸手、签收两个状态。
+export function useJourney(props:{journey?:Journey},emit:(e:'done'|'offer'|'arrived',id:string)=>void){
+ const frame=shallowRef<BodyFrame>()
+ const route=computed(()=>props.journey&&makeJourney(props.journey))
+ let token=0
+ watch(()=>props.journey?.id,id=>{
+  if(token)cancelAnimationFrame(token)
+  frame.value=undefined
+  if(!id||!route.value)return
+  const start=performance.now()
+  const initial=route.value.duration
+  function animate(now:number){
+   const path=route.value
+   if(!id||!path)return
+   const current=path.sample((now-start)*path.duration/initial)
+   if(current.offering&&!frame.value?.offering)emit('offer',id)
+   if(current.received&&!frame.value?.received)emit('arrived',id)
+   frame.value=current
+   if(current.done)emit('done',id)
+   else token=requestAnimationFrame(animate)
+  }
+  token=requestAnimationFrame(animate)
+ },{immediate:true})
+ onUnmounted(()=>{if(token)cancelAnimationFrame(token)})
+ return frame
 }

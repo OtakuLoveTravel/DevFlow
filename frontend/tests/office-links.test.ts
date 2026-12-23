@@ -36,7 +36,7 @@ async function office(payload:any=base,route='/office?task=t'){
 afterEach(()=>vi.unstubAllGlobals())
 it('从已验收任务打开原执行人工位和该任务步骤，不生成假动画，撤权后关闭',async()=>{
  const {state,app}=await office()
- expect(state.events).toEqual([]);expect(state.view).toBe('scene')
+ expect(state.events).toEqual([]);expect(state.tools).toBe(false);expect(state.point).toBe(-1)
  expect(state.filter).toBe('');expect(state.chosen.id).toBe('u')
  expect(state.drawer).toBe(true);expect(state.tab).toBe('步骤回放')
  expect(state.focused).toBe('t')
@@ -66,7 +66,7 @@ it('等待筛选按实际状态显示，包含没有起点的历史工单',async
  const review={...node,status:'pending_review',steps:[{at:'2026-12-16T04:00:00Z',action:'submit'},{at,action:'reply'}]}
  const legacy={...review,id:'old',steps:[],updated_at:'2020-01-01T00:00:00Z'}
  const {state,app}=await office({...base,desks:[{...worker,waiting:[legacy]},{...manager,waiting:[review]}],nodes:[review,legacy]},'/office')
- expect(state.view).toBe('floor')
+ expect(state.drawer).toBe(false);expect(state.tools).toBe(false)
  state.mode='waiting';await nextTick()
  expect(state.desks.map((d:any)=>d.id).sort()).toEqual(['m','u'])
  expect(state.waitingMinutes).toBeUndefined()
@@ -115,5 +115,62 @@ it('阻塞状态不再按等待小时数排除工位',async()=>{
  expect(state.desks.map((d:any)=>d.id)).toEqual(['u'])
  state.snapshot={...payload,as_of:'2026-12-16T06:01:00Z'}
  expect(state.desks.map((d:any)=>d.id)).toEqual(['u'])
+ app.unmount()
+})
+
+it('回放保持部门归属和用户形象，只还原当时的队列，返回实时后不重复送件',async()=>{
+ const team={id:'qa',name:'测试组',role:'member'}
+ const profile={role:'member',active:true,teams:[team]}
+ const evt={id:'handoff',from_id:'u',to_id:'m',recorded:true,task_id:'t',step_id:'e',at,number:'TC-1'}
+ const payload={...base,desks:[{...worker,profile,queue:[node]},manager],handoffs:[evt]}
+ const {state,app}=await office(payload,'/office')
+ const look=state.cast.get('u')
+ expect(state.events).toEqual([])
+ state.filter='主管'
+ expect(state.desks).toHaveLength(1)
+ state.tools=true;state.startReplay()
+ expect(state.tools).toBe(false)
+ expect(state.desks).toHaveLength(2)
+ expect(state.handover).toEqual(evt)
+ expect(state.desks[0].profile.teams).toEqual([team])
+ expect(state.desks[0].queue).toEqual([])
+ expect(state.cast.get('u')).toBe(look)
+ await state.refresh()
+ state.replayId=''
+ expect(state.desks[0].queue).toHaveLength(1)
+ expect(state.events).toEqual([])
+ app.unmount()
+})
+
+it('脱敏切换会丢弃旧动画、关闭抽屉并清空身份筛选，不读取任何旧布局偏好',async()=>{
+ const storage={getItem:vi.fn(),setItem:vi.fn()}
+ vi.stubGlobal('localStorage',storage)
+ const {state,app}=await office(base,'/office')
+ state.events=[{id:'old'}]
+ state.filter='小林';state.inspect('u')
+ state.screen=true
+ expect(state.drawer).toBe(false)
+ expect(state.filter).toBe('')
+ expect(state.events).toEqual([])
+ await state.refresh()
+ state.screen=false
+ expect(state.events).toEqual([])
+ expect(storage.getItem).not.toHaveBeenCalled()
+ expect(storage.setItem).not.toHaveBeenCalled()
+ app.unmount()
+})
+
+it('同步失败清除快照和详情，恢复后以第一份快照为基线',async()=>{
+ const {state,app}=await office(base,'/office')
+ state.inspect('u')
+ vi.mocked(fetch).mockRejectedValueOnce(new Error('offline'))
+ await state.refresh()
+ expect(state.snapshot).toBeNull()
+ expect(state.drawer).toBe(false)
+ expect(state.error).toBeTruthy()
+ vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({...base,handoffs:[{id:'past',from_id:'u',to_id:'m',at}]})))
+ await state.refresh()
+ expect(state.error).toBe('')
+ expect(state.events).toEqual([])
  app.unmount()
 })

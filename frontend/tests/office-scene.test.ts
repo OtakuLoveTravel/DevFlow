@@ -1,8 +1,8 @@
 import {describe, it, expect} from 'vitest'
 import {createSSRApp, h} from 'vue'
 import {renderToString} from 'vue/server-renderer'
-import OfficeScene from '../src/components/OfficeScene.vue'
-import {deskState, deliveryQueue, deliveryFrame, pathPoint} from '../src/officeMotion'
+import OfficeFloor from '../src/components/OfficeFloor.vue'
+import {deskState, deliveryQueue, pathPoint} from '../src/officeMotion'
 import type {OfficeDesk, OfficeTask} from '../src/office'
 import {locale} from '../src/i18n'
 
@@ -40,21 +40,8 @@ describe('办公室',()=>{
   expect(pathPoint(path,.5)).toEqual({x:50,y:50})
   expect(pathPoint(path,1)).toEqual(path[2])
  })
- it('桌右递交一次，原路空手回座，多行及窄屏均不越过桌面',()=>{
-  for(const [dx,dy] of [[260,0],[0,-280],[-260,280]]){
-   const frame=(progress:number)=>deliveryFrame(dx,dy,progress)
-   expect(frame(0)).toMatchObject({x:0,y:0,carrying:true,walking:false})
-   expect(frame(.46)).toMatchObject({x:dx+48,y:dy,carrying:true,receiving:true})
-   expect(frame(.54)).toMatchObject({x:dx+48,y:dy,carrying:false,receiving:true})
-   expect(frame(1)).toMatchObject({x:0,y:0,carrying:false,walking:false})
-   for(let i=0;i<=100;i++){
-    const {x,y}=frame(i/100)
-    expect(y===70||x===48||x===dx+48||(y===0&&x>=0&&x<=48)).toBe(true)
-   }
-  }
- })
  it('静态渲染保留键盘按钮、姓名、选中状态、任务与计数，切换语言不翻译业务内容',async()=>{
-  const render=()=>renderToString(createSSRApp({render:()=>h(OfficeScene,{
+  const render=()=>renderToString(createSSRApp({render:()=>h(OfficeFloor,{department:'',masked:false,
    desks:[idle,{...other,current:task,queue:[task],waiting:[task]}],handoffs:[],selected:'b'
   })}))
   const html=await render()
@@ -92,33 +79,14 @@ it('可并行交接，无抢占和同人分身',()=>{
  expect(q.takeFree([])).toEqual([trips[2]])
 })
 
-it('沿用设计图的五座房间和原型画布，不把多余座位当作员工',async()=>{
+it('默认同一场景绘制全部可见账号，只有工位可点击，不再提供布局与外观操作区',async()=>{
  const desks=Array.from({length:6},(_,i)=>({...idle,id:String(i)}))
- const html=await renderToString(createSSRApp({render:()=>h(OfficeScene,{desks,selected:'0',handoffs:[]})}))
- expect(html.match(/viewBox="0 0 1080 542"/g)).toHaveLength(2)
- expect(html.match(/class="of-seat"/g)).toHaveLength(6)
- expect(html).toContain('translate(715 410)')
- expect(html).toContain('translate(171 164)')
-})
-
-it('设计图两排共用通道，递交后空手返回，文件停在接收方桌面',async()=>{
- const {roomFrame}=await import('../src/officeMotion')
- const {seats}=await import('../src/officeArt')
- for(const origin of seats)for(const target of seats){
-  if(origin===target)continue
-  expect(roomFrame(origin,target,0).x).toBe(origin[0])
-  expect(roomFrame(origin,target,1).x).toBe(origin[0])
-  expect(roomFrame(origin,target,.5).hand).toBe(true)
-  expect(roomFrame(origin,target,1).paperX).toBeCloseTo(target[0]-34)
- }
-})
-
-it('跨房间递送，送达后文件留在目标房间，小人回到原座',async()=>{
- const {tripFrame}=await import('../src/officeMotion')
- const {seats}=await import('../src/officeArt')
- expect(tripFrame(seats,0,6,0).room).toBe(0)
- expect(tripFrame(seats,0,6,.5)).toMatchObject({room:1,hand:true,paperRoom:1})
- expect(tripFrame(seats,0,6,1)).toMatchObject({room:0,paperRoom:1,x:seats[0][0],paperX:seats[1][0]-34})
+ const html=await renderToString(createSSRApp(OfficeFloor,{desks,masked:false,department:'',selected:'0',handoffs:[]}))
+ expect(html.match(/class="plan"/g)).toHaveLength(1)
+ expect(html.match(/<button[^>]+\bof-seat\b/g)).toHaveLength(6)
+ expect(html.match(/class="workstation"/g)).toHaveLength(6)
+ expect(html.match(/<button/g)).toHaveLength(6)
+ expect(html).not.toMatch(/布局与外观|查看动画与回放|<select|<details|适应全图|空位/)
 })
 
 it('公共收件位只接受有权限的递送，不生成员工',()=>{
@@ -144,10 +112,10 @@ it('员工、项目、岗位分别呈现，两个虚拟岗位的同一负责人�
 })
 
 it('交接等待和送验分工明确，验收人不沿用执行者的工具',async()=>{
- const render=(item:OfficeTask)=>renderToString(createSSRApp({render:()=>h(OfficeScene,{
+ const render=(item:OfficeTask)=>renderToString(createSSRApp({render:()=>h(OfficeFloor,{department:'',masked:false,
   desks:[{...idle,waiting:[item]}],handoffs:[],selected:'a'
  })}))
- expect(await render({...task,transfer:'ready'})).toContain('待接力')
+ expect(await render({...task,transfer:'ready'})).toContain('等待接力')
  const sent={...task,status:'pending_review',sessions:[{current:true,client:'codex',state:'succeeded'}]} as OfficeTask
  expect(await render(sent)).toContain('等验收')
  const review=await render({...sent,role:'review'})
@@ -182,73 +150,23 @@ it('抽屉冻结状态、上报和步骤按界面语言切换，用户内容保�
  }finally{locale.value=saved}
 })
 
-import {roomFrame,tripFrame} from '../src/officeMotion'
-import {seats} from '../src/officeArt'
-
-// 选中框包含完整两行工牌。预留发髻、耳机、手臂摆动、鞋尖和文件的边界。
-function checkWalk(frame:ReturnType<typeof roomFrame>){
- const {x,y,paperX,paperY}=frame
- if(![x,y,paperX,paperY].every(Number.isFinite))throw new Error('invalid motion frame')
- for(const [cx,cy] of seats){
-  const overlap=(left:number,top:number,right:number,bottom:number)=>
-    left<cx+115&&right>cx-115&&top<cy+118&&bottom>cy+58
-  if(overlap(x-32,y-92,x+32,y+3)||overlap(paperX-17,paperY-15,paperX+17,paperY+13)){
-    throw new Error(JSON.stringify({frame,cx,cy}))
-  }
- }
- if(x<32||x>1048||paperX<17||paperX>1063)throw new Error('outside room: '+JSON.stringify(frame))
-}
-it('所有桌间、公共收件位和跨房间路线在移动、送达、回座时始终不遮挡固定工牌',()=>{
- for(const [i,start] of seats.entries()){
-  for(const [j,end] of [...seats,[968,410]].entries()){
-   for(let frame=0;frame<=440;frame++){
-    if(i!==j)checkWalk(roomFrame(start,end,frame/440))
-    if(j<5)checkWalk(tripFrame(seats,i,j+5,frame/440))
-   }
-   if(i!==j){
-    expect(roomFrame(start,end,.5)).toMatchObject({walking:false,hand:true})
-    expect(roomFrame(start,end,1).paperX).toBeCloseTo(end[0]-34)
-   }
-  }
- }
-})
-it('两人同时送达下排时各用一侧过道，工牌保持位置且显示在小人之后的绘制层',async()=>{
- const desks=seats.map((_,i)=>({...idle,id:String(i)}))
- const transfers=[{...event,from_id:'0',to_id:'4'},{...event,id:'2',from_id:'1',to_id:'2'}]
- const q=deliveryQueue()
- q.sync(desks,transfers)
- const group=q.takeFree([])
- expect(group).toHaveLength(2)
- for(const time of [.18,.24,.43,.5,.63,.77,.9]){
-  const frames=group.map(t=>tripFrame(seats,Number(t.from_id),Number(t.to_id),time))
-  frames.forEach(checkWalk)
-  expect(frames[0].x).not.toEqual(frames[1].x)
- }
- const html=await renderToString(createSSRApp(OfficeScene,{desks,selected:'1',handoffs:transfers}))
- expect(html).toContain('class="of-badges"')
- expect(html.split('class="of-badges"')[1]).toContain('translate(540 164)')
- expect(html).not.toContain('translate(0 -211)')
-})
-
-
-it('离线演示沿用相同的座位和过道，递交前后均不碰工牌',()=>{
+it('离线演示保留其独立的五座路线，递交前后不碰工牌',()=>{
  const source=officeDemo('zh-CN')
+ const seats:number[][]=JSON.parse(source.match(/const seats=(\[.*\])/)![1])
  const script=source.slice(source.indexOf('function route('),source.indexOf('const duration='))
  const frame=new Function('seats','i','j','t',script+';return position(route(i,j),t)')
- for(const [i,from] of seats.entries())for(const [j,to] of seats.entries()){
+ for(const i of seats.keys())for(const j of seats.keys()){
   if(i===j)continue
   for(const time of [0,.05,.11,.18,.21,.27,.33,.39,.43]){
    const [x,y]=frame(seats,i,j,time/.43)
-   const actual=roomFrame(from,to,time)
-   expect(x).toBeCloseTo(actual.x)
-   expect(y-actual.y).toBeGreaterThanOrEqual(-1e-8)
-   expect(y-actual.y).toBeLessThanOrEqual(9.00001)
+   expect(x>=32&&x<=1048).toBe(true)
+   expect(seats.every(([cx,cy])=>x+32<=cx-115||x-32>=cx+115||y+3<=cy+58||y-92>=cy+118)).toBe(true)
   }
  }
 })
 
-it('缺少工具时桌前和选中横条不显示占位符或多余分隔，保留工牌与并行数，不绘制空位',async()=>{
- const render=(desk:OfficeDesk)=>renderToString(createSSRApp(OfficeScene,{desks:[desk],selected:desk.id,handoffs:[]}))
+it('缺少工具时工位提示不显示占位符或多余分隔，保留工牌与并行数，不绘制空位',async()=>{
+ const render=(desk:OfficeDesk)=>renderToString(createSSRApp(OfficeFloor,{department:'',masked:false,desks:[desk],selected:desk.id,handoffs:[]}))
  const plain=await render({...idle,current:task})
  expect(plain).toContain('林悦')
  expect(plain).toContain('DF-1024')
@@ -256,28 +174,29 @@ it('缺少工具时桌前和选中横条不显示占位符或多余分隔，保�
  expect(plain).not.toContain('—')
  expect(plain).not.toMatch(/ · (?:<|")/)
  const parallel=await render({...idle,current:task,parallel:[task]})
- expect(parallel).toContain('+1 并行')
+ expect(parallel).toContain('并行 1')
  expect(parallel).not.toContain(' · +1')
  const human=await render({...idle,current:{...task,mode:'human'},parallel:[task]})
  expect(human).toContain('Web')
- expect(human).toContain(' · +1 并行')
- expect(human).toContain('等待 0 项 · Web')
+ expect(human).toContain(' · 并行 1')
+ expect(human).toContain('等待 0 · Web')
 })
 
-it('工作汇总按工位计数，焦点横条和排队按任务计数',async()=>{
- const desks=[{...idle,waiting:[task,{...task,id:'t2'}]}, {...other,queue:[task]}]
- const render=()=>renderToString(createSSRApp(OfficeScene,{desks,selected:idle.id,handoffs:[]}))
+it('工作汇总按工位计数，排队任务去重，单个工位显示自己的任务数',async()=>{
+ const desks=[{...idle,waiting:[{...task,role:'review' as const},{...task,role:'review' as const,id:'t2'}],queue:[task]}, {...other,queue:[task]}]
+ const render=()=>renderToString(createSSRApp(OfficeFloor,{department:'',masked:false,desks,selected:idle.id,handoffs:[]}))
  const previous=locale.value
  try{
   locale.value='zh-CN'
   const zh=await render()
-  expect(zh).toContain('等待或异常 1 工位')
-  expect(zh).toContain('等待 2 项')
-  expect(zh).toContain('排队 1 项')
+  expect(zh).toMatch(/待验收 <b[^>]*>1<\/b>/)
+  expect(zh).toMatch(/排队任务 <b[^>]*>1<\/b>/)
+  expect(zh).toContain('等待 2')
+  expect(zh).toContain('排队 1')
   locale.value='en-US'
   const en=await render()
-  expect(en).toContain('Waiting or unavailable 1 desk')
-  expect(en).toContain('Waiting 2 tasks')
-  expect(en).toContain('Queued 1 task')
+  expect(en).toMatch(/Queued tasks <b[^>]*>1<\/b>/)
+  expect(en).toContain('Waiting 2')
+  expect(en).toContain('Queued 1')
  }finally{locale.value=previous}
 })

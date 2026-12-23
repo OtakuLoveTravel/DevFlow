@@ -116,15 +116,8 @@ async def measure(args, app, cookies, folder):
         await stations.nth(9).wait_for()
         if await stations.count() != 10:
             raise RuntimeError('Expected ten desks in the default floor plan')
-        if args.view == 'scene':
-            await page.get_by_role('button', name='查看动画与回放', exact=True).click()
-            seats = page.locator('button.of-seat')
-            await seats.nth(9).wait_for()
-            if await seats.count() != 10:
-                raise RuntimeError('Expected ten animated desks')
-            seat = page.locator(f'button.of-seat[data-id="u{index}"]')
-        else:
-            seat = stations.filter(has=page.get_by_text(f'员工{index}', exact=True))
+        # Both legacy --view values now refer to the same animated floor.
+        seat = page.locator(f'button.station[data-id="u{index}"]')
         await seat.click()
         drawer = page.get_by_role('dialog', name=f'员工{index}', exact=True)
         await drawer.get_by_role('button', name='会话与尝试', exact=True).click()
@@ -209,7 +202,7 @@ async def measure(args, app, cookies, folder):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--view',choices=['floor','scene'],default='scene',help='Default floor plan or animated desks')
+    parser.add_argument('--view',choices=['floor','scene'],default='scene',help='Legacy label for reports. Both values use the animated floor.')
     parser.add_argument('--rounds',type=int,default=6)
     parser.add_argument('--interval',type=float,default=6)
     parser.add_argument('--chrome',help='Chrome executable, otherwise Playwright Chromium')
