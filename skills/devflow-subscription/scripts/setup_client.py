@@ -67,9 +67,19 @@ def register(python, supervisor, config):
             plistlib.dump(service,out)
         os.replace(out.name,path)
         ctl='/bin/launchctl'
-        if subprocess.run([ctl,'print',target],capture_output=True).returncode==0:
+        replacing=subprocess.run([ctl,'print',target],capture_output=True).returncode==0
+        if replacing:
             run([ctl,'bootout',target],'LAUNCH_AGENT_STOP_FAILED')
-        run([ctl,'bootstrap',domain,str(path)],'LAUNCH_AGENT_FAILED')
+        # bootout 返回时 launchd 可能仍在回收旧进程。只重试注册同一服务，不能反复卸载。
+        delays=(0.25,0.5,1,2,4) if replacing else ()
+        for attempt in range(len(delays)+1):
+            try:
+                run([ctl,'bootstrap',domain,str(path)],'LAUNCH_AGENT_FAILED')
+                break
+            except SetupFailure:
+                if attempt==len(delays):
+                    raise
+                time.sleep(delays[attempt])
         run([ctl,'print',target],'LAUNCH_AGENT_NOT_REGISTERED')
     else:
         raise SetupFailure('MANUAL_SERVICE_REQUIRED')

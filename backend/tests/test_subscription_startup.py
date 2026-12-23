@@ -135,6 +135,37 @@ def test_mac_register_updates_one_launch_agent(installed,monkeypatch,tmp_path):
     assert calls[0]==calls[3]
 
 
+@pytest.mark.skipif(os.name=='nt',reason='LaunchAgents are macOS only')
+@pytest.mark.parametrize('failures',[1,3,99])
+def test_mac_update_retries_bootstrap_after_async_bootout(installed,monkeypatch,tmp_path,failures):
+    root,setup=installed
+    monkeypatch.setattr(sys,'platform','darwin')
+    monkeypatch.setenv('HOME',str(tmp_path))
+    config=root/'config.json'
+    service=dict(Label='com.devflow.test',ProgramArguments=['python','supervisor','--config',str(config)])
+    calls=[]
+    delays=[]
+    def invoke(args,code,**kwargs):
+        if args[0]!='/bin/launchctl':
+            return plistlib.dumps(service)
+        calls.append(args[1])
+        if args[1]=='bootstrap' and calls.count('bootstrap')<=failures:
+            raise setup.SetupFailure(code)
+        return b''
+    monkeypatch.setattr(setup,'run',invoke)
+    monkeypatch.setattr(subprocess,'run',lambda args,**kwargs:subprocess.CompletedProcess(args,0))
+    monkeypatch.setattr(setup.time,'sleep',delays.append)
+    if failures==99:
+        with pytest.raises(setup.SetupFailure,match='LAUNCH_AGENT_FAILED'):
+            setup.register(Path(sys.executable),root/'supervisor.py',config)
+        assert calls==['bootout']+['bootstrap']*6
+    else:
+        setup.register(Path(sys.executable),root/'supervisor.py',config)
+        assert calls==['bootout']+['bootstrap']*(failures+1)+['print']
+    assert len(delays)==min(failures,5) and 0<sum(delays)<=10
+    assert len(list((tmp_path/'Library/LaunchAgents').glob('*.plist')))==1
+
+
 def test_windows_background_supervisor_captures_runner_without_console(installed,monkeypatch):
     root,_=installed
     script=root/'runtime/scripts/codex_supervisor.py'

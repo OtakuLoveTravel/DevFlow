@@ -164,6 +164,8 @@ py -3 -X utf8 "$r\scripts\check_client.py" --root $r
 
 Windows 更新在持有本人状态锁且无在途任务时逐文件替换，保留个人状态和虚拟环境。若更新过程中意外断电，UPDATE_INCOMPLETE 会阻止扫描。重新运行对应的订阅或开发技能更新，完成后再验证原心跳。Windows 的计划任务只负责运行一分钟监督，半小时扫描仍使用同一个 Codex 心跳。
 
+macOS 更新时，旧监督进程退出后，系统可能暂时无法注册同名服务。安装器只卸载一次，随后最多重试注册 5 次，累计等待 7.75 秒。仍报 `LAUNCH_AGENT_FAILED` 时，在原订阅目录运行 `runtime/.venv/bin/python scripts/setup_client.py`，核对服务和首轮扫描结果。
+
 已在 macOS 测试分发包、命令生成、锁冲突、更新回滚、UTF-8 中文路径和离线升级。Windows 原生 NTFS 权限、计划任务和实际 Codex 会话启动仍待现场核验。
 
 ### Word 附件上传校验
