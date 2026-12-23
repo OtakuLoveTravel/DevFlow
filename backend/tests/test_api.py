@@ -168,3 +168,28 @@ def test_language_preference_only_updates_self(api_ctx):
     with factory() as db:
         assert db.get(User, 'bob').locale is None
     assert all('locale' not in u for u in client.get('/api/v1/bootstrap').json()['users'])
+
+
+def test_account_gender_and_visible_office(api_ctx):
+    client, login, factory, _ = api_ctx
+    login('alice')
+    path = '/api/v1/auth/gender'
+    assert client.get('/api/v1/auth/me').json()['gender'] is None
+    assert client.post(path, json={'gender': 'female'}, headers={'X-CSRF-Token': 'wrong'}).status_code == 403
+    for invalid in [{'gender': 'other'}, {'gender': []}, {'gender': 'male', 'user_id': 'bob'}]:
+        assert client.post(path, json=invalid).status_code == 422
+    assert client.post(path, json={'gender': 'female'}).json() == {'gender': 'female'}
+    assert client.get('/api/v1/bootstrap').json()['user']['gender'] == 'female'
+    assert client.patch('/api/v1/users/bob', json={'gender': 'male'}).status_code == 403
+    login('admin')
+    assert client.post('/api/v1/users', json={'name': 'Test', 'gender': 'male'}).json()['gender'] == 'male'
+    assert client.patch('/api/v1/users/bob', json={'gender': False}).status_code == 422
+    assert client.patch('/api/v1/users/bob', json={'gender': 'male'}).json()['gender'] == 'male'
+    login('alice')
+    desks = client.get('/api/v1/team-flow').json()['desks']
+    genders = {d['id']: d['profile'].get('gender') for d in desks}
+    assert genders == {'admin': None, 'alice': 'female', 'bob': 'male'}
+    assert client.post(path, json={'gender': None}).json()['gender'] is None
+    with factory() as db:
+        assert db.get(User, 'alice').gender is None
+        assert db.get(User, 'bob').gender == 'male'

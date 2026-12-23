@@ -1,0 +1,10 @@
+[Unit]
+Description=DevFlow backup at 03:30 local time
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=false
+Unit=devflow-backup.service
+
+[Install]
+WantedBy=timers.target

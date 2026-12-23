@@ -30,7 +30,7 @@ _VIEWER_REQUESTS = frozenset({
     ('POST', '/platform-reviews/{ident}'),
     ('POST', '/plugin-pairing/{ident}/approve'), ('POST', '/plugin-pairing/{ident}/deny'),
     ('DELETE', '/agent-credentials/{credential_id}'),
-    ('POST', '/auth/locale'), ('POST', '/auth/logout'), ('POST', '/auth/password/change'),
+    ('POST', '/auth/locale'), ('POST', '/auth/gender'), ('POST', '/auth/logout'), ('POST', '/auth/password/change'),
     ('POST', '/auth/email/bind/request'), ('POST', '/auth/email/bind/confirm'),
     ('POST', '/auth/email-verification/request'), ('POST', '/auth/email-verification/confirm'),
     ('POST', '/tasks'), ('PATCH', '/tasks/{ident}'), ('POST', '/tasks/{ident}/{action}'),

@@ -275,6 +275,7 @@
 | 撤销自动接力 | `workbench.revoke_relay` | 执行 | `POST /api/v1/workbench/relays/{ident}/revoke` |
 | 本人确认批量发布 | `workbench.confirm_batch` | 执行 · 原页 | `POST /devflow-batch-publish/{ident}` |
 | 虚拟办公室、工位、队列和交接记录 | `office.floor` | 查询 | `GET /api/v1/team-flow` |
+| 查询办公室城市、时间和天气 | `office.environment` | 查询 | `GET /api/v1/office/environment` |
 | 协作节点活动 | `office.node` | 查询 | `GET /api/v1/team-flow/{project_id}/{run_id}/{node_id}` |
 | 执行进度和设备概览 | `execution.overview` | 查询 | `GET /api/v1/execution` |
 | 查看执行进度、流程与接力 | `execution.get` | 查询 | `GET /api/v1/execution/{task_id}` |
@@ -383,6 +384,7 @@
 | 前端操作 | 插件 action | 调用 | 接口 |
 | --- | --- | --- | --- |
 | 本人资料 | `account.me` | 查询 | `GET /api/v1/auth/me` |
+| 设置本人性别，`gender` 可填 `male`、`female` 或 `null` | `account.gender` | 执行 | `POST /api/v1/auth/gender` |
 | 切换界面语言 | `account.language` | 执行 | `POST /api/v1/auth/locale` |
 | 退出当前网页账号 | `account.logout` | 执行 · 本人 | `POST /api/v1/auth/logout` |
 | 修改登录密码 | `account.password` | 执行 · 本人 | `POST /api/v1/auth/password/change` |

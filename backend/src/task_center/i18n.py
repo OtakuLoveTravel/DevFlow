@@ -102,6 +102,7 @@ _MESSAGES = {
     '里程碑名称必填': 'Enter a milestone name.',
     '附件不存在或无权访问': 'Attachment not found or access denied.',
     '文件暂不可用': 'File temporarily unavailable.',
+    '性别无效': 'Invalid gender.',
     '仅可维护获授权成员的职责、技能和可用性': 'You may only update responsibilities, skills and availability for authorized members.',
     '邮箱须由本人通过验证码绑定': 'Members must link their own email addresses using a verification code.',
     '不能降级或停用最后一位有效组织管理员': 'You cannot demote or disable the last active organization administrator.',

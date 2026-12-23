@@ -24,7 +24,7 @@ def office_position(responsibilities):
 
 def attach_roster(db, actor, desks, project_id):
     teams = {team.id: team for team in allowed_teams(db, actor)}
-    accounts = select(User.id, User.name, User.role, User.active, User.responsibilities)
+    accounts = select(User.id, User.name, User.role, User.active, User.responsibilities, User.gender)
     if not reads_organization(actor):
         visible = [user.id for user in allowed_users(db, actor)]
         accounts = accounts.where(User.id.in_(visible))
@@ -33,7 +33,7 @@ def attach_roster(db, actor, desks, project_id):
             ProjectMember.project_id == project_id)))
     by_id = {desk['id']: desk for desk in desks}
     profiles = {}
-    for uid, name, role, active, responsibilities in db.execute(accounts):
+    for uid, name, role, active, responsibilities, gender in db.execute(accounts):
         desk = by_id.get(uid)
         if desk is None:
             if not active:
@@ -42,6 +42,8 @@ def attach_roster(db, actor, desks, project_id):
             desks.append(desk)
         # 停用登录不会撤销任务，保留原工位供核查和回放。
         profiles[uid] = desk['profile'] = dict(role=role, active=active, teams=[])
+        if gender:
+            profiles[uid]['gender'] = gender
         position = office_position(responsibilities)
         if position:
             profiles[uid]['position'] = position

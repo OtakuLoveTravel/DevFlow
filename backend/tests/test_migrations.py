@@ -17,6 +17,7 @@ def test_fresh_and_existing_volume_upgrade_preserve_data(tmp_path):
         c.exec_driver_sql("INSERT INTO availability_periods (id,user_id,start_date,end_date,reason) VALUES ('leave1','kept','2025-06-01','2025-06-02','假期')")
     command.upgrade(cfg,'head')
     with engine.connect() as c:
+        assert c.exec_driver_sql('SELECT gender FROM users WHERE id="kept"').scalar() is None
         assert c.exec_driver_sql('SELECT name FROM users WHERE id="kept"').scalar()=='保留用户'
         assert c.exec_driver_sql("SELECT kind,version,reason FROM availability_periods WHERE id='leave1'").one() == ('leave', 1, '假期')
         differences=compare_metadata(MigrationContext.configure(c),Base.metadata)

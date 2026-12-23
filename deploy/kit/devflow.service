@@ -1,0 +1,18 @@
+[Unit]
+Description=DevFlow
+After=network-online.target
+
+[Service]
+Type=simple
+User=devflow
+WorkingDirectory=/home/devflow/kit
+Environment=PATH=/home/devflow/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 /home/devflow/kit/devflow.py start
+KillMode=control-group
+Restart=on-failure
+RestartSec=10
+UMask=0077
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

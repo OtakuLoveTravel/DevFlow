@@ -48,6 +48,7 @@ class Action:
 
 ACTIONS = (
     Action('account.me', '本人资料', 'GET', '/auth/me'),
+    Action('account.gender', '设置本人性别', 'POST', '/auth/gender'),
     Action('account.language', '切换界面语言', 'POST', '/auth/locale'),
     Action('account.logout', '退出当前网页账号', 'POST', '/auth/logout', mode='personal'),
     Action('account.password', '修改登录密码', 'POST', '/auth/password/change', mode='personal'),
@@ -181,6 +182,7 @@ ACTIONS = (
     Action('devices.list', '插件设备列表', 'GET', '/devices'),
     Action('devices.request_run', '请求设备执行任务', 'POST', '/tasks/{task_id}/request-run'),
     Action('devices.cancel_run', '撤销执行请求', 'POST', '/run-requests/{ident}/cancel'),
+    Action('office.environment', '查询办公室城市、时间和天气', 'GET', '/office/environment'),
     Action('office.floor', '虚拟办公室、工位、队列和交接记录', 'GET', '/team-flow'),
     Action('office.node', '协作节点活动', 'GET', '/team-flow/{project_id}/{run_id}/{node_id}'),
     Action('subscriptions.list', '任务订阅列表', 'GET', '/integrations'),

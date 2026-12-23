@@ -1,0 +1,6 @@
+[Unit]
+Description=DevFlow scheduled offline backup
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/devflow-ops/backup.sh
