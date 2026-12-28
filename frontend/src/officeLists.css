@@ -1,0 +1,21 @@
+.office-list{font-size:14px;line-height:1.55;color:#1d3932;overflow-wrap:anywhere;min-width:0}
+.office-list button,.office-list input,.office-list select{font:inherit;min-width:0;max-width:100%;background:white;border:1px solid #d6e2de;border-radius:7px;color:inherit;padding:7px 10px}
+.office-list button{cursor:pointer;color:#11624f;text-align:start;overflow-wrap:anywhere}
+.office-list button:is(:hover,:focus-visible){background:#eff7f4}
+.office-list .controls,.office-list .line{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.office-list .controls{margin:6px 0 3px}
+.office-list .controls input{flex:1 1 220px}
+.office-list .controls select{flex:1 1 132px;text-overflow:ellipsis}
+.office-list .line{justify-content:space-between}
+.office-list .row{border-top:1px solid #e0e9e6;padding:12px 0}
+.office-list .link{padding:2px 0;background:none;border:0;font-size:13px}
+.office-list .subject{border:0;background:none;padding:2px 0;font-weight:600;flex:1 1 165px}
+.office-list time,.office-list .meta{color:#566d65;font-size:12px;font-variant-numeric:tabular-nums}
+.office-list .state{color:#175f4e;background:#eaf5ef;border-radius:5px;font-size:12px;padding:2px 7px}
+.office-list .blocked{color:#97371b;background:#fff0e8}
+.office-list .quiet{color:#536965;background:#eff3f2}
+.office-list p{margin:4px 0}
+.office-list .chips{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0}
+.office-list .chips button{font-size:13px;padding:5px 10px}
+.office-list .chips button[aria-pressed=true]{color:#fff;background:#166553;border-color:#166553}
+.office-list .chips b{font-variant-numeric:tabular-nums;margin-inline-start:4px}

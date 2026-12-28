@@ -24,7 +24,7 @@ def office_snapshot(
 ) -> dict:
     from task_center.team_flow import build_team_flow
 
-    snapshot = build_team_flow(db, actor, project_id, task_id=task_id)
+    snapshot = build_team_flow(db, actor, project_id, task_id=task_id, include_activity=True)
     if not actor.agent_id and task_id is None:
         from task_center.office_roster import attach_roster
         attach_roster(db, actor, snapshot['desks'], project_id)

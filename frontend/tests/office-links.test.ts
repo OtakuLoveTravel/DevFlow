@@ -174,3 +174,63 @@ it('同步失败清除快照和详情，恢复后以第一份快照为基线',as
  expect(state.events).toEqual([])
  app.unmount()
 })
+
+it('任务弹窗与工位筛选范围一致，未指派不算在发布人名下，脱敏、回放和同步失败都不能下钻',async()=>{
+ const running={...node,status:'in_progress'}
+ const task={...running,role:'execute',blocked:false}
+ const blocked={...task,id:'b',blocked:true}
+ const inbox={...task,id:'i',status:'todo',needs_claim:true,assignee_id:null}
+ const payload={...base,nodes:[running,blocked,inbox],unassigned:[inbox],
+  desks:[{...worker,current:task,parallel:[],waiting:[blocked]},{...manager,current:task}]}
+ const {state,app}=await office(payload,'/office')
+ try{
+  expect(state.work?.open?.size).toBe(3)
+  expect([...state.work.running]).toEqual(['t'])
+  expect([...state.work.blocked]).toEqual(['b'])
+  state.filter='主管'
+  expect([...state.work.open]).toEqual(['t'])
+  state.browse('running')
+  expect(state.browser).toBe('running')
+  state.inspect('m')
+  expect(state.browser).toBe('')
+  expect(state.chosen.id).toBe('m')
+  state.drawer=false
+  state.browse('blocked')
+  state.screen=true
+  state.browse('people')
+  expect(state.browser).toBe('')
+  state.screen=false
+  state.startReplay()
+  state.browse('open')
+  expect(state.browser).toBe('')
+  state.replayId=''
+  state.browse('open')
+  vi.mocked(fetch).mockRejectedValueOnce(new Error('offline'))
+  await state.refresh()
+  expect(state.browser).toBe('')
+ }finally{app.unmount()}
+})
+
+it('工位可以查看 Agent 领取但还未上报的任务，流转保留原工位，撤权清理历史选择',async()=>{
+ const claim={actor_id:'u',at,agent:{key:'012345',client:'codex'}}
+ const payload={...base,nodes:[{...node,last_claim:claim}]}
+ const {state,app}=await office(payload,'/office')
+ try{
+  state.inspect('u')
+  expect(state.agents?.length).toBe(1)
+  expect(state.agents[0].tasks[0].node.number).toBe('TC-1')
+  state.showFlow('t')
+  expect(state.tab).toBe('个人流转')
+  expect(state.flowTask).toBe('t')
+  expect(state.chosen.id).toBe('u')
+  expect(state.focused).toBe('')
+  state.snapshot={...payload,nodes:[]}
+  await nextTick()
+  expect(state.flowTask).toBe('')
+  expect(state.agents).toEqual([])
+  state.drawer=false
+  state.inspect('m')
+  expect(state.tab).toBe('工作队列')
+  expect(state.flowTask).toBe('')
+ }finally{app.unmount()}
+})

@@ -7,10 +7,14 @@ import {leaveLabel,overlapsLeave} from '../leave'
 import {calendarDay} from '../workCalendar'
 import {statusLabel} from '../domain'
 import {useWorkspace} from '../stores/workspace'
-import {type OfficeDesk,officeControlActions,focusRunningSession,historicalDesks,newHandoffs,type OfficeSnapshot,type OfficeHandoff} from '../office'
+import {type OfficeDesk,focusRunningSession,historicalDesks,newHandoffs,type OfficeSnapshot,type OfficeHandoff} from '../office'
 import OfficeDecisions from './OfficeDecisions.vue'
 import {downstreamLabels} from '../officeNext'
 import OfficeDirectory from './OfficeDirectory.vue'
+import {officeActions as actions,workIndex,memberTasks,agentGroups,type OfficeList} from '../officeWork'
+import OfficeBrowser from './OfficeBrowser.vue'
+import OfficeAgents from './OfficeAgents.vue'
+import OfficeFlow from './OfficeFlow.vue'
 import DeskActivity from './DeskActivity.vue'
 import OfficeFloor from './OfficeFloor.vue'
 import {useOfficeEnvironment} from '../officeEnvironment'
@@ -28,6 +32,8 @@ const replayId=ref('')
 const tr=(zh:string,en:string)=>locale.value==='en-US'?en:zh
 const department=ref(''),role=ref('')
 const drawer=ref(false),tab=ref('工作队列')
+const browser=ref<OfficeList|''>(''),flowTask=ref('')
+const projects=computed(()=>store.projectOptions.map(p=>({id:p.id,name:p.name})))
 const filtered=computed(()=>!!(project.value||department.value||role.value||filter.value||mode.value!=='all'))
 const cast=computed(()=>castFor(snapshot.value?.desks??[]))
 const focused=ref(''),lastSync=ref('')
@@ -66,10 +72,15 @@ function showRequested(){
 }
 function inspect(id:string){
  if(screen.value||point.value>=0)return
+ browser.value=''
  tools.value=false
  if(!desks.value.some(d=>d.id===id))clearFilters()
  if(id!==selected.value)focused.value=''
- selected.value=id;tab.value='工作队列';drawer.value=true
+ selected.value=id;flowTask.value='';tab.value='工作队列';drawer.value=true
+}
+function browse(list:OfficeList){
+ if(screen.value||point.value>=0||!snapshot.value)return
+ browser.value=list
 }
 function confirmSearch(e:KeyboardEvent){
  if(e.isComposing)return
@@ -130,13 +141,18 @@ const desks=computed(()=>((focused.value||point.value>=0)&&!screen.value?all.val
   mode.value==='lost'&&items.some(i=>i?.sessions?.some(s=>s.current&&s.state==='unknown'))||
   mode.value==='waiting'&&d.waiting.length>0
 }))
+const inbox=computed(()=>point.value<0&&!department.value&&!role.value&&!filter.value.trim()&&mode.value==='all'?
+ snapshot.value?.unassigned:undefined)
+const work=computed(()=>workIndex(desks.value,inbox.value))
 watch([screen,project],()=>{
+ browser.value=''
  events.value=[]
  clearFilters();tools.value=false;drawer.value=false;missing.value=false;replayId.value=''
 },{flush:'sync'})
-watch(drawer,open=>{if(!open)focused.value=''},{flush:'sync'})
+watch(drawer,open=>{if(!open){focused.value='';flowTask.value=''}},{flush:'sync'})
 watch(requested,()=>{
  if(router.currentRoute.value.path!=='/office')return
+ browser.value=''
  tools.value=false;drawer.value=false;focused.value='';selected.value='';missing.value=false;replayId.value=''
  routePending=requested.value!==undefined
  if(requested.value!==undefined&&project.value){project.value='';return}
@@ -160,8 +176,14 @@ const chosen=computed(()=>{
 })
 const names=computed(()=>new Map<string,string>([['@inbox',t('公共收件位')],...all.value.map(d=>[d.id,d.name] as const)]))
 const recent=computed(()=>snapshot.value?.handoffs.slice().reverse()??[])
-const history=computed(()=>recent.value.filter(e=>e.to_id===chosen.value?.id||e.from_id===chosen.value?.id))
-const actions:Record<string,string>={...officeControlActions,session_signal:'会话上报',claim:'认领',set_owners:'负责人',publish:'分派',reassign:'改派',start:'开始',submit:'提交验收',reject:'退回',accept:'验收通过',return_accepted:'验收后退回',progress:'更新进度',pause:'暂停',resume:'继续',cancel:'终止',dispatch_test:'派发测试工单',record_test:'登记测试',authorize_relay:'授权自动接力',claim_codex_relay:'自动领取',reserve_codex_successor:'申请启动后继会话',revoke_relay:'撤销接力',save_handoff:'保存交接',confirm_handoff_stop:'确认停机',receive_handoff:'接力领取',release:'上线'}
+const related=computed(()=>drawer.value&&!focused.value&&snapshot.value&&chosen.value?memberTasks(snapshot.value,chosen.value):[])
+const agents=computed(()=>chosen.value?agentGroups(chosen.value,related.value):[])
+function showFlow(id:string){
+ if(!related.value.some(n=>n.id===id))return
+ flowTask.value=id
+ tab.value='个人流转'
+}
+watch(related,nodes=>{if(flowTask.value&&!nodes.some(n=>n.id===flowTask.value))flowTask.value=''})
 const handover=computed(()=>event.value?snapshot.value?.handoffs.find(h=>h.step_id===event.value?.id):undefined)
 const rechecks=computed(()=>new Set(snapshot.value?.nodes.filter(n=>n.needs_review).map(n=>n.id)))
 const liveRecheck=computed(()=>point.value<0&&event.value?.node.needs_review===true)
@@ -227,6 +249,7 @@ const sections=computed(()=>[
 ])
 let controller:AbortController|undefined, timer:number|undefined
 function clear(){
+ browser.value=''
  replayId.value=''
  tools.value=false
  drawer.value=false
@@ -310,7 +333,7 @@ onUnmounted(()=>{
    <p v-if="missing&&!screen" role="alert">{{tr('所选任务不可用或不在当前可见范围内。','The selected task is unavailable or outside your access.')}}</p>
    <OfficeFloor :key="String(screen)" :desks="desks" :environment="environment" :cast="cast" :handoffs="events" :authorized="snapshot.handoffs"
     :department="department" :masked="screen" :selected="drawer?chosen?.id:undefined" :history-mode="point>=0"
-    :replay="point>=0?handover:undefined" :inbox-count="point<0?snapshot.unassigned?.length:undefined"
+    :replay="point>=0?handover:undefined" :inbox-count="inbox?.length" :work="work" @browse="browse"
     :accepted-by="!liveRecheck&&event?.action==='accept'?event.actor_id:undefined" @select="inspect">
     <button v-if="screen" class="lens" type="button" :aria-label="t('退出大屏')" :title="t('退出大屏')" @click="screen=false">
      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5L19 19M5 19L19 5"/></svg>
@@ -342,6 +365,10 @@ onUnmounted(()=>{
      </nav>
     </div>
    <template v-if="!screen&&point<0">
+    <el-dialog v-if="browser" :model-value="true" @update:model-value="browser=''" width="min(760px,96vw)" align-center
+     :title="browser==='people'?t('员工列表'):tr('任务查询','Find tasks')">
+     <OfficeBrowser :scoped="!!(department||role||filter.trim()||mode!=='all')" :initial="browser" :snapshot="snapshot" :desks="desks" :projects="projects" :work="work" @select="inspect" @open="open"/>
+    </el-dialog>
     <el-drawer v-if="tools" v-model="tools" size="min(580px,96vw)" :title="tr('查找与记录','Find and review')">
      <div class="lookup">
       <header class="filters">
@@ -396,7 +423,7 @@ onUnmounted(()=>{
       <OfficeInbox v-if="store.user" :desk="mine" @open="open"/>
       <details v-for="key in ['员工列表','岗位实例','项目泳道']" :key="key">
        <summary>{{t(key)}}</summary>
-       <OfficeDirectory :snapshot="snapshot" :desks="desks" :projects="store.projectOptions.map(p=>({id:p.id,name:p.name}))"
+       <OfficeDirectory :snapshot="snapshot" :desks="desks" :projects="projects"
         :lanes="key==='项目泳道'" :positions="key==='岗位实例'" @select="inspect" @open="open"/>
       </details>
       <details><summary>{{t('查看流程模板与预演')}}</summary><OfficeTemplates/></details>
@@ -410,30 +437,34 @@ onUnmounted(()=>{
       <small>{{t('同步于 {time}',{time:clock(snapshot.as_of)})}}</small>
      </div>
     </el-drawer>
-    <el-drawer v-if="chosen&&drawer" v-model="drawer" size="min(620px,96vw)" :title="store.assignmentLabel(chosen)">
+    <el-drawer v-if="chosen&&drawer" v-model="drawer" size="min(660px,96vw)" :title="store.assignmentLabel(chosen)">
      <header class="tabs">
-      <button v-for="key in focused?['步骤回放','会话与尝试','交付版本']:['工作队列','步骤回放','会话与尝试','交付版本','交接记录']" :key="key" :aria-pressed="tab===key" @click="tab=key">{{t(key)}}</button>
+      <button v-for="key in focused?['步骤回放','任务流转','会话与尝试','交付版本']:['工作队列','Agent 任务','个人流转','步骤回放','会话与尝试','交付版本']" :key="key" :aria-pressed="tab===key" @click="tab=key">{{t(key)}}</button>
      </header>
      <template v-if="tab==='工作队列'">
+      <div v-if="agents.length" class="picks">
+       <button @click="tab='Agent 任务'">{{tr('参与执行的 Agent','Participating agents')}} · {{agents.length}} →</button>
+       <small>{{agents.slice(0,3).map(g=>g.name).join(' / ')}}{{agents.length>3?' …':''}}</small>
+      </div>
       <p class="empty" v-if="!sections.some(g=>g.items.length)">{{t('无可见在办')}}</p>
       <section v-for="group in sections.filter(g=>g.items.length)" :key="group.label">
        <h4>{{group.label}} ({{group.items.length}})</h4>
-       <button class="item" v-for="item in group.items" :key="item.id" @click="open(item.id)">
+       <div class="queue-row" v-for="item in group.items" :key="item.id">
+        <button class="item" @click="open(item.id)">
         <span>{{item.number}} · {{item.title}}</span>
         <small>{{rechecks.has(item.id)?tr('交付待复核','Recheck delivery'):item.transfer?t(item.transfer==='ready'?'已停机，等待接力':'交接冻结，等待停机'):item.needs_claim?t('待认领'):item.blocked?t('阻塞'):item.role==='review'?t('待验收'):statusLabel(item.status)}}
          <span v-if="item.execution && executionLabels[item.execution.state]"> · {{t(executionLabels[item.execution.state])}}</span>
          · {{clock(item.updated_at)}}
         </small>
-       </button>
+        </button>
+        <button class="flow-link" @click="showFlow(item.id)">{{tr('查看流转','View timeline')}} →</button>
+       </div>
       </section>
      </template>
-     <template v-else-if="tab==='交接记录'">
-      <p v-if="!history.length">{{t('暂无可见交接记录')}}</p>
-      <button class="item" v-for="h in history" :key="h.id" @click="openRecord(h)">
-       {{h.number}} {{t(actions[h.kind??'submit']??h.kind??'')}} {{h.version?'v'+h.version:''}} · {{names.get(h.from_id)}} → {{h.recorded===false?t('历史接收人未知'):names.get(h.to_id)}} · {{clock(h.at)}}
-      </button>
-     </template>
-     <DeskActivity v-else :snapshot="snapshot" :desk="chosen" :initial="focused" :linked="!!focused" :tab="tab" @open="open"/>
+     <OfficeAgents v-else-if="tab==='Agent 任务'" :groups="agents" @open="open" @flow="showFlow"/>
+     <OfficeFlow v-else-if="tab==='个人流转'" :snapshot="snapshot" :nodes="related" :member-id="chosen.id" :initial="flowTask" @select="flowTask=$event" @open="open"/>
+     <OfficeFlow v-else-if="tab==='任务流转'&&linkedNode" :snapshot="snapshot" :nodes="[linkedNode]" single @open="open"/>
+     <DeskActivity v-else :snapshot="snapshot" :desk="chosen" :initial="focused||flowTask" :linked="!!focused" :tab="tab" @select="flowTask=$event" @open="open"/>
     </el-drawer>
    </template>
   </template>
@@ -475,7 +506,12 @@ header.tabs{gap:4px;border-bottom:1px solid #dfe7e4;padding-bottom:8px}
 details{border-top:1px solid #dfe7e4;padding:10px 0 0}
 h4{margin:16px 0 4px;font-size:13px;color:#667772}
 .item,details>button{font:inherit;text-align:left;justify-content:space-between;border:0;background:none;padding:8px 0;width:100%;color:#166553;overflow-wrap:anywhere}
-.item+.item{border-top:1px solid #dfe7e4}
+.picks,.queue-row{display:flex;align-items:center;gap:8px}
+.picks{background:#f1f7f5;padding:10px 12px;margin-top:12px;border-radius:7px;flex-wrap:wrap}
+.picks button,.flow-link{border:0;color:#166553;background:none;font-size:13px;padding:5px 0;flex:none}
+.picks small{overflow-wrap:anywhere}
+.queue-row .item{display:grid;gap:3px}
+.item+.item,.queue-row+.queue-row{border-top:1px solid #dfe7e4}
 .item span{min-width:0}
 .recent{min-width:0}
 summary{font-weight:600}details[open] summary{margin-bottom:8px}

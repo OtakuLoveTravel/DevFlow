@@ -79,13 +79,13 @@ it('可并行交接，无抢占和同人分身',()=>{
  expect(q.takeFree([])).toEqual([trips[2]])
 })
 
-it('默认同一场景绘制全部可见账号，只有工位可点击，不再提供布局与外观操作区',async()=>{
+it('默认同一场景绘制全部可见账号，工位和汇总均可点击，不再提供布局与外观操作区',async()=>{
  const desks=Array.from({length:6},(_,i)=>({...idle,id:String(i)}))
  const html=await renderToString(createSSRApp(OfficeFloor,{desks,masked:false,department:'',selected:'0',handoffs:[]}))
  expect(html.match(/class="plan"/g)).toHaveLength(1)
  expect(html.match(/<button[^>]+\bof-seat\b/g)).toHaveLength(6)
  expect(html.match(/class="workstation"/g)).toHaveLength(6)
- expect(html.match(/<button/g)).toHaveLength(6)
+ expect(html.match(/aria-haspopup="dialog"/g)).toHaveLength(5)
  expect(html).not.toMatch(/布局与外观|查看动画与回放|<select|<details|适应全图|空位/)
 })
 
@@ -182,14 +182,20 @@ it('缺少工具时工位提示不显示占位符或多余分隔，保留工牌�
  expect(human).toContain('等待 0 · Web')
 })
 
-it('工作汇总按工位计数，排队任务去重，单个工位显示自己的任务数',async()=>{
- const desks=[{...idle,waiting:[{...task,role:'review' as const},{...task,role:'review' as const,id:'t2'}],queue:[task]}, {...other,queue:[task]}]
+it('工作汇总按任务去重，零值可见，送验保留在明细',async()=>{
+ const review={...task,id:'review',status:'pending_review',role:'review' as const}
+ const desks=[{...idle,waiting:[review,{...review,id:'t2'}],queue:[task]}, {...other,queue:[task]}]
  const render=()=>renderToString(createSSRApp(OfficeFloor,{department:'',masked:false,desks,selected:idle.id,handoffs:[]}))
  const previous=locale.value
  try{
   locale.value='zh-CN'
   const zh=await render()
-  expect(zh).toMatch(/待验收 <b[^>]*>1<\/b>/)
+  const header=zh.slice(0,zh.indexOf('class="viewport"'))
+  expect(header).not.toContain('待验收')
+  expect(header).toMatch(/在办任务 <b[^>]*>3<\/b>/)
+  expect(header).toMatch(/进行中 <b[^>]*>0<\/b>/)
+  expect(header).toMatch(/阻塞 <b[^>]*>0<\/b>/)
+  expect(header.match(/<button /g)).toHaveLength(5)
   expect(zh).toMatch(/排队任务 <b[^>]*>1<\/b>/)
   expect(zh).toContain('等待 2')
   expect(zh).toContain('排队 1')
@@ -199,4 +205,22 @@ it('工作汇总按工位计数，排队任务去重，单个工位显示自己�
   expect(en).toContain('Waiting 2')
   expect(en).toContain('Queued 1')
  }finally{locale.value=previous}
+})
+
+it('并行和阻塞按任务显示，验收不覆盖进行中的工牌，脱敏和回放关闭下钻',async()=>{
+ const review={...task,id:'v',status:'pending_review',role:'review' as const}
+ const blocked={...task,id:'b',blocked:true}
+ const desks=[{...idle,current:task,parallel:[{...task,id:'p'}],waiting:[review,blocked]},
+  {...other,current:task,waiting:[blocked]}]
+ const render=(masked=false,historyMode=false)=>renderToString(createSSRApp(OfficeFloor,{department:'',desks,masked,historyMode}))
+ const html=await render()
+ expect(html).toMatch(/进行中 <b[^>]*>2<\/b>/)
+ expect(html).toMatch(/阻塞 <b[^>]*>1<\/b>/)
+ expect(html).toMatch(/<small[^>]*>进行中 2 · 阻塞 1<\/small>/)
+ const busy=await renderToString(createSSRApp(OfficeFloor,{department:'',masked:false,desks:[{...idle,current:task,waiting:[review]}]}))
+ expect(busy).toMatch(/<button[^>]*class="[^"]*\btyping\b[^"]*"[^>]*data-id="a"/)
+ expect(busy).not.toMatch(/<small[^>]*>待验收/)
+ for(const output of [await render(true),await render(false,true)]){
+  expect(output.slice(0,output.indexOf('class="viewport"'))).not.toContain('<button')
+ }
 })

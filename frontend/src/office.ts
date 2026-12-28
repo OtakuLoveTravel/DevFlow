@@ -38,12 +38,15 @@ export interface OfficeHandoff {
  number:string
  at:string
 }
+export interface OfficeAgent {key:string;client?:string}
 export interface OfficeSession {
+ actor_id?:string;agent?:OfficeAgent
  client?:string; device_last_seen_at?:string
  session_alias:string; attempt_id:string; step_id:string; state:string; current:boolean
  occurred_at:string; received_at:string; summary:string
 }
 export interface OfficeNode {
+ last_claim?:{actor_id:string;at:string;agent:OfficeAgent}
  can_coordinate?:boolean
  transfer?:'frozen'|'ready'|null
  project_id?:string
@@ -54,7 +57,11 @@ export interface OfficeNode {
  sessions:OfficeSession[]; next_actions:string[]
  next_steps?:{task_id:string;state:string;owner_id:string|null}[]
  received?:string[];missing?:string[];needs_review?:boolean
- steps:{delivery_version?:number;after?:OfficeState;signal?:Omit<OfficeSession,"current">;id:string;action:string;actor_id:string;at:string;source:string}[]
+ steps:{
+  id:string;action:string;actor_id:string;at:string;source:string
+  agent?:OfficeAgent;previous_agent?:OfficeAgent;previous_assignee_id?:string;receiver_id?:string
+  delivery_version?:number;after?:OfficeState;signal?:Omit<OfficeSession,"current">
+ }[]
  deliveries:{id:string;version:number;from_id:string;at:string;recorded:boolean;decisions?:{actor_id:string;action:string;at:string}[]}[]
 }
 export interface OfficeSnapshot {

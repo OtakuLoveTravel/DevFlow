@@ -1,6 +1,7 @@
 """虚拟办公室只读快照。工位和送验记录仅从已授权的任务集合展开。"""
 from collections import defaultdict
 from datetime import UTC, datetime
+from hashlib import sha256
 
 from sqlalchemy import select
 
@@ -16,6 +17,7 @@ _CONTROL_ACTIONS = ('execution_remind','execution_materials','execution_stop','e
                     'execution_stopped','execution_retry','flow_retry','flow_reset','flow_return',
                     'recover','abort_handoff')
 _PRIORITY = {'urgent': 0, 'high': 1, 'normal': 2, 'low': 3}
+_CLIENTS = ('codex','cursor','claude','codebuddy','codebuddy-ide')
 
 
 def _work_order(task):
@@ -36,8 +38,9 @@ def _public_roles(value):
             'due_date','created_at','paused_review','executors','reviewers') if key in value}
 
 
-def _history(db, tasks):
+def _history(db, tasks, web_activity):
     steps = defaultdict(list)
+    agent_steps = []
     recipients = {}
     submission_ids = {}
     delivery_steps = defaultdict(list)
@@ -56,6 +59,13 @@ def _history(db, tasks):
                                        source='agent' if (relay and row.action not in _RELAY_DECISIONS)
                                        or details.get('agent_id') or details.get('source') == 'executor' else 'member',
                                        at=_timestamp(row.created_at)))
+        if web_activity and row.action == 'reassign':
+            # 改派操作人可能是主管。两端只读当次事件，不用当前任务分工反推。
+            for field, key in [('old_assignee_id', 'previous_assignee_id'), ('receiver_id', 'receiver_id')]:
+                if isinstance(details.get(field), str):
+                    steps[row.task_id][-1][key] = details[field]
+        if web_activity and isinstance(details.get('agent_id'), str):
+            agent_steps.append((steps[row.task_id][-1], row.actor_id, details['agent_id']))
         if row.action in ('submit','accept','reject','return_accepted') and details.get('delivery_id'):
             # 只关联同一授权任务的未归档版本，不复制交付正文或退回意见。
             key = (row.task_id, details['delivery_id'])
@@ -101,7 +111,91 @@ def _history(db, tasks):
         version = version_index.get(delivery_routes.get(route.get('step_id')))
         if version is not None:
             route['version'] = version
-    return sorted(events, key=lambda e:e["at"]), steps, versions
+    return sorted(events, key=lambda e:e["at"]), steps, versions, agent_steps
+
+
+def _office_agents(db, viewer_id, tasks, references):
+    """仅关联可见任务上的操作。领取时间不能证明仍持有执行权或会话在线。"""
+    from task_center.devices import Device
+    from task_center.entrypoints.mcp.models import AgentCredential, TaskLease
+
+    claims = {}
+    for task_id, owner, key, created in db.execute(select(
+        TaskLease.task_id, TaskLease.assignee_id, TaskLease.credential_id, TaskLease.created_at
+    ).where(TaskLease.task_id.in_(tasks))):
+        claims[task_id] = dict(actor_id=owner, at=_timestamp(created))
+        references.append((claims[task_id], owner, key))
+    if not references:
+        return {}
+    # 同一成员可以有多个同类连接。别名对当前查看者稳定，不返回凭证、设备名或租约编号。
+    labels = {}
+    accounts = (select(AgentCredential.id, AgentCredential.user_id, Device.client)
+                .outerjoin(Device, Device.credential_id == AgentCredential.id)
+                .where(AgentCredential.id.in_({key for _, _, key in references})))
+    for credential, owner, client in db.execute(accounts):
+        alias = sha256(f'office:{viewer_id}:{owner}:{credential}'.encode()).hexdigest()[:16]
+        labels[owner, credential] = dict(key=alias)
+        if client in _CLIENTS:
+            labels[owner, credential]['client'] = client
+    for target, owner, key in references:
+        if (owner, key) in labels:
+            target.update(actor_id=owner, agent=labels[owner, key])
+    return {key: claim for key, claim in claims.items() if 'agent' in claim}
+
+
+def _handoff_agents(db, steps, sessions, claims):
+    """同一任务同一时间只能有一次在途交接。缺失、乱序或中断时不推测接手方。"""
+    from task_center.entrypoints.mcp.models import TaskLease
+    from task_center.execution_records import Handoff
+    from task_center.handoff import attempt
+
+    ids = [key for key, group in steps.items() if any(s['action'] == 'save_handoff' for s in group)]
+    if not ids:
+        return
+    saved = defaultdict(list)
+    records = (select(Handoff.task_id, Handoff.user_id, Handoff.lease_id.label('id'),
+                      Handoff.state, Handoff.created_at, TaskLease.task_id.label('source_task'))
+               .outerjoin(TaskLease, TaskLease.id == Handoff.lease_id)
+               .where(Handoff.task_id.in_(ids)).order_by(Handoff.created_at, Handoff.id))
+    for row in db.execute(records):
+        saved[row.task_id].append(row)
+    for key, records in saved.items():
+        attempts = {(s['actor_id'], s['attempt_id']): s['agent']
+                    for s in sessions.get(key, []) if 'agent' in s}
+        claim = claims.get(key)
+        events = steps[key]
+        if len(records) != sum(s['action'] == 'save_handoff' for s in events):
+            continue
+        queue = iter(records)
+        current = None
+        for step in events:
+            action = step['action']
+            if action == 'save_handoff':
+                current = next(queue)
+                if current.user_id != step['actor_id'] or _timestamp(current.created_at) > step['at']:
+                    current = None
+            if action == 'abort_handoff':
+                current = None
+            if not current or current.user_id != step['actor_id']:
+                continue
+            if action not in ('save_handoff', 'confirm_handoff_stop', 'receive_handoff'):
+                continue
+            previous = attempts.get((current.user_id, attempt(current)))
+            # 接手前即使没有会话上报，原租约仍能直接证明停机端的身份。
+            if current.source_task == key and claim and claim['actor_id'] == current.user_id:
+                previous = claim['agent']
+            if action != 'receive_handoff':
+                if previous:
+                    step['agent'] = previous
+                continue
+            if current.state == 'received':
+                if previous:
+                    step['previous_agent'] = previous
+                # 接收事务先消费交接并创建租约，再记接收事件。后续重新领取的租约不能代入。
+                if (claim and claim['actor_id'] == current.user_id
+                        and _timestamp(current.created_at) < claim['at'] <= step['at']):
+                    step['agent'] = claim['agent']
+            current = None
 
 
 def _session_steps(db, sessions, steps):
@@ -111,7 +205,7 @@ def _session_steps(db, sessions, steps):
 
     if not sessions:
         return
-    allowed = {(key, s['attempt_id'], s['session_alias']): s.get('client')
+    allowed = {(key, s['attempt_id'], s['session_alias']): s
                for key, group in sessions.items() for s in group}
     window = dict(partition_by=(E.task_id, E.attempt_id, E.session_alias), order_by=E.cursor)
     changed = select(E.cursor, *[
@@ -131,9 +225,11 @@ def _session_steps(db, sessions, steps):
         steps[row.task_id].append(dict(
             id='signal-' + str(row.cursor), action='session_signal', source='agent',
             actor_id=row.user_id, at=_timestamp(row.received_at),
-            signal=dict(client=allowed[key], step_id=row.step_id, session_alias=row.session_alias,
+            signal=dict(client=allowed[key].get('client'), step_id=row.step_id, session_alias=row.session_alias,
                         attempt_id=row.attempt_id, state=row.kind, summary=row.summary,
                         received_at=row.received_at, occurred_at=row.occurred_at)))
+        if allowed[key].get('actor_id') == row.user_id and 'agent' in allowed[key]:
+            steps[row.task_id][-1]['agent'] = allowed[key]['agent']
     for key in touched:
         state = None
         steps[key].sort(key=lambda s: (s['at'], s['id']))
@@ -144,7 +240,7 @@ def _session_steps(db, sessions, steps):
                 state = step.get('after')
 
 
-def _bindings(db, tasks, sessions):
+def _bindings(db, tasks, sessions, agent_steps):
     from task_center.execution_records import StepEvent, FlowNode, FlowRun
     from task_center.devices import Device
     from task_center.orchestration import dependency_states
@@ -171,17 +267,19 @@ def _bindings(db, tasks, sessions):
     indexed = {s['cursor']:s for group in sessions.values() for s in group}
     owners = {}
     if indexed:
-        devices = (select(StepEvent.cursor, StepEvent.user_id, Device.client, Device.last_seen_at)
+        devices = (select(StepEvent.cursor, StepEvent.user_id, StepEvent.credential_id, Device.client, Device.last_seen_at)
                    .outerjoin(Device, Device.credential_id == StepEvent.credential_id)
                    .where(StepEvent.cursor.in_(indexed)))
-        for cursor, owner, client, heartbeat in db.execute(devices):
+        for cursor, owner, credential, client, heartbeat in db.execute(devices):
             owners[cursor] = owner
-            if client in ('codex','cursor','claude','codebuddy','codebuddy-ide'):
+            agent_steps.append((indexed[cursor], owner, credential))
+            if client in _CLIENTS:
                 indexed[cursor].update(client=client, device_last_seen_at=heartbeat)
     return positions, owners
 
 
-def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=None, task_types: list[str] | None = None):
+def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=None,
+                    task_types: list[str] | None = None, include_activity: bool = False):
     connection = db.connection()
     if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
         connection.exec_driver_sql('BEGIN')
@@ -200,10 +298,15 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
         if task_id not in tasks:
             raise AppError('NOT_FOUND', '任务不存在或无权查看', 404)
         tasks = {task_id:tasks[task_id]}
-    events, steps, versions = _history(db, tasks)
+    web_activity = include_activity and not actor.agent_id and not actor.delegated_by
+    events, steps, versions, agent_steps = _history(db, tasks, web_activity)
     from task_center.execution_status import public_session_status
     sessions = public_session_status(db, tasks, actor)
-    bindings, session_owners = _bindings(db, tasks, sessions)
+    bindings, session_owners = _bindings(db, tasks, sessions, agent_steps)
+    claims = {}
+    if web_activity:
+        claims = _office_agents(db, actor.id, tasks, agent_steps)
+        _handoff_agents(db, steps, sessions, claims)
     _session_steps(db, sessions, steps)
     cursor = None
     if project_id is not None:
@@ -279,6 +382,8 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
         signal_unknown = status == 'in_progress' and any(
             s['current'] and s['state'] == 'unknown' for s in node['sessions'])
         if not actor.agent_id:
+            if key in claims:
+                node['last_claim'] = claims[key]
             permitted = set(task.get('allowed_actions', []))
             node['can_coordinate'] = bool(permitted.intersection({'reassign','resume','pause','return_accepted'}))
         if node['needs_review'] or (active and (blocked or needs_claim or signal_unknown or status == 'pending_review' or key in transfers)):

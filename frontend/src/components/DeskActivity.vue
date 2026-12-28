@@ -3,16 +3,14 @@ import {computed,ref,watch} from 'vue'
 import {locale,t} from '../i18n'
 import {statusLabel} from '../domain'
 import {stepName} from '../execution05'
-import {officeControlActions,type OfficeDesk,type OfficeSnapshot,type OfficeSession,type OfficeNode} from '../office'
+import type {OfficeDesk,OfficeSnapshot,OfficeSession,OfficeNode} from '../office'
+import {clientName,memberTasks,officeActions,signalLabels,agentName} from '../officeWork'
 const props=defineProps<{snapshot:OfficeSnapshot,desk:OfficeDesk,initial?:string,tab?:string,linked?:boolean}>()
-defineEmits<{open:[id:string,delivery?:string]}>()
+defineEmits<{open:[id:string,delivery?:string];select:[id:string]}>()
 const names=computed(()=>new Map(props.snapshot.desks.map(d=>[d.id,d.name])))
 const tasks=computed(()=>{
  if(props.linked)return props.snapshot.nodes.filter(n=>n.id===props.initial)
- const d=props.desk
- const ids=new Set([d.current,...d.parallel??[],...d.queue,...d.waiting].map(t=>t?.id))
- return props.snapshot.nodes.filter(n=>ids.has(n.id)||n.assignee_id===d.id||n.acceptor_id===d.id||
-  n.deliveries.some(v=>v.from_id===d.id)||n.steps.some(s=>s.actor_id===d.id))
+ return memberTasks(props.snapshot,props.desk)
 })
 const index=ref(props.initial??''), point=ref('')
 watch([()=>props.desk.id,()=>props.initial],()=>{index.value=props.initial??'';point.value=''})
@@ -44,12 +42,11 @@ const sequence=computed(()=>{
 })
 const count=computed(()=>new Set(node.value?.sessions.map(sessionKey)).size)
 const sessionName=(s:Signal)=>tr('会话 ','Session ')+sequence.value.get(sessionKey(s))
-const client=(c?:string)=>({codex:'Codex',cursor:'Cursor',codebuddy:'CodeBuddy',claude:'Claude'} as Record<string,string>)[c??'']||c
 const sessions=computed(()=>[...node.value?.sessions??[]].sort((a,b)=>sequence.value.get(sessionKey(a))!-sequence.value.get(sessionKey(b))!))
 const stepTitle=(s:OfficeNode['steps'][number])=>s.signal?[sessionName(s.signal),stepName(s.signal.step_id),t(labels[s.signal.state]??s.signal.state)].join(' · '):
  [t(labels[s.action]??s.action),s.delivery_version?'v'+s.delivery_version:''].filter(Boolean).join(' · ')
 const fmt=(date:string)=>new Date(date).toLocaleString(locale.value,{timeZone:'Asia/Shanghai'})
-const labels:Record<string,string>={...officeControlActions,claim:'认领',set_owners:'负责人',session_signal:'会话上报',start:'开始',submit:'提交验收',reject:'退回',return_accepted:'验收后退回',publish:'分派',reassign:'改派',accept:'验收通过',progress:'更新进度',pause:'暂停',resume:'继续',authorize_relay:'授权自动接力',claim_codex_relay:'自动领取',reserve_codex_successor:'申请启动后继会话',revoke_relay:'撤销接力',save_handoff:'保存交接',confirm_handoff_stop:'确认停机',receive_handoff:'接力领取',release:'上线',dispatch_test:'派发测试工单',record_test:'登记测试',cancel:'终止',running:'运行中',waiting:'等待中',unknown:'信号未知',stopping:'停止中',stopped:'已停止',succeeded:'成功',failed:'失败',starting:'启动中'}
+const labels={...officeActions,...signalLabels}
 function jump(i:number){if(steps.value[i])point.value=steps.value[i].id}
 </script>
 <template>
@@ -57,7 +54,7 @@ function jump(i:number){if(steps.value[i])point.value=steps.value[i].id}
   <header>
    <strong v-if="!tab">{{ desk.name }} · {{ t('工作轨迹') }}</strong>
    <strong v-if="linked">{{node.number}} · {{node.title}}</strong>
-   <select v-else :value="node.id" :aria-label="t('选择任务')" @change="index=($event.target as HTMLSelectElement).value;point=''">
+   <select v-else :value="node.id" :aria-label="t('选择任务')" @change="index=($event.target as HTMLSelectElement).value;point='';$emit('select',index)">
     <option v-for="n in tasks" :key="n.id" :value="n.id">{{ n.number }} · {{ n.title }}</option>
    </select>
    <button @click="$emit('open',node.id)">{{ t('查看任务') }}</button>
@@ -70,7 +67,7 @@ function jump(i:number){if(steps.value[i])point.value=steps.value[i].id}
   <h4>{{ t('会话与尝试') }} · {{count}}</h4>
   <small v-if="!node.sessions.length">{{t('无会话上报，仅展示任务状态')}}</small>
   <article v-for="s in sessions" :key="sessionKey(s)+s.step_id">
-   <div class="session"><b>{{[sessionName(s),client(s.client),stepName(s.step_id)].filter(Boolean).join(' · ')}}</b><span>{{s.current?t('本次'):t('历史')}} · {{t(labels[s.state]??s.state)}}</span></div>
+   <div class="session"><b>{{[sessionName(s),s.agent?agentName(s.agent):s.client?clientName(s.client):'',stepName(s.step_id)].filter(Boolean).join(' · ')}}</b><span>{{s.current?t('本次'):t('历史')}} · {{t(labels[s.state]??s.state)}}</span></div>
    <p v-if="s.summary">{{s.summary}}</p>
    <small>{{t('上报时间')}} {{fmt(s.occurred_at)}}</small>
    <details>
