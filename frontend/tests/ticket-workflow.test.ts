@@ -39,6 +39,10 @@ describe('任务详情的下一步与逐版验收',()=>{
  it('送验后先查看本版结果，审批仍需单独操作',()=>{
   expect(taskNextStep({...running,status:'pending_review',acceptor_id:'a',allowed_actions:['accept','reject']},{version:3})).toMatchObject({action:'deliveries',responsible:'a'})
  })
+ it('待其他人验收时只让执行人查看，不提示他验收',()=>{
+  const step=taskNextStep({...running,status:'pending_review',acceptor_id:'a',allowed_actions:[]},{version:3})
+  expect(step).toMatchObject({action:'deliveries',responsible:'a',label:'已送验，等待验收'})
+ })
  it('只读者不能执行状态操作，已完成时不再提示退回',()=>{
   expect(taskNextStep({...running,allowed_actions:[]},returned).action).toBe('')
   expect(taskNextStep({...running,status:'accepted',allowed_actions:[]},returned).reason).toBe('')

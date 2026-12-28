@@ -9,6 +9,21 @@ import WorkBrief from '../src/components/WorkBrief04.vue'
 vi.mock('../src/api/client',()=>({api:vi.fn()}))
 afterEach(()=>{locale.value='zh-CN';vi.resetAllMocks()})
 
+it.each(['zh-CN','en-US'] as const)('补录在实际完成的周期显示，不冒充验收 %s',async lang=>{
+ locale.value=lang
+ const item={task_id:'1',title:'逐列核对清单',number:'DF-1',status:'accepted',progress:100,
+   recorded_by_self:true,completed_at:'2026-12-20',recorded_at:'2026-12-21T06:00:00Z',
+   accepted_at:'',risk:'',next_step:'done',evidence:[],missing:false}
+ const app=createSSRApp(WorkBrief,{archived:false,brief:{start:'2026-12-20',end_exclusive:'2026-12-21',
+   team:false,cadence:'day',standup:{recorded:['DF-1']},items:[item]}})
+ app.component('RouterLink',defineComponent({setup(_, {slots}){return ()=>h('a',slots.default?.())}}))
+ const html=await renderToString(app)
+ expect(html).toContain(lang==='zh-CN'?'当天完成':'Completed that day')
+ expect(html).toContain(lang==='zh-CN'?'本人补录':'Self-recorded')
+ expect(html).toContain('2026-12-21')
+ expect(html).not.toMatch(/已验收|验收通过|Accepted/)
+})
+
 it.each(['zh-CN','en-US'] as const)('手填记录只需凭证，提交仍需哈希 %s', async lang=>{
  locale.value=lang
  const mock=vi.mocked(api).mockResolvedValue({})

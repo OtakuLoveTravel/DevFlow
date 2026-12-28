@@ -14,7 +14,7 @@ from task_center.core.errors import AppError
 from task_center.core.security import get_principal
 from task_center.models import AuditEvent, FieldTemplate, TaskEvent, User
 from task_center.services import TaskService
-from task_center.today_plan import Preferences, capture_work, get_today_plan, notes, once, owned_note, today
+from task_center.today_plan import Preferences, capture_work, delivery_turn, get_today_plan, notes, once, owned_note, today
 
 router = APIRouter(prefix='/api/v1/today', tags=['今日计划'])
 Id = Annotated[str,StringConstraints(strip_whitespace=True,min_length=1,max_length=128)]
@@ -49,6 +49,7 @@ class PlanEdit(Update):
     day: date
     focus: list[Id] | None = Field(default=None,max_length=3)
     task_id: Id | None = None
+    task_version: int | None = Field(default=None,strict=True,ge=1)
     defer_until: date | None = None
     purpose: Literal['personal','development','delivery','ai','projects','skip'] | None = None
 
@@ -137,12 +138,17 @@ def preferences(data:PlanEdit,actor=Depends(get_principal),db=Depends(get_db)):
                     raise AppError('VALIDATION_ERROR','请选择当前计划中的不同项目',422)
                 pref.days = {**pref.days,data.day.isoformat():data.focus}
             if data.task_id:
-                if data.task_id not in {x['id'] for x in items+current['later'] if 'number' in x}:
+                task = next((x for x in items+current['later'] if 'number' in x and x['id']==data.task_id), None)
+                if task is None:
                     raise AppError('NOT_FOUND','任务不可用',404)
+                if data.task_version is not None and data.task_version != task['version']:
+                    raise AppError('VERSION_CONFLICT','任务已变更，请刷新后再操作',409)
                 updates = dict(pref.overrides.get(data.task_id,{}))
                 for k,v in data.model_dump(mode='json',exclude_unset=True).items():
                     if k in ('waiting','remind_at','defer_until'):
-                        updates['day' if k=='defer_until' else k] = v or ''
+                        key = 'day' if k=='defer_until' else k
+                        updates[key] = v or ''
+                        updates['_'+key+'_turn'] = delivery_turn(task)
                 pref.overrides = {**pref.overrides,data.task_id:updates}
         pref.version += 1
         return {'version':pref.version}

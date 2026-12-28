@@ -3,15 +3,22 @@ import { t as tr,locale } from '../i18n'
 
 import {sortedTableRows,type SortChange,type TableOrder} from '../composables/tableSort'
 import {changeTaskRecycle} from '../composables/taskRecycle'
-import {riskOrder} from '../workbench'
+import {riskOrder,blocked,reviews,personalGroup,nextPersonalItem,waitReason,claimChangeNotice,canPrepareDelivery} from '../workbench'
+import {newRequestId} from '../browserCrypto'
 import {today,businessDate,completionDate,weekStartDate} from '../domain'
 import {calendarDay} from '../workCalendar'
 import {shiftDay} from '../personal'
-import {Filter} from '@element-plus/icons-vue'
+import {reviewTarget} from '../planList'
+import {useTaskMenu} from '../composables/useTaskMenu'
+import {useNarrowScreen} from '../composables/useNarrowScreen'
+import ProjectScopeFields from './ProjectScopeFields.vue'
+import {Filter,MoreFilled,Close,ArrowDown} from '@element-plus/icons-vue'
 const expandActions=ref(false),allColumns=ref(false),showFilters=ref(false)
 
 import {computed,nextTick,onMounted,ref,watch} from 'vue';import {useRoute,useRouter} from 'vue-router';import {ElMessage,ElMessageBox} from 'element-plus';import {Search,Download,Plus,Refresh} from '@element-plus/icons-vue';import {api,query,download} from '../api/client';import {useWorkspace} from '../stores/workspace';import {editableTaskPatch,sortTasks,type Row,types,statuses,statusLabel,nameOf,isOverdue,canCreateTasks,fmtDate} from '../domain';import StatusBadge from './StatusBadge.vue';import TaskForm from './TaskForm.vue';import TaskDetail from './TaskDetail.vue'
 import TestTicketButton from './TestTicketButton.vue'
+import PersonalTaskEntry from './PersonalTaskEntry.vue'
+import {personalSetup} from '../personal'
 import TaskSecondaryActions from './TaskSecondaryActions.vue'
 import PriorityBadge from './PriorityBadge.vue'
 import {uploadDraftAttachments,exceedsAttachmentLimit,type PendingAttachment} from '../composables/useDraftAttachments'
@@ -21,6 +28,21 @@ const props=defineProps<{mine?:boolean;createKey:number}>(),store=useWorkspace()
 const emit=defineEmits<{createHandled:[]}>()
 const recycleOpen=ref(false),recycled=ref<Row[]>([]),recycleLoading=ref(false),recycleSelection=ref<Row[]>([]),batchBusy=ref(false)
 const {keyword:recycleKeyword,filteredRows:filteredRecycled,page:recyclePage,pageSize:recycleSize,pagedRows:recycleRows,tableSort:recycleSort,onSortChange:sortRecycled}=useKeywordPagination(recycled,row=>[row.number,row.title,nameOf(store.projects,row.project_id),nameOf(store.users,row.assignee_id)])
+const narrow=useNarrowScreen()
+const shortEnglish=computed(()=>narrow.value&&locale.value==='en-US')
+const compactLabels:Record<string,string>={
+ ready:'Ready',review:'Review',claimable:'Claim',execution:'Mine',in_progress:'Active',ai_unconfirmed:'Delegate'
+}
+const {menu:listMenu,visibility:toggleListMenu}=useTaskMenu()
+const {menu:filterMenu,visibility:toggleFilterMenu}=useTaskMenu()
+const scopeSummary=computed(()=>[
+ store.projectId&&store.projectOptions.find(p=>p.id===store.projectId)?.name,
+ store.customerId&&store.customerOptions.find(c=>c.id===store.customerId)?.name,
+].filter(Boolean).join(' · '))
+function clearScope(){
+ store.projectId=''
+ store.customerId=''
+}
 const viewer=computed(()=>store.user?.role==='viewer')
 const canManageRecycle=computed(()=>viewer.value||store.user?.role==='admin'||store.projects.some(project=>project.manager_ids?.includes(store.user?.id)||project.members?.some((member:Row)=>member.user_id===store.user?.id&&member.role==='manager')))
 function canRecycle(row:Row,action:string){return row.status===(action==='discard'?'draft':'cancelled')&&row.allowed_actions?.includes(action==='discard'?'discard_draft':'restore_draft')&&Number.isInteger(row.version)}
@@ -86,8 +108,12 @@ function applyDates(period:'today'|'week'|'month',day=today()){
 watch([dateStart,dateEnd,dateField],()=>{page.value=1})
 function isExecuting(row:Row){return row.assignee_id===store.user?.id||row.collaborator_ids?.includes(store.user?.id)}
 function isCollaborating(row:Row){return row.assignee_id!==store.user?.id&&!!row.collaborator_ids?.includes(store.user?.id)}
-function isReviewTask(row:Row){return row.status==='pending_review'&&(row.acceptor_id===store.user?.id||row.owner_ids?.includes(store.user?.id))}
-function relationLabel(row:Row){if(isReviewTask(row))return tr('待我验收');if(isCollaborating(row))return tr('共同执行');if(row.assignee_id===store.user?.id)return tr('我执行');if(row.owner_ids?.includes(store.user?.id))return tr('我负责');if(row.acceptor_id===store.user?.id)return tr('我验收');if(row.created_by===store.user?.id)return tr('我提出');return props.mine&&mineView.value!=='pending'?tr('历史参与'):''}
+function isReviewTask(row:Row){return row.status==='pending_review'&&!blocked(row)&&row.project_status!=='paused'&&reviews(row,store.user?.id)}
+function reviewLabel(row:Row){
+ if(row.status!=='pending_review'||row.plan_hold||blocked(row)||row.project_status==='paused')return ''
+ return isReviewTask(row)?tr('待我验收'):reviewTarget(row,store.users)
+}
+function relationLabel(row:Row){if(reviewLabel(row))return reviewLabel(row);if(isCollaborating(row))return tr('共同执行');if(row.assignee_id===store.user?.id)return tr('我执行');if(row.owner_ids?.includes(store.user?.id))return tr('我负责');if(row.acceptor_id===store.user?.id)return tr('我验收');if(row.created_by===store.user?.id)return tr('我提出');return props.mine&&mineView.value!=='pending'?tr('历史参与'):''}
 function setTaskScope(value:string){if(!['all','related'].includes(value))return;taskScope.value=value;page.value=1;quickFilter.value='all'}
 function setMineView(value:string){
  if(!['pending','all','completed'].includes(value))return
@@ -103,41 +129,66 @@ function setMineView(value:string){
  quickFilter.value='all'
 }
 function matchesQuick(row:Row,key:string){
+ if(['ready','waiting','claimable'].includes(key))return groupOf(row)===key
+ if(personalView.value&&(!groupOf(row)||groupOf(row)==='claimable'))return false
  if(key==='execution')return isExecuting(row)
- if(key==='review')return isReviewTask(row)
+ if(key==='review')return personalView.value?groupOf(row)==='review':isReviewTask(row)
  if(key==='overdue'||key==='blocked')return ['todo','in_progress','pending_review'].includes(row.status)&&
-  (key==='overdue'?isOverdue(row):!!row.blocked_reason)
+  (key==='overdue'?isOverdue(row):blocked(row))
  if(key==='ai_unconfirmed')return !row.ai_execution_confirmed&&canConfirmAi(row)
  return key==='all'||row.status===key
 }
+const personalView=computed(()=>props.mine&&mineView.value==='pending')
+function groupOf(row:Row){return personalGroup(row,store.user?.id||'')}
+const nextAvailable=computed(()=>!loading.value&&!loadFailed.value&&personalView.value?
+ nextPersonalItem(riskOrder(filterBaseRows.value,today()),store.user?.id||'',selected.value):undefined)
+const waitingCount=computed(()=>filterBaseRows.value.filter(r=>groupOf(r)==='waiting').length)
 const filterBaseRows=computed(()=>rows.value.filter(row=>{
  const f=filters.value,needle=f.q.trim().toLocaleLowerCase()
  return inDateRange(row)&&(!unassigned.value||(row.status==='todo'&&!row.assignee_id))&&(!store.projectId||row.project_id===store.projectId)&&(!store.customerId||row.customer_id===store.customerId)&&(!f.status||row.status===f.status)&&(!f.type||row.type===f.type)&&(!f.team_id||row.owner_team_id===f.team_id)&&(!f.assignee_id||row.assignee_id===f.assignee_id||row.collaborator_ids?.includes(f.assignee_id))&&(!needle||[row.title,row.number].some(value=>String(value||'').toLocaleLowerCase().includes(needle)))
 }))
 const quickOptions=computed(()=>{
+ if(personalView.value){
+  const groups=[
+   {key:'all',label:tr('未完成')},{key:'ready',label:tr('现在能做')},
+   {key:'review',label:tr('待我验收')},{key:'waiting',label:tr('我在等')},{key:'claimable',label:tr('可认领')}
+  ]
+  return groups.map(item=>({...item,count:filterBaseRows.value.filter(row=>matchesQuick(row,item.key)).length}))
+ }
  const groups=[
   {key:'all',label:tr('全部')},{key:'execution',label:tr('我执行')},{key:'review',label:tr('待我验收')},
   {key:'todo',label:tr('待开始')},{key:'in_progress',label:tr('进行中')},
-  {key:'overdue',label:tr('逾期未完成')},{key:'blocked',label:tr('受阻')},
-  {key:'ai_unconfirmed',label:tr('AI未确认')}
+  {key:'overdue',label:narrow.value?tr('逾期'):tr('逾期未完成')},{key:'blocked',label:tr('受阻')},
+  {key:'ai_unconfirmed',label:tr('可交给 AI')}
  ]
  const base=filterBaseRows.value
  return groups.flatMap(({key,label})=>{
   const selected=quickFilter.value===key
-  if(key==='ai_unconfirmed'&&!showFilters.value&&!selected)return []
+  if(key==='ai_unconfirmed'&&!showFilters.value&&!narrow.value&&!selected)return []
   const count=key==='all'?base.length:base.filter(row=>matchesQuick(row,key)).length
   if(!selected&&key!=='all'&&(!count||(['execution','ai_unconfirmed'].includes(key)&&count===base.length)))return []
   return [{key,label,count}]
  })
 })
+// 小屏公开列表保留最常用的三项，选中溢出项后把它留在外面，避免生效的条件藏在菜单里。
+const visibleFilters=computed(()=>{
+ const options=quickOptions.value
+ if(!narrow.value||personalView.value)return options
+ const common=options.filter(item=>item.key!=='ai_unconfirmed'||item.key===quickFilter.value)
+ if(options.length<=4)return common
+ const selected=common.find(item=>item.key===quickFilter.value)
+ return selected&&common.indexOf(selected)>2?[...common.slice(0,2),selected]:common.slice(0,3)
+})
+const extraFilters=computed(()=>quickOptions.value.filter(item=>!visibleFilters.value.includes(item)))
 const activeCriteria=computed(()=>{
  const {status,type,team_id,assignee_id}=filters.value
  return [status&&!(props.mine&&mineView.value==='completed')&&statusLabel(status),
   type&&types[type],team_id&&nameOf(store.teams,team_id),assignee_id&&nameOf(store.users,assignee_id),
   unassigned.value&&tr('待认领'),dateSummary.value].filter(Boolean)
 })
-const hasFilters=computed(()=>!!(activeCriteria.value.length||filters.value.q.trim()||quickFilter.value!=='all'||
+const hasCriteria=computed(()=>!!(activeCriteria.value.length||filters.value.q.trim()||
  sortField.value!=='risk'||(!props.mine&&taskScope.value==='related')))
+const hasFilters=computed(()=>hasCriteria.value||quickFilter.value!=='all')
 const showAiColumn=computed(()=>allColumns.value||pagedRows.value.some(row=>row.ai_execution_confirmed))
 const taskTable=ref<{sort:(field:string,order:TableOrder['order'])=>void;clearSort:()=>void}>()
 const taskOrder=computed<TableOrder|undefined>(()=>sortField.value==='risk'?undefined:{
@@ -157,7 +208,11 @@ const filteredRows=computed(()=>{
  const rows=filterBaseRows.value.filter(row=>matchesQuick(row,quickFilter.value))
  if(sortField.value==='risk'){
    const day=today()
-   return riskOrder(sortTasks(rows,'due_date','desc'),day)
+   const ranked=riskOrder(sortTasks(rows,'due_date','desc'),day)
+   if(personalView.value&&quickFilter.value==='all'){
+    return ranked.sort((a,b)=>Number(groupOf(a)==='waiting')-Number(groupOf(b)==='waiting'))
+   }
+   return ranked
  }
  return sortedTableRows(rows,taskOrder.value,{completed_at:row=>row.accepted_at||row.completed_at})
 })
@@ -191,22 +246,85 @@ const progressTask=ref<Row|null>(null),progressForm=ref({progress:0,note:'',bloc
 let progressRequest=0
 function openProgress(row:Row){if(!row.allowed_actions?.includes('progress'))return;progressRequest++;progressBusy.value=false;progressTask.value={...row};progressForm.value={progress:row.progress||0,note:'',blocked_reason:row.blocked_reason||''}}
 function closeProgress(){progressRequest++;progressTask.value=null;progressBusy.value=false}
-async function saveProgress(){const task=progressTask.value;if(!task||progressBusy.value||!task.allowed_actions?.includes('progress'))return;const value=Number(progressForm.value.progress);if(!Number.isFinite(value)||value<0||value>100){ElMessage.warning(tr('进度须为0到100'));return}const request=++progressRequest,scope=[store.projectId,store.customerId,props.mine];progressBusy.value=true;try{await api('/tasks/'+task.id+'/progress','POST',{expected_version:task.version,progress:value,note:progressForm.value.note,blocked_reason:progressForm.value.blocked_reason});if(request!==progressRequest||progressTask.value?.id!==task.id)return;closeProgress();ElMessage.success(tr('任务进度已更新'));if(scope[0]===store.projectId&&scope[1]===store.customerId&&scope[2]===props.mine)await load(false)}catch(error){if(request===progressRequest)ElMessage.error((error as Error).message)}finally{if(request===progressRequest)progressBusy.value=false}}
-async function performRowAction(row:Row,name:string){if(rowBusy.value||!['claim','start'].includes(name)||!row.allowed_actions?.includes(name))return;rowBusy.value=row.id;const scope=[store.projectId,store.customerId,props.mine];try{await api('/tasks/'+row.id+'/'+name,'POST',{expected_version:row.version});if(scope[0]===store.projectId&&scope[1]===store.customerId&&scope[2]===props.mine){ElMessage.success(name==='claim'?tr('已认领任务'):tr('已开始执行'));await load(false)}}catch(error){ElMessage.error((error as Error).message)}finally{rowBusy.value=''}}
+const canContinueProgress=computed(()=>canPrepareDelivery(progressTask.value,progressForm.value))
+async function saveProgress(prepare=false){
+ const task=progressTask.value
+ if(!task||progressBusy.value||!task.allowed_actions?.includes('progress'))return
+ const value=Number(progressForm.value.progress)
+ if(!Number.isFinite(value)||value<0||value>100){ElMessage.warning(tr('进度须为0到100'));return}
+ const request=++progressRequest,scope=[store.projectId,store.customerId,props.mine,store.user?.id]
+ const current=()=>scope[0]===store.projectId&&scope[1]===store.customerId&&scope[2]===props.mine&&scope[3]===store.user?.id
+ const next=prepare===true&&canContinueProgress.value
+ const note=progressForm.value.note
+ progressBusy.value=true
+ try{
+  const saved=await api('/tasks/'+task.id+'/progress','POST',{
+   expected_version:task.version,progress:value,note,blocked_reason:progressForm.value.blocked_reason
+  })
+  if(request!==progressRequest||progressTask.value?.id!==task.id||!current())return
+  closeProgress()
+  const proceed=next&&saved?.id===task.id&&canPrepareDelivery(saved,saved)
+  if(proceed){
+   store.prepareDelivery(saved,note)
+   openTaskAction(saved,'submit_own')
+  }else ElMessage.success(tr('任务进度已更新'))
+  await load(false)
+ }catch(error){
+  if(request===progressRequest&&current())ElMessage.error((error as Error).message)
+ }finally{if(request===progressRequest)progressBusy.value=false}
+}
+async function performRowAction(row:Row,name:string){
+ if(rowBusy.value||!['claim','claim_start','start'].includes(name)||!row.allowed_actions?.includes(name))return
+ rowBusy.value=row.id
+ const scope=[store.projectId,store.customerId,props.mine,store.user?.id]
+ const current=()=>scope[0]===store.projectId&&scope[1]===store.customerId&&scope[2]===props.mine&&scope[3]===store.user?.id
+ try{
+  const combined=name==='claim_start'
+  const saved=await api('/tasks/'+row.id+'/'+(combined?'claim-start':name),'POST',{
+   expected_version:row.version,...(combined?{request_id:newRequestId()}:{})
+  })
+  if(!current())return
+  ElMessage.success(name==='claim'?tr('已认领任务'):tr('已开始执行'))
+  const fromClaimable=personalView.value&&quickFilter.value==='claimable'
+  if(unassigned.value&&['claim','claim_start'].includes(name))unassigned.value=false
+  // 状态监听会同步重置分组。先去掉「待开始」，再定位刚认领的任务。
+  if(combined&&filters.value.status==='todo')filters.value.status=''
+  if(fromClaimable)setQuickFilter('ready')
+  await load(false)
+  if(combined&&saved?.id===row.id&&current())open(saved)
+ }catch(error){
+  if(!current())return
+  const notice=name==='start'?'':claimChangeNotice(error)
+  if(!notice){ElMessage.error((error as Error).message);return}
+  ElMessage.warning(notice)
+  await load(false)
+ }finally{rowBusy.value=''}
+}
+function personalHold(row:Row){
+ return !!(row.plan_hold&&!row.stage_stale&&!row.dependency_blocked&&!row.blocked_reason&&!row.execution_reserved&&row.project_status!=='paused')
+}
 function primaryRowAction(row:Row){
+ if(personalHold(row))return 'plan'
+ if(row.stage_stale||row.dependency_blocked||row.execution_reserved||row.project_status==='paused')return ''
  if(row.status==='pending_review'&&!row.allowed_actions?.some((name:string)=>['accept','reject'].includes(name)))return 'deliveries'
- if(row.blocked_reason&&row.status==='in_progress')return ''
- return ['resume','accept','claim','start','submit'].find(name=>row.allowed_actions?.includes(name))||''}
-const rowActionLabels:Record<string,string>={get deliveries(){return tr('查看交付')},get discard_draft(){return tr('删除草稿')},get discard_task(){return tr('删除任务')},get resume(){return tr('继续任务')},get pause(){return tr('暂停任务')},get cancel(){return tr('终止任务')},get accept(){return tr('验收')},get return_accepted(){return tr('验收后退回')},get reject(){return tr('退回')},get claim(){return tr('认领')},get start(){return tr('开始')},get submit(){return tr('送验')},get publish(){return tr('发布')},get set_ai_execution(){return tr('AI 确认')},get reschedule(){return tr('调整截止')},get reassign(){return tr('改派')},get set_owners(){return tr('负责人')}}
-function testingAction(row:Row){return !!(row.test_dispatched||row.allowed_actions?.includes('dispatch_test'))}
-function directActionCount(row:Row){
- return Number(testingAction(row))+Number(!!primaryRowAction(row))+Number(!!row.allowed_actions?.includes('edit'))+Number(!!row.allowed_actions?.includes('progress'))
+ if(row.blocked_reason)return ''
+ return ['resume','accept','claim_start','claim','start','submit'].find(name=>row.allowed_actions?.includes(name))||''}
+const rowActionLabels:Record<string,string>={get plan(){return tr('调整计划')},get progress(){return tr('更新进展')},get edit(){return tr('编辑')},get deliveries(){return tr('查看交付')},get discard_draft(){return tr('删除草稿')},get discard_task(){return tr('删除任务')},get resume(){return tr('继续任务')},get pause(){return tr('暂停任务')},get cancel(){return tr('终止任务')},get accept(){return tr('验收')},get return_accepted(){return tr('验收后退回')},get reject(){return tr('退回')},get claim_start(){return tr('我来做')},get submit_own(){return tr('我已做完')},get claim(){return tr('认领')},get start(){return tr('开始做')},get submit(){return tr('提交验收')},get publish(){return tr('发布')},get set_ai_execution(){return tr('交给 AI')},get reschedule(){return tr('调整截止')},get reassign(){return tr('改派')},get set_owners(){return tr('负责人')}}
+function testingAction(row:Row){return ['development','test','operations'].some(stage=>row[stage+'_dispatched']||row.allowed_actions?.includes('dispatch_'+stage))}
+function inlineProgress(row:Row){
+ return !personalHold(row)&&!!row.allowed_actions?.includes('progress')&&(row.status==='in_progress'||!!row.blocked_reason)&&!row.stage_stale&&!row.dependency_blocked&&!row.execution_reserved&&row.project_status!=='paused'
+}
+function inlineEdit(row:Row){
+ return (row.status==='draft'||row.allowed_actions?.includes('discard_task'))&&!!row.allowed_actions?.includes('edit')
 }
 function moreRowActions(row:Row){
- return [...(row.blocked_reason?['submit']:[]),'reject','return_accepted','publish','set_ai_execution','reschedule','reassign','set_owners','pause','cancel','discard_draft','discard_task']
+ return [...(row.status==='todo'?['submit_own']:[]),...(row.allowed_actions?.includes('claim_start')?['claim']:[]),
+  'reject','return_accepted','publish',...(!inlineProgress(row)?['progress']:[]),...(!inlineEdit(row)?['edit']:[]),
+  ...(row.blocked_reason&&!row.dependency_blocked&&!row.execution_reserved&&!row.stage_stale?['submit']:[]),'set_ai_execution','reschedule','reassign','set_owners','pause','cancel','discard_draft','discard_task']
   .filter(name=>name==='set_ai_execution'?canConfirmAi(row):row.allowed_actions?.includes(name))
 }
 function actionLabel(row:Row,name:string){
+ if(name==='claim'&&row.allowed_actions?.includes('claim_start'))return tr('仅认领')
  return name==='set_ai_execution'&&row.ai_execution_confirmed?tr('修改 AI'):rowActionLabels[name]
 }
 function actionType(name:string){
@@ -234,10 +352,12 @@ async function changeRecycledTask(row:Row,action:'discard_task'|'restore_task'){
  }finally{batchBusy.value=false}
 }
 function rowAction(row:Row,name:string){
+ if(name==='plan'&&personalHold(row))return router.push({path:'/feature-02',query:{locate:row.id}})
+ if(name==='edit')return openEdit(row)
  if(name==='deliveries'){open(row);selectedAction.value='deliveries';return}
  if(name==='discard_draft')return batchDrafts('discard',[row])
  if(name==='discard_task'||name==='restore_task')return changeRecycledTask(row,name)
- if(['claim','start'].includes(name))return performRowAction(row,name)
+ if(['claim','claim_start','start'].includes(name))return performRowAction(row,name)
  openTaskAction(row,name)
 }
 watch(sortField,()=>{sortDirection.value='desc';page.value=1},{flush:'sync'});watch(sortDirection,()=>page.value=1)
@@ -253,7 +373,8 @@ async function load(reset=true,search=filters.value.q.trim()){
  try{
   if(reset)page.value=1
   const result=await api('/tasks'+query({...filters.value,q:search,customer_id:store.customerId,project_id:store.projectId,
-   mine:props.mine?true:undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,
+   mine:props.mine?true:undefined,personal_plan:personalView.value||undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,
+   include_unassigned:personalView.value&&store.user?.role!=='viewer'?true:undefined,
    task_scope:!props.mine&&taskScope.value==='related'?'related':undefined}))
   if(request===loadRequest){
    rows.value=result
@@ -268,6 +389,9 @@ async function load(reset=true,search=filters.value.q.trim()){
 }
 const emptyState=computed(()=>{
  if(loadFailed.value)return {description:tr('任务加载失败'),action:{label:tr('重新加载'),icon:Refresh,run:()=>load()}}
+ if(personalView.value&&quickFilter.value==='all'&&filterBaseRows.value.some(row=>groupOf(row)==='claimable')){
+  return {description:tr('暂无待处理任务'),action:{label:tr('查看可认领任务'),icon:Search,run:()=>setQuickFilter('claimable')}}
+ }
  if(activeCriteria.value.length||filters.value.q.trim()||quickFilter.value!=='all'||(!props.mine&&taskScope.value==='related')){
   return {description:tr('没有符合筛选条件的任务'),action:{label:tr('清空筛选'),icon:Filter,run:resetTaskFilters}}
  }
@@ -279,6 +403,9 @@ const emptyState=computed(()=>{
  }
  if(!store.projects.length&&!rows.value.length)return {description:tr('请联系项目负责人加入项目，加入后刷新页面。'),action:null}
  if(props.mine&&mineView.value==='completed')return {description:tr('暂无已完成任务'),action:null}
+ if(personalView.value&&personalSetup(store.user,store.projects)==='ready'&&store.user?.active!==false){
+  return {description:tr('暂无待处理任务'),action:{label:tr('添加待办'),icon:Plus,run:()=>openNewDraft(true)}}
+ }
  if(props.mine)return mineView.value==='pending'
   ?{description:tr('暂无待处理任务'),action:{label:tr('查看全部记录'),icon:Search,run:()=>setMineView('all')}}
   :{description:tr('暂无参与记录'),action:null}
@@ -286,10 +413,49 @@ const emptyState=computed(()=>{
   ?{label:tr('创建第一项任务'),icon:Plus,run:openNewDraft}:null}
 })
 const savedDraft=ref<Row|null>(null),lastDraftPayload=ref<Row>({})
+type EntryMode='todo'|'completed'|'team'
+const entryMode=ref<EntryMode>('team'),visitedTeam=ref(false)
+const personalEditor=ref<InstanceType<typeof PersonalTaskEntry>>()
+const teamEditor=ref<InstanceType<typeof TaskForm>>()
+const parkedTeam=ref(false)
+const keepTeam=computed(()=>!creatingTeam.value&&!!teamEditor.value?.pendingTeamDetails&&!savedDraft.value)
+watch(()=>store.user?.id,()=>{
+ parkedTeam.value=false
+ visitedTeam.value=false
+ dialog.value=false
+ resetDraft()
+})
+const canSelectEntry=computed(()=>!savedDraft.value&&personalSetup(store.user,store.projects)==='ready')
+const creatingTeam=computed(()=>entryMode.value==='team'||!canSelectEntry.value)
+const savingEntry=computed(()=>saving.value||!!personalEditor.value?.busy)
 function resetDraft(){savedDraft.value=null;lastDraftPayload.value={}}
-function openNewDraft(){if(saving.value)return;resetDraft();dialog.value=true}
-async function cancelDraft(){if(saving.value)return;const kept=savedDraft.value;dialog.value=false;resetDraft();if(kept){ElMessage.info(tr('草稿和已上传附件已保留，可在任务列表或详情继续维护'));await load(false)}}
-function beforeCloseDraft(done:()=>void){if(saving.value)return;void cancelDraft();done()}
+function openNewDraft(personal=false){
+ if(savingEntry.value||dialog.value)return
+ resetDraft()
+ entryMode.value=canSelectEntry.value&&(personal===true||!parkedTeam.value&&!store.customers.length)?'todo':'team'
+ visitedTeam.value=parkedTeam.value||entryMode.value==='team'
+ parkedTeam.value=false
+ dialog.value=true
+}
+async function changeEntry(mode:EntryMode){
+ if(savingEntry.value||!canSelectEntry.value||entryMode.value===mode)return
+ const fromTeam=entryMode.value==='team'
+ const title=fromTeam?teamEditor.value?.title:personalEditor.value?.title
+ if(mode==='team')visitedTeam.value=true
+ entryMode.value=mode
+ await nextTick()
+ if(mode==='team')teamEditor.value?.copyTitle(title||'')
+ else if(fromTeam)personalEditor.value?.copyTitle(title||'')
+}
+function showEntry(row:Row){
+ parkedTeam.value=keepTeam.value
+ dialog.value=false
+ resetDraft()
+ open(row)
+ void load(false)
+}
+async function cancelDraft(){if(saving.value)return;const kept=savedDraft.value;parkedTeam.value=keepTeam.value;dialog.value=false;resetDraft();if(kept){ElMessage.info(tr('草稿和已上传附件已保留，可在任务列表或详情继续维护'));await load(false)}}
+function beforeCloseDraft(done:()=>void){if(savingEntry.value)return;void cancelDraft();done()}
 async function save(data:Row,attachments:PendingAttachment[]=[]){
  if(saving.value)return
  if(attachments.length>20||attachments.some(item=>exceedsAttachmentLimit(item.file)||!item.file.size)){ElMessage.warning(tr('每个任务最多20个非空附件，除 DOCX、XLSX、PPTX 和 PDF 外单文件不能超过20 MiB'));return}
@@ -311,10 +477,10 @@ async function save(data:Row,attachments:PendingAttachment[]=[]){
   if(!props.mine)await router.push('/tasks/'+ident)
  }catch(error){ElMessage.error((error as Error).message);if(savedDraft.value)await load(false)}finally{saving.value=false}
 }
-async function exportRows(format:string){if(!filteredRows.value.length){ElMessage.info(tr('当前列表没有可导出的任务'));return}try{await download('/exports'+query({format,customer_id:store.customerId,project_id:store.projectId,team_id:filters.value.team_id,status:filters.value.status,type:filters.value.type,mine:props.mine||undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,task_scope:!props.mine&&taskScope.value==='related'?'related':undefined,q:filters.value.q,task_ids:(selection.value.length?selection.value:filteredRows.value).map(x=>x.id).join(',')}),tr('任务列表.{v0}', {v0: format}))}catch(e){ElMessage.error((e as Error).message)}}
+async function exportRows(format:string){if(!filteredRows.value.length){ElMessage.info(tr('当前列表没有可导出的任务'));return}try{await download('/exports'+query({format,customer_id:store.customerId,project_id:store.projectId,team_id:filters.value.team_id,status:filters.value.status,type:filters.value.type,mine:props.mine&&quickFilter.value!=='claimable'||undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,task_scope:!props.mine&&taskScope.value==='related'?'related':undefined,q:filters.value.q,task_ids:(selection.value.length?selection.value:filteredRows.value).map(x=>x.id).join(',')}),tr('任务列表.{v0}', {v0: format}))}catch(e){ElMessage.error((e as Error).message)}}
 watch(()=>props.createKey,key=>{if(key){openNewDraft();emit('createHandled')}},{immediate:true});watch(()=>[props.mine,store.projectId,store.customerId,filters.value.status,filters.value.type,filters.value.team_id,filters.value.assignee_id,taskScope.value,mineView.value],()=>load());watch(()=>route.params.id,id=>{
  const next=String(id||'')
- if(next!==selected.value){selectedAction.value='';selectedEdit.value=false}
+ if(next!==selected.value){selectedAction.value=next&&route.query?.action==='submit_own'?'submit_own':'';selectedEdit.value=false}
  selected.value=next
 },{immediate:true});onMounted(()=>load())
 watch(()=>[store.projectId,store.customerId,props.mine],()=>{rows.value=[];selection.value=[];closeProgress();quickFilter.value='all'});watch(()=>filters.value.status,value=>{
@@ -323,27 +489,74 @@ watch(()=>[store.projectId,store.customerId,props.mine],()=>{rows.value=[];selec
  if(props.mine&&((mineView.value==='completed'&&value!=='accepted')||
     (mineView.value==='pending'&&['paused','cancelled','draft','accepted'].includes(value))))mineView.value='all'
 },{flush:'sync'});watch(unassigned,()=>page.value=1);watch(pageSize,()=>page.value=1)
-function open(row:Row){selectedEdit.value=false;selectedAction.value='';selected.value=row.id;if(!props.mine)router.push('/tasks/'+row.id)}
+let titleTrigger:HTMLElement|undefined
+function openTitle(row:Row,event:Event){
+ titleTrigger=event.currentTarget as HTMLElement
+ open(row)
+}
+function open(row:Row){selectedEdit.value=false;selectedAction.value=reviewLabel(row)?'deliveries':'';selected.value=row.id;if(!props.mine)router.push('/tasks/'+row.id)}
 function openEdit(row:Row){if(!row.allowed_actions?.includes('edit'))return;selectedAction.value='';selectedEdit.value=true;selected.value=row.id;if(!props.mine)router.push('/tasks/'+row.id)}
-function close(navigating=false){selectedEdit.value=false;selectedAction.value='';selected.value='';if(route.params.id&&!navigating)router.push('/tasks')}
+function close(navigating=false){
+ selectedEdit.value=false
+ selectedAction.value=''
+ selected.value=''
+ const trigger=titleTrigger
+ titleTrigger=undefined
+ if(navigating)return
+ if(route.params.id)void router.push('/tasks')
+ if(trigger)void nextTick(()=>{if(trigger.isConnected)trigger.focus({preventScroll:true})})
+}
+const queues=['ready','waiting','claimable','review']
+watch(()=>route.query?.queue,(value,previous)=>{
+ if(!props.mine||value===quickFilter.value)return
+ if(typeof value==='string'&&queues.includes(value)){
+  setMineView('pending')
+  setQuickFilter(value)
+ }else if(previous)setQuickFilter('all')
+},{immediate:true})
+// 领单后的「现在能做」和手动切换的分组应当经得起刷新、后退和复制链接。
+watch(quickFilter,value=>{
+ if(!props.mine||route.path!=='/mine')return
+ const queue=personalView.value&&queues.includes(value)?value:undefined
+ if(queue!==route.query?.queue)void router.replace({path:route.path,query:{...route.query,queue},hash:route.hash})
+},{flush:'post'})
 </script>
 <template>
-<div class="panel tasks-panel">
-  <div v-if="store.projects.length||rows.length||hasFilters" class="task-tools">
-   <div class="search-line" role="search">
+<div class="panel tasks-panel" :inert="!!selected||dialog||recycleOpen" :aria-hidden="!!selected||dialog||recycleOpen||undefined">
+  <div v-if="store.projects.length||rows.length||hasFilters||scopeSummary" class="task-tools">
+   <div class="search-line task-search" role="search">
     <div class="task-scope-controls">
      <el-radio-group v-if="!mine" :model-value="taskScope" size="small" :aria-label="tr('任务归属范围')" @change="(value:any)=>setTaskScope(String(value))"><el-radio-button value="all">{{ tr('全部任务') }}</el-radio-button><el-radio-button value="related">{{ tr('我的相关任务') }}</el-radio-button></el-radio-group>
-    <el-radio-group v-else :model-value="mineView" size="small" :aria-label="tr('我的任务记录范围')" @change="(value:any)=>setMineView(String(value))"><el-radio-button value="pending">{{ tr('待处理') }}</el-radio-button><el-radio-button value="all">{{ tr('全部记录') }}</el-radio-button><el-radio-button value="completed">{{ tr('已完成') }}</el-radio-button></el-radio-group>
+    <el-radio-group v-else :model-value="mineView" size="small" :aria-label="tr('我的任务记录范围')" @change="(value:any)=>setMineView(String(value))"><el-radio-button value="pending">{{ tr('待处理') }}</el-radio-button><el-radio-button value="all" :title="tr('全部记录')">{{shortEnglish?'All':tr('全部记录')}}</el-radio-button><el-radio-button value="completed" :title="tr('已完成')">{{shortEnglish?'Done':tr('已完成')}}</el-radio-button></el-radio-group>
     </div>
     <el-input v-model="filters.q" :prefix-icon="Search" :placeholder="tr('搜索标题或编号')" clearable :aria-label="tr('搜索标题或编号')" @keyup.enter="load()"/>
+    <div class="record-shortcut"><PersonalTaskEntry :compact-label="shortEnglish" @saved="row=>{open(row);load(false)}" @open="id=>open({id})"/></div>
     <div class="search-actions">
-     <el-button :icon="Filter" aria-controls="task-filters" :aria-expanded="showFilters" @click="showFilters=!showFilters">
-       {{tr('筛选与排序')}}
+     <el-button :icon="Filter" :aria-label="tr('筛选与排序')" aria-controls="task-filters" :aria-expanded="showFilters" @click="showFilters=!showFilters">
+       {{narrow?tr('筛选'):tr('筛选与排序')}}
      </el-button>
+     <el-dropdown v-if="narrow" ref="listMenu" trigger="click" @visible-change="toggleListMenu" @command="(cmd:string)=>cmd==='refresh'?load():exportRows(cmd)">
+      <el-button :icon="MoreFilled" :aria-label="tr('列表工具')" :title="tr('列表工具')"/>
+      <template #dropdown><el-dropdown-menu>
+       <el-dropdown-item command="refresh" :icon="Refresh">{{tr('刷新任务')}}</el-dropdown-item>
+       <el-dropdown-item v-if="filteredRows.length" divided command="xlsx">{{tr('Excel 明细')}}{{selection.length?' ('+selection.length+')':''}}</el-dropdown-item>
+       <el-dropdown-item v-if="filteredRows.length" command="docx">{{tr('Word 汇报')}}{{selection.length?' ('+selection.length+')':''}}</el-dropdown-item>
+      </el-dropdown-menu></template>
+     </el-dropdown>
+     <template v-else>
      <el-button :icon="Refresh" circle :title="tr('刷新任务')" :aria-label="tr('刷新任务')" @click="load()"/><el-dropdown v-if="filteredRows.length" @command="exportRows"><el-button :icon="Download">{{selection.length?tr('导出 {v0} 项', {v0: selection.length}):tr('导出')}}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="xlsx">{{ tr('Excel 明细') }}</el-dropdown-item><el-dropdown-item command="docx">{{ tr('Word 汇报') }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+     </template>
     </div>
    </div>
-   <div v-if="showFilters" id="task-filters" class="search-line criteria">
+   <div v-if="narrow&&scopeSummary" class="scope-summary">
+    <span>{{scopeSummary}}</span>
+    <el-button text :icon="Close" :aria-label="tr('清除项目和客户筛选')" @click="clearScope"/>
+   </div>
+   <component v-if="showFilters" :is="narrow?'el-drawer':'div'"
+    v-bind="narrow?{modelValue:true,title:tr('筛选与排序'),size:'min(420px, 100vw)',appendToBody:true}:{}"
+    @close="showFilters=false">
+   <div id="task-filters" class="search-line criteria" :class="{'mobile-criteria':narrow}">
+    <ProjectScopeFields v-if="narrow"/>
     <div class="date-criteria" role="group" :aria-label="tr('日期范围')">
      <el-select v-model="dateField" :aria-label="tr('时间字段')" @change="dateField==='completed_at'&&mine&&mineView==='pending'&&setMineView('completed')">
       <el-option v-for="(label,key) in dateFields" :key="key" :value="key" :label="label"/>
@@ -370,47 +583,71 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
     <el-select v-if="sortField!=='risk'" filterable v-model="sortDirection" :aria-label="tr('任务排序方向')"><el-option :label="sortField==='created_at'?tr('旧任务在前'):tr('较早在前')" value="asc"/><el-option :label="sortField==='created_at'?tr('新任务在前'):tr('较晚在前')" value="desc"/></el-select>
     <el-checkbox v-if="!mine" v-model="unassigned">{{ tr('待认领') }}</el-checkbox>
     <el-checkbox v-model="expandActions" class="display-columns">{{tr('显示全部操作')}}</el-checkbox>
-    <el-checkbox v-model="allColumns" class="display-columns">{{tr('显示全部列')}}</el-checkbox>
+    <el-checkbox v-if="!narrow" v-model="allColumns" class="display-columns">{{tr('显示全部列')}}</el-checkbox>
     <el-button v-if="canManageRecycle" size="small" @click="openRecycled">{{tr('任务回收站')}}</el-button>
    </div>
-   <div v-else-if="activeCriteria.length" class="criteria-summary">{{activeCriteria.join(' · ')}}</div>
+   <template v-if="narrow" #footer>
+    <el-button @click="clearScope();resetTaskFilters()">{{tr('清除筛选')}}</el-button>
+    <el-button type="primary" @click="showFilters=false">{{tr('查看结果')}}</el-button>
+   </template>
+   </component>
+   <div v-if="!showFilters&&activeCriteria.length" class="criteria-summary">{{activeCriteria.join(' · ')}}</div>
+   <div v-if="parkedTeam" class="saved-team-notice" role="status">
+    <span>{{tr('团队草稿仅保留在本页，离开或刷新会丢失。')}}</span>
+    <el-button link type="primary" @click="openNewDraft()">{{tr('继续编辑团队草稿')}}</el-button>
+   </div>
    <div v-if="selection.length" class="task-batch">
     <span>{{ tr('已选') }} {{selection.length}} {{ tr('项') }}</span>
     <el-button v-if="canPublishSelection" type="primary" :disabled="batchBusy" :loading="batchBusy" :title="tr('仅可发布已选中且本人有发布权限的任务草稿，一次最多100条')" @click="publishSelection">{{ tr('发布所选草稿') }}</el-button><el-button v-if="canDiscard" :title="tr('只支持本人有管理权限的未发布草稿，正式任务请使用终止操作')" type="danger" plain :disabled="batchBusy" :loading="batchBusy" @click="batchDrafts('discard',selection)">{{ tr('删除所选草稿') }}</el-button>
    </div>
   </div>
-  <div v-if="rows.length" class="task-quick-filters chips" role="group" :aria-label="tr('任务快捷筛选')">
-   <el-button v-for="item in quickOptions" :key="item.key" size="small" :type="quickFilter===item.key?'primary':'default'"
-    :aria-pressed="quickFilter===item.key" @click="setQuickFilter(item.key)">{{item.label}} {{item.count}}</el-button>
-   <el-button v-if="filteredRows.length&&hasFilters" size="small" text @click="resetTaskFilters">{{tr('清除筛选')}}</el-button>
+  <div v-if="rows.length" class="task-quick-filters chips" :class="{'personal-filters':personalView,'short-labels':narrow}" role="group" :aria-label="tr('任务快捷筛选')">
+   <el-button v-for="item in visibleFilters" :key="item.key" size="small" :type="quickFilter===item.key?'primary':'default'"
+    :aria-label="item.label+' '+item.count" :aria-pressed="quickFilter===item.key" @click="setQuickFilter(item.key)">{{shortEnglish&&compactLabels[item.key]||item.label}} <span class="quick-count">{{item.count}}</span></el-button>
+   <el-dropdown v-if="extraFilters.length" ref="filterMenu" trigger="click" @visible-change="toggleFilterMenu" @command="setQuickFilter">
+    <el-button size="small" :aria-label="tr('更多快捷筛选')">{{tr('更多')}}<el-icon><ArrowDown/></el-icon></el-button>
+    <template #dropdown><el-dropdown-menu>
+     <el-dropdown-item v-for="item in extraFilters" :key="item.key" :command="item.key">{{item.label}} {{item.count}}</el-dropdown-item>
+    </el-dropdown-menu></template>
+   </el-dropdown>
+   <el-button v-if="filteredRows.length&&(narrow?hasCriteria:hasFilters)" size="small" text @click="resetTaskFilters">{{tr('清除筛选')}}</el-button>
+  </div>
+  <div v-if="personalView&&waitingCount&&nextAvailable&&quickFilter==='waiting'" class="next-work">
+   <span>{{tr('可继续处理')}}</span>
+   <button @click="open(nextAvailable)">{{nextAvailable.title}}</button>
+   <span>{{nextAvailable.project_name}}</span>
   </div>
 <template v-if="pagedRows.length">
 <div v-loading="loading" class="mobile-tasks">
  <article v-for="row in pagedRows" :key="row.id">
   <div class="mobile-heading">
    <el-checkbox :aria-label="tr('选择')+row.title" :model-value="selection.some(item=>item.id===row.id)" @change="(value:unknown)=>mobileSelect(row,!!value)"/>
-   <button @click="open(row)">{{row.title}}</button>
+   <button type="button" :title="row.title" @click="openTitle(row,$event)">{{row.title}}</button>
    <StatusBadge :status="row.status"/>
   </div>
   <p class="mobile-meta">
    <PriorityBadge :priority="row.priority"/>
+   <span v-if="row.recorded_by_self">{{tr('本人补录 · 未经评审')}}</span>
    <span>{{row.project_name||nameOf(store.projects,row.project_id)}} · {{types[row.type]}} · {{nameOf(store.users,row.assignee_id)}}</span>
   </p>
   <p v-if="row.blocked_reason||row.returned_for_changes" class="overdue">{{row.returned_for_changes?tr('退回待改 '):''}}{{row.blocked_reason?tr('受阻 · ')+row.blocked_reason:''}}</p>
+  <p v-if="!row.blocked_reason&&waitReason(row)" :class="personalHold(row)?'plan-hold':'overdue'">{{waitReason(row)}}</p>
   <div class="mobile-actions">
    <span v-if="dateSummary&&dateField!=='due_date'">{{dateFields[dateField]}} {{taskDay(row)}}</span>
    <span v-else-if="!dateSummary&&row.status==='accepted'&&(row.accepted_at||row.completed_at)">{{tr('实际完成时间')}} {{completionDate(row)}}</span>
    <span v-else :class="{overdue:isOverdue(row)}">{{isOverdue(row)?tr('逾期 '):row.due_date?tr('截止')+' ':''}}{{row.due_date||tr('未设期限')}}</span>
+   <span v-if="reviewLabel(row)" class="review-label">{{reviewLabel(row)}}</span>
    <span v-if="row.ai_execution_confirmed">{{ tr('AI 已确认') }}</span>
-   <el-button text @click="open(row)">{{ tr('详情') }}</el-button>
+   <el-button v-if="!row.dependency_blocked||row.stage_stale" text @click="open(row)">{{ tr('详情') }}</el-button>
   </div>
   <div class="task-row-actions" role="group" :aria-label="row.title+tr('的操作')" @click.stop>
    <TestTicketButton v-if="testingAction(row)" :key="'test-'+row.id" compact :task="row" :disabled="!!rowBusy||batchBusy" @changed="load(false)" @open="(id:string)=>open({id})"/>
+   <el-button v-if="row.dependency_blocked&&!row.stage_stale" text type="primary" @click.stop="open(row)">{{tr('查看前置')}}</el-button>
    <el-button v-if="primaryRowAction(row)" text type="primary" :loading="rowBusy===row.id" :disabled="!!rowBusy" @click.stop="rowAction(row,primaryRowAction(row))">{{rowActionLabels[primaryRowAction(row)]}}</el-button>
-   <el-button v-if="row.allowed_actions?.includes('progress')" text type="primary" @click.stop="openTaskAction(row,'progress')">{{ tr('进度') }}</el-button>
-   <el-button v-if="row.allowed_actions?.includes('edit')" text type="primary" @click.stop="openEdit(row)">{{ tr('编辑') }}</el-button>
+   <el-button v-if="inlineProgress(row)" text type="primary" @click.stop="openTaskAction(row,'progress')">{{row.blocked_reason?tr('处理阻塞'):tr('更新进展')}}</el-button>
+   <el-button v-if="inlineEdit(row)" text type="primary" @click.stop="openEdit(row)">{{ tr('编辑') }}</el-button>
    <TaskSecondaryActions :key="row.id" :actions="moreRowActions(row)" :label="name=>actionLabel(row,name)"
-    :direct-count="directActionCount(row)" :expanded="expandActions" :tone="actionType" @select="name=>rowAction(row,name)"/>
+    :expanded="expandActions" :tone="actionType" @select="name=>rowAction(row,name)"/>
   </div>
  </article>
 </div>
@@ -419,14 +656,16 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 <el-table-column :label="tr('任务 / 项目')" min-width="268">
  <template #default="{row}">
   <div class="task-identity">
-   <b :title="row.title">{{row.title}}</b>
+   <button type="button" :title="row.title" @click.stop="openTitle(row,$event)">{{row.title}}</button>
    <small>{{row.number}} · {{row.project_name||nameOf(store.projects,row.project_id)}} · {{types[row.type]}}
     <span v-if="!allColumns&&row.customer_name"> · {{row.customer_name}}</span>
-    <span v-if="(mine||taskScope==='related')&&relationLabel(row)"> · {{relationLabel(row)}}</span>
+    <span v-if="(mine||taskScope==='related'||row.status==='pending_review')&&relationLabel(row)"> · {{relationLabel(row)}}</span>
+    <span v-if="row.recorded_by_self"> · {{tr('本人补录 · 未经评审')}}</span>
+    <span v-if="!row.blocked_reason&&waitReason(row)" :class="personalHold(row)?'plan-hold':'overdue'"> · {{waitReason(row)}}</span>
     <span v-if="dateSummary&&dateField!=='due_date'&&(!allColumns||!['created_at','completed_at'].includes(dateField))"> · {{dateFields[dateField]}} {{taskDay(row)}}</span>
     <span v-else-if="!allColumns&&!dateSummary&&mineView==='completed'&&(row.accepted_at||row.completed_at)"> · {{tr('实际完成时间')}} {{completionDate(row)}}</span>
     <strong v-if="row.returned_for_changes"> {{ tr('· 退回待改') }}</strong>
-    <strong v-if="row.blocked_reason"> {{ tr('· 受阻') }}</strong>
+    <strong v-if="row.blocked_reason" :title="row.blocked_reason"> {{ tr('· 受阻') }} · {{row.blocked_reason}}</strong>
    </small>
   </div>
  </template>
@@ -440,7 +679,7 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 </el-table-column>
 <el-table-column :label="tr('截止时间')" prop="due_date" sortable="custom" width="130">
 <template #default="{row}">
-<span :class="{'overdue':isOverdue(row)}">{{row.due_date||tr('未设置')}}{{isOverdue(row)?tr(' · 逾期'):''}}</span>
+<span :class="{'overdue':isOverdue(row)}">{{row.due_date||tr('未设置')}}<span v-if="isOverdue(row)&&locale==='en-US'" class="deadline-state">{{tr('逾期')}}</span><template v-else-if="isOverdue(row)">{{tr(' · 逾期')}}</template></span>
 </template>
 </el-table-column>
 <el-table-column :label="tr('执行人')" :width="locale==='en-US'?140:102">
@@ -477,33 +716,37 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 </el-table-column>
 <el-table-column v-if="showAiColumn" :label="tr('AI自主执行')" :width="locale==='en-US'?124:90">
 <template #default="{row}">
-<el-tag v-if="row.ai_execution_confirmed||allColumns" :type="row.ai_execution_confirmed?'success':'info'" size="small" effect="plain">{{row.ai_execution_confirmed?tr('已确认'):tr('未确认')}}</el-tag>
+<el-tag v-if="row.ai_execution_confirmed||allColumns" :type="row.ai_execution_confirmed?'success':'info'" size="small" effect="plain">{{row.ai_execution_confirmed?tr('已确认'):tr('本人办理')}}</el-tag>
 </template>
 </el-table-column>
 <el-table-column :label="tr('操作')" :width="locale==='en-US'?282:217" fixed="right">
 <template #default="{row}">
 <div class="task-row-actions" role="group" :aria-label="row.title+tr('的操作')" @click.stop>
 <TestTicketButton v-if="testingAction(row)" :key="'test-'+row.id" compact :task="row" :disabled="!!rowBusy||batchBusy" @changed="load(false)" @open="(id:string)=>open({id})"/>
+   <el-button v-if="row.dependency_blocked&&!row.stage_stale" text type="primary" @click.stop="open(row)">{{tr('查看前置')}}</el-button>
    <el-button v-if="primaryRowAction(row)" text type="primary" :loading="rowBusy===row.id" :disabled="!!rowBusy" @click.stop="rowAction(row,primaryRowAction(row))">{{rowActionLabels[primaryRowAction(row)]}}</el-button>
-<el-popover v-if="row.allowed_actions?.includes('progress')" :visible="progressTask?.id===row.id" trigger="click" placement="left" :width="310">
+<el-popover v-if="inlineProgress(row)" :visible="progressTask?.id===row.id" trigger="click" placement="left" :width="310">
 <template #reference>
-<el-button text type="primary" @click.stop="openProgress(row)">{{ tr('进度') }}</el-button>
+<el-button text type="primary" @click.stop="openProgress(row)">{{row.blocked_reason?tr('处理阻塞'):tr('更新进展')}}</el-button>
 </template>
 <div class="task-inline-progress" @click.stop>
 <b>{{row.number||tr('任务')}} {{ tr('· 更新进度') }}</b>
 <el-input-number v-model="progressForm.progress" :disabled="progressBusy" :min="0" :max="100" :step="5" :aria-label="tr('行内任务进度')"/>
 <el-input v-model="progressForm.note" :disabled="progressBusy" type="textarea" :rows="2" :placeholder="tr('补充本次做了什么、下一步安排')" :aria-label="tr('行内进度说明')"/>
+<p v-if="progressForm.progress===100&&!progressForm.blocked_reason" class="muted small">{{tr('进度已到 100%，提交成果后才能进入验收。')}}</p>
 <el-input v-model="progressForm.blocked_reason" :disabled="progressBusy" :placeholder="tr('阻塞原因，清空表示解除')" :aria-label="tr('行内阻塞原因')"/>
 <div class="dialog-actions">
+<el-button v-if="row.blocked_reason&&!row.execution_reserved&&!row.dependency_blocked&&row.project_status!=='paused'" size="small" :disabled="progressBusy" @click="progressForm.blocked_reason='';saveProgress()">{{tr('解除阻塞')}}</el-button>
 <el-button size="small" :disabled="progressBusy" @click="closeProgress">{{ tr('取消') }}</el-button>
-<el-button size="small" type="primary" :loading="progressBusy" @click="saveProgress">{{ tr('保存进度') }}</el-button>
+<el-button size="small" :type="canContinueProgress?'default':'primary'" :loading="progressBusy" @click="saveProgress()">{{ tr('保存进度') }}</el-button>
+<el-button v-if="canContinueProgress" size="small" type="primary" :loading="progressBusy" @click="saveProgress(true)">{{tr('保存并填写交付')}}</el-button>
 </div>
 </div>
 </el-popover>
-<el-button v-if="row.allowed_actions?.includes('edit')" text type="primary" @click.stop="openEdit(row)">{{ tr('编辑') }}</el-button>
+<el-button v-if="inlineEdit(row)" text type="primary" @click.stop="openEdit(row)">{{ tr('编辑') }}</el-button>
 <TaskSecondaryActions :key="row.id" :actions="moreRowActions(row)" :label="name=>actionLabel(row,name)"
-    :direct-count="directActionCount(row)" :expanded="expandActions" :tone="actionType" @select="name=>rowAction(row,name)"/>
-<span v-if="!testingAction(row)&&!primaryRowAction(row)&&!row.allowed_actions?.includes('edit')&&!row.allowed_actions?.includes('progress')&&!moreRowActions(row).length" class="muted">—</span>
+    :expanded="expandActions" :tone="actionType" @select="name=>rowAction(row,name)"/>
+<span v-if="!row.dependency_blocked&&!testingAction(row)&&!primaryRowAction(row)&&!row.allowed_actions?.includes('edit')&&!row.allowed_actions?.includes('progress')&&!moreRowActions(row).length" class="muted">—</span>
 </div>
 </template>
 </el-table-column>
@@ -519,8 +762,21 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
  </el-empty>
 </div>
 </div>
-<el-dialog v-model="dialog" :title="tr('新建任务')" :width="store.projects.length||savedDraft ? 'min(1000px,96vw)' : 'min(420px,94vw)'" class="compact-editor-dialog" align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="beforeCloseDraft" destroy-on-close>
-<TaskForm :busy="saving" :saved-draft-id="savedDraft?.id" @save="save" @cancel="cancelDraft"/>
+<el-dialog v-model="dialog" :title="tr('新建任务')" :width="!creatingTeam?'min(510px,94vw)':store.projects.length||savedDraft ? 'min(1000px,96vw)' : 'min(420px,94vw)'" class="compact-editor-dialog" align-center :close-on-click-modal="false" :close-on-press-escape="!savingEntry" :show-close="!savingEntry" :before-close="beforeCloseDraft" :destroy-on-close="!parkedTeam">
+ <div v-if="canSelectEntry" class="creation-options">
+  <el-radio-group :model-value="entryMode" :aria-label="tr('办理方式')" :disabled="savingEntry" @change="changeEntry($event as EntryMode)">
+   <el-radio-button value="todo">{{tr('自己做')}}</el-radio-button>
+   <el-radio-button value="completed">{{tr('已做完')}}</el-radio-button>
+   <el-radio-button value="team">{{tr('团队草稿')}}</el-radio-button>
+  </el-radio-group>
+  <p v-if="creatingTeam">{{tr('先存为草稿，核对分工后再发布。')}}</p>
+  <p v-else-if="keepTeam">{{tr('团队草稿和所选附件仅保留在本页，不会随本次操作保存或上传。')}}</p>
+ </div>
+ <PersonalTaskEntry v-if="dialog&&canSelectEntry" v-show="!creatingTeam" ref="personalEditor" embedded :todo="entryMode==='todo'"
+  @saved="showEntry" @open="id=>showEntry({id})" @cancel="cancelDraft" @record="changeEntry('completed')"/>
+ <div v-if="parkedTeam||(dialog&&(visitedTeam||creatingTeam))" v-show="creatingTeam">
+  <TaskForm ref="teamEditor" :busy="saving" :saved-draft-id="savedDraft?.id" @save="save" @cancel="cancelDraft"/>
+ </div>
 </el-dialog>
 <el-dialog v-model="recycleOpen" :title="tr('任务回收站')" width="min(980px,96vw)" align-center destroy-on-close>
 <el-alert :title="viewer?tr('这里只显示你创建并删除的任务。恢复后回到删除前的状态。'):tr('可以恢复所管理项目的已删除任务和草稿。已终止任务仍保留在任务列表。')" type="info" :closable="false"/>
@@ -554,17 +810,32 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 </el-table>
 <el-pagination v-model:current-page="recyclePage" v-model:page-size="recycleSize" :total="filteredRecycled.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next"/>
 </el-dialog>
-<TaskDetail v-if="selected" :key="selected" :id="selected" :initial-edit="selectedEdit" :initial-action="selectedAction" @close="close" @changed="load(false)" @related="(id:string)=>open({id})"/>
+<TaskDetail v-if="selected" :key="selected" :id="selected" :initial-edit="selectedEdit" :initial-action="selectedAction" :next-ready="nextAvailable" @close="close" @changed="load(false)" @related="(id:string)=>open({id})"/>
 </template>
 
 <style scoped>
-.task-quick-filters{gap:5px;padding-top:0;flex-wrap:wrap}.task-quick-filters .el-button+.el-button{margin-left:0}.task-inline-progress{display:flex;flex-direction:column;gap:8px}.task-inline-progress .el-input-number{width:100%}.task-inline-progress .dialog-actions{padding-top:4px;margin-top:0}
+.creation-options{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px;margin:0 0 16px}
+.creation-options p{margin:0;font-size:13px;line-height:1.5;color:var(--muted)}
+.creation-options :deep(.el-radio-button__inner){padding-inline:12px}
+@media(max-width:420px){.creation-options :deep(.el-radio-button__inner){font-size:13px;padding:10px 8px}}
+.task-quick-filters{gap:5px;padding-top:0;flex-wrap:wrap}.task-quick-filters .el-button+.el-button{margin-left:0}.task-inline-progress{display:flex;flex-direction:column;gap:8px}.task-inline-progress .el-input-number{width:100%}.task-inline-progress .dialog-actions{padding-top:4px;margin-top:0;gap:5px;flex-wrap:wrap}.task-inline-progress .dialog-actions .el-button{margin-left:0}
 </style>
 
 <style scoped>
+.record-shortcut:empty{display:none}
+.saved-team-notice{display:flex;align-items:center;gap:3px 12px;justify-content:space-between;flex-wrap:wrap;font-size:13px;color:#635133}
+.scope-summary{display:flex;align-items:center;gap:6px;color:#38584f;font-size:13px;overflow-wrap:anywhere;min-width:0}
+.scope-summary .el-button{margin-left:auto;padding:5px;min-width:34px}
+.plan-hold,.mobile-tasks p.plan-hold{color:#596b66}
+.review-label{color:#2e5f53;font-weight:550}
 .task-tools{padding:9px 12px 3px;display:grid;gap:6px;flex:none}
 .search-line,.task-batch,.mobile-heading,.mobile-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.search-actions{display:flex;gap:8px;margin-left:auto}
+.search-actions{display:flex;gap:8px;margin-left:auto;flex-wrap:wrap}
+.next-work{display:flex;align-items:center;gap:8px;min-width:0;padding:7px 10px;background:#f1f7f4;color:#4c645c;border-left:3px solid #388263;font-size:13px}
+.next-work>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.next-work span:first-child{flex:none}
+.next-work button{background:none;border:0;font:inherit;color:#14573d;font-weight:600;cursor:pointer;padding:4px 0}
+.next-work button:hover{text-decoration:underline}
 .search-line>.el-input{flex:2 1 165px;min-width:165px}
 .search-line>.el-select{flex:1 1 100px;min-width:100px}
 .search-line>.el-checkbox{margin:0}
@@ -592,10 +863,12 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 .tasks-panel .chips .el-button{border-radius:3px;padding:5px 9px;background:transparent;border-color:transparent;color:#47625a;height:29px;min-height:29px}
 .tasks-panel .chips .el-button:hover{background:#e5f2eb}
 .tasks-panel .chips .el-button--primary{background:#e7f1ec;color:#105b46;border-color:transparent;font-weight:600}
-.task-identity{white-space:normal;display:grid;gap:3px;padding:4px 0}
-.task-identity b{font-size:14px;font-weight:500;color:#1e302a;overflow-wrap:anywhere;line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.task-identity small{font-size:12px;color:#63736d;overflow-wrap:anywhere}
-.task-identity strong,.overdue{color:#af3d30;white-space:nowrap}
+.task-identity{white-space:normal;display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:3px;padding:4px 0}
+.task-identity button{font:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:start;font-size:14px;font-weight:500;color:#1e302a;overflow-wrap:anywhere;line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.task-identity button:hover,.task-identity button:focus-visible{color:#176955;text-decoration:underline}
+.task-identity small{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-size:12px;color:#63736d;overflow-wrap:anywhere}
+.task-identity strong,.overdue{color:#af3d30;white-space:normal;overflow-wrap:anywhere}
+.deadline-state{display:block;font-weight:500;font-size:12px}
 .row-progress{display:block;padding-left:12px;font-size:11px;color:#5a7069;font-variant-numeric:tabular-nums}
 .display-columns{margin-right:7px}
 .display-columns :deep(.el-checkbox__label){font-size:12px;color:var(--text-muted)}
@@ -615,26 +888,58 @@ function close(navigating=false){selectedEdit.value=false;selectedAction.value='
 .mobile-tasks{display:none}
 @media(max-width:850px){
  .tasks-panel .display-columns,.tasks-panel>.desktop-tasks,.tasks-panel>.table-footer>span,.tasks-panel .task-scope-controls>span{display:none}
- .task-scope-controls{order:1;flex-basis:100%}
- .tasks-panel .chips{padding:4px 10px}
- .tasks-panel .chips{flex-wrap:nowrap;max-width:100%;overflow-x:auto;scrollbar-width:thin;min-height:44px}
- .task-tools{padding:10px 10px 3px;gap:6px;max-height:44%;overflow:auto}
+ .task-tools .task-search{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"search tools" "scope record";align-items:center}
+ .task-search>.el-input{grid-area:search}
+ .task-search>.search-actions{grid-area:tools;flex-wrap:nowrap}
+ .task-search>.task-scope-controls{grid-area:scope}
+ .task-search>.record-shortcut{grid-area:record;justify-self:end}
+ .task-search>.record-shortcut :deep(.el-button){padding-inline:8px;font-size:13px}
+ .task-search :deep(.el-input__wrapper),.task-search :deep(.el-button){min-height:36px}
+ .task-search>.search-actions :deep(.el-dropdown .el-button){min-width:36px}
+ .mobile-criteria.search-line{padding:0;background:white;gap:14px 8px;align-items:flex-start}
+ .mobile-criteria.search-line>.el-select{flex:1 1 100%;width:100%;min-width:0}
+ .mobile-criteria .date-criteria{padding-block:12px;border-block:1px solid #e1e9e6;gap:8px}
+ .mobile-criteria .date-criteria>.el-select{flex:1 1 100%}
+ .mobile-criteria .date-range{order:0;flex:1 1 100%;min-width:0}
+ .mobile-criteria .date-range :deep(.el-date-editor.el-input){flex:1;width:0}
+ .mobile-criteria :deep(.el-select__wrapper){min-height:38px}
+ .mobile-criteria .display-columns{display:inline-flex}
+ .tasks-panel .chips{padding:4px 7px;max-width:100%;min-height:44px;gap:3px}
+ .tasks-panel .chips:not(.personal-filters){display:grid;grid-template-columns:repeat(auto-fit,minmax(24%,1fr))}
+ .tasks-panel .chips:not(.personal-filters) .el-button{margin:0;padding:3px 1px;min-height:36px;min-width:0;width:100%;height:auto;white-space:normal;line-height:1.3}
+ .tasks-panel .chips:not(.personal-filters) .el-button.is-text{grid-column:1/-1}
+ .tasks-panel .chips:not(.personal-filters) .el-button :deep(>span){min-width:0;white-space:normal;overflow-wrap:anywhere}
+ .tasks-panel .chips .el-dropdown{min-width:0}
+ .tasks-panel .chips .el-dropdown .el-icon{margin-inline-start:3px}
+ .tasks-panel .chips .quick-count{font-variant-numeric:tabular-nums;white-space:nowrap}
+ .tasks-panel .chips.personal-filters{flex-wrap:wrap;overflow:visible;gap:4px}
+ .tasks-panel .chips.personal-filters.short-labels{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding-inline:5px;gap:2px}
+ .tasks-panel .chips.personal-filters .el-button{height:auto;min-height:38px;min-width:0;padding:5px 3px;white-space:normal;line-height:1.4}
+ .tasks-panel .chips.personal-filters .el-button.is-text{grid-column:1/-1}
+ .tasks-panel .chips.personal-filters.short-labels .el-button:not(.is-text){height:44px}
+ .tasks-panel .chips.personal-filters.short-labels .el-button:not(.is-text) :deep(>span){display:flex;flex-direction:column;gap:1px}
+ .tasks-panel .chips.personal-filters.short-labels .quick-count{font-weight:600;font-variant-numeric:tabular-nums}
+ .task-tools{padding:8px 9px 3px;gap:6px;max-height:44%;overflow:auto;min-width:0;grid-template-columns:minmax(0,1fr)}
  .task-tools .search-line{gap:6px}
  .search-line>.el-input{order:-1;flex:1 1 112px;min-width:0}
  .search-actions>.el-button,.search-actions .el-dropdown>.el-button{padding-inline:8px}
  .search-actions{order:-1;gap:6px}
  .search-line>.el-select{flex:0 0 calc(50% - 3px);min-width:0}
  .search-line>.task-scope-controls :deep(.el-radio-group){flex-wrap:wrap}
- .search-line>.task-scope-controls :deep(.el-radio-button__inner){padding:6px 9px}
+ .search-line>.task-scope-controls :deep(.el-radio-button__inner){padding:9px 7px}
+ :lang(en) .task-search .task-scope-controls :deep(.el-radio-button__inner){padding-inline:6px}
+ :lang(en) .task-search>.record-shortcut :deep(.el-button){font-size:12px;padding-inline:7px}
+ :lang(en) .task-search>.search-actions .el-button{padding-inline:6px}
  .task-batch{font-size:11px;gap:3px}
  .task-batch .el-button{font-size:11px;padding:4px}
  .mobile-tasks{display:block;min-height:0;flex:1 1 0;overflow:auto}
  .mobile-tasks article{padding:10px 12px;border-top:1px solid #e7eee8}
- .mobile-heading{display:grid;grid-template-columns:16px 1fr auto}
- .mobile-heading button{border:0;background:none;text-align:left;padding:0;font:600 14px/1.55 inherit;font-size:14px;font-weight:600;color:#1a352e;overflow-wrap:anywhere}
+ .mobile-heading{display:grid;grid-template-columns:16px minmax(0,1fr) auto}
+ .mobile-heading button{border:0;background:none;text-align:left;padding:0;font:inherit;font-size:14px;line-height:1.5;font-weight:600;min-width:0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;color:#1a352e;overflow-wrap:anywhere}
  .mobile-tasks p,.mobile-actions{margin:2px 0 4px 24px;line-height:1.6;color:#5c7469;font-size:12px;overflow-wrap:anywhere}
+ .mobile-tasks p.overdue,.mobile-tasks p.plan-hold{white-space:normal;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
  .mobile-tasks p.overdue{color:#ae4b36}
- .mobile-meta{display:flex;align-items:center;gap:7px}
+ .mobile-meta{display:flex;align-items:center;gap:7px;min-width:0}
  .mobile-actions{gap:4px}
  .mobile-actions>span:first-child{margin-right:auto}
  .mobile-actions .el-button{padding:4px 6px}

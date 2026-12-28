@@ -41,7 +41,8 @@ export type EventRow={id:string,task_id:string|null,number:string|null,kind:stri
 export type Source={id:string,name:string,enabled:boolean}
 export type Timeline={tasks:Choice[],items:EventRow[],sources:Source[],manage:boolean,writable:boolean}
 export type Brief={start:string,end_exclusive:string,team:boolean,cadence:string,standup:Record<string,string[]>,
- items:{task_id:string,title:string,number:string,status:string,progress?:number|null,due_date?:string,blocked_reason?:string,accepted_at:string,risk:string,next_step:string,missing:boolean,
+ items:{task_id:string,title:string,number:string,status:string,progress?:number|null,due_date?:string,blocked_reason?:string,accepted_at:string|null,risk:string,next_step:string,missing:boolean,
+ recorded_by_self?:boolean,completed_at?:string,recorded_at?:string,
  evidence:{id:string,version?:number,kind:string,at:string,ref?:string,outcome?:string,source?:string}[]}[]}
 export type Risk={source:string,rule:string,title:string,number:string,task_id:string,at:string,updated_at:string,version:number,
  owner:string,dismissed:boolean,basis:string|number|{blocked_until:string,due_date:string}}

@@ -64,6 +64,26 @@ describe('项目工作流真实组件交互',()=>{
   expect(state.pagedRows[0].id).toBe('new')
   app.unmount()
  })
+ it('对话补录直接预览，取消保留输入，不请求模型或擅自忽略附件',async()=>{
+  const {state,app}=mount(AssistantPanel)
+  await flush()
+  const openForm=vi.fn()
+  state.recorder={openForm}
+  state.input='补任务，昨天已完成修复导出'
+  state.project='q'
+  state.files=[{id:'file'}]
+  await state.send()
+  expect(openForm).not.toHaveBeenCalled()
+  expect(state.errorText).toContain('附件')
+  state.files=[]
+  await state.send()
+  expect(openForm).toHaveBeenCalledWith('昨天 修复导出',expect.objectContaining({projectId:'q'}))
+  expect(state.input).toBe('补任务，昨天已完成修复导出')
+  expect(writes()).toHaveLength(0)
+  state.recordSaved()
+  expect(state.input).toBe('')
+  app.unmount()
+ })
  it('内网 HTTP 发送助手消息保留请求号重试，换内容或会话后另取请求号',async()=>{
   vi.stubGlobal('crypto',{getRandomValues:crypto.getRandomValues.bind(crypto)})
   const {state,app}=mount(AssistantPanel)
@@ -572,6 +592,21 @@ it('切换类型时隔离新建材料，切回工单仍能继续填写',async()=
  await flush()
  state.submit()
  expect(saved).toMatchObject({type:'ticket',acceptor_id:'v',require_file:true,fields:{symptom:'本月缺列'}})
+ app.unmount()
+})
+
+it('未认领任务上传到本人文件区，提交时才关联至原任务',async()=>{
+ const {state,app}=mount(TaskDetail,{id:'task'})
+ await flush()
+ state.task={id:'task',version:3,status:'todo',require_file:true,allowed_actions:['claim','claim_start','submit_own']}
+ await state.beginAction('submit_own')
+ vi.mocked(fetch).mockResolvedValueOnce(Response.json({id:'new',filename:'v2.csv',kind:'output',task_id:null}))
+ await state.upload({target:{files:[new File(['rows'],'v2.csv')]}},true)
+ const body=writes().at(-1)?.[1]?.body as FormData
+ expect(body.has('task_id')).toBe(false)
+ expect(body.get('kind')).toBe('output')
+ expect(state.actionData.file_ids).toEqual(['new'])
+ expect(state.actionName).toBe('submit_own')
  app.unmount()
 })
 

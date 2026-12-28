@@ -17,6 +17,8 @@ import {sortedTableRows} from '../composables/tableSort'
 const store=useWorkspace(),tab=ref('users'),dialog=ref(''),saving=ref(false),form=reactive<Row>({}),editing=ref(''),relation=ref(''),related=ref<Row|null>(null)
 const readOnly=computed(()=>!store.user||store.user.role==='viewer')
 const admin=computed(()=>store.user?.role==='admin')
+const props=defineProps<{initialTab?:string}>()
+watch(()=>props.initialTab,key=>{if(key==='projects'||key==='teams')tab.value=key},{immediate:true})
 const sections=computed(()=>[
  ['overview',t('协作概览')],['users',t('成员档案')],...(admin.value?[['offboarding',t('权限与离职')]]:[]),
  ['teams',t('团队')],['projects',t('项目与授权')],['templates',t('字段模板')],['milestones',t('里程碑')],['availability',t('团队休假')]

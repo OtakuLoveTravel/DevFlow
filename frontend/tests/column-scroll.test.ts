@@ -30,7 +30,7 @@ it('总览翻页、排序、搜索和重点筛选只复位任务列表，切换�
  const {app,state}=mount(RoleWorkbench)
  state.insights={scrollTop:40}
  state.insightList={scrollTop:120}
- for(const change of [()=>state.page=2,()=>state.order='due',()=>state.keyword='任务',()=>state.pickGroup('今日到期')]){
+ for(const change of [()=>state.page=2,()=>state.order='due',()=>state.keyword='任务',()=>state.pickGroup('现在能做')]){
   state.taskList.scrollTop=250
   change()
   await nextTick()
@@ -39,7 +39,8 @@ it('总览翻页、排序、搜索和重点筛选只复位任务列表，切换�
   expect(state.insightList.scrollTop).toBe(120)
  }
  state.taskList.scrollTop=250
- state.view='mine'
+ expect(state.view).toBe('mine')
+ state.view='organization'
  await nextTick()
  expect(state.taskList.scrollTop).toBe(0)
  expect(state.insights.scrollTop).toBe(0)

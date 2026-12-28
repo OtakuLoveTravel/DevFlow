@@ -173,6 +173,8 @@ class DailyScope:
                 if match:
                     sections[name].append(tid)
             row = {key:task.get(key) for key in TASK_FIELDS}
+            if task.get('recorded_by_self'):
+                row['recorded_by_self'] = True
             rows.append(dict(row, events=events[tid], completed_at=finished))
         totals = {key:len(ids) for key,ids in sections.items()}
         totals['total'] = len(rows)
@@ -211,6 +213,8 @@ def daily_content(data: dict, english: bool) -> dict:
         details = []
         if not personal and task.get('assignee_name'):
             details.append(text(task['assignee_name']))
+        if done and task.get('recorded_by_self'):
+            details.append('Self-recorded, not reviewed' if english else '本人补录，未经评审')
         if not done:
             if status == 'pending_review':
                 details.append('Awaiting review' if english else '待验收')

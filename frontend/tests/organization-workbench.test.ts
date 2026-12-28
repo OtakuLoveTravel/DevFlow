@@ -42,6 +42,33 @@ function setup(){
  return {mount,store}
 }
 afterEach(()=>vi.unstubAllGlobals())
+it('本人有执行工作时首页优先个人队列，计数能打开真实任务，排除其他项目',async()=>{
+ const {mount,store}=setup()
+ store.user={...store.user!,role:'admin'}
+ const own={...task('a'),assignee_id:'manager',id:'available',allowed_actions:['submit_own','submit']}
+ const available={...own,id:'free',assignee_id:null,status:'todo',allowed_actions:['claim_start']}
+ const tasks=[own,{...own,id:'blocked',dependency_blocked:true,due_date:'2026-12-01'},
+  {...own,id:'waiting',status:'pending_review',acceptor_id:'worker'},
+  {...own,id:'review',status:'pending_review',acceptor_id:'manager',allowed_actions:['accept']},
+  available,{...available,id:'hidden',project_id:'b'}]
+ const {state,app}=mount(RoleWorkbench,{organization:false,tasks,asOf,loading:false})
+ expect(state.view).toBe('mine')
+ expect(ids(state.filtered).slice(0,2).sort()).toEqual(['available','review'])
+ const todo={...own,status:'todo',allowed_actions:['start','submit_own']}
+ expect(state.canCompleteNow(todo)).toBe(true)
+ expect(state.canCompleteNow({...todo,execution_reserved:true})).toBe(false)
+ expect(state.canCompleteNow({...todo,dependency_blocked:true})).toBe(false)
+ expect(state.canCompleteNow({...todo,blocked_reason:'等待'})).toBe(false)
+ expect(state.canCompleteNow({...todo,status:'pending_review'})).toBe(false)
+ for(const [label,expected] of [['现在能做',['available']],['我在等',['blocked','waiting']],['待我验收',['review']],['可认领',['free']]] as const){
+  state.pickGroup(label)
+  expect(ids(state.filtered).sort()).toEqual(expected)
+ }
+ state.view='project'
+ await flush()
+ expect(ids(state.source)).not.toContain('hidden')
+ app.unmount()
+})
 describe('组织页独立的项目与团队范围',()=>{
  it('首页限定客户和项目 A，组织页可选 B 并下钻，首页条件不被覆盖',async()=>{
   const {mount,store}=setup()

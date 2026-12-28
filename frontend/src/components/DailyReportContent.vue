@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t,locale } from '../i18n'
 import {computed,ref,watch} from 'vue'
-import {fmtDate,statusLabel,type Row} from '../domain'
+import {fmtDate,reportStatusLabel,type Row} from '../domain'
 import {useKeywordPagination} from '../composables/useKeywordFilter'
 
 const props=defineProps<{report:Row}>()
@@ -44,7 +44,7 @@ const labels=computed(()=>{
   <el-empty v-if="!pagedRows.length" :image-size="64" :description="keyword?t('暂无匹配任务'):t('暂无{category}记录',{category:categories[active]||t('当日工作')})"/>
   <section v-for="task in pagedRows" :key="task.id">
    <div class="daily-task">
-    <span>{{task.project_name}} · {{task.assignee_name||t('待认领')}} · {{statusLabel(task.status)}} · {{task.progress}}%</span>
+    <span>{{task.project_name}} · {{task.assignee_name||t('待认领')}} · {{reportStatusLabel(task)}} · {{task.progress}}%</span>
     <RouterLink class="text-link" :to="'/tasks/'+task.id">{{task.number}} · {{task.title}}</RouterLink>
    </div>
    <div class="facts"><span>{{labels.get(task.id)?.join(' · ')}}</span>

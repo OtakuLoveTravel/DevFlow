@@ -1,23 +1,32 @@
 <script setup lang="ts">
 import {computed,nextTick,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
+import {ElMessage} from 'element-plus'
 import {api,download,query} from '../api/client'
 import {newRequestId} from '../browserCrypto'
 import {useWorkspace} from '../stores/workspace'
 import {syncDesktopDraft} from '../desktop'
-import {fmtDate,type Row} from '../domain'
-import {draftKey,moveFocus,recognize,restoreLocal,saveLocal,shiftDay,tr} from '../personal'
+import {fmtDate,isManager,type Row} from '../domain'
+import {draftKey,moveFocus,personalSetup,recognize,restoreLocal,saveLocal,shiftDay,tr} from '../personal'
 import {locale} from '../i18n'
+import {useNarrowScreen} from '../composables/useNarrowScreen'
 import QuickDraft from './QuickDraft.vue'
+import PersonalTaskEntry from './PersonalTaskEntry.vue'
 import OnboardingPanel from './OnboardingPanel.vue'
 import PersonalMobile from './PersonalMobile.vue'
 import TaskDetail from './TaskDetail.vue'
-import {ArrowLeft,ArrowRight,MoreFilled,Star,StarFilled,Plus,Check,Clock} from '@element-plus/icons-vue'
-import {planTabs,planRows,planDate,planPaused,defaultPlanTab,myReviews,type PlanTab} from '../planList'
+import PlanBrief from './PlanBrief.vue'
+import {planBrief,type BriefItem} from '../planBrief'
+import {ArrowLeft,ArrowRight,MoreFilled,Star,StarFilled,Plus,Check,Clock,CircleCheck,EditPen,Document,FolderOpened} from '@element-plus/icons-vue'
+import {waitReason,nextPersonalItem} from '../workbench'
+import {planTabs,planRows,planDate,planPaused,reviewAge,reviewTarget,canClearWait,defaultPlanTab,myReviews,type PlanTab} from '../planList'
 
 const store=useWorkspace(),router=useRouter(),route=useRoute(),user=store.user!
+const narrow=useNarrowScreen()
+const shortEnglish=computed(()=>narrow.value&&locale.value==='en-US')
 const viewer=user.role==='viewer',plan=ref<Row>(),day=ref(''),error=ref(''),feedback=ref(''),busy=ref(false)
-const canDraft=computed(()=>!viewer&&store.projects.length>0)
+const setup=computed(()=>personalSetup(store.user,store.projects))
+const canDraft=computed(()=>setup.value==='ready')
 const quick=ref(route.query.quick==='1'),source=ref<Row>(),active=ref<Row>(),edit=ref<Row>()
 const text=ref(''),saved=ref(''),online=ref(navigator.onLine),now=ref(Date.now())
 const drag=ref(''),input=ref<HTMLTextAreaElement>()
@@ -25,17 +34,19 @@ let session='',previous='',request='',timer=0,disposed=false,mic:Row|undefined
 const tab=ref<PlanTab>('open'),noteOpen=ref(false),detail=ref(''),detailAction=ref('')
 const extra=ref<''|'summary'|'entry'>('')
 const inline=ref<InstanceType<typeof QuickDraft>>()
+const todo=ref<InstanceType<typeof PersonalTaskEntry>>()
+const record=ref<InstanceType<typeof PersonalTaskEntry>>()
 const noteKey=Symbol('note')
 const editedNote=computed(()=>!!text.value.trim()&&text.value!==saved.value)
-const dirty=computed(()=>!!inline.value?.dirty||editedNote.value)
+const dirty=computed(()=>!!inline.value?.dirty||!!todo.value?.dirty||!!record.value?.dirty||editedNote.value)
 function protectDraft(event:BeforeUnloadEvent){
   if(!dirty.value)return
   event.preventDefault()
   event.returnValue=true
 }
 function canLeaveDraft(includeNotes=false){
-  if(inline.value?.busy)return false
-  return (!inline.value?.dirty&&(!includeNotes||!editedNote.value))||
+  if(inline.value?.busy||todo.value?.busy||record.value?.busy)return false
+  return (!inline.value?.dirty&&!todo.value?.dirty&&!record.value?.dirty&&(!includeNotes||!editedNote.value))||
     window.confirm(tr('有未保存的内容。要放弃修改吗？','Discard your unsaved changes?'))
 }
 watch(editedNote,enabled=>syncDesktopDraft(noteKey,enabled),{flush:'sync'})
@@ -45,8 +56,13 @@ watch(dirty,enabled=>{
 },{flush:'sync'})
 const removeGuard=router.beforeEach?.((to,from)=>to.path===from.path||canLeaveDraft(true))
 const reviewIds=computed(()=>plan.value?myReviews(plan.value):new Set<string>())
+const nextReady=computed(()=>plan.value&&detail.value&&!busy.value&&!error.value&&day.value===plan.value.today?
+  nextPersonalItem(planRows(plan.value,'open'),user.id,detail.value):undefined)
 const tabs=computed(()=>plan.value?planTabs(plan.value):[])
-const visible=computed(()=>plan.value?planRows(plan.value,tab.value).map(row=>({
+const slice=ref('')
+const brief=computed(()=>plan.value?planBrief(plan.value,now.value):[])
+const selectedSlice=computed(()=>slice.value?brief.value.flatMap(group=>group.items).find(item=>item.key===slice.value&&item.tab===tab.value):undefined)
+const visible=computed(()=>plan.value?(selectedSlice.value?.rows||planRows(plan.value,tab.value)).map(row=>({
  row,deadline:planDate(row,tab.value,plan.value!.today,day.value),priority:plan.value!.focus.indexOf(row.id)
 })):[])
 const groups=computed(()=>[
@@ -55,13 +71,27 @@ const groups=computed(()=>[
   ['later',tr('已延后','Deferred')],['done',tr('已完成','Done')]
 ])
 const items=computed<Row[]>(()=>groups.value.flatMap(([key])=>plan.value?.[key]||[]))
+const starter=computed(()=>canDraft.value&&!items.value.length&&day.value===plan.value?.today&&
+ !quick.value&&!noteOpen.value&&!extra.value&&!text.value&&!saved.value)
+const readyForNext=computed(()=>tab.value==='open'&&!visible.value.length&&!quick.value&&!noteOpen.value&&!extra.value)
+const accessHint=computed(()=>{
+  if(setup.value==='project'&&user.role==='admin')return tr('先建一个项目就能添加待办。','Create a project to start adding tasks.')
+  if(setup.value==='team'&&isManager(user)){
+   if(!store.teams.length&&user.role==='admin')return tr('先建一个团队，再到「项目与授权」为项目邀请团队。','Create a team and invite it under Projects.')
+   return tr('项目还没有关联团队。请项目负责人在「项目与授权」中邀请团队。','A project lead can invite a team under Projects.')
+  }
+  if(setup.value==='paused')return tr('项目已暂停。可以先写私人速记，项目恢复后再添加待办。','All projects are paused. You can still write a private note.')
+  if(setup.value==='team')return tr('项目尚未关联团队。请联系项目负责人关联团队，也可以先写私人速记。','Ask a project lead to link a team. You can still write private notes.')
+  if(setup.value==='project')return tr('可以先写私人速记。需要建单时，请联系项目负责人加入项目。','You can write private notes. Ask a project lead for access to create tasks.')
+  return ''
+})
 function nextReminder(){
   clearTimeout(timer)
   now.value=Date.now()
   const next=items.value.reduce((at,r)=>{
     const when=Date.parse(r.remind_at)
     return !r.completed&&when>now.value?Math.min(when,at):at
-  },Infinity)
+  },items.value.some(r=>r.status==='pending_review'&&r.latest_delivery_at)?now.value+60000:Infinity)
   if(Number.isFinite(next))timer=window.setTimeout(nextReminder,Math.min(next-now.value,2147483647))
 }
 watch(items,nextReminder)
@@ -72,12 +102,29 @@ function beginDrag(event:DragEvent,id:string){
 }
 const focus=computed<Row[]>(()=>plan.value?.focus.map((id:string)=>items.value.find(r=>r.id===id)).filter(Boolean)||[])
 const carry=computed<Row[]>(()=>plan.value?.carry_focus?.map((id:string)=>items.value.find(r=>r.id===id)).filter(Boolean)||[])
-const risks=computed(()=>items.value.filter(r=>!r.completed&&r.status!=='accepted'&&(
-  (!planPaused(r)&&(r.phase==='blocked'||(r.due_date&&r.due_date<plan.value!.today)))||(r.remind_at&&Date.parse(r.remind_at)<=now.value))))
 const tomorrow=computed(()=>day.value?shiftDay(day.value,1):'')
 const empty=computed(()=>tab.value==='done'?tr('还没有完成的事项','No completed items'):
   tr('当前没有待办','No open items'))
-function pickTab(key:PlanTab){tab.value=key;edit.value=undefined}
+const list=ref<HTMLElement>()
+const located=ref('')
+function pickTab(key:PlanTab){tab.value=key;edit.value=undefined;slice.value='';located.value=''}
+async function locateHold(id:string){
+ // 只在本人的计划内定位，不根据链接读取任意任务，也不自动更改等待状态。
+ const group=tabs.value.find(g=>g.rows.some(r=>r.id===id))
+ if(!group){ElMessage.info(tr('此项不在当前计划中','This item is no longer in your plan.'));return}
+ pickTab(group.key)
+ located.value=id
+ await nextTick()
+ const item=list.value?.querySelector<HTMLElement>('.is-located')
+ item?.scrollIntoView({block:'nearest'})
+ item?.focus({preventScroll:true})
+}
+function drill(item:BriefItem){
+ pickTab(item.tab)
+ slice.value=item.key
+ extra.value=''
+}
+watch(selectedSlice,value=>{if(!value)slice.value=''})
 function showNote(){
   if(!canLeaveDraft())return
   edit.value=undefined
@@ -99,6 +146,8 @@ function editItem(r:Row){
 }
 function more(command:string){
   if(command==='refresh')change(day.value)
+  else if(command==='note')showNote()
+  else if(command==='draft')openDraft()
   else if(command==='export')run(()=>download('/today/export'))
   else if(command==='summary'||command==='entry'){
     if(!canLeaveDraft())return
@@ -110,9 +159,10 @@ function more(command:string){
 }
 function rowAction(command:string,r:Row){
   if(!online.value||busy.value||viewer)return
-  if(command==='edit')editItem(r)
+  if(command==='resume'&&canClearWait(r))update(r,{waiting:''},true)
+  else if(command==='edit')editItem(r)
   else if(command==='reply')openTask(r)
-  else if(command==='defer')update(r,{[r.number?'defer_until':'day']:tab.value==='later'?day.value:tomorrow.value})
+  else if(command==='defer')update(r,{[r.number?'defer_until':'day']:tab.value==='later'?day.value:tomorrow.value},tab.value==='later')
   else if(command==='convert')openDraft(r)
   else if(command==='done')update(r,{done:!r.completed})
   else if(command==='up'||command==='down'){
@@ -136,13 +186,48 @@ async function load(key=day.value){
   if(disposed)return
   if(result.user_id!==user.id){forget();location.reload();return}
   const dayChanged=!plan.value||day.value!==result.day
+  if(dayChanged){slice.value='';located.value=''}
   plan.value=result
   if(dayChanged||(tab.value==='focus'?!focus.value.length:!tabs.value.some(t=>t.key===tab.value)))tab.value=defaultPlanTab(result)
   day.value=result.day
   active.value=items.value.find(r=>r.id===active.value?.id)
   edit.value=undefined
 }
-function change(key:string){run(()=>load(key))}
+function change(key:string){
+ if((todo.value?.busy||todo.value?.dirty)&&!canLeaveDraft())return
+ run(()=>load(key))
+}
+function refreshAccess(){run(async()=>{await store.refresh();await load()})}
+function added(row:Row){
+ if(row.recorded_by_self){recorded(row);return}
+ run(async()=>{
+   await load('')
+   if(!disposed&&plan.value){
+     const tab=planTabs(plan.value).find(group=>group.rows.some(item=>item.id===row.id))
+     pickTab(tab?.key||'open')
+   }
+ })
+}
+function start(row:Row){
+ if(!row.can_start||!online.value||viewer)return
+ run(async()=>{
+   try{
+     await api('/tasks/'+row.id+'/start','POST',{expected_version:row.version})
+   }catch(e){
+     if([403,404,409].includes((e as Row).status))await load()
+     throw e
+   }
+   await load()
+ })
+}
+function openRecord(){
+ if(busy.value||!online.value||todo.value?.busy)return
+ const current=todo.value?.forRecord()
+ record.value?.openForm(current?.title,current?.context)
+}
+function recorded(row:Row){
+ run(async()=>{await load(row.completed_at);pickTab('done')})
+}
 function forget(){
   plan.value=source.value=active.value=edit.value=undefined
   saved.value=session=text.value=previous=''
@@ -183,6 +268,7 @@ function initialize(){
     if(disposed||!session)return
     if(!quick.value&&!viewer){
       if(route.query.note==='1')showNote()
+      else if(typeof route.query.locate==='string')await locateHold(route.query.locate)
       else if(route.query.tab==='focus'&&focus.value.length)tab.value='focus'
       else if(route.query.guide==='1'&&canDraft.value)extra.value='entry'
     }
@@ -256,11 +342,21 @@ function choose(purpose:string){
     else openDraft()
   })
 }
-function update(row:Row,values:Row){
+function update(row:Row,values:Row,fromWait=false){
   run(async()=>{
-    if(row.number)await preferences({task_id:row.id,...values})
+    if(row.number){
+      try{await preferences({task_id:row.id,task_version:row.version,...values})}
+      catch(e){
+        if([404,409].includes((e as Row).status))await load()
+        throw e
+      }
+    }
     else await api('/today/note','POST',{request_id:newRequestId(),note_id:row.id,version:row.version,...values})
     await load()
+    if(fromWait&&plan.value){
+      const group=planTabs(plan.value).find(g=>g.rows.some(r=>r.id===row.id))
+      if(group)pickTab(group.key)
+    }
   })
 }
 function saveEdit(row:Row){
@@ -277,9 +373,20 @@ function openDraft(row?:Row){
   active.value=undefined
   noteOpen.value=false
 }
+let detailTrigger:HTMLElement|undefined
 function showDetail(id:string,action=''){
+  if(!detail.value){
+    const current=list.value?.ownerDocument.activeElement
+    detailTrigger=current instanceof HTMLElement&&list.value?.contains(current)?current:undefined
+  }
   detail.value=id
   detailAction.value=action||(reviewIds.value.has(id)?'deliveries':'')
+}
+function closeDetail(navigating=false){
+  detail.value=''
+  const trigger=detailTrigger
+  detailTrigger=undefined
+  if(!navigating&&trigger)void nextTick(()=>{if(trigger.isConnected)trigger.focus({preventScroll:true})})
 }
 function openTask(row:Row){
   if(!canLeaveDraft())return
@@ -305,17 +412,24 @@ function openTask(row:Row){
           :aria-label="tr('计划日期','Plan date')" :editable="false" @change="(d:string)=>d&&change(d)"/>
         <button class="bare" :disabled="busy||!online" :aria-label="tr('后一天','Next day')" @click="change(tomorrow)"><el-icon><ArrowRight/></el-icon></button>
         <button v-if="day!==plan.today" class="bare today" :disabled="busy||!online" @click="change('')">{{tr('今天','Today')}}</button>
+        <button v-if="items.length&&!quick&&!noteOpen" class="bare brief-toggle" :aria-label="tr('个人简报','Personal briefing')" :disabled="busy"
+          :aria-expanded="extra==='summary'" @click="extra==='summary'?extra='':more('summary')">{{shortEnglish?'Briefing':tr('个人简报','Personal briefing')}}</button>
       </div>
       <div class="day-actions">
-        <button v-if="canDraft&&!quick" class="bare new-draft" :disabled="busy||!online" @click="openDraft()">{{tr('快速建单','Quick draft')}}</button>
-        <button v-if="!viewer&&!noteOpen" class="primary quick-note" :disabled="busy" @click="showNote">
-          <el-icon><Plus/></el-icon>{{tr('记一件事','Add note')}}
+        <PersonalTaskEntry v-if="canDraft&&!quick" ref="record" :compact-label="shortEnglish" :hidden-trigger="starter" :day="day" :disabled="busy||!online" @saved="recorded" @open="id=>showDetail(id)"/>
+        <button v-if="canDraft&&!quick&&!starter" class="bare new-draft secondary-entry" :disabled="busy||!online" @click="openDraft()">{{tr('新建草稿','New draft')}}</button>
+        <button v-if="!viewer&&!noteOpen&&!starter" :class="canDraft&&!quick?'bare new-draft secondary-entry':'primary quick-note'" :disabled="busy" :title="tr('私人速记，仅自己可见','A private note only you can see')" @click="showNote">
+          {{tr('记一件事','Add note')}}
+        </button>
+        <button v-if="canDraft&&!quick&&!starter" class="primary quick-note" :disabled="busy||!online" @click="todo?.openForm()">
+          <el-icon><Plus/></el-icon>{{tr('添加待办','Add a task')}}
         </button>
         <el-dropdown trigger="click" :disabled="busy" placement="bottom-end" @command="more">
           <button class="bare" :disabled="busy" :aria-label="tr('计划选项','Plan options')" :title="tr('计划选项','Plan options')"><el-icon><MoreFilled/></el-icon></button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="summary">{{tr('个人简报','Personal briefing')}}</el-dropdown-item>
+              <el-dropdown-item v-if="canDraft&&!quick&&!starter&&!noteOpen" command="note" class="plan-secondary-entry">{{tr('记一件事','Add note')}}</el-dropdown-item>
+              <el-dropdown-item v-if="canDraft&&!quick&&!starter" command="draft" class="plan-secondary-entry" :disabled="!online">{{tr('新建草稿','New draft')}}</el-dropdown-item>
               <el-dropdown-item command="refresh" :disabled="!online">{{tr('刷新','Refresh')}}</el-dropdown-item>
               <el-dropdown-item command="export" :disabled="!online">{{tr('导出个人计划','Export my plan')}}</el-dropdown-item>
               <el-dropdown-item v-if="canDraft" divided command="entry">{{tr('使用引导','Getting started')}}</el-dropdown-item>
@@ -325,6 +439,32 @@ function openTask(row:Row){
       </div>
     </header>
 
+    <div v-if="canDraft&&!quick" :class="{'plan-start':starter}">
+      <PersonalTaskEntry ref="todo" :key="String(starter)" todo :inline="starter" :day="day" hidden-trigger :disabled="busy||!online"
+       @saved="added" @record="openRecord" @open="id=>showDetail(id)"/>
+      <div class="start-links" v-if="starter">
+        <button :disabled="busy||!online||todo?.busy" @click="openRecord">
+          <el-icon><CircleCheck/></el-icon>
+          <b>{{tr('补录已完成','Log completed work')}}</b>
+          <span>{{tr('已经做完，没有原任务','Done, with no existing task')}}</span>
+        </button>
+        <button :disabled="busy" @click="showNote">
+          <el-icon><EditPen/></el-icon>
+          <b>{{tr('记一件事','Add a note')}}</b>
+          <span>{{tr('私人速记，仅自己可见','A private note only you can see')}}</span>
+        </button>
+        <button :disabled="busy||!online" @click="openDraft()">
+          <el-icon><Document/></el-icon>
+          <b>{{tr('快速建单','Quick draft')}}</b>
+          <span>{{tr('整理成草稿，稍后再发布','Save drafts to publish later')}}</span>
+        </button>
+        <button :disabled="busy||!online" @click="router.push('/mine?queue=claimable')">
+          <el-icon><FolderOpened/></el-icon>
+          <b>{{tr('查看可认领任务','Find available tasks')}}</b>
+          <span>{{tr('接手团队已发布的工作','Pick up work from your team')}}</span>
+        </button>
+      </div>
+    </div>
     <section v-if="!viewer&&noteOpen" class="paper">
       <label>{{tr('私人速记 · 仅本人可见','Private note · only you')}}<textarea ref="input" maxlength="5000" rows="2" v-model="text" :disabled="busy" @keydown.ctrl.enter="capture" @keydown.meta.enter="capture"/></label>
       <div class="bar">
@@ -340,19 +480,9 @@ function openTask(row:Row){
       <QuickDraft v-if="quick&&!viewer" ref="inline" class="inline-capture" :key="source?.id||'new'" :source="source" :purpose="plan.purpose" @saved="change(day)" @close="quick=false;source=undefined"/>
       <PersonalMobile v-if="active" :online="online" :key="active.id" :task="active" @close="active=undefined" @changed="change(day)"/>
     </fieldset>
-    <TaskDetail v-if="detail&&online" :key="detail" :id="detail" :initial-action="detailAction" @close="detail=''" @changed="change(day)" @related="showDetail" @settings="tab=>router.push({path:'/settings',query:{tab}})"/>
-    <section v-if="extra==='summary'" class="paper">
-      <div class="bar">
-        <strong>{{tr('个人简报','Personal briefing')}}</strong>
-        <button @click="extra='';error=''">{{tr('收起','Close')}}</button>
-      </div>
-        <div class="bar"><span v-for="[key,label] in groups" :key="key">{{label}} · {{plan[key].length}}</span></div>
-        <p>{{tr('逾期、阻塞和到期提醒','Overdue, blocked and reminders')}} · {{risks.length}}</p>
-        <p v-for="r in risks" :key="r.id">{{r.title||r.text}}<template v-if="r.due_date||r.remind_at"> · {{r.due_date||fmtDate(r.remind_at)}}</template></p>
-        <p v-for="r in plan.review" :key="r.id">
-          <button @click="showDetail(r.id)">{{tr('验收','Review')}} · {{r.number}} {{r.title}}</button>
-        </p>
-    </section>
+    <TaskDetail v-if="detail&&online" :key="detail" :id="detail" :initial-action="detailAction" :next-ready="nextReady" @close="closeDetail" @changed="change(day)" @related="showDetail" @settings="tab=>router.push({path:'/settings',query:{tab}})"/>
+    <PlanBrief v-if="extra==='summary'&&items.length" :groups="brief" :selected="slice" :other-day="day!==plan.today"
+      @pick="drill" @close="extra=''"/>
     <fieldset v-else-if="extra==='entry'&&canDraft" :disabled="busy||!online">
       <OnboardingPanel :purpose="plan.purpose||''" @choose="choose" @close="extra=''"/>
     </fieldset>
@@ -361,21 +491,50 @@ function openTask(row:Row){
       <small>{{carry.map(r=>r.title||r.text).join(' · ')}}</small>
     </div>
 
-    <nav v-if="items.length" class="plan-tabs" :aria-label="tr('事项分类','Plan filters')">
+    <nav v-if="!starter&&(items.length||canDraft)" class="plan-tabs" :aria-label="tr('事项分类','Plan filters')">
+      <div class="plan-groups">
       <button v-for="g in tabs" :key="g.key" class="bare" :aria-pressed="tab===g.key" @click="pickTab(g.key)">
         {{g.label}}<span>{{g.rows.length}}</span>
       </button>
+      </div>
       <button v-if="focus.length" class="bare pinned-tab" :aria-pressed="tab==='focus'" @click="pickTab('focus')">
         {{tr('今日重点','Priorities')}}<span>{{focus.length}} / 3</span>
       </button>
       <small v-else-if="plan.overloaded&&tab!=='done'&&tab!=='later'" class="load-warning" role="status">{{tr('共 ','')}}{{plan.active_count}}{{tr(' 项未完成',' open in total')}}</small>
+      <button v-if="canDraft" class="bare claim-link" :disabled="busy||!online" @click="router.push('/mine?queue=claimable')">
+        {{tr('可认领','Available to claim')}}<el-icon><ArrowRight/></el-icon>
+      </button>
     </nav>
-    <p v-if="!viewer&&!store.projects.length&&!items.length&&!quick&&!noteOpen" class="plan-empty">
-      {{tr('可以先写私人速记。需要建单时，请联系项目负责人加入项目。','You can write private notes. Ask a project lead for access to create tasks.')}}
+    <div v-if="selectedSlice" class="brief-filter" role="status">
+      <span>{{selectedSlice.label}} · {{visible.length}}</span>
+      <button class="bare" @click="slice=''">{{tr('清除筛选','Clear filter')}}</button>
+    </div>
+    <p v-if="readyForNext&&plan.review.length" class="plan-empty">
+      {{tr('有交付结果等你确认。','A delivery needs your review.')}}
+      <button class="primary" @click="pickTab('review')">{{tr('去验收','Review now')}} ({{plan.review.length}})</button>
     </p>
-    <p v-else-if="!visible.length&&(items.length||(!quick&&!noteOpen&&!extra))" class="plan-empty">{{empty}}</p>
-    <section class="day-list" :aria-label="tr('计划清单','Plan items')">
-      <article v-for="{row:r,deadline,priority} in visible" :key="r.id" class="day-row" :class="{complete:tab==='done'}"
+    <p v-else-if="readyForNext&&plan.waiting.length" class="plan-empty">
+      {{tr('当前没有可直接开始的待办。','There is no work ready to start.')}}
+      <button @click="pickTab('waiting')">{{tr('查看等待中的事项','View waiting items')}} ({{plan.waiting.length}})</button>
+    </p>
+    <p v-else-if="readyForNext&&plan.later.length" class="plan-empty">
+      <button @click="pickTab('later')">{{tr('查看已延后的事项','View deferred items')}} ({{plan.later.length}})</button>
+    </p>
+    <p v-else-if="readyForNext&&accessHint" class="plan-empty">
+      {{accessHint}}
+      <button v-if="setup==='project'&&user.role==='admin'" class="primary" @click="router.push('/')">{{tr('创建第一个项目','Create your first project')}}</button>
+      <button v-else-if="setup==='team'&&isManager(user)" @click="router.push('/organization?tab='+(store.teams.length?'projects':'teams'))">
+       {{store.teams.length?tr('项目与授权','Projects'):tr('团队','Teams')}}
+      </button>
+      <button :disabled="busy||!online" @click="refreshAccess">{{tr('重新检查','Check again')}}</button>
+    </p>
+    <p v-else-if="readyForNext&&plan.done.length" class="plan-empty">
+      {{tr('当前待办已处理完。','All caught up.')}}
+      <button @click="pickTab('done')">{{tr('查看已完成','View completed')}} ({{plan.done.length}})</button>
+    </p>
+    <p v-else-if="!starter&&!visible.length&&(items.length||(!quick&&!noteOpen&&!extra))" class="plan-empty">{{empty}}</p>
+    <section ref="list" class="day-list" :inert="!!detail&&online" :aria-hidden="!!detail&&online||undefined" :aria-label="tr('计划清单','Plan items')">
+      <article v-for="{row:r,deadline,priority} in visible" :key="r.id" class="day-row" :class="{complete:tab==='done','is-located':located===r.id}" :tabindex="located===r.id?-1:undefined"
         :draggable="!viewer&&online&&!busy&&priority>=0" @dragstart="beginDrag($event,r.id)" @dragend="drag=''"
         @dragover.prevent @drop.prevent="!viewer&&online&&!busy&&drag&&priority>=0&&reorder(moveFocus(plan.focus,drag,priority))">
         <div class="day-item">
@@ -387,28 +546,48 @@ function openTask(row:Row){
           </button>
           <span class="item-marker" v-else><el-icon v-if="tab==='done'"><Check/></el-icon><el-icon v-else><Clock/></el-icon></span>
           <div class="item-name">
-            <button v-if="r.number" class="bare subject" :aria-label="reviewIds.has(r.id)?tr('查看交付','View delivery')+' '+r.title:undefined" :disabled="!online" @click="showDetail(r.id)">{{r.title}}</button>
+            <button v-if="r.number" class="bare subject" :title="r.title" :aria-label="reviewIds.has(r.id)?tr('查看交付','View delivery')+' '+r.title:undefined" :disabled="!online" @click="showDetail(r.id)">{{r.title}}</button>
             <p v-else class="subject">{{r.text}}</p>
-            <small>
-              <template v-if="r.number">{{r.project}} · {{r.number}}</template><template v-else>{{tr('私人速记','Private note')}}</template>
+            <small :class="{'task-summary':r.number&&!r.waiting}">
+              <template v-if="r.number">{{r.project}}<span class="item-number"> · {{r.number}}</span></template><template v-else>{{tr('私人速记','Private note')}}</template>
+              <span class="short-meta" v-if="r.recorded_by_self"> · {{tr('本人补录','Self-recorded')}}</span>
+              <span class="short-meta" v-else-if="r.status==='accepted'&&r.review_confirmed===false"> · {{tr('无验收时间','No review date')}}</span>
               <template v-if="planPaused(r)"> · {{r.status==='paused'?tr('已暂停','Paused'):tr('项目已暂停','Project paused')}}</template>
-              <template v-else-if="reviewIds.has(r.id)"> · {{tr('查看交付','View delivery')}}</template>
-              <template v-else-if="r.status==='pending_review'"> · {{tr('等待验收','Awaiting review')}}</template>
+              <template v-else-if="reviewIds.has(r.id)"> · {{tr('待我验收','My review')}}</template>
+              <template v-else-if="r.status==='pending_review'&&!r.stage_stale&&!r.dependency_blocked"> · {{reviewTarget(r,store.users)}}</template>
+              <template v-else-if="r.returned_for_changes"> · {{tr('退回待改','Changes requested')}}</template>
+              <template v-else-if="r.status==='in_progress'"> · {{tr('进行中','In progress')}}</template>
+              <template v-else-if="r.can_start"> · {{tr('待开始','To do')}}</template>
+              <span class="short-meta" v-if="r.status==='pending_review'&&!r.stage_stale&&!r.dependency_blocked&&!planPaused(r)&&reviewAge(r.latest_delivery_at,now)"> · {{reviewAge(r.latest_delivery_at,now)}}</span>
+              <template v-if="r.blocked_reason&&r.blocked_until"> · {{tr('预计解除','Expected to clear')}} {{r.blocked_until}}</template>
               <template v-if="r.waiting"> · {{tr('等待','Waiting for')}} {{r.waiting}}</template>
               <template v-if="r.remind_at&&tab!=='done'"> · <strong v-if="Date.parse(r.remind_at)<=now">{{tr('提醒已到','Reminder due')}}</strong><template v-else>{{tr('提醒','Reminder')}}</template> {{fmtDate(r.remind_at)}}</template>
-              <template v-if="!planPaused(r)&&r.phase==='blocked'"> · {{tr('受阻','Blocked')}}</template>
+              <template v-if="!planPaused(r)&&waitReason(r)"> · {{waitReason(r)}}</template>
+              <template v-else-if="!planPaused(r)&&r.phase==='blocked'"> · {{tr('受阻','Blocked')}}</template>
             </small>
           </div>
-          <div class="item-actions" v-if="deadline.text||(!viewer&&(r.can_progress||!r.number))">
-            <time v-if="deadline.text" :class="{late:deadline.late}" :datetime="tab==='later'?r.day:r.due_date">{{deadline.text}}</time>
-            <button v-if="!viewer&&r.can_progress" class="bare" :disabled="busy||!online" @click="showDetail(r.id,'progress')">{{tr('更新进展','Update progress')}}</button>
+          <time v-if="deadline.text" :class="{late:deadline.late}" :datetime="tab==='later'?r.day:r.due_date">{{deadline.text}}</time>
+          <div class="item-actions" v-if="!viewer&&tab==='later'">
+            <button class="bare" :disabled="busy||!online" @click="rowAction('defer',r)">
+              {{day===plan.today?tr('移回今天','Move to today'):tr('提前到当天','Bring forward')}}
+            </button>
+          </div>
+          <div class="item-actions" v-else-if="!viewer&&(canClearWait(r)||r.can_start||r.can_progress||r.can_submit_own||reviewIds.has(r.id)||!r.number)">
+            <button v-if="canClearWait(r)" class="bare" :disabled="busy||!online" @click="rowAction('resume',r)">{{tr('取消等待','Clear wait')}}</button>
+            <button v-else-if="!viewer&&reviewIds.has(r.id)" class="bare" :disabled="busy||!online" @click="showDetail(r.id,'deliveries')">{{tr('查看交付并验收','Review delivery')}}</button>
+            <button v-if="!viewer&&!canClearWait(r)&&r.can_start" class="bare" :disabled="busy||!online" @click="start(r)">{{tr('开始做','Start')}}</button>
+            <button v-if="!viewer&&!canClearWait(r)&&r.can_submit_own" class="bare" :disabled="busy||!online" @click="showDetail(r.id,'submit_own')">
+             {{r.status==='todo'?tr('我已做完','Done already'):tr('提交验收','Submit for review')}}
+            </button>
+            <button v-if="!viewer&&!canClearWait(r)&&r.can_progress&&!r.can_start" class="bare" :disabled="busy||!online" @click="showDetail(r.id,'progress')">{{r.blocked_reason?tr('处理阻塞','Resolve blocker'):tr('更新进展','Update progress')}}</button>
             <button v-if="!viewer&&!r.number" class="bare" :disabled="busy||!online" @click="rowAction('done',r)">{{r.completed?tr('重新打开','Reopen'):tr('完成','Done')}}</button>
           </div>
           <el-dropdown v-if="!viewer&&(tab!=='done'||(canDraft&&!r.number&&!r.converted))" trigger="click" placement="bottom-end" :disabled="busy||!online" @command="(cmd:string)=>rowAction(cmd,r)">
             <button class="bare item-more" :disabled="busy||!online" :aria-label="tr('更多操作','More actions')+' '+(r.title||r.text)" :title="tr('更多操作','More actions')"><el-icon><MoreFilled/></el-icon></button>
             <template #dropdown><el-dropdown-menu>
+              <el-dropdown-item v-if="r.can_start&&r.can_progress" @click="showDetail(r.id,'progress')">{{tr('更新进展','Update progress')}}</el-dropdown-item>
               <el-dropdown-item v-if="tab!=='done'" command="edit">{{tr('编辑与提醒','Edit & remind')}}</el-dropdown-item>
-              <el-dropdown-item v-if="tab!=='done'" command="defer">{{tab==='later'?tr('提前到当天','Bring forward'):tr('延后一天','Defer a day')}}</el-dropdown-item>
+              <el-dropdown-item v-if="tab!=='done'&&tab!=='later'" command="defer">{{tr('延后一天','Defer a day')}}</el-dropdown-item>
               <el-dropdown-item v-if="r.number" command="reply">{{tr('回复或上传照片','Reply or add a photo')}}</el-dropdown-item>
               <el-dropdown-item v-if="canDraft&&!r.number&&!r.converted" command="convert">{{tr('转团队草稿','Share as draft')}}</el-dropdown-item>
               <el-dropdown-item v-if="priority>0" command="up">{{tr('上移重点','Move priority up')}}</el-dropdown-item>

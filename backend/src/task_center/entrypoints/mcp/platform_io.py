@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from task_center.core.errors import AppError
-from .platform_fields import TASK_VIEWS
+from .platform_fields import PERSONAL_REQUEST_ACTIONS, TASK_VIEWS
 
 CHUNK = 48 * 1024
 SECRET_FIELDS = frozenset({
@@ -50,10 +50,14 @@ def _task_query(params):
         query.update(mine=True,mine_history=view!='pending')
         if view=='completed':
             query['status']='accepted'
+        if view=='claimable':
+            query.update(status='todo',include_unassigned=True)
     return query
 
 
 def _task_view(rows, params, user_id):
+    if params.get('mine_view')=='claimable':
+        rows = [row for row in rows if not row['assignee_id'] and 'claim_start' in row['allowed_actions']]
     zone=ZoneInfo('Asia/Shanghai')
     today=datetime.now(zone).date()
     day=today.isoformat()
@@ -169,6 +173,8 @@ async def call_route(action, args, *, invocation=None, session=None, origin=None
         body['action']=action.fixed
     if (action.route=='/execution/{task_id}' and action.method=='POST') or action.name in ('assistant.send','offboarding.confirm'):
         body.setdefault('request_id',args['request_id'])
+    if action.name in PERSONAL_REQUEST_ACTIONS:
+        body.setdefault('request_id','platform-'+review.ident if review else args['request_id'])
     options={}
     if args.get('file'):
         options={'data':body,'files':_upload(args['file'])}

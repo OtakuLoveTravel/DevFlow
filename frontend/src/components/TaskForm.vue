@@ -19,6 +19,9 @@ function selectCustomer(id?:string){
 }
 watch(()=>props.initial,value=>{if(value)Object.assign(form,JSON.parse(JSON.stringify(value)));if(!form.fields)form.fields={}},{immediate:true})
 const attachments=ref<PendingAttachment[]>([]),attachmentInput=ref<HTMLInputElement>()
+function copyTitle(title:string){
+ if(!form.title&&title&&title.length<=300)form.title=title
+}
 const attachmentAccept='.txt,.md,.csv,.json,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg'
 let checkingDuplicates:Promise<void>|undefined
 const waitingForSpace=ref(0)
@@ -122,6 +125,11 @@ watch(()=>form.project_id,(projectId,previousProjectId)=>{
  if(!acceptors.value.some(u=>u.id===form.acceptor_id))form.acceptor_id=''
  form.collaborator_ids=(form.collaborator_ids||[]).filter((id:string)=>projectUsers.value.some(u=>u.id===id))
 },{immediate:true})
+// 切换到本人办理时标题可以带过去，其余分工、说明和本地附件仅属于这个未提交的表单。
+const teamDetails=()=>JSON.stringify({...form,title:''})
+const defaults=teamDetails()
+const pendingTeamDetails=computed(()=>attachments.value.length>0||teamDetails()!==defaults)
+defineExpose({title:computed(()=>form.title),copyTitle,pendingTeamDetails})
 function attachIssue(value:GitHubReference){
  if(props.busy)return
  const preview=applyIssuePreview(form,value)
@@ -137,7 +145,7 @@ function submit(){if(props.busy||waitingForSpace.value)return;if(!store.projects
  <div v-if="form.related_task_id" class="related-hint">{{ tr('保存后双向关联，各自验收。请在原任务中按权限查看材料，附件不会自动复制。') }}</div>
  <div class="simple-task-grid">
   <el-form-item :label="tr('任务类型')"><el-select v-model="form.type"><el-option v-for="(label,value) in types" :key="value" :label="label" :value="value"/></el-select></el-form-item>
-  <el-form-item :label="tr('任务标题 *')" class="task-title-input"><el-input v-model="form.title" maxlength="200" show-word-limit :placeholder="tr('用一句话描述要交付的结果')"/></el-form-item>
+  <el-form-item :label="tr('任务标题 *')" class="task-title-input"><el-input v-model="form.title" maxlength="300" show-word-limit :placeholder="tr('用一句话描述要交付的结果')"/></el-form-item>
   <el-form-item :label="tr('所属项目 *')"><el-select filterable v-model="form.project_id" :disabled="!!(savedDraftId||initial?.id||form.related_task_id)"><el-option v-for="p in store.projectOptions" :key="p.id" :label="p.name" :value="p.id"/></el-select></el-form-item>
   <el-form-item :label="tr('主责团队 *')"><el-select filterable v-model="form.owner_team_id" :disabled="!!(savedDraftId||initial?.id)"><el-option v-for="t in projectTeams" :key="t.id" :label="t.name" :value="t.id"/></el-select></el-form-item>
   <el-form-item :label="tr('所属客户')" :required="customerRequired"><span v-if="noCustomers" class="muted small">{{tr('暂无可选客户，请联系管理员添加。')}}</span><el-select v-else filterable :model-value="form.customer_id" @update:model-value="selectCustomer" clearable :placeholder="githubInternalTask?tr('内部任务可不选择客户'):tr('请选择所属客户')"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>

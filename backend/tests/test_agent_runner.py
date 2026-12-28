@@ -86,7 +86,9 @@ def setup_runner(tmp_path):
             if name=='update_progress':
                 self.task['version']+=1
                 return {'task_id':'t1','version':self.task['version'],'status':'in_progress'}
-            if name=='release_claim':return {'active':False}
+            if name=='release_claim':
+                self.task['execution_lease']=None
+                return {'active':False}
             if name=='submit_result':
                 self.task.update(status='pending_review',version=self.task['version']+1)
                 return {'task_id':'t1','version':self.task['version'],'status':'pending_review','delivery_id':'d1'}
@@ -623,7 +625,8 @@ def test_upload_error_exposes_only_safe_code(status, body, expected, retry):
     assert error.value.code == expected and error.value.retryable == retry
 
 
-@pytest.mark.parametrize('code', ['VERSION_CONFLICT', 'LEASE_CONFLICT', 'DEPENDENCY_BLOCKED'])
+@pytest.mark.parametrize('code', ['VERSION_CONFLICT', 'LEASE_CONFLICT', 'DEPENDENCY_BLOCKED',
+                                  'CONTROL_PENDING', 'DEVICE_BUSY', 'HUMAN_REQUIRED', 'CONCURRENCY_LIMIT'])
 def test_rejected_claim_does_not_lock_the_next_task(setup_runner, code):
     from task_center.agent_runner.client import PlatformError
     runner, platform, _, _ = setup_runner
@@ -655,6 +658,26 @@ def test_uncertain_claim_keeps_original_request(setup_runner):
     assert not run(runner.scan())['dispatches']
     job = runner.state['jobs']['t1']
     assert job['quarantined'] and job['intent']['args']['request_id']
+
+
+@pytest.mark.parametrize('code', ['CONTROL_PENDING','DEVICE_BUSY','CONCURRENCY_LIMIT','DEPENDENCY_BLOCKED'])
+def test_directed_claim_waits_for_temporary_obstacles(setup_runner, code):
+    from task_center.agent_runner.client import PlatformError
+    runner, platform, _, _ = setup_runner
+    runner.state['device_key'] = 'a' * 32
+    platform.task['dispatch'] = {'available':True, 'run_request_id':'waiting'}
+    original = platform.call
+    async def call(name, args):
+        if name == 'claim_task':
+            raise PlatformError(code)
+        return await original(name, args)
+    platform.call = call
+    result = run(runner.scan())
+    assert result['issues'] == [{'task_id':'t1','code':code}]
+    assert not runner.state['jobs']
+    assert not any(n=='report_preflight' for n,_ in platform.calls)
+    platform.call = original
+    assert run(runner.scan())['dispatches'][0]['task_id']=='t1'
 
 
 def test_directed_report_error_does_not_interrupt_scan(setup_runner):

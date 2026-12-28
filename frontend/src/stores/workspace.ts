@@ -6,6 +6,12 @@ import { api, setCsrfToken } from '../api/client'
 import type { Row } from '../domain'
 
 type Choice = {id:string; project_id:string; customer_id:string|null}
+type DeliveryText = {summary:string; test_evidence:string; links_text:string}
+
+// 仅在本次登录的页面内保留本人输入。任务内容、文件选择和他人资料不进入暂存区。
+function typedText(data:Row):DeliveryText{
+  return {summary:data.summary||'',test_evidence:data.test_evidence||'',links_text:data.links_text||''}
+}
 
 // The latest choice comes first, then frequency, then recency. Keep unused options stable.
 function rankedOptions(rows:Row[], choices:Choice[], field:'project_id'|'customer_id'){
@@ -27,6 +33,8 @@ export const useWorkspace=defineStore('workspace',{
    templates:[] as Row[],milestones:[] as Row[],customers:[] as Row[],projectCustomers:[] as Row[],
    leavePeriods:[] as Row[],
    recentTaskChoices:[] as Choice[],
+   deliveryEdits:new Map<string,{version:number,text:DeliveryText}>(),
+   recoveredText:[] as DeliveryText[],
    projectId:'',customerId:'',teamId:'',ready:false,requestId:0,languageRevision:0,languageSaving:false
  }),
  getters:{
@@ -54,6 +62,30 @@ export const useWorkspace=defineStore('workspace',{
   }
  },
  actions:{
+  rememberDelivery(row:Row,data:Row,detached=false){
+    if(!this.user?.id||!row.id)return
+    this.deliveryEdits.delete(row.id)
+    const text=typedText(data)
+    if(!Object.values(text).some(value=>value.trim()))return
+    if(detached)this.recoveredText.push(text)
+    else this.deliveryEdits.set(row.id,{version:row.version,text})
+  },
+  deliveryText(row:Row){
+    const draft=this.deliveryEdits.get(row.id)
+    if(!draft)return
+    if(draft.version!==row.version){
+      this.rememberDelivery(row,draft.text,true)
+      return
+    }
+    return {...draft.text}
+  },
+  prepareDelivery(row:Row,note:string){
+    const saved=this.deliveryEdits.get(row.id)
+    // 更新进度会递增任务版本，已有交付草稿优先，不能无提示覆盖。
+    if(saved&&saved.version!==row.version-1)this.rememberDelivery(row,saved.text,true)
+    const current=this.deliveryEdits.get(row.id)?.text
+    this.rememberDelivery(row,{...current,summary:current?.summary||note.trim()})
+  },
   assignmentLabel(person:Row,task?:Row){
     return memberLabel(person,this.leaveByUser.get(person.id)||[],task)
   },
@@ -101,6 +133,10 @@ export const useWorkspace=defineStore('workspace',{
     if(request!==this.requestId)return
     // 初始化已带回授权成员、团队和客户关联，避免再请求两次相同的项目和团队清单。
     const projects=data.projects||[],teams=data.teams||[]
+    if(data.user?.id!==this.user?.id){
+      this.deliveryEdits.clear()
+      this.recoveredText=[]
+    }
     // 语言写入前或写入期间发起的刷新仍可更新业务数据，不能覆盖新的本地选择。
     if(data.user && this.user && data.user.id===this.user.id &&
        (saving||this.languageSaving||revision!==this.languageRevision)){

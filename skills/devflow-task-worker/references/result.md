@@ -13,6 +13,10 @@
 - 普通目录模式 `folder-v1` 的 `changed_files` 列出本轮新增或修改的文件相对路径。执行器仅核对这些文件的本机摘要，不将其作为附件上传。
 - Git 仓库有代码变更时先验证并在本地提交。独立文档、独立说明和未改代码的工单、需求无需制造空提交。
 
-暂时的网络、命令或测试错误可重试。确实无法推进时，在返回的 `result_path` 同目录先写临时文件再原子替换，写入 `status=blocked`、具体的 `summary`、本轮 `run_id`、`requirements_sha256` 和真实 `thread_id`。旧版完整 JSON 仍可读取。
+暂时的网络、命令或测试错误可重试。确实无法推进时，将下列格式通过标准输入交给 `scripts/context.py --blocked`。只写一段 1 至 1000 字符的真实原因，脚本校验当前任务与会话绑定并原子写入。已登记后停止代码操作，不再送验。旧版完整 JSON 仍可读取。
+
+```json
+{"summary":"客户未提供脱敏样本，需项目负责人补充一份包含跨月记录的导出文件。"}
+```
 
 请交付可编辑的 Office 原件。说明书、手册和一般文档用 Word（.docx），数据表用 Excel（.xlsx），演示汇报用 PowerPoint（.pptx）。未指定格式时默认 Word。仅在明确要求时附加 PDF，不能只交 PDF。不要交付 Markdown（.md）、HTML、TXT 或 CSV。禁止仅修改后缀。首次派发及退回返工均包含交付要求。调度器先检查整批文件，格式不符返回 DOCUMENT_FORMAT_UNSUPPORTED，缺少可编辑原件返回 OFFICE_DOCUMENT_REQUIRED。Office 原件及 PDF 不受单文件 20 MiB 限制，仍需通过内容、解压安全和总存储配额检查。

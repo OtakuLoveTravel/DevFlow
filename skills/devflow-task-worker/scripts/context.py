@@ -116,7 +116,21 @@ def complete(result, thread_id, data):
             raise ValueError('COMMIT_REQUIRED')
         else:
             data.pop('commit_sha',None)
-    data.update(status='completed',run_id=assignment['run_id'],thread_id=thread_id,
+    return write_result(result, thread_id, data, 'completed')
+
+
+def blocked(result, thread_id, data):
+    if (not isinstance(data, dict) or set(data) != {'summary'} or not isinstance(data['summary'], str)
+            or not 1 <= len(data['summary'].strip()) <= 1000):
+        raise ValueError('BLOCK_REASON_REQUIRED')
+    return write_result(result, thread_id, {'summary': data['summary'].strip()}, 'blocked')
+
+
+def write_result(result, thread_id, data, status):
+    worker = worker_module()
+    assignment = result['assignment']
+    directory = Path.cwd().resolve()
+    data.update(status=status,run_id=assignment['run_id'],thread_id=thread_id,
                 requirements_sha256=assignment['requirements_sha256'])
     path=worker.project_path(result['result_path'],directory)
     with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as output:
@@ -129,7 +143,7 @@ def complete(result, thread_id, data):
         os.replace(tmp,path)
     finally:
         tmp.unlink(missing_ok=True)
-    return {'recorded':True,'status':'completed','run_id':assignment['run_id']}
+    return {'recorded':True,'status':status,'run_id':assignment['run_id']}
 
 
 def main():
@@ -139,6 +153,7 @@ def main():
     parser.add_argument('--wait',type=float,default=0)
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--complete',action='store_true',help='从标准输入读取成果 JSON，自动补齐绑定信息并写入本轮结果')
+    mode.add_argument('--blocked',action='store_true',help='从标准输入读取仅含 summary 的阻塞原因，停止本轮，保留现场')
     mode.add_argument('--review',nargs='*',metavar='FILE',help='只读核查本轮 artifacts 内的成果，可追加 --stdin 检查交付说明')
     parser.add_argument('--stdin',action='store_true',help='配合 --review 从标准输入读取纯文本交付说明')
     mode.add_argument('--render',help='由调度器渲染任务消息；须为当前项目内assignment.json')
@@ -154,11 +169,12 @@ def main():
         else:
             binding = os.environ.get('DEVFLOW_WORKER_ID') or os.environ.get('CODEX_THREAD_ID','')
             result=context(Path.cwd(),binding,args.wait)
-            if args.complete:
+            if args.complete or args.blocked:
                 raw=sys.stdin.buffer.read(1048577)
                 if len(raw)>1048576:
                     raise ValueError('LOCAL_FILE_TOO_LARGE')
-                result=complete(result,binding,json.loads(raw.decode('utf-8-sig')))
+                record = blocked if args.blocked else complete
+                result=record(result,binding,json.loads(raw.decode('utf-8-sig')))
             elif args.review is not None:
                 worker=worker_module()
                 root=Path(result['assignment_path']).parent/'artifacts'

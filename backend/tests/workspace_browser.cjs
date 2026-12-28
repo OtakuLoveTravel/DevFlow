@@ -246,12 +246,23 @@ async function run(browser,desktop){
     await page.locator('.desktop-home .subject').first().waitFor()
     await layout(page,'home')
     const todo=page.locator('.desktop-home article.task').filter({hasText:'TC-DEMO-014'})
-    assert.equal(await todo.getByRole('link',{name:'查看任务'}).getAttribute('href'),await todo.locator('.subject').getAttribute('href'))
+    const submitOwn=todo.getByRole('link',{name:'我已做完'})
+    assert.equal(await submitOwn.getAttribute('href'),(await todo.locator('.subject').getAttribute('href'))+'?action=submit_own')
     const firstTask=page.locator('.desktop-home article.task').first()
     assert.match(await firstTask.innerText(),/TC-DEMO-001/)
     assert.match(await firstTask.innerText(),/已逾期/)
     await sample(page,'home')
-    await page.getByRole('link',{name:'如何开始接力'}).click()
+    await submitOwn.click()
+    const personal=page.getByRole('dialog',{name:'提交成果',exact:true})
+    await personal.getByText('交付说明 *').waitFor()
+    assert.equal(await page.locator('.detail-top .task-number').innerText(),'TC-DEMO-014')
+    assert.equal(await personal.locator('textarea').first().inputValue(),'')
+    await personal.getByRole('button',{name:'取消',exact:true}).click()
+    await personal.waitFor({state:'hidden'})
+    await page.goto(base+'/')
+    await page.locator('.desktop-home .subject').first().waitFor()
+    await page.locator('.desktop-home').getByRole('link',{name:'自动接力'}).click()
+    await page.locator('.desktop-relay summary').filter({hasText:'首次使用'}).click()
     const guide=page.locator('.desktop-relay details[open]')
     await guide.getByRole('link',{name:'个人工作台'}).waitFor()
     assert.equal(await guide.getByRole('link',{name:'连接插件'}).getAttribute('href'),'/feature-01')
@@ -270,10 +281,33 @@ async function run(browser,desktop){
     await page.locator('.desktop-home .subject').first().waitFor()
     await page.getByRole('button',{name:/^待我验收/}).click()
     await page.getByRole('link',{name:'查看全部'}).click()
-    await page.locator('button[aria-pressed=true]').filter({hasText:'我验收'}).waitFor()
+    await page.waitForURL(base+'/mine?queue=review')
+    await page.locator('.task-quick-filters button[aria-pressed=true]').filter({hasText:'待我验收'}).waitFor()
   }else{
     await page.waitForURL(base+'/feature-02')
     await page.locator('.personal-plan .day-list').waitFor()
+    await page.getByRole('button',{name:'可认领',exact:true}).click()
+    await page.waitForURL(base+'/mine?queue=claimable')
+    const filters=page.locator('.personal-filters')
+    await filters.locator('button[aria-pressed=true]').filter({hasText:'可认领'}).waitFor()
+    await page.setViewportSize({width:390,height:844})
+    await layout(page,'手机个人队列')
+    assert(await filters.evaluate(el=>el.clientWidth>=el.scrollWidth-1))
+    await page.getByRole('button',{name:'补录已完成',exact:true}).click()
+    const completed=page.getByRole('dialog',{name:'补录已完成'})
+    const title=completed.locator('.personal-entry input').first()
+    // 整句输入立即预览日期，逐字输入需要等到用户结束编辑。
+    await title.fill('昨天 修复月报导出')
+    assert.equal(await title.inputValue(),'修复月报导出')
+    await completed.getByRole('button',{name:'恢复原文',exact:true}).click()
+    assert.equal(await title.inputValue(),'昨天 修复月报导出')
+    await title.clear()
+    await title.pressSequentially('昨天 核对月报日期')
+    assert.equal(await title.inputValue(),'昨天 核对月报日期')
+    await title.press('Tab')
+    assert.equal(await title.inputValue(),'核对月报日期')
+    await completed.getByRole('button',{name:'取消',exact:true}).click()
+    await completed.waitFor({state:'hidden'})
   }
   const pages=[...checks,...(desktop?[['automation?relay=1','.relay-panel','relay']]:[]),['office','.office .station','office']]
   for(const [route,selector,name] of pages){
@@ -334,6 +368,9 @@ async function run(browser,desktop){
       await sample(page,'messages')
       await control.click()
     }
+    if(name==='today'){
+      await page.getByRole('button',{name:'记一件事',exact:true}).waitFor()
+    }
     for(const width of (desktop?[700]:[820,390,320])){
       await page.setViewportSize({width,height:700})
       await layout(page,name+' '+width)
@@ -366,7 +403,9 @@ async function run(browser,desktop){
       await page.locator('.page-body').evaluate(el=>el.scrollTop=0)
     }
     if(name==='today'){
-      await page.getByRole('button',{name:'记一件事'}).click()
+      // 缩至 700 或 320 后，私人速记从「计划选项」进入。
+      await page.getByRole('button',{name:'计划选项',exact:true}).click()
+      await page.getByRole('menuitem',{name:'记一件事',exact:true}).click()
       await page.locator('.personal-plan textarea').first().focus()
       await layout(page,'quick-note')
       assert.equal(await page.getByText('手机确认与安装').count(),0)

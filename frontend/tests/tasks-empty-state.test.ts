@@ -85,6 +85,17 @@ describe('任务中心的空结果与可执行操作',()=>{
   expectOnlyEmpty(denied.html)
   expect(denied.html).not.toContain('创建第一项任务')
  })
+ it('第一次打开个人列表，有可用项目时可以直接给自己添待办',async()=>{
+  const {html,state}=await renderPanel(s=>{
+   s.store.projects[0].team_ids=['t']
+   s.store.customers=[{id:'customer'}]
+  },true)
+  expectOnlyEmpty(html)
+  expect(html).toContain('添加待办')
+  unref(state.emptyState).action.run()
+  expect(state.dialog.value).toBe(true)
+  expect(state.entryMode.value).toBe('todo')
+ })
  it('个人待办为空不等于整个任务中心没有任务',async()=>{
   const {html,state}=await renderPanel(()=>{},true)
   expectOnlyEmpty(html)
@@ -180,7 +191,7 @@ describe('任务日期筛选',()=>{
     {id:'b',project_id:'project',owner_team_id:'t',status:'todo',created_at:'2026-07-02T15:59:59Z'},
     {id:'c',project_id:'project',owner_team_id:'t',status:'todo',created_at:'2026-07-02T16:00:00Z'},
     {id:'d',project_id:'project',owner_team_id:'other',status:'todo',created_at:'2026-07-01'},
-    {id:'e',project_id:'project',owner_team_id:'t',status:'todo'}]
+    {id:'e',project_id:'project',owner_team_id:'t',status:'todo'}].map(row=>({...row,assignee_id:'member'}))
    s.filters.value.team_id='t'
    s.dateField.value='created_at'
    s.dateStart.value='2026-07-01'
@@ -229,7 +240,13 @@ describe('任务搜索与按需筛选',()=>{
   },mine)
   expect(html).toContain('搜索标题或编号')
   expect(html).toContain('aria-controls="task-filters"')
-  expect(html).not.toMatch(/草稿仅保存|平铺行内操作|显示全部列|清除筛选|AI未确认|待我验收 0|执行人筛选/)
+  expect(html).not.toMatch(/草稿仅保存|平铺行内操作|显示全部列|清除筛选|AI未确认|执行人筛选/)
+  if(mine){
+   const text=html.replace(/<[^>]+>/g,'')
+   expect(text).toContain('现在能做 1')
+   expect(text).toContain('待我验收 0')
+   expect(text).toContain('可认领 0')
+  }else expect(html.replace(/<[^>]+>/g,'')).not.toContain('待我验收 0')
   const expanded=await renderPanel(s=>{s.showFilters.value=true;s.sortField.value='due_date'},mine)
   for(const label of ['任务状态','全部类型','全部团队','执行人筛选','任务排序字段','任务排序方向','显示全部列']){
    expect(expanded.html).toContain(label)

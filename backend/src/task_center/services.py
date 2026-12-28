@@ -334,6 +334,8 @@ class TaskService:
         return data
 
     def task_actions(self, task, collaborator_ids, executable):
+        if task.recorded_by_self:
+            return []
         actions=[]
         if self.manages_drafts(task):
             if task.status=='draft':actions.append('discard_draft')
@@ -367,7 +369,47 @@ class TaskService:
             actions = ['restore_task'] if self.manages_drafts(task) else []
         return actions
 
-    def task_dict(self, task):
+    def _waiting_for_dependency(self, task_id):
+        return bool(self.db.scalar(select(TaskDependency.id).join(Task, Task.id == TaskDependency.depends_on_id)
+                                   .where(TaskDependency.task_id == task_id, Task.status != 'accepted').limit(1)))
+
+    def _prerequisites(self, task_ids):
+        """不按当前列表筛选前置任务。即便看不到前置，开工条件也必须按全部关系判断。"""
+        grouped = defaultdict(list)
+        if task_ids:
+            query = select(TaskDependency.task_id, Task).join(
+                Task, Task.id == TaskDependency.depends_on_id
+            ).where(TaskDependency.task_id.in_(task_ids)).options(load_only(
+                Task.id, Task.project_id, Task.owner_team_id, Task.created_by, Task.assignee_id,
+                Task.acceptor_id, Task.status, Task.fields, Task.number, Task.title, Task.type,
+            )).order_by(Task.created_at.desc(), Task.id)
+            for child_id, parent in self.db.execute(query):
+                grouped[child_id].append(parent)
+        return grouped
+
+    def _dependency_fields(self, task, include_prerequisites):
+        previous = self._view_cache
+        grouped = previous['dependencies'] if previous is not None else self._prerequisites([task.id])
+        parents = grouped.get(task.id, ())
+        if not parents:
+            return {'dependency_ids': [], 'dependency_blocked': False}
+        if previous is None:
+            self._view_cache = {'projects': {task.project_id}, **self._task_access_cache([p.id for p in parents])}
+        try:
+            visible = [p for p in parents if p.project_id == task.project_id and not recycled(p) and self.can_access(p)]
+        finally:
+            self._view_cache = previous
+        result = dict(dependency_ids=[p.id for p in visible],
+                      dependency_blocked=any(p.status != 'accepted' for p in parents))
+        if len(visible) < len(parents):
+            result['has_hidden_dependencies'] = True
+        if include_prerequisites and visible and not self.actor.agent_id:
+            result['dependency_tasks'] = [
+                {k: getattr(p, k) for k in ('id', 'number', 'title', 'type', 'status')} for p in visible
+            ]
+        return result
+
+    def task_dict(self, task, *, include_prerequisites=False):
         data=self._display_fields(task)
         personal = (task.ai_confirmations or {}).get(self.actor.id, {})
         if personal.get('relay_id') and not ai_execution_ready(task, self.actor.id, self.actor.agent_id):
@@ -389,7 +431,7 @@ class TaskService:
         data['owner_names']=[names.get(i,'') for i in data['owner_ids']]
         data['has_my_execution_history']=self.has_execution_history(task)
         data['collaborator_ids']=self._view_cache['collaborators'].get(task.id,[]) if self._view_cache is not None else list(self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id==task.id)))
-        data['dependency_ids']=self._view_cache['dependencies'].get(task.id,[]) if self._view_cache is not None else list(self.db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id==task.id)))
+        data.update(self._dependency_fields(task, include_prerequisites))
         attached=self.task_files(task.id)
         data['template_file_ids']=[f.id for f in attached if f.kind=='template' and self.file_visible(f)]
         data['source_file_ids']=[f.id for f in attached if f.kind=='source' and self.file_visible(f)]
@@ -397,16 +439,17 @@ class TaskService:
         data['customer_name']=self._view_cache['customers'].get(task.customer_id,'') if self._view_cache is not None else (self.db.get(Customer,task.customer_id).name if task.customer_id and self.db.get(Customer,task.customer_id) else '')
         data['missing_fields']=[k for k in ('assignee_id',) if not has_value(getattr(task,k))]
         actions=self.task_actions(task,data['collaborator_ids'],data['agent_executable'])
-        from task_center.task_testing import dispatch_index, eligible
-        if eligible(self, task, data['collaborator_ids']):
-            tickets, children = (self._view_cache['dispatch_index'] if self._view_cache is not None
-                                 else dispatch_index(self.db, [task]))
-            if task.id in tickets:
-                data['test_dispatched'] = True
-                if self._view_cache is None and self.can_access(self.db.get(Task, tickets[task.id])):
-                    data['test_ticket_id'] = tickets[task.id]
-            elif task.id not in children:
-                actions.append('dispatch_test')
+        if data['dependency_blocked']:
+            actions=[action for action in actions if action not in ('start','submit','accept')]
+        if not self.actor.agent_id and self.actor.role!='viewer' and task.status in ('todo','in_progress'):
+            from task_center.personal_work import add_personal_actions, reserved_tasks
+            reserved = self._view_cache['reserved'] if self._view_cache is not None else reserved_tasks(self.db,[task.id])
+            data['execution_reserved'] = task.id in reserved
+            add_personal_actions(actions,self.actor,task,data['collaborator_ids'],data['project_status'],
+                                 data['dependency_blocked'],data['execution_reserved'])
+        from task_center.task_testing import describe, dispatch_index
+        index = self._view_cache['dispatch_index'] if self._view_cache is not None else dispatch_index(self.db, [task])
+        describe(self, task, data, actions, index)
         data['allowed_actions']=actions
         data['available_actions']=actions
         if self._view_cache is not None:
@@ -419,8 +462,8 @@ class TaskService:
             data['team_name']=self.db.get(Team,task.owner_team_id).name
         return data
 
-    def get_task(self, task_id):
-        task=self._load(task_id);data=self.task_dict(task)
+    def get_task(self, task_id, *, include_prerequisites=False):
+        task=self._load(task_id);data=self.task_dict(task,include_prerequisites=include_prerequisites)
         from task_center.workspace import WorkspaceService
         data['execution_context']=WorkspaceService(self.db,self.actor).context(task.project_id,task.customer_id)
         return data
@@ -439,14 +482,15 @@ class TaskService:
         }
 
     def related_tasks(self, task_id: str) -> list[dict]:
-        """仅供网页详情使用。按发起人的当前权限逐单筛选，关联本身不授予访问权。"""
+        """仅供网页详情使用。关联本身不授予访问权。"""
         source = self._load(task_id)
         if self.actor.agent_id:
             return []
         upstream = select(TaskLink.source_task_id).where(TaskLink.task_id == task_id)
         downstream = select(TaskLink.task_id).where(TaskLink.source_task_id == task_id)
+        links = upstream.union(downstream)
         rows = list(self.db.scalars(
-            select(Task).where(Task.project_id == source.project_id, Task.id.in_(upstream.union(downstream)))
+            select(Task).where(Task.project_id == source.project_id, Task.id.in_(links))
             .order_by(Task.created_at.desc(), Task.id)
         ))
         if not rows:
@@ -461,7 +505,7 @@ class TaskService:
         finally:
             self._view_cache = previous
 
-    def _list_file_cache(self, rows: list[Task], project_ids: list[str], *, metadata_only=False) -> dict:
+    def _list_file_cache(self, rows: list[Task], project_ids: list[str], *, metadata_only=False, prerequisite_ids=()) -> dict:
         """共享范围按文件的全部任务关系核对，关联任务未命中筛选时也要检查其真实权限。"""
         tasks = {row.id: row for row in rows}
         linked_ids = select(TaskFile.file_id).where(TaskFile.task_id.in_(tasks))
@@ -491,7 +535,7 @@ class TaskService:
             query = select(Task).where(Task.id.in_(missing), Task.project_id.in_(project_ids))
             tasks.update((task.id, task) for task in self.db.scalars(query))
         return {'files': files, 'file_contexts': contexts, 'file_tasks': tasks,
-                **self._task_access_cache(list(tasks))}
+                **self._task_access_cache(list(tasks.keys() | set(prerequisite_ids)))}
 
     def list_tasks(self, filters=None):
         with self.task_list_scope(filters) as tasks:
@@ -538,13 +582,14 @@ class TaskService:
                                                      or (task.fields or {}).get('_discarded_draft'))
         )]
         task_ids=[t.id for t in rows]
-        deps=defaultdict(list);plans=defaultdict(list)
+        plans=defaultdict(list)
         if statistics:
             file_cache = self._task_access_cache(task_ids)
         else:
-            for r in self.db.scalars(select(TaskDependency).where(TaskDependency.task_id.in_(task_ids))):deps[r.task_id].append(r.depends_on_id)
+            deps = self._prerequisites(task_ids)
             for r in self.db.scalars(select(PlanVersion).where(PlanVersion.task_id.in_(task_ids)).order_by(PlanVersion.version)):plans[r.task_id].append(serialize(r))
-            file_cache = self._list_file_cache(rows, project_ids)
+            file_cache = self._list_file_cache(rows, project_ids,
+                                               prerequisite_ids={p.id for group in deps.values() for p in group})
         previous=self._view_cache
         cache=dict(projects=projects,project_statuses=dict(self.db.execute(select(Project.id,Project.status)).all()),
                    customers=dict(self.db.execute(select(Customer.id,Customer.name)).all()),
@@ -561,9 +606,13 @@ class TaskService:
                 yield [self._statistics_row(t) for t in listed.values()]
             else:
                 from task_center.task_testing import dispatch_index
-                cache['dispatch_index'] = dispatch_index(self.db, listed.values()) if not self.actor.agent_id else ({}, set())
+                from task_center.personal_work import reserved_tasks
+                cache['reserved'] = reserved_tasks(self.db, [t.id for t in listed.values()
+                    if t.status in ('todo','in_progress')]) if not self.actor.agent_id else set()
+                cache['dispatch_index'] = dispatch_index(self.db, listed.values())
                 cache.update(teams=dict(self.db.execute(select(Team.id,Team.name)).all()),
-                             dependencies=deps,plans=plans,delivery_summary=self._delivery_summary(list(listed)))
+                             dependencies=deps,
+                             plans=plans,delivery_summary=self._delivery_summary(list(listed)))
                 yield [self.task_dict(t) for t in listed.values()]
         finally:
             self._view_cache=previous
@@ -572,7 +621,7 @@ class TaskService:
         """周期统计及下钻所需字段，省去任务编辑、材料、AI 和历史版本。"""
         keys=('id','number','title','type','priority','status','owner_team_id','project_id','customer_id',
               'assignee_id','acceptor_id','created_at','start_date','due_date','completed_at','accepted_at',
-              'actual_start_at','blocked_reason','progress')
+              'actual_start_at','blocked_reason','progress','recorded_by_self')
         return dict(self._display_fields(task,keys), owner_ids=self.owner_ids(task),
                     project_name=self._view_cache['projects'].get(task.project_id,''),
                     assignee_name=self._view_cache['users'].get(task.assignee_id,''),
@@ -644,9 +693,7 @@ class TaskService:
             executors = list(self.db.scalars(select(TaskCollaborator.user_id).where(TaskCollaborator.task_id == task.id)))
             reviewers = list(self.db.scalars(select(TaskOwner.user_id).where(TaskOwner.task_id == task.id)))
             # 任务事件也供受限成员读取。只冻结当时是否被前置阻塞，不存前置编号或标题。
-            unresolved = task.status == 'todo' and bool(self.db.scalar(
-                select(TaskDependency.id).join(Task, Task.id == TaskDependency.depends_on_id)
-                .where(TaskDependency.task_id == task.id, Task.status != 'accepted').limit(1)))
+            unresolved = task.status in ('todo','in_progress','pending_review') and self._waiting_for_dependency(task.id)
             payload['office_after'] = dict(
                 status=task.status, priority=task.priority, progress=task.progress, blocked=bool(task.blocked_reason),
                 dependency_blocked=unresolved, due_date=task.due_date, created_at=task.created_at,
@@ -745,6 +792,7 @@ class TaskService:
                 else:
                     dep=self.db.get(Task,ident)
                     if not dep or dep.project_id!=task.project_id or dep.id==task.id:raise AppError('VALIDATION_ERROR','依赖必须是同项目的其他任务')
+                    if dep.recorded_by_self:raise AppError('VALIDATION_ERROR','本人补录未经评审，不能作为验收前置条件')
                     seen=set();pending=[ident]
                     while pending:
                         cur=pending.pop()
@@ -791,6 +839,10 @@ class TaskService:
         if self.actor.role=='viewer' and ('edit' not in self.viewer_actions(task) or self.db.info.get('draft_write_source')):
             raise AppError('FORBIDDEN','只读成员只能编辑自己创建的未关闭任务',403)
         self._validate(data)
+        if data.get('type',task.type)!=task.type:
+            link=self.db.get(TaskLink,task.id)
+            if link and link.stage:
+                raise AppError('FIELD_LOCKED','已交接的任务不能变更阶段类型',409)
         if 'owner_ids' in data and (self.actor.agent_id or not (self.manages(task) or (author and task.status=='draft'))):raise AppError('FORBIDDEN','无任务负责人管理权限',403)
         if self.actor.agent_id and not self.member_operations and not ai_execution_ready(task, self.actor.id, self.actor.agent_id):raise AppError('AGENT_EXECUTION_FORBIDDEN','任务尚未由人工确认AI自主执行',403)
         previous_recommendation=task.recommendation_id
@@ -819,6 +871,11 @@ class TaskService:
             from task_center.integrations.records import DraftMeta
             meta=self.db.scalar(select(DraftMeta).where(DraftMeta.task_id==task.id))
             current=self.task_dict(task)
+            if current.get('has_hidden_dependencies') and 'dependency_ids' in data:
+                # 表单原样回传可见子集时，不能用这个子集覆盖完整的前置关系。
+                if data['dependency_ids'] != current['dependency_ids']:
+                    raise AppError('FORBIDDEN','部分前置任务不可见，请联系项目负责人修改前置关系',403)
+                data={k:v for k,v in data.items() if k!='dependency_ids'}
             changed=[k for k,v in data.items() if k!='expected_version' and current.get(k)!=v]
             if meta and ((self.actor.agent_id and not self.member_operations) or self.db.info.get('draft_write_source') in ('model','conversation_context')) and set(changed)&set(meta.locked_fields):raise AppError('FIELD_LOCKED','不能覆盖已人工确认的草稿字段',409,{'fields':sorted(set(changed)&set(meta.locked_fields))})
         moving = data.get('project_id', task.project_id) != task.project_id
@@ -928,6 +985,8 @@ class TaskService:
             raise AppError('FORBIDDEN','此任务管理入口不支持该动作',403)
         self.write_lock()
         task=self._load(task_id);self.db.refresh(task);manager=self.manages(task)
+        if task.recorded_by_self:
+            raise AppError('INVALID_TRANSITION','本人补录仅登记完成事实，未进入评审或发布流程',409)
         if self.actor.role == 'viewer':
             if action not in self.viewer_actions(task) or action == 'edit' or self.db.info.get('draft_write_source'):
                 raise AppError('FORBIDDEN','只读成员无权执行该操作',403)
@@ -947,10 +1006,20 @@ class TaskService:
             if (self.actor.agent_id and not self.member_operations) or not (manager or task.acceptor_id==self.actor.id):raise AppError('FORBIDDEN','无验收权限',403)
         elif action!='claim' and action not in manage_actions and not self.can_access(task,True):raise AppError('FORBIDDEN','无任务执行权限',403)
         if action in ('discard_draft','restore_draft') and not self.manages_drafts(task):raise AppError('FORBIDDEN','仅项目负责人可管理草稿回收站',403)
+        if action in ('claim','start','submit','accept','resume','record_test','release') or (
+                action=='set_ai_execution' and data.get('ai_execution_confirmed')):
+            from task_center.task_testing import guard_stage
+            guard_stage(self.db,task)
         from task_center.orchestration import guard_transition
-        guard_transition(self.db, task, action, self.actor)
+        guard_transition(self.db, task, action, self.actor, clearing_block=bool(
+            action == 'progress' and task.status == 'in_progress' and task.blocked_reason
+            and data.get('blocked_reason') == ''))
         current=task.status;values={};details={};delivery=None
         if self.actor.agent_id and not self.member_operations and (not ai_execution_ready(task, self.actor.id, self.actor.agent_id) or self.db.get(Project,task.project_id).status=='paused'):raise AppError('AGENT_EXECUTION_FORBIDDEN','远程处理任务须由人员操作',403)
+        # 前置验收可能在下游开工或送验之后被退回。保留已写的进展，继续推进前重新核对。
+        if (action, current) in (('start','todo'), ('submit','in_progress'), ('accept','pending_review')):
+            if self._waiting_for_dependency(task.id):
+                raise AppError('DEPENDENCY_BLOCKED','前置任务尚未验收',409)
         if action=='set_ai_execution':
             if self.actor.agent_id or self.actor.delegated_by or self.db.info.get('draft_write_source') in ('model','conversation_context'):raise AppError('FORBIDDEN','AI自主执行必须由本人确认',403)
             if set(data)-{'expected_version','ai_execution_confirmed','ai_instructions'}:raise AppError('VALIDATION_ERROR','AI确认包含不支持的字段')
@@ -1029,12 +1098,12 @@ class TaskService:
         elif action=='start':
             if task.assignee_id is None:raise AppError('INVALID_TRANSITION','请先认领任务')
             if current!='todo':raise AppError('INVALID_TRANSITION','只有待开始任务可以开始')
-            deps=list(self.db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id==task.id)))
-            if any(self.db.get(Task,d).status!='accepted' for d in deps):raise AppError('DEPENDENCY_BLOCKED','前置任务尚未验收',409)
             values={'status':'in_progress','actual_start_at':task.actual_start_at or now()}
         elif action=='progress':
             if current not in ('todo','in_progress'):raise AppError('INVALID_TRANSITION','当前任务不可更新进度')
             self._validate(data);values={k:data[k] for k in ('progress','blocked_reason','blocked_until') if k in data}
+            if values.get('blocked_reason')=='':
+                values['blocked_until']=None
             details={'note':str(data.get('note',''))[:10000]}
         elif action=='reassign':
             if current in ('accepted','cancelled'):raise AppError('INVALID_TRANSITION','当前任务不可改派')

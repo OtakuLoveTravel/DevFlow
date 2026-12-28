@@ -105,6 +105,45 @@ def test_device_reservation_excludes_second_dispatch(mcp_db):
     assert act(mcp_db, root, 'alice', action='cancel_run', target=result['reservation'])['state'] == 'cancelled'
 
 
+@pytest.mark.parametrize('same_workspace',[False,True])
+def test_queued_flow_nodes_do_not_reserve_each_others_execution_slot(mcp_db,same_workspace):
+    from task_center.services import TaskService
+    from test_devices import KEY, call, client
+    root = published_task(mcp_db)
+    flow_template = template(mcp_db)
+    act(mcp_db, root, action='instantiate', target=flow_template)
+    if same_workspace:
+        other = published_task(mcp_db, title='另一个独立需求')
+        act(mcp_db, other, action='instantiate', target=flow_template)
+    token = mcp_db['token']
+    device = register(token)
+    plugin = client(mcp_db, dispatcher=True)
+    queue = []
+    with mcp_db['factory']() as db:
+        ids = db.get(FlowRun, root['id']).children
+        second = db.get(FlowRun,other['id']).children['frontend'] if same_workspace else ids['backend']
+        for task_id in (ids['frontend'],second):
+            row = db.get(Task,task_id)
+            task = TaskService(db, mcp_db['alice']).action(row.id, 'set_ai_execution', dict(
+                expected_version=row.version, ai_execution_confirmed=True, ai_instructions='按标准验证'))
+            request = call(plugin,'request_run',task_id=row.id,expected_version=task['version'],device_id=device['id'])
+            queue.append(dict(task_id=row.id,expected_version=task['version'],device_key=KEY,run_request_id=request['id']))
+    first = call(token,'claim_task',**queue[0])
+    with pytest.raises(AppError) as err:
+        call(token,'claim_task',**queue[1])
+    assert err.value.code in ('DEVICE_BUSY','CONCURRENCY_LIMIT','WORKSPACE_BUSY')
+    blocked = call(token,'update_progress',task_id=ids['frontend'],lease_id=first['lease_id'],
+                   expected_version=first['version'],progress=10,blocked_reason='等样表')
+    call(token,'release_claim',task_id=ids['frontend'],lease_id=first['lease_id'],lease_version=first['lease_version'])
+    assert call(token,'claim_task',**queue[1])['status']=='in_progress'
+    with mcp_db['factory']() as db:
+        assert db.get(Task, ids['test']).status=='draft'
+        with pytest.raises(AppError) as conflict:
+            TaskService(db,mcp_db['alice']).action(ids['frontend'],'progress',
+                dict(expected_version=blocked['version'],blocked_reason=''))
+        assert conflict.value.code==('WORKSPACE_BUSY' if same_workspace else 'CONCURRENCY_LIMIT')
+
+
 def test_rework_keeps_frontend_and_requires_fresh_regression(mcp_db):
     from task_center.services import TaskService
 

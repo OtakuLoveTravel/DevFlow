@@ -54,7 +54,7 @@ def test_preserved_tracked_untracked_and_index_resume_once_without_writes(setup_
     assert dispatch['run_id'] != d['run_id']
 
 
-@pytest.mark.parametrize('change', ['bytes','index','head','requirements','task','revoked'])
+@pytest.mark.parametrize('change', ['bytes','index','head','requirements','task','revoked','lease','dependency','blocked'])
 def test_resume_rejects_changed_handoff_and_keeps_record(setup_runner, change):
     r, p, repo, d = running(setup_runner)
     (repo/'new.txt').write_text('unfinished')
@@ -64,6 +64,9 @@ def test_resume_rejects_changed_handoff_and_keeps_record(setup_runner, change):
     elif change == 'head': commit(repo)
     elif change == 'requirements': p.task['ai_instructions'] += 'changed'
     elif change == 'revoked': p.task['ai_execution_confirmed'] = False
+    elif change == 'lease': p.task['execution_lease'] = {'owned_by_me':False}
+    elif change == 'dependency': p.task['dependency_blocked'] = True
+    elif change == 'blocked': p.task['blocked_reason'] = '仍需客户确认'
     else: p.task.update(id='t2', status='todo', execution_lease=None)
     assert run(r.scan())['dispatches'] == []
     assert r.state['resumptions']['t1']['run_id'] == d['run_id']

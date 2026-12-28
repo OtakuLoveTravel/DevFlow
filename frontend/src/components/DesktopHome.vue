@@ -7,6 +7,7 @@ import {useWorkspace} from '../stores/workspace'
 import {copyInstallText} from '../pluginInstall'
 import {relayPrompt,relayPhase,relayLabel,relayNext} from '../desktop'
 import {Refresh,ArrowRight,CopyDocument} from '@element-plus/icons-vue'
+import PersonalTaskEntry from './PersonalTaskEntry.vue'
 
 const store=useWorkspace()
 const work=ref<Row>(),review=ref<Row>(),relays=ref<Row[]>([]),error=ref(''),busy=ref(false)
@@ -108,6 +109,7 @@ async function copy(row:Row){
  <section class="desktop-home">
   <div class="desk-tools">
    <strong>{{moment}}</strong>
+   <PersonalTaskEntry v-if="writable" @saved="refresh" @open="id=>$router.push(detailPath(id))"/>
    <RouterLink v-if="writable" to="/feature-02?note=1">{{t('记一件事')}}</RouterLink>
    <RouterLink v-if="showGuide" to="/feature-02?guide=1">{{t('首次使用')}}</RouterLink>
    <RouterLink v-if="writable&&!showRelayPanel" to="/automation?relay=1">{{t('自动接力')}}</RouterLink>
@@ -133,7 +135,7 @@ async function copy(row:Row){
       <button :aria-pressed="!reviewMode" @click="reviewMode=false">{{t('我执行')}} <span>{{work?.counts.all??'–'}}</span></button>
       <button :aria-pressed="reviewMode" @click="reviewMode=true">{{t('待我验收')}} <span>{{review?.counts.review??'–'}}</span></button>
      </div>
-     <RouterLink v-if="!reviewMode||writable" :to="reviewMode?'/automation?view=review':'/mine'">{{t('查看全部')}} <el-icon><ArrowRight/></el-icon></RouterLink>
+     <RouterLink v-if="!reviewMode||writable" :to="reviewMode?'/mine?queue=review':'/mine'">{{t('查看全部')}} <el-icon><ArrowRight/></el-icon></RouterLink>
     </header>
     <div v-if="message" role="status" class="notice">{{message}} <button @click="message=''">{{t('关闭')}}</button></div>
     <p v-if="reviewMode?reviewFailed:workFailed" role="alert">{{reviewMode?t('暂时无法读取待验收任务，请刷新重试。'):t('暂时无法读取执行任务，请刷新重试。')}}</p>
@@ -148,12 +150,14 @@ async function copy(row:Row){
       <div>
        <span :class="{'in-progress':row.status==='in_progress'}">{{row.relay?relayLabel(relayPhase(row.relay)):statusLabel(row.status)}}</span>
        <small v-if="row.status==='in_progress'">{{row.progress}}%</small>
+       <small v-if="row.blocked_reason">{{row.blocked_reason}}</small>
       </div>
       <div class="deadline" :class="{overdue:isOverdue(row,day)}">
        {{deadline(row)}}<time v-if="row.due_date" :datetime="row.due_date">{{row.due_date}}</time>
       </div>
       <div class="actions">
        <RouterLink v-if="reviewMode||row.status==='pending_review'" :to="deliveryPath(row)">{{row.delivery_id?t('查看交付'):t('查看任务')}}</RouterLink>
+       <RouterLink v-else-if="row.handling==='personal'&&row.allowed_actions?.includes('submit_own')" :to="{path:detailPath(row.id),query:{action:'submit_own'}}">{{t('我已做完')}}</RouterLink>
        <RouterLink v-else-if="['todo','paused'].includes(row.status)&&!row.relay" :to="detailPath(row.id)">{{t('查看任务')}}</RouterLink>
        <RouterLink v-else :to="'/office?task='+row.id">{{t('查看进度')}}</RouterLink>
        <button v-if="writable&&!reviewMode&&row.codex_prompt_available&&!row.relay&&relayPrompt(row.number)"

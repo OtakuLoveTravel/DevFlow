@@ -25,6 +25,8 @@ const labels=computed<Record<string,string>>(()=>({
   ident:t('对象编号'),name:t('名称'),role:t('角色'),title:t('标题'),username:t('账号'),
   expected_version:t('版本'),temp_password:t('临时密码'),credentials:t('初始账号'),source:t('来源'),
   summary:t('交付说明'),reason:t('原因'),progress:t('进度'),kind:t('类型'),
+  completed_on:t('实际完成日期'),owner_team_id:t('主责团队'),customer_id:t('客户'),type:t('任务类型'),
+  test_passed:t('已核对本轮测试结果，确认通过'),due_date:t('截止日期'),
   user_id:t('成员编号'),project_id:t('项目编号'),project_ids:t('授权项目'),scopes:t('权限'),
   account_access:t('按本人账号使用平台'),permanent:t('长期有效'),expires_in_days:t('有效天数'),
   task_id:t('任务编号'),credential_id:t('凭证编号'),delivery_id:t('交付编号'),delivery_version:t('交付版本'),

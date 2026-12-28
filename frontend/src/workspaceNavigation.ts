@@ -1,8 +1,8 @@
 // 保留原地址，按使用场景决定侧栏高亮和页内导航。
 const sections = {
   '/mine': [
-    ['/mine','任务列表','Tasks'],
     ['/feature-02','今日计划','Today'],
+    ['/mine','任务列表','Tasks'],
     ['/feature-03','任务通知','Notifications'],
   ],
   '/tasks': [

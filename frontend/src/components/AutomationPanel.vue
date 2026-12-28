@@ -92,6 +92,7 @@ onMounted(()=>watch([allTasks,view],([rows],_,cleanup)=>{
   cleanup(()=>clearTimeout(timer))
 },{immediate:true}))
 const stageNames=computed<Record<string,string>>(()=>({...phaseNames,
+  personal:t('本人办理'),
   handoff:t('设备交接中'),queued:t('等待指定设备'),dispatchIssue:t('需重新指定'),relay:t('Codex 自动接力'),stale:t('需刷新'),paused:t('已暂停'),
   unknown:unverified.value?t('需刷新'):t('正在核对本人授权和执行记录…')}))
 const summary=computed(()=>clientSummary(allTasks.value))
@@ -282,6 +283,9 @@ async function copyPrompt(){
           </details>
 
           <div class="actions task-actions">
+            <button v-if="task.phase==='personal'&&task.status==='todo'&&task.allowed_actions?.includes('submit_own')" class="link" type="button" @click="showTask(task.id,'submit_own')">{{t('我已做完')}}</button>
+            <button v-if="task.phase==='personal'&&task.remedies?.some((r:Row)=>r.action==='set_ai_execution')&&task.allowed_actions?.includes('set_ai_execution')"
+              class="link" type="button" @click="showTask(task.id,'set_ai_execution')">{{t('交给 AI')}}</button>
             <TaskRequirements v-if="['missing','dispatchIssue'].includes(task.phase)&&task.gaps?.length" :task="task"
               :can-manage="projects.get(task.project_id)?.can_manage" @repair="repair($event,task)"/>
             <button v-if="task.phase==='paused'&&task.allowed_actions?.includes('resume')" class="link" type="button" @click="showTask(task.id,'resume')">{{t('恢复任务')}}</button>

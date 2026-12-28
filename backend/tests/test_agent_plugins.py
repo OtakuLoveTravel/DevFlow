@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from task_center.agent_plugins import CLIENTS, plugin_bytes
+from task_center.agent_plugins import CLIENTS, VERSION, plugin_bytes
 
 BASE = 'https://tasks.example.org'
 
@@ -41,12 +41,17 @@ def test_plugin_archive(name, tmp_path):
         manifest = json.loads((root/f'.{client}-plugin/plugin.json').read_bytes())
         assert (root/manifest['skills']/'devflow/SKILL.md').is_file()
         assert json.loads((root/manifest['mcpServers']).read_bytes())['mcpServers']['devflow']['command'] == 'node'
-    assert (root/'bridge.cjs').is_file()
+    assert f"const version = '{VERSION}'" in (root/'bridge.cjs').read_text(encoding='utf-8')
+    if client in ('codex','claude','codebuddy'):
+        assert manifest['version']==VERSION
     guide = (root/'skills/devflow/references/delivery-review.md').read_text(encoding='utf-8')
     assert 'Humanizer-zh' in guide and 'blader/humanizer' in guide and 'MIT' in guide
     assert json.loads((root/'platform.json').read_bytes()) == {'base_url': BASE, 'client': client}
     instructions = (root/'instructions.md').read_text(encoding='utf-8')
     assert BASE+'/automation' in instructions
+    for name in ('tasks.claim_start','tasks.submit_own','tasks.record_completed','tasks.dispatch_operations'):
+        assert name in instructions
+    assert '本人要求接任务或交给订阅执行时' not in instructions
     if client == 'codex':
         skill = (root/'skills/devflow/SKILL.md').read_text(encoding='utf-8')
         assert instructions in skill and '优先交给 Codex 订阅' in skill

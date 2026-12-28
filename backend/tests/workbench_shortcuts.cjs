@@ -222,12 +222,14 @@ async function test(){
 
     await load('Codex',{tools:[...tools,'create_task_intent','apply_task_decision'],work:true})
     await page.evaluate(()=>{window.calls=[]})
-    for(const [action,label,receipt] of [['accept','直接验收通过','已验收通过'],['authorize','直接确认 AI 执行','已确认 AI 执行']]){
+    for(const [action,label,receipt] of [['accept','直接验收通过','已验收通过'],['authorize','交给 AI 执行','已确认 AI 执行']]){
       await page.evaluate(action=>{
         document.querySelector('iframe').contentWindow.postMessage({jsonrpc:'2.0',method:'ui/notifications/tool-result',
           params:{structuredContent:{ok:true,data:{view:action==='accept'?'review':'execute',
-            counts:{all:1},items:[{id:'t',number:'TC-01',title:'直接操作',version:3,delivery_id:'d',status:action==='accept'?'pending_review':'todo',allowed_actions:[action]}]}}}},'*')
+            counts:{all:1},items:[{id:'t',number:'TC-01',title:'直接操作',version:3,delivery_id:'d',status:action==='accept'?'pending_review':'todo',
+              ...(action==='authorize'?{phase:'missing',handling:'personal',gaps:[]}:{}),allowed_actions:[action]}]}}}},'*')
       },action)
+      if(action==='authorize')await f.getByText('本人办理',{exact:true}).first().waitFor()
       await click(label)
       await f.locator('#notice').filter({hasText:receipt}).waitFor()
     }

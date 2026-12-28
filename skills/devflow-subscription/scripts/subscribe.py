@@ -175,7 +175,7 @@ action=resume 时用 read_thread 核对原会话、同一项目和空闲状态�
 attach遇到本地权限或临时网络失败时，按客户端审批或重试机制对同一task_id、run_id、真实threadId重试绑定；禁止重新创建开发会话。开发会话等待绑定期间无需回报业务阻塞。
 平台变更仅Runner/MCP；不能改用浏览器、人类会话、普通REST或SQL绕过接口。不得自行验收、推送或部署。
 开发会话只负责分析、开发、验证、本地提交和项目内成果文件；不要求其调用中央Runner、MCP、progress、finish或submit。状态回填、附件上传、完成识别和送验由扫描及一分钟监督负责；每半小时回报真实工作区观察，不虚构开发百分比或测试通过。无变化简短记录；持续到用户停用订阅。
-每轮扫描成功并完成全部派发和绑定后，在同一调度目录执行 {command} wait-completion，保持本轮会话，等待同一进程输出。reason 为 completion 或 periodic 时立即执行 {command} scan --completion --projects-stdin（重新读取项目列表，返工授权规则同上），按原规则处理本轮派发并再次等待。送验回执到达后即扫描补位，每项回执仅处理一次。即使本轮没有新派发，也要用 wait-completion 判断是否仍有任务在执行或送验中。返回 idle 时才按空闲结束，等原定时扫描。不要自行循环调用 scan。接力扫描返回 RUNNER_BUSY 时等待监督操作结束后重试同一条命令，最多等待 60 秒。idle、paused、timeout、命令最终失败或派发不确定时结束本轮，保留原定时心跳。'''
+每轮扫描成功并完成全部派发和绑定后，在同一调度目录执行 {command} wait-completion，保持本轮会话，等待同一进程输出。reason 为 completion 或 periodic 时立即执行 {command} scan --completion --projects-stdin（重新读取项目列表，返工授权规则同上），按原规则处理本轮派发并再次等待。收到送验或确认已释放的阻塞回执后即扫描补位，每项回执仅处理一次。submitted 表示送验成功，blocked 单列已释放的受阻任务编号，不计送验。独立任务继续，依赖项等待。若有 waiting_for_recovery，说明哪些 task_id 正在等 blocked_by 的旧会话停机，核实 run_id 后才按恢复流程处理，不自动确认停机。即使本轮没有新派发，也要用 wait-completion 判断是否仍有任务在执行或送验中。返回 idle 时才按空闲结束，等原定时扫描。不要自行循环调用 scan。接力扫描返回 RUNNER_BUSY 时等待监督操作结束后重试同一条命令，最多等待 60 秒。idle、paused、timeout、命令最终失败或派发不确定时结束本轮，保留原定时心跳。'''
     return {'name':'DevFlow 个人任务订阅：'+config['account_name'],'kind':'heartbeat','destination':'local','targetThreadId':config.get('controller_thread_id'),'executionEnvironment':'local',
         'projectId':None,'status':'PAUSED' if config.get('paused',True) or (Path(config['state_dir'])/'PAUSED').exists() else 'ACTIVE',
         'rrule':'FREQ=MINUTELY;INTERVAL=30','prompt':prompt}

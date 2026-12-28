@@ -12,11 +12,15 @@ These screenshots show the current source tree with fictional accounts and proje
 
 ## Plan your day
 
-Open **My tasks → Today**. Check deadlines and star up to three priorities. Your order is personal, so moving a task to the top of your day leaves the project priority unchanged.
+Open **My tasks → Today**. Add a task with a short title, or choose **Log completed work** if you finished something without an existing task. For an existing assignment, submit your work on the original task. You can do this yourself without granting AI access.
+
+Check deadlines and star up to three priorities. Your order is personal, so moving a task to the top of your day leaves the project priority unchanged.
 
 ![A developer’s plan with a starred task, due dates and separate tabs for waiting and completed work](docs/assets/ui/today-en-59725598f9.webp)
 
 For a reminder such as “Ask the customer for a sample this afternoon,” start with a private note. If a teammate needs to follow up, preview the note as a task draft and add the context they need. Private notes stay out of team reports.
+
+If a task needs a customer sample, record the blocker and open **View next item** to find independent work. The blocked task and its dependents keep their current status. Use **Personal briefing** to check who is waiting for review.
 
 Open **Notifications** to separate new assignments, requested changes and deliveries waiting for your review. Marking a message as read leaves the delivery pending. Open the version, check its evidence and record your decision.
 
@@ -67,7 +71,9 @@ Open **Virtual office** to see who needs help now. The office builds a floor pla
 
 ## Review a delivery
 
-Filter tasks by due, creation, update, submission or completion date. From [completed tasks](docs/member-task-authoring.md), send an accepted item to testing. Leave the ticket open for pickup or select a tester. [Team leave](docs/calendar-and-leave.md) is visible when assigning work.
+Filter tasks by due, creation, update, submission or completion date. For a solo project, select **I'll develop it** after accepting the requirement and **I'll test it** after accepting the development work. Confirm the test outcome before creating an operations ticket. Deployment requires a separate decision.
+
+To involve a teammate, open [completed tasks](docs/member-task-authoring.md), choose **Send for testing** and select a tester or confirm publication for someone to claim. [Team leave](docs/calendar-and-leave.md) is visible when assigning work.
 
 In this example, the developer tested a date filter for a single day. The reviewer asked for a range spanning two months. The developer checked that case and cleared the filter, then submitted a second version.
 

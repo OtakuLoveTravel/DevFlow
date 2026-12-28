@@ -1,4 +1,18 @@
 import {describe,it,expect} from 'vitest'
+import {handoffMetrics} from '../src/workbench'
+
+it('交接分析以真实交接和送验时间为准，区分未领、受阻、等验收与补录',()=>{
+ const now=new Date('2026-12-28T04:00:00+08:00')
+ const dispatch={id:'available',status:'todo',workflow_stage:'test'}
+ const review={id:'waiting',status:'pending_review',latest_delivery_at:'2026-12-27T04:00:00+08:00'}
+ const recorded={id:'recorded',status:'accepted',recorded_by_self:true,completed_at:'2026-12-28'}
+ const rows=[dispatch,dispatch,{...dispatch,id:'paused',project_status:'paused'},
+  {...dispatch,id:'blocked',stage_stale:true},{...dispatch,id:'owned',assignee_id:'worker'},
+  {...dispatch,id:'ordinary',workflow_stage:undefined},review,{...review,id:'recent',latest_delivery_at:'2026-12-27T21:00:00Z'},
+  {...review,id:'unknown',latest_delivery_at:null},recorded,{...recorded,id:'history',completed_at:'2026-12-27'}]
+ const groups=handoffMetrics(rows,now)
+ expect(groups.map(item=>item.rows.map(row=>row.id))).toEqual([['available'],['blocked'],['waiting'],['recorded']])
+})
 import {taskStatusSummary,weeklyTaskTrend,periodComparison,readableDeploymentSource,selectMetricTasks,weekRangeLabel,statisticalTasks} from '../src/domain'
 describe('总览状态和趋势',()=>{
  it('下钻只操作传入授权数据，项目客户边界明确且0可返回空表',()=>{const rows=[{id:'allowed',project_id:'p',customer_id:'c',status:'accepted',accepted_at:'2026-12-07',due_date:'2026-12-08'},{id:'unknown',project_id:'p',customer_id:'c',status:'accepted',due_date:'2026-12-08'},{id:'other',project_id:'q',customer_id:'c',status:'todo'}];expect(selectMetricTasks(rows,'total',{project_id:'p',customer_id:'c'}).map(t=>t.id)).toEqual(['allowed','unknown']);expect(selectMetricTasks(rows,'on_time_denominator',{start:'2026-12-07',end:'2026-12-14'}).map(t=>t.id)).toEqual(['allowed']);expect(selectMetricTasks([],'total')).toEqual([]);expect(selectMetricTasks(rows,'paused')).toEqual([])})

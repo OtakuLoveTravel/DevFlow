@@ -1,6 +1,6 @@
 import { deadlineWeek } from '../src/workbench'
 import { expect, it } from 'vitest'
-import { locale } from '../src/i18n'
+import { locale, t } from '../src/i18n'
 import { priorities, statusLabel, types, nameOf, taskFieldDefinitions } from '../src/domain'
 import { h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
@@ -11,6 +11,10 @@ it('切换任务语言保留原始枚举和自定义名称',async()=>{
  try {
   locale.value='en-US'
   expect(statusLabel('in_progress')).toBe('In progress')
+  expect(t('补录已完成')).toBe('Log completed work')
+  expect(t('已补录到 {day}',{day:'2026-12-28'})).toBe('Recorded for 2026-12-28')
+  expect(t('本人办理')).toBe('Handle myself')
+  expect(t('转运维')).toBe('Hand off to operations')
   expect(types.bug).toBe('Bug')
   expect(priorities.urgent).toBe('Urgent')
   expect(nameOf([{id:'a',name:'紧急'}],'a')).toBe('紧急')

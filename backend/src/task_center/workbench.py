@@ -340,13 +340,35 @@ def plan_rows(db, actor, view, credential=None):
     for row, phase in work.rows:
         item = {k: row[k] for k in ('id', 'number', 'title', 'status', 'version', 'due_date')}
         item.update(phase=phase, project=row['project_name'])
+        if row.get('delivery_count'):
+            item['delivery_count'] = row['delivery_count']
+        if not credential and row['status']=='pending_review':
+            item.update(acceptor_id=row.get('acceptor_id'), latest_delivery_at=row.get('latest_delivery_at'))
+            # 同时是执行人和验收人时，个人计划优先取验收行。不能丢掉旧轮次的阻塞条件。
+            if view == 'review':
+                for key in ('dependency_blocked','stage_stale'):
+                    if row.get(key):
+                        item[key] = True
+        if work.stages.get(row['id'],{}).get('handling')=='personal':
+            item['handling']='personal'
+        if not credential and view=='execute':
+            if 'submit_own' in row['allowed_actions']:
+                item['can_submit_own']=True
+                if 'start' in row['allowed_actions']:
+                    item['can_start']=True
+            for key in ('blocked_reason','blocked_until','dependency_blocked','stage_stale','execution_reserved','returned_for_changes'):
+                if row.get(key):
+                    item[key]=row[key]
         if row['project_status'] == 'paused':
             item['project_status'] = 'paused'
         elif (not credential and view == 'execute' and row['status'] in ('todo', 'in_progress')
               and phase != 'peer' and row['id'] not in work.relays
+              and not item.get('execution_reserved') and not item.get('dependency_blocked')
               and not work.stages[row['id']].get('handoff_state') and 'progress' in row['allowed_actions']):
             item['can_progress'] = True
-        yield item, row['updated_at']
+        if row['status']=='accepted' and not credential:
+            item['review_confirmed'] = bool(row.get('accepted_at'))
+        yield item, row.get('accepted_at') or row.get('completed_at')
 
 
 def workbench(db, actor, args, credential=None, *, due_first=False):
@@ -401,6 +423,12 @@ def workbench(db, actor, args, credential=None, *, due_first=False):
                     last_report_at=(stage.get('last_report') or {}).get('created_at'),
                     delivery_version=delivery['version'] if delivery else None,
                     delivery_id=delivery_id, delivery=delivery, deliveries=history, allowed_actions=actions)
+        if row.get('recorded_by_self'):
+            item.update(recorded_by_self=True, completed_at=row['completed_at'])
+        if stage.get('handling')=='personal':
+            item.update(handling='personal', gaps=[])
+        if stage.get('blocked_reason'):
+            item['blocked_reason']=stage['blocked_reason']
         if prompts is not None:
             if due_first:
                 item['project_status'] = row['project_status']

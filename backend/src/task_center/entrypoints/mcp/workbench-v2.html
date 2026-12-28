@@ -1283,7 +1283,8 @@ function draw(list,visible,items){
       title.append(check)
     }
     const inChat=canCall&&config.work&&advertised('create_task_intent')&&t.allowed_actions?.includes('start_here')
-    const stage=t.status==='paused'?names.paused:
+    const stage=t.recorded_by_self?ui('本人补录','Self-recorded'):t.status==='paused'?names.paused:
+      t.handling==='personal'&&t.phase==='missing'?ui('本人办理','Personal'):
       inChat&&t.phase==='missing'?ui('可在对话处理','Ready in chat'):names[t.phase]||names[t.status]||t.status
     title.append(node('h2',t.title),node('span',stage,t.phase==='blocked'?'warn':'stage'))
     const meta=[t.number,[t.project,t.customer].filter(Boolean).join(' / '),kinds[t.type]||t.type,t.due_date?t.due_date+ui(' 截止',' due'):'']
@@ -1323,7 +1324,7 @@ function draw(list,visible,items){
         }
         if(advertised('create_task_intent')&&(action!=='start_here'||config.work)&&['authorize','revoke','publish','accept','reject','return_accepted','start_here'].includes(action))
           actions.append(button(config.tools?.includes('apply_task_decision')&&['accept','authorize'].includes(action)
-            ? (action==='accept'?ui('直接验收通过','Accept now'):ui('直接确认 AI 执行','Authorize AI now')):verbs[action],()=>intent(t,action,box),['reject','return_accepted'].includes(action)?'warn':''))
+            ? (action==='accept'?ui('直接验收通过','Accept now'):ui('交给 AI 执行','Authorize AI now')):verbs[action],()=>intent(t,action,box),['reject','return_accepted'].includes(action)?'warn':''))
         if(config.dispatch&&advertised('list_devices')&&advertised(action)&&['request_run','cancel_run'].includes(action))
           actions.append(button(action==='request_run'?ui('交给订阅','Send to subscription'):ui('取消派单','Cancel dispatch'),()=>chooseDevice(t,action,box)))
       }
@@ -1570,7 +1571,7 @@ window.addEventListener('message',e=>{
   }
   if(m.method==='ui/resource-teardown'){closePanel();++generation;send({id:m.id,result:{}})}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.13'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.14'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   localize(result.hostContext?.locale||config.locale)
   cap=result.hostCapabilities||{}
   canCall=Boolean(cap.serverTools)

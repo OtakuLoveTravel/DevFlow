@@ -327,7 +327,7 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
         if event['to_id'] != '@inbox':
             members.add(event['to_id'])
 
-    # 与服务层开始条件一致。前置项可在凭证范围外，只计算布尔值。
+    # 前置编号只包含可见任务。绘制连线用编号，是否受阻使用服务层对全部前置的判断。
     dependencies = {key for task in tasks.values() for key in task['dependency_ids']}
     accepted = set(db.scalars(select(Task.id).where(Task.id.in_(dependencies), Task.status == 'accepted')))
     # 只展示有权查看的在途交接阶段，不把交接正文或租约带到办公室。
@@ -340,8 +340,8 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
     waiting = defaultdict(list)
     for task in sorted(tasks.values(), key=_work_order):
         status = task['status']
-        blocked = (bool(task['blocked_reason']) or status == 'paused' or task['project_status'] == 'paused'
-                   or (status == 'todo' and not accepted.issuperset(task['dependency_ids'])))
+        unmet = bool(task.get('stage_stale')) or (status in ('todo','in_progress','pending_review') and task['dependency_blocked'])
+        blocked = bool(task['blocked_reason']) or status == 'paused' or task['project_status'] == 'paused' or unmet
         needs_claim = not task['assignee_id'] and status == 'todo'
         key = task['id']
         binding = bindings.get(key, {})
@@ -362,7 +362,7 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
             review = status == 'pending_review' or node['needs_review']
             if status == 'paused' or task['project_status'] == 'paused':
                 phase = 'paused'
-            elif not binding.get('ready',True) or (status == 'todo' and not accepted.issuperset(task['dependency_ids'])):
+            elif not binding.get('ready',True) or unmet:
                 phase = 'waiting'
             elif node['needs_review']:
                 phase = 'recheck'

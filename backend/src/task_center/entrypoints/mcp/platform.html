@@ -124,7 +124,7 @@ window.addEventListener('message',event=>{
   const done=pending.get(m.id)
   if(done){pending.delete(m.id);done(m)}
 })
-rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.13'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
+rpc('ui/initialize',{appInfo:{name:'DevFlow',version:'2.1.14'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result=>{
   const locale=result.hostContext?.locale||config.locale||'zh-CN'
   english=/^en/i.test(locale);document.documentElement.lang=english?'en':'zh-CN'
   renderTabs()

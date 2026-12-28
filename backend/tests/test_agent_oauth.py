@@ -224,17 +224,17 @@ def test_downgrade_disables_oauth_keys_only(tmp_path):
     from alembic.config import Config
     from sqlalchemy import MetaData, Table, create_engine, select
     from sqlalchemy.orm import Session
-    from task_center.models import User
     root=Path(__file__).resolve().parents[1]
     cfg=Config(str(root/'alembic.ini'))
     cfg.set_main_option('script_location',str(root/'migrations'))
     cfg.set_main_option('sqlalchemy.url',f'sqlite:///{tmp_path}/oauth-migration.sqlite3')
     command.upgrade(cfg,'0029')
     engine=create_engine(cfg.get_main_option('sqlalchemy.url'))
-    # 0029 尚未引入 0038 的 all_projects，按该版本真实表结构构造和核对凭证。
+    # 0029 没有 0038 的 all_projects 和 0042 的 gender，使用当时的真实表结构。
     credentials=Table('agent_credentials',MetaData(),autoload_with=engine)
+    users=Table('users',MetaData(),autoload_with=engine)
     with Session(engine) as db:
-        db.add(User(id='u',name='用户',password_hash='hash',role='member',active=True))
+        db.execute(users.insert().values(id='u',name='用户',password_hash='hash',role='member',active=True))
         db.flush()
         for kid in ('oauth_test','regular'):
             db.execute(credentials.insert().values(id=kid,name='测试',user_id='u',token_hash=kid,project_ids=[],

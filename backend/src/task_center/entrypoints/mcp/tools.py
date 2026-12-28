@@ -128,12 +128,12 @@ TOOL_SCHEMAS = {
 }
 
 TOOL_DESCRIPTIONS = {
-    'claim_task_direct': '仅供本人明确指定在当前对话内处理的普通任务或已完成成果的提交。此操作不会新开会话。接任务、顺序执行或要求新会话时优先用 request_run。已允许 AI 执行后按最新版本领取 15 分钟租约，无需 start_here。不要用于接力或交接。',
-    'submit_results_batch': '按用户指定的清单批量送验，每批最多 20 项，无需逐项确认。逐项核实成果、验证证据和审校记录。无租约时按版本直接领取并送验，已有租约必须传自己的 lease_id。附件先领取并用 review_delivery 审校。逐项核对 items 回执，成功仅到待验收。',
+    'claim_task_direct': '仅供本人明确委托 AI 在当前对话内处理的普通任务。此操作不会新开会话。本人自行领取或提交用 tasks.claim_start 或 tasks.submit_own。已允许 AI 执行后按最新版本领取 15 分钟租约，无需 start_here。不要用于接力或交接。',
+    'submit_results_batch': '只批量送验已授权 AI 执行并完成的成果，每批最多 20 项，无需逐项确认。逐项核实成果、验证证据和审校记录。无租约时按版本直接领取并送验，已有租约必须传自己的 lease_id。附件先领取并用 review_delivery 审校。逐项核对 items 回执，成功仅到待验收。',
     'review_delivery': '送验前按当前租约检查说明和本人获权的产出附件。仅返回需核对的位置和原因，不改写、不送验。核实提示后再单项或批量送验。',
     'device_heartbeat': '仅客户端自动登记设备及上报心跳，不能由对话伪造设备或开启执行。',
     'list_devices': '查询本人设备在线、启停及定向请求状态。不返回凭证密钥。',
-    'request_run': '用户要求接任务、按顺序执行或新开项目会话时，优先交给本人的在线订阅。用 get_workbench 的 dispatch_device_ids 和 list_devices 核对设备与任务版本，按指定顺序逐项派发。pending 表示排队，Codex 订阅扫描并成功领取后才会启动项目会话。不要再调用 claim_task_direct。',
+    'request_run': '用户明确要求 AI 通过订阅执行、按顺序执行或新开项目会话时，优先交给本人的在线订阅。用 get_workbench 的 dispatch_device_ids 和 list_devices 核对设备与任务版本，按指定顺序逐项派发。pending 表示排队，Codex 订阅扫描并成功领取后才会启动项目会话。不要再调用 claim_task_direct。',
     'cancel_run': '取消本人尚未领取的定向请求，允许恢复自动扫描。',
     'report_preflight': '指定执行器回报预检原因。临时失败可传 retryable=true，在原请求有效期内由原设备重试。不要发送密钥和本机路径。',
     'get_node_activity': '只读当前项目中获准的步骤、会话别名、交付版本和下游。run_id、node_id 分别取自 get_team_flow 的 nodes[].run_id 与 nodes[].id。',

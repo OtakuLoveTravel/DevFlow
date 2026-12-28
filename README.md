@@ -30,9 +30,10 @@ Open [localhost](http://127.0.0.1:8000) and choose **Try the sample review**. Re
 
 | 你想知道什么 | 打开哪里 | 可以做什么 |
 | --- | --- | --- |
-| 今天先做哪件事？ | 我的任务 → 今日计划 | 从待办中选出最多三项重点，记下等待对象、提醒和私人速记 |
+| 第一次用，如何记一件事？ | [我的任务 → 今日计划](docs/first-use.md) | 选择添加待办、补录已完成或私人速记。本人办理无需授权 AI |
+| 今天先做哪件事？ | 我的任务 → 今日计划 → 个人简报 | 点开待验收、待处理或等待的明细。受阻时可以直接查看下一项 |
 | 哪些交付等我验收？ | 工作总览 → 我验收 | 查看送验版本，核对附件和完成要求，写明通过或退回的理由 |
-| 这周完成了哪些任务？ | [我的任务 → 已完成](docs/member-task-authoring.md#任务范围和日期筛选) | 展开「筛选与排序」，按实际完成时间选本周。需要测试的任务可直接派发测试工单 |
+| 这周完成了哪些任务？ | [我的任务 → 任务列表 → 已完成](docs/member-task-authoring.md#任务范围和日期筛选) | 展开「筛选与排序」，按实际完成时间选本周。需要测试的任务可点「转测试」核对接手人后再发布 |
 | 派单前怎么查假期？ | [团队休假](docs/calendar-and-leave.md) | 查看同事的请休假日期。分派时也会标出假期，是否指派由你决定 |
 | 跨部门的工作卡在哪里？ | [虚拟办公室](docs/office-floor.md) | 按项目、部门或人员定位工位，从阻塞任务找到需要协调的人 |
 | 计划还有没有余量？ | 计划与甘特 | 展开项目，对照开发与测试的起止日期，切换到看板与日历 |
@@ -54,7 +55,7 @@ Open [localhost](http://127.0.0.1:8000) and choose **Try the sample review**. Re
 
 ![批量建单，从示例纪要提取支持、研发和测试待办](docs/assets/ui/drafts-7ec9cd821f.webp)
 
-[任务列表](docs/assets/ui/tasks-2a82756575.webp) · [项目排期](docs/assets/ui/timeline-3fa51f7a7d.webp) · [工位工作队列](docs/assets/ui/office-drawer-6c9c3fb747.webp) · [交付步骤回放](docs/assets/ui/office-steps-0223c69c1e.webp)
+[任务列表](docs/assets/first-use/tasks.png) · [项目排期](docs/assets/ui/timeline-3fa51f7a7d.webp) · [工位工作队列](docs/assets/ui/office-drawer-6c9c3fb747.webp) · [交付步骤回放](docs/assets/ui/office-steps-0223c69c1e.webp)
 
 ## 在虚拟办公室跟进交接
 

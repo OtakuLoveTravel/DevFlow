@@ -33,8 +33,11 @@ def _sections(report, english, names):
     for task in report['items']:
         status, risk = task['status'], task.get('risk')
         accepted = status == 'accepted' and task.get('accepted_at')
-        bucket = 4 if status == 'unknown' else 0 if accepted else 3 if risk else 2 if status == 'todo' else 1
-        if accepted:
+        personal = task.get('recorded_by_self')
+        bucket = 4 if status == 'unknown' else 0 if accepted or personal else 3 if risk else 2 if status == 'todo' else 1
+        if personal:
+            status_line = tr('本人补录，未经评审', 'Self-recorded, not reviewed') + ' ' + task['completed_at']
+        elif accepted:
             status_line = tr('验收通过', 'Accepted') + ' ' + local_time(accepted)[:10]
         elif status == 'in_progress' and task.get('progress') is not None:
             status_line = tr('已完成 ', 'Progress ') + str(task['progress']) + '%'
@@ -149,7 +152,11 @@ def export(report, fmt, english=False):
     rows = []
     for item in report['items']:
         proof = '\n'.join(proof_line(fact) for fact in item['evidence'])
-        rows.append([item['number'],item['title'],labels.get(item['status'],item['status']),local_time(item['accepted_at']),
+        status=labels.get(item['status'],item['status'])
+        if item.get('recorded_by_self'):
+            status=('Self-recorded' if english else '本人补录')+' '+item['completed_at']
+            proof=(('Recorded on ' if english else '登记时间 ')+local_time(item['recorded_at'])+'\n'+proof).strip()
+        rows.append([item['number'],item['title'],status,local_time(item['accepted_at']),
                      labels.get(item['risk'],item['risk']) or '', labels.get(item['next_step'],item['next_step']),
                      ('No recorded activity this period' if english else '本期暂无工作记录') if item['missing'] else proof])
     lines = [title, period + ' (UTC+8)']

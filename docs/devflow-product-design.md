@@ -1,5 +1,7 @@
 # DevFlow 产品设计文档
 
+2026-12-28 补充 · [一人公司场景下的个人工作台与任务续接评审](personal-workflow.md) 记录后续代码变化、统计口径、验证范围和待试点项目。
+
 2026-12-16 · v1.3 提案 · 适用于自托管个人及小团队。现状取自 `master` 的 `89ad41d` 和当日工作区。目标、指标、接口草案均待试点验证。
 
 [分阶段开发计划](superpowers/plans/2026-12-16-devflow-product-roadmap.md) · [开发规范](../CONTRIBUTING.md) · [文档首页](README.md)

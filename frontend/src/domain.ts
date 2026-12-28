@@ -4,6 +4,7 @@ export const statuses: Record<string,string> = {get paused(){return tr('已暂�
 export const types: Record<string,string> = {get requirement(){return tr('需求')},get ticket(){return tr('工单')},get bug(){return tr('缺陷')},get development(){return tr('开发任务')},get document(){return tr('文件任务')}}
 export const priorities:Record<string,string> = {get urgent(){return tr('紧急')},get high(){return tr('高')},get normal(){return tr('中')},get low(){return tr('低')}}
 export const statusLabel=(status:string)=>statuses[status]||status||'—'
+export const reportStatusLabel=(task:Row)=>task.recorded_by_self?tr('本人补录 · 未经评审'):statusLabel(task.status)
 export const isManager=(user:Row)=>['admin','manager','project_manager','team_manager','supervisor'].includes(user?.role)||!!user?.managed_project_ids?.length||!!user?.managed_team_ids?.length
 export function availableModelProviders(config:Row):Row[]{
  return (config.providers||[]).filter((p:Row)=>p.configured&&p.models?.length)
@@ -62,10 +63,16 @@ export function taskNextStep(task:Row,latest:Row|null){
  const step=(action:string,responsible:string,label:string,reason='')=>({
   action:action==='deliveries'||allowed.includes(action)?action:'',responsible,label,reason
  })
+ if(task.recorded_by_self)return step('','',tr('本人补录 · 未经评审'))
+ if(task.stage_stale)return step('',owner,tr('上游已变更，请从最新一轮交接'))
+ if(task.dependency_blocked)return step('',owner,tr('等待前置验收'))
+ if(task.execution_reserved)return step('',task.assignee_id,tr('已派单、执行中或正在交接'))
+ if(task.project_status==='paused')return step('',owner,tr('项目已暂停'))
  switch(task.status){
   case 'draft':return step('publish',owner,tr('核对并发布'))
   case 'paused':return step('resume',owner,tr('等待恢复'))
   case 'todo':
+   if(allowed.includes('claim_start'))return step('claim_start','',tr('待项目成员认领'))
    if(!task.assignee_id)return step('claim','',tr('待项目成员认领'),task.return_reason)
    if(task.blocked_reason)return step('progress',task.assignee_id,tr('协调解除阻塞'),task.blocked_reason)
    return step('start',task.assignee_id,tr('开始执行'),task.return_reason)
@@ -75,7 +82,8 @@ export function taskNextStep(task:Row,latest:Row|null){
    if(rejection||task.returned_for_changes)return step('submit',task.assignee_id,tr('修改后重新送验'),rejection?.reason||task.return_reason||'')
    return step('submit',task.assignee_id,tr('完成工作并送验'))
   }
-  case 'pending_review':return step('deliveries',task.acceptor_id||owner,tr('核对交付并验收'))
+  case 'pending_review':return step('deliveries',task.acceptor_id||owner,
+   allowed.includes('accept')||allowed.includes('reject')?tr('核对交付并验收'):tr('已送验，等待验收'))
   case 'accepted':return step(latest?'deliveries':'','',tr('已完成'))
   case 'cancelled':return step('','',tr('已终止'))
   default:return step('','',tr('状态待确认'))

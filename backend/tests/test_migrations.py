@@ -7,6 +7,42 @@ from alembic.autogenerate import compare_metadata
 from sqlalchemy import create_engine,inspect
 from task_center.core.database import Base
 
+
+def test_upgrade_preserves_existing_test_round_and_plain_links(tmp_path):
+    root=Path(__file__).resolve().parents[1]
+    cfg=Config(str(root/'alembic.ini'))
+    cfg.set_main_option('script_location',str(root/'migrations'))
+    cfg.set_main_option('sqlalchemy.url',f'sqlite:///{tmp_path}/work.sqlite3')
+    command.upgrade(cfg,'0042')
+    engine=create_engine(cfg.get_main_option('sqlalchemy.url'))
+    with engine.begin() as c:
+        c.exec_driver_sql('PRAGMA foreign_keys=ON')
+        c.exec_driver_sql("INSERT INTO users (id,email,name,password_hash,role,active) "
+                          "VALUES ('u','u@example.local','保留用户','hash','member',1)")
+        c.exec_driver_sql("INSERT INTO teams (id,name,manager_id) VALUES ('t','团队','u')")
+        c.exec_driver_sql("INSERT INTO projects (id,name,status) VALUES ('p','项目','active')")
+        for ident,kind in [('s','development'),('a','ticket'),('b','bug'),('c','ticket')]:
+            c.exec_driver_sql("INSERT INTO tasks(id,number,title,type,project_id,owner_team_id,created_by,"
+                              "execution_mode,status,accepted_at) VALUES (?,?,?,?,'p','t','u','standard','accepted','old')",
+                              (ident, 'TC-'+ident, '保留'+ident, kind))
+        c.exec_driver_sql("INSERT INTO task_links(task_id,source_task_id,test_round) VALUES ('a','s','old'),('b','s',NULL)")
+        assert c.exec_driver_sql('PRAGMA foreign_key_check').all()==[]
+    command.upgrade(cfg,'head')
+    with engine.begin() as c:
+        assert c.exec_driver_sql('SELECT stage,source_round FROM task_links ORDER BY task_id').all()==[
+            ('test','old'),(None,None)]
+        assert c.exec_driver_sql('SELECT count(*) FROM tasks WHERE recorded_by_self=0').scalar()==4
+        c.exec_driver_sql("INSERT INTO task_links(task_id,source_task_id,stage,source_round) "
+                          "VALUES ('c','a','operations','old')")
+        assert c.exec_driver_sql('PRAGMA foreign_key_check').all()==[]
+        assert c.exec_driver_sql('PRAGMA integrity_check').scalar()=='ok'
+    command.downgrade(cfg,'0042')
+    with engine.connect() as c:
+        assert c.exec_driver_sql('SELECT test_round FROM task_links ORDER BY task_id').all()==[('old',),(None,),(None,)]
+        assert c.exec_driver_sql('PRAGMA foreign_key_check').all()==[]
+        assert c.exec_driver_sql('PRAGMA integrity_check').scalar()=='ok'
+    engine.dispose()
+
 def test_fresh_and_existing_volume_upgrade_preserve_data(tmp_path):
     root=Path(__file__).resolve().parents[1]
     cfg=Config(str(root/'alembic.ini'));cfg.set_main_option('script_location',str(root/'migrations'));cfg.set_main_option('sqlalchemy.url',f'sqlite:///{tmp_path}/upgrade.sqlite3')

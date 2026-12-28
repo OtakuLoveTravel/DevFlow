@@ -15,14 +15,16 @@ const {value:notes, loading, error, refresh} = useAutomationData<Row[]>(
   () => store.user?.id && `${store.user.id}:${props.task.version}`,
 )
 const visible = computed(() => expanded.value ? notes.value : notes.value?.slice(0, 2))
+const unsent=computed(()=>notes.value?.filter(n=>n.status==='preview').length||0)
+const attention=computed(()=>notes.value?.filter(n=>['failed','retry','uncertain','needs_attention','blocked'].includes(n.status)).length||0)
 const managed = computed(() => ['admin', 'manager'].includes(store.user?.role))
 watch(() => props.task.id, () => { expanded.value = false })
 </script>
 
 <template>
-  <section v-if="error||notes?.length" class="dispatch">
+  <details v-if="error||notes?.length" class="dispatch" :open="!!error||attention>0">
+    <summary>{{tr('任务邮件')}} · {{notes?.length||0}}<span v-if="unsent"> · {{tr('未投递')}} {{unsent}}</span><span v-if="attention" class="attention"> · {{tr('待核对')}} {{attention}}</span></summary>
     <header>
-      <strong>{{ tr('任务邮件') }}</strong>
       <button type="button" :disabled="loading" @click="refresh">{{ tr('刷新') }}</button>
       <button type="button" v-if="inline&&managed" @click="$emit('settings','notifications')">{{ tr('通知队列') }}</button>
       <RouterLink v-if="!inline&&managed" to="/settings?tab=notifications" @click="$emit('navigate')">{{ tr('通知队列') }}</RouterLink>
@@ -48,10 +50,13 @@ watch(() => props.task.id, () => { expanded.value = false })
         {{ expanded ? tr('收起记录') : tr('全部 ') + notes.length + tr(' 条记录') }}
       </button>
     </template>
-  </section>
+  </details>
 </template>
 
 <style scoped>
+summary{cursor:pointer;font-size:13px;line-height:1.7;color:#556960}
+summary span{color:#596b66}
+summary .attention{color:#934522}
 .dispatch{margin:6px 0 12px;padding:8px 0;color:var(--text-muted);background:white;border-bottom:1px solid var(--line-color);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
 header,article>div{display:flex;align-items:center;flex-wrap:wrap;gap:2px 10px}
 header{margin-bottom:5px}strong{color:#223e35;margin-right:auto;font-size:13px}

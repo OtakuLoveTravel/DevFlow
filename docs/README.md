@@ -8,9 +8,13 @@
 
 ## 按角色查看系统
 
+[第一次使用 DevFlow](first-use.md) 从空白项目走到个人交付，附四轮操作示例、GitHub 学习路线和可复跑的浏览器检查。
+
+[个人工作台与任务续接](personal-workflow.md) 说明如何补录已经做完的工作、本人认领和送验、从需求交到运维，以及任务受阻时如何继续下一项。
+
 | 使用者 | 建议从这里开始 | 可以对照的界面 |
 | --- | --- | --- |
-| 成员 | 在[今日计划](../README.zh-CN.md#安排今天)标记重点，从通知进入任务 | [今日计划](assets/ui/today-068fa945fa.webp) · [任务通知](assets/ui/inbox-7ba6faa326.webp) |
+| 成员 | 在[今日计划](../README.zh-CN.md#安排今天)标记重点，从通知进入任务 | [今日计划](assets/first-use/today.png) · [任务通知](assets/ui/inbox-7ba6faa326.webp) |
 | 团队主管 | 在[虚拟办公室](office-floor.md)定位阻塞，从工位回看送验版本 | [全景](assets/ui/office-scene-953b7e1fdf.webp) · [工位队列](assets/ui/office-drawer-6c9c3fb747.webp) · [交接](assets/ui/office-replay-c7f9427f9e.webp) |
 | 项目负责人 | 对照[项目授权](organization-and-login.md)与[团队休假](calendar-and-leave.md)安排排期 | [项目](assets/ui/projects-67b50185ee.webp) · [计划与甘特](assets/ui/timeline-3fa51f7a7d.webp) |
 | 执行人与验收人 | 在[任务订阅](agent-subscription.md)看执行条件，按交付版本人工验收 | [订阅](assets/ui/subscription-26e4d06b34.webp) · [执行进度](assets/ui/attention-42b6f6b102.webp) |

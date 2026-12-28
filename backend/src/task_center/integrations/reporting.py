@@ -333,7 +333,7 @@ def enrich_weekly_report(report):
 
     explanations=[
         '统计本周有进展、送验、完成、新建或计划节点的任务，以及此前结转的在办任务。',
-        '按验收时间统计完成数。历史任务缺少验收时间时，采用来源完成日期。',
+        '按验收时间统计完成数。本人补录按实际完成日计算，未经评审。历史任务缺少验收时间时，采用来源完成日期。',
         '按执行人、共同执行人和本周执行记录归属。多人参与的同一项任务，团队只计一次。',
         '受阻和逾期以报告生成时的任务状态为准。'
     ]
@@ -404,6 +404,12 @@ def _deadline_labels(report):
             ('on_time_denominator','区间已完成且日期已知任务数')]
 
 
+def _completion_status(task: dict) -> str:
+    if task.get('recorded_by_self'):
+        return '已完成（本人补录，未经评审）'
+    return STATUS_NAMES.get(task.get('status'),task.get('status',''))
+
+
 def _report_stat(report,key):
     value = report.get('totals', {}).get(key)
     return '暂无样本' if key=='on_time_rate' and value is None else value
@@ -422,7 +428,7 @@ def build_excel(report):
     if 'closure_rate' in report.get('totals',{}):labels.update(CLOSURE_METRICS)
     for key,label in labels.items(): overview.append([label,_report_stat(report,key)])
     task_sheet=wb.create_sheet('任务明细'); task_sheet.append(['编号','标题','类型','状态','项目','负责人','计划开始','承诺完成','进度（%）','完成确认时间','阻塞原因','验收标准','任务说明','交付要求','预计测试','预计验收','预计上线','客户','来源完成时间','类型材料'])
-    for t in report.get('task_details',report.get('tasks',[])): task_sheet.append([t.get('number'),t.get('title'),TYPE_NAMES.get(t.get('type'),t.get('type')),STATUS_NAMES.get(t.get('status'),t.get('status')),t.get('project_name'),t.get('assignee_name'),t.get('start_date'),t.get('due_date'),t.get('progress'),display_time(t.get('accepted_at')),t.get('blocked_reason'),t.get('acceptance_criteria'),t.get('description'),t.get('deliverable'),t.get('test_date'),t.get('review_date'),t.get('release_date'),t.get('customer_name'),display_time(t.get('completed_at')),material_text(t)])
+    for t in report.get('task_details',report.get('tasks',[])): task_sheet.append([t.get('number'),t.get('title'),TYPE_NAMES.get(t.get('type'),t.get('type')),_completion_status(t),t.get('project_name'),t.get('assignee_name'),t.get('start_date'),t.get('due_date'),t.get('progress'),display_time(t.get('accepted_at')),t.get('blocked_reason'),t.get('acceptance_criteria'),t.get('description'),t.get('deliverable'),t.get('test_date'),t.get('review_date'),t.get('release_date'),t.get('customer_name'),display_time(t.get('completed_at')),material_text(t)])
     ws=wb.create_sheet('附件索引'); ws.append(['工单','文件ID','文件名','用途','字节','SHA256'])
     for t in report.get('task_details',report.get('tasks',[])):
         for f in t.get('attachments',[]): ws.append([t.get('number'),f.get('id'),f.get('filename'),f.get('kind'),f.get('size'),f.get('sha256')])
@@ -448,13 +454,13 @@ def build_excel(report):
         for key,label in WEEKLY_METRICS:ws.append([label,report['weekly_totals'].get(key)])
         for paragraph in report.get('narrative',[]):ws.append(['本周说明',paragraph])
         ws=wb.create_sheet('周报任务明细');ws.append(['编号','标题','当前状态','归入本周原因','本周完成','完成时间','执行人','开始计划','完成计划','说明','阻塞说明'])
-        for task in report.get('task_details',[]):ws.append([task.get('number'),task.get('title'),STATUS_NAMES.get(task.get('status'),task.get('status')),'、'.join(task.get('inclusion_reasons',[])),'是' if task.get('completed_this_week') else '否',display_time(task.get('effective_completion_time')),task.get('assignee_name'),task.get('start_date'),task.get('due_date'),task.get('description'),task.get('blocked_reason')])
+        for task in report.get('task_details',[]):ws.append([task.get('number'),task.get('title'),_completion_status(task),'、'.join(task.get('inclusion_reasons',[])),'是' if task.get('completed_this_week') else '否',display_time(task.get('effective_completion_time')),task.get('assignee_name'),task.get('start_date'),task.get('due_date'),task.get('description'),task.get('blocked_reason')])
         overview.append(['范围说明','统计汇总为全部授权任务的当前台账；本周任务和指标请查看周报完成情况、周报任务明细。'])
         ws=wb.create_sheet('成员任务分析');ws.append(['成员']+[label for key,label in WEEKLY_METRICS]+['本周说明','问题','提升措施'])
         for member in report.get('member_analysis',[]):ws.append([member['name']]+[member['weekly_totals'].get(key) for key,label in WEEKLY_METRICS]+['\n'.join(member.get('narrative',[])),'\n'.join(row['description'] for row in member['analysis']),'\n'.join(row['action'] for row in member['improvements'])])
         ws=wb.create_sheet('成员周报任务');ws.append(['成员','任务编号','标题','当前状态','本周完成','说明'])
         for member in report.get('member_analysis',[]):
-            for task in member['task_details']:ws.append([member['name'],task.get('number'),task.get('title'),STATUS_NAMES.get(task.get('status'),task.get('status')),'是' if task.get('completed_this_week') else '否',task.get('description')])
+            for task in member['task_details']:ws.append([member['name'],task.get('number'),task.get('title'),_completion_status(task),'是' if task.get('completed_this_week') else '否',task.get('description')])
         ws=wb.create_sheet('分析与说明');ws.append(['类别','说明'])
         for row in report.get('analysis',[]):ws.append([row['title'],row['description']])
         for text in report.get('explanations',[]):ws.append(['口径说明',text])
@@ -504,7 +510,7 @@ def build_word(report):
                 for cell,label in zip(task_table.rows[0].cells,['任务','当前状态','本周完成']):cell.text=label
                 for task in member['task_details']:
                     cells=task_table.add_row().cells
-                    values=[str(task.get('number') or '')+' '+str(task.get('title') or ''),STATUS_NAMES.get(task.get('status'),task.get('status')),'是' if task.get('completed_this_week') else '否']
+                    values=[str(task.get('number') or '')+' '+str(task.get('title') or ''),_completion_status(task),'是' if task.get('completed_this_week') else '否']
                     for cell,value in zip(cells,values):cell.text=str(value)
 
         doc.add_heading('分析与说明',1)
@@ -536,9 +542,12 @@ def build_word(report):
         doc.add_paragraph('类型：' + TYPE_NAMES.get(t.get('type'), '未设置'))
         if materials := material_text(t):
             doc.add_paragraph(materials)
-        doc.add_paragraph(f"项目：{t.get('project_name','')}；客户：{t.get('customer_name') or '未关联客户'}；负责人：{t.get('assignee_name','')}；状态：{STATUS_NAMES.get(t.get('status'),t.get('status',''))}")
+        doc.add_paragraph(f"项目：{t.get('project_name','')}；客户：{t.get('customer_name') or '未关联客户'}；负责人：{t.get('assignee_name','')}；状态：{_completion_status(t)}")
         doc.add_paragraph(f"计划：{t.get('start_date') or '未定'} 至 {t.get('due_date') or '未定'}")
-        doc.add_paragraph('完成确认：'+display_time(t.get('accepted_at'))+'；来源完成：'+display_time(t.get('completed_at')))
+        if t.get('recorded_by_self'):
+            doc.add_paragraph('实际完成日为 '+display_time(t.get('completed_at')))
+        else:
+            doc.add_paragraph('完成确认：'+display_time(t.get('accepted_at'))+'；来源完成：'+display_time(t.get('completed_at')))
         doc.add_paragraph('交付要求：'+str(t.get('deliverable') or '')); doc.add_paragraph('说明：'+str(t.get('description') or '')); doc.add_paragraph('验收标准：'+str(t.get('acceptance_criteria') or ''))
         if t.get('blocked_reason'): doc.add_paragraph('受阻：'+t['blocked_reason'])
         for d in t.get('deliveries',[]): doc.add_paragraph(f"交付版本 {d.get('version')}（{display_time(d.get('created_at'))}）：{d.get('summary')}；测试证据：{d.get('test_evidence','')}；链接：{d.get('links',[])}")

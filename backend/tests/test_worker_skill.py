@@ -10,7 +10,7 @@ import zipfile
 import pytest
 
 from test_worker_handoff import handoff
-from test_agent_runner import setup_runner
+from test_agent_runner import setup_runner, run
 
 
 def installer():
@@ -100,6 +100,26 @@ def test_packaged_worker_context_runs_without_mcp_and_renders_only_task(handoff,
     r=subprocess.run([sys.executable,'-S',str(script),'--render',str(root/'assignment.json')],cwd=repo,capture_output=True,text=True)
     assert r.returncode==0 and '开发任务' in r.stdout and '任务来源：DevFlow' in r.stdout
     assert 'result.json' not in r.stdout and str(repo) not in r.stdout
+
+
+def test_worker_reports_block_without_fabricating_delivery_or_accepting_foreign_identity(handoff,tmp_path):
+    import time
+    runner, _, repo, clock, root = handoff
+    script = package(tmp_path/'download')/'scripts/context.py'
+    clock[0] = time.time()
+    runner.worker_control(runner.state['jobs']['t1'], allowed=True)
+    def report(data):
+        return subprocess.run([sys.executable,'-S',str(script),'--blocked'],cwd=repo,
+            env={**os.environ,'DEVFLOW_WORKER_ID':'thread'},capture_output=True,text=True,input=json.dumps(data))
+    for data in ({'summary':' '},{'summary':'需确认','thread_id':'fake'},{'summary':'需确认','commit_sha':'fake'}):
+        assert report(data).returncode != 0
+        assert not (root/'result.json').exists()
+    result=report({'summary':'等待对方提供样表'})
+    assert result.returncode==0, result.stdout+result.stderr
+    assert json.loads(result.stdout)['status']=='blocked'
+    scan = run(runner.scan(completion=True))
+    assert scan['blocked']==['t1'] and not scan['submitted']
+    assert report({'summary':'不再有权修改'}).returncode != 0
 
 
 def test_delivery_review_is_packaged_and_restored_on_idle_upgrade(tmp_path):

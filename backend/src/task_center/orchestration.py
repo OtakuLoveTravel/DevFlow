@@ -46,11 +46,13 @@ def list_available_agents(db, actor, project_id, required_capabilities, task_typ
 
 
 def busy(db, credential_id, device_id, exclude=None):
-    return bool(db.scalar(select(TaskLease.id).where(TaskLease.credential_id == credential_id,
-        TaskLease.active, TaskLease.expires_at > now(), TaskLease.task_id != exclude))
-        or db.scalar(select(devices.RunRequest.id).where(devices.RunRequest.device_id == device_id,
-            devices.RunRequest.status == 'pending', devices.RunRequest.expires_at > now(),
-            devices.RunRequest.task_id != exclude)))
+    # 选设备时展示预约情况。真正领取由写锁和有效租约串行裁定，排队的两项不能互相占位。
+    if db.scalar(select(TaskLease.id).where(TaskLease.credential_id == credential_id,
+            TaskLease.active, TaskLease.expires_at > now(), TaskLease.task_id != exclude)):
+        return True
+    return exclude is None and bool(db.scalar(select(devices.RunRequest.id).where(
+        devices.RunRequest.device_id == device_id, devices.RunRequest.status == 'pending',
+        devices.RunRequest.expires_at > now())))
 
 
 def ordered(nodes):
@@ -164,6 +166,22 @@ def advance(db, actor, root):
     return dict(run_id=root.id, published=published)
 
 
+def _occupies_capacity():
+    # 租约未释放时，即使已上报阻塞也要保护原任务。
+    return ((Task.blocked_reason == '') | Task.blocked_reason.is_(None) |
+            Task.id.in_(select(TaskLease.task_id).where(TaskLease.active)))
+
+
+def _guard_workspace(db, task, node):
+    if not node.workspace:
+        return
+    conflict = select(FlowNode.task_id).join(Task, Task.id == FlowNode.task_id).where(
+        FlowNode.workspace == node.workspace, FlowNode.task_id != task.id,
+        Task.project_id == task.project_id,
+        (Task.status == 'paused') | ((Task.status == 'in_progress') & _occupies_capacity()))
+    require(not db.scalar(conflict), 'WORKSPACE_BUSY')
+
+
 def guard_flow(db, task, credential):
     node = db.get(FlowNode, task.id)
     if not node:
@@ -177,13 +195,7 @@ def guard_flow(db, task, credential):
     device = devices.device_for(db, credential)
     if device:
         require(not busy(db, credential.id, device.id, task.id), 'DEVICE_BUSY')
-    if node.workspace:
-        conflict = select(FlowNode.task_id).join(Task, Task.id == FlowNode.task_id).where(
-            FlowNode.workspace == node.workspace, FlowNode.task_id != task.id,
-            Task.project_id == task.project_id, Task.status.in_(['todo', 'in_progress', 'paused']),
-            (Task.status != 'todo') | FlowNode.task_id.in_(select(devices.RunRequest.task_id).where(
-                devices.RunRequest.status == 'pending')))
-        require(not db.scalar(conflict), 'WORKSPACE_BUSY')
+    _guard_workspace(db, task, node)
     capacity(db, task, spec)
 
 
@@ -209,7 +221,7 @@ def summary(db, actor, root):
                 accepted=root.status == 'accepted' and exit_node['ready'])
 
 
-def guard_transition(db, task, action, actor):
+def guard_transition(db, task, action, actor, *, clearing_block=False):
     """供服务层在正常权限检查之外调用，避免人工、插件与自动领取使用不同汇合条件。"""
     resuming = action == 'resume'
     if resuming:
@@ -232,7 +244,8 @@ def guard_transition(db, task, action, actor):
     if action == 'return_accepted':
         require(root.id == task.id or root.status != 'accepted', 'REOPEN_ROOT_FIRST')
         return
-    if action == 'start' and task.id != root.id:
+    if (action == 'start' or clearing_block) and task.id != root.id:
+        _guard_workspace(db, task, node)
         capacity(db, task, spec)
     if resuming and root.id == task.id:
         return
@@ -314,13 +327,13 @@ def execution_policy(db, task):
 
 
 def capacity(db, task, spec):
-    """同项目同责任人共享并发上限，已排队的定向请求占位，主验收任务不占位。"""
+    """同项目同责任人共享执行名额。排队不占位，受阻未释放的租约仍占位。"""
     rows = db.execute(select(Task, FlowNode, FlowRun).join(FlowNode, FlowNode.task_id == Task.id)
         .join(FlowRun, FlowRun.task_id == FlowNode.root_id).where(
             Task.project_id == task.project_id, Task.assignee_id == task.assignee_id,
             Task.id != task.id, Task.id != FlowNode.root_id,
-            (Task.status == 'in_progress') | Task.id.in_(select(devices.RunRequest.task_id).where(
-                devices.RunRequest.status == 'pending', devices.RunRequest.expires_at > now()))))
+            Task.status == 'in_progress',
+            _occupies_capacity()))
     limits = [spec['concurrency']]
     for other, node, run in rows:
         limits.append(next(n['concurrency'] for n in run.snapshot['nodes'] if n['id'] == node.node_id))

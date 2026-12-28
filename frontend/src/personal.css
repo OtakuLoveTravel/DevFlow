@@ -32,8 +32,20 @@
  display:flex;align-items:center;min-width:0;gap:10px
 }
 .personal-plan .day-tools{justify-content:space-between;flex-wrap:wrap;margin:0 0 12px}
-.personal-plan .day-actions{gap:7px}
-.personal-plan .day-picker{gap:2px}
+.personal-plan .day-actions{gap:7px;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+.personal-plan .day-picker{gap:2px;flex-wrap:wrap}
+.personal-plan .short-meta{display:inline-block;white-space:nowrap}
+.personal-plan .brief-filter{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 0;font-size:13px;color:var(--accent);border-bottom:1px solid var(--line)}
+.feature-workspace .daily-tools.personal-plan .brief-toggle.bare{padding-inline:10px;color:var(--accent);font-size:13px}
+.feature-workspace .daily-tools.personal-plan .brief-toggle[aria-expanded=true]{background:#edf5f1}
+@media(max-width:760px){
+ .feature-workspace .daily-tools.personal-plan .day-actions button.secondary-entry{display:none}
+ .personal-plan .day-tools .day-picker{flex-grow:1}
+ .personal-plan .day-picker .brief-toggle{margin-inline-start:auto}
+}
+@media(min-width:761px){
+ .el-dropdown-menu .el-dropdown-menu__item.plan-secondary-entry{display:none}
+}
 .personal-plan .day-picker .el-date-editor.el-input{width:157px;--el-input-border-color:transparent}
 .personal-plan .day-picker .el-input__wrapper{box-shadow:none;padding:0 6px;background:transparent}
 .personal-plan .day-picker .el-input__inner{font-weight:600;cursor:pointer;font-size:16px;color:var(--ink)}
@@ -52,7 +64,10 @@
 .personal-plan .carry button{flex-shrink:0}
 .personal-plan .carry small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .personal-plan .load-warning{margin-left:auto;padding:6px 0;white-space:nowrap}
-.personal-plan .plan-tabs{gap:22px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.personal-plan .plan-tabs{gap:0 18px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.personal-plan .plan-groups{display:flex;align-items:center;flex-wrap:wrap;gap:0 20px}
+.feature-workspace .daily-tools.personal-plan .plan-tabs button.bare.claim-link{color:#176955;font-size:13px;gap:3px;margin-left:auto}
+.feature-workspace .daily-tools.personal-plan .plan-tabs :is(.load-warning,.pinned-tab)+button.bare.claim-link{margin-left:0}
 .feature-workspace .daily-tools.personal-plan .plan-tabs button.bare[aria-pressed]{
  border-radius:0;border-bottom:2px solid transparent;padding:9px 0;gap:6px;white-space:nowrap
 }
@@ -63,10 +78,30 @@
 .personal-plan .plan-tabs button span{font-size:13px;font-variant-numeric:tabular-nums}
 .feature-workspace .daily-tools.personal-plan .plan-tabs .bare.pinned-tab{margin-left:auto}
 .personal-plan .plan-empty{color:var(--muted);padding:40px 12px;text-align:center}
+.personal-plan .plan-empty button{margin:6px;line-height:1.4;white-space:normal}
+.personal-plan .plan-start{width:min(100%,600px);margin:clamp(12px,6vh,64px) auto 32px}
+.personal-plan .plan-start .personal-entry{display:block}
+.personal-plan .start-links{border-top:1px solid var(--line);margin-top:24px;padding-top:12px;display:grid;gap:2px}
+.feature-workspace .personal-plan .start-links button{
+ display:grid;grid-template-columns:22px minmax(142px,.75fr) 1.5fr;gap:10px;align-items:center;
+ text-align:left;min-width:0;white-space:normal;border:none;padding:11px 9px;
+ background:transparent;line-height:1.45;color:var(--ink)
+}
+.feature-workspace .personal-plan .start-links button:not(:disabled):hover{background:#f1f6f4;color:var(--accent)}
+.personal-plan .start-links .el-icon{font-size:18px;color:var(--accent)}
+.personal-plan .start-links b{font-size:14px;font-weight:500}
+.personal-plan .start-links span{font-size:13px;color:#566c65}
 .personal-plan .day-list article.day-row{
  padding:0;margin:0;border:0;border-bottom:1px solid #e9edeb;display:block
 }
-.personal-plan .day-row .day-item{padding:14px 0}
+.personal-plan .day-row.is-located{scroll-margin-block:14px;box-shadow:inset 3px 0 #246c59;background:#f5faf8}
+.personal-plan .day-row.is-located:focus{outline:0}
+.personal-plan .day-row .day-item{padding:12px 0;display:grid;grid-template-columns:32px minmax(0,1fr) 118px 176px 32px;gap:6px 10px}
+.personal-plan .day-item .item-name{grid-column:2}
+.personal-plan .day-item time{grid-column:3;grid-row:1}
+.personal-plan .day-item .item-actions{grid-column:4;grid-row:1}
+.personal-plan .day-item .el-dropdown{grid-column:5;grid-row:1}
+.personal-plan .complete .day-item .item-name{grid-column:2 / 4}
 .personal-plan .day-item .item-name{flex:1 1 auto;min-width:0;display:grid;gap:3px;justify-items:start}
 .personal-plan .day-item .item-marker{width:32px;flex-shrink:0;text-align:center;color:var(--muted);display:grid;place-items:center}
 .feature-workspace .daily-tools.personal-plan .day-item .subject,
@@ -74,14 +109,18 @@
  text-align:left;display:block;padding:0;color:#1d302c;font-weight:500;font-size:15px;line-height:1.45;
  min-height:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal
 }
-.feature-workspace .daily-tools.personal-plan .day-item button.bare.subject:not(:disabled):hover{
+.feature-workspace .daily-tools.personal-plan .day-item button.bare.subject,
+.feature-workspace .daily-tools.personal-plan .day-item small.task-summary{
+ min-width:0;max-width:100%;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3
+}
+.feature-workspace .daily-tools.personal-plan .day-item button.bare.subject:not(:disabled):is(:hover,:focus-visible){
  text-decoration:underline;color:var(--accent);background:none
 }
 .feature-workspace .daily-tools.personal-plan .complete .day-item .subject{color:var(--muted)}
 .feature-workspace .daily-tools.personal-plan .day-item button.bare.plan-star{color:#8b9c97;font-size:18px}
 .feature-workspace .daily-tools.personal-plan .day-item button.bare.plan-star.picked{color:#ac7004;font-size:21px}
 .feature-workspace .daily-tools.personal-plan .day-item button.item-more{color:#657872;font-size:17px}
-.feature-workspace .daily-tools.personal-plan .day-item small{font-size:12px;color:#687a74;line-height:1.5}
+.feature-workspace .daily-tools.personal-plan .day-item small{font-size:12px;color:#687a74;line-height:1.5;overflow-wrap:anywhere}
 .personal-plan .item-actions{display:flex;align-items:center;flex-shrink:0;gap:14px;flex-wrap:wrap}
 .feature-workspace .daily-tools.personal-plan :is(.day-actions .new-draft,.item-actions button.bare){font-size:14px;color:var(--accent);white-space:nowrap}
 .personal-plan .day-item time{flex-shrink:0;color:#5d6c67;font-size:13px;font-variant-numeric:tabular-nums}
@@ -89,11 +128,27 @@
 .personal-plan .day-row form{padding:0 0 18px 42px}
 .personal-plan .day-row form .bar{align-items:flex-end}
 @container (max-width:580px){
- .personal-plan .plan-tabs{gap:0 15px}
- .personal-plan .day-row .day-item{display:grid;grid-template-columns:32px minmax(0,1fr) 32px;gap:3px 6px}
- .personal-plan .day-item .item-name{grid-column:2;grid-row:1}
- .personal-plan .day-item .el-dropdown{grid-column:3;grid-row:1}
- .personal-plan .day-item .item-actions{grid-column:2/-1;grid-row:2;gap:6px 12px}
+ .personal-plan .plan-start{margin-top:18px}
+ .feature-workspace .personal-plan .start-links button{grid-template-columns:22px minmax(0,1fr);gap:2px 10px;padding:8px 4px}
+ .personal-plan .start-links .el-icon{grid-row:1/3}
+ .personal-plan .start-links span{grid-column:2}
+ .personal-plan .plan-tabs{gap:0 8px}
+ .personal-plan .plan-tabs .plan-groups{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:0 3px;width:100%}
+ .feature-workspace .daily-tools.personal-plan .plan-tabs .plan-groups button.bare[aria-pressed]{flex-direction:column;gap:1px;font-size:13px;min-width:0;padding:6px 0;line-height:1.35;white-space:normal}
+ .feature-workspace .daily-tools.personal-plan .plan-tabs .plan-groups button.bare[aria-pressed] span{font-weight:600;font-size:13px}
+ .feature-workspace .daily-tools.personal-plan .plan-tabs .bare.pinned-tab,.personal-plan .plan-tabs .load-warning{margin:0}
+ .feature-workspace .daily-tools.personal-plan .plan-tabs button.bare.claim-link{margin-inline-start:auto}
+ .personal-plan .day-row .day-item{grid-template-columns:32px minmax(0,1fr) auto 34px;gap:1px 5px;padding:7px 0;align-items:center}
+ .personal-plan .day-item .item-name{display:contents}
+ .personal-plan .day-item .item-number{display:none}
+ .personal-plan .day-item .item-name .subject{grid-area:1/2/2/4}
+ .personal-plan .day-item .item-name small{grid-area:2/2/3/-1}
+ .personal-plan .day-item:has(time) .item-name small{grid-column:2}
+ .personal-plan .day-item time{grid-area:2/3/3/-1;justify-self:end;font-size:12px;max-width:9em;text-align:right}
+ .personal-plan .day-item .el-dropdown{grid-column:4;grid-row:1}
+ .personal-plan .day-item .item-actions{grid-column:2/-1;grid-row:3;gap:3px 12px}
+ .feature-workspace .daily-tools.personal-plan .day-item button.bare:not(.subject){min-height:38px}
+ .feature-workspace .daily-tools.personal-plan .item-actions button.bare{padding-inline:0;font-size:13px;min-height:38px}
  .personal-plan .day-actions{margin-left:auto}
  .personal-plan .day-row form{padding-left:0}
  .personal-plan .day-picker .el-date-editor.el-input{width:134px}

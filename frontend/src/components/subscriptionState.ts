@@ -65,7 +65,7 @@ export function executionRows(tasks:Row[], devices:Row[], requests:Row[], relays
     if(task.phase==='handoff'||task.handoff_state)return {...task,phase:'handoff'}
     if(claimed)return task
     const request=reserved.get(task.id)
-    if(!request)return task
+    if(!request)return task.handling==='personal'&&task.phase==='missing'?{...task,phase:'personal',gaps:[]}:task
     const pending=request.status==='pending'&&request.expected_version===task.version&&Date.parse(request.expires_at)>now
     const timedOut=request.status==='expired'||(request.status==='pending'&&Date.parse(request.expires_at)<=now)
     return {...task,request,deviceName:names.get(request.device_id),

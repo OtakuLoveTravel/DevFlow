@@ -97,9 +97,43 @@ def notes(db,actor):
                  converted=bool(n.converted),remind_at=n.remind_at,version=n.version) for n in rows]
 
 
+def delivery_turn(row):
+    """同一轮执行中的日常进度更新不打断个人安排，送验和退回时各开启新一轮。"""
+    return 2 * (row.get('delivery_count') or 0) - int(row['status']=='pending_review')
+
+
+def current_settings(row, stored):
+    result = {}
+    turn = delivery_turn(row)
+    for key in ('waiting', 'day', 'remind_at'):
+        if key in stored and stored.get('_'+key+'_turn', 0) == turn:
+            result[key] = stored[key]
+    return result
+
+
+def mark_personal_holds(db, actor, rows):
+    # 只在本人请求的列表中标出暂不推荐的工作。私人备注、提醒和安排日期留在本人计划内。
+    if actor.agent_id or not rows:
+        return
+    pref = db.get(Preferences, actor.id)
+    if not pref or not pref.overrides:
+        return
+    key = today().isoformat()
+    for row in rows:
+        if row['id'] in pref.overrides and row['status'] in ('todo','in_progress','pending_review'):
+            settings = current_settings(row, pref.overrides[row['id']])
+            deferred = settings.get('day', '') > key
+            if deferred or settings.get('waiting'):
+                row['plan_hold'] = True
+                # 与计划分组保持一致。只提供类别，列表无需知道私人原因或具体日期。
+                row['plan_hold_kind'] = 'later' if deferred else 'waiting'
+
+
 def get_today_plan(db,actor,day:date,credential=None):
+    from task_center.integrations.reporting import in_period
     from task_center.workbench import plan_rows
     key = day.isoformat()
+    end = (day + timedelta(days=1)).isoformat() if day < date.max else None
     pref = db.get(Preferences,actor.id)
     overrides = pref.overrides if pref else {}
     personal = notes(db,actor)
@@ -117,23 +151,30 @@ def get_today_plan(db,actor,day:date,credential=None):
             filters.update(project_id=actor.project_ids,type=credential.task_types)
         for row in TaskService(db,human).list_tasks(filters):
             completed = row['accepted_at'] or row['completed_at']
-            if completed and datetime.fromisoformat(completed).astimezone(ZONE).date()==day:
+            if in_period(completed, key, end):
                 item = {k:row[k] for k in ('id','number','title','status','version','due_date')}
+                if row.get('recorded_by_self'):
+                    item['recorded_by_self'] = True
+                elif not credential:
+                    item['review_confirmed'] = bool(row.get('accepted_at'))
                 done.append(dict(item,phase='completed',project=row['project_name']))
             seen.add(row['id'])
     for view in ('review', 'execute'):
-        for item, updated_at in plan_rows(db, actor, view, credential):
+        for item, completed_at in plan_rows(db, actor, view, credential):
             ident = item['id']
             if ident in seen:
                 continue
             seen.add(ident)
-            item.update(overrides.get(ident, {}))
+            item.update(current_settings(item, overrides.get(ident, {})))
+            if credential:
+                item.pop('delivery_count', None)
             if item['status'] == 'accepted':
-                if datetime.fromisoformat(updated_at).astimezone(ZONE).date() == day:
+                if in_period(completed_at, key, end):
                     done.append(item)
             elif item.get('day', '') > key:
                 later.append(item)
-            elif (item.get('waiting') or item['phase'] in ('blocked', 'peer') or item['status'] == 'paused'
+            elif (item.get('waiting') or item.get('execution_reserved') or item.get('dependency_blocked') or item.get('stage_stale')
+                  or item['phase'] in ('blocked', 'peer') or item['status'] == 'paused'
                   or item.get('project_status') == 'paused' or (view == 'execute' and item['status'] == 'pending_review')):
                 waiting.append(item)
             elif view == 'review':

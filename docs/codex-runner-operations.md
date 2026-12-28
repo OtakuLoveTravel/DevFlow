@@ -112,6 +112,10 @@ devflow_runner scan --projects-stdin < "$controller/current-projects.json"
 
 优先按派单时间处理指定给本机的任务。其余任务先处理退回，再处理普通任务，同组按优先级和交付日期排序。暂不可领取的任务不阻塞后续可执行任务，不中断在途任务。
 
+确实缺少业务条件时，当前绑定的开发会话按[阻塞回执格式](../skills/devflow-task-worker/references/result.md)将原因传给 `scripts/context.py --blocked`，登记后停止改动。网络暂时中断时沿用原请求编号核对结果，不能当作明确拒领。
+
+有效的完成和阻塞回执都会唤醒扫描。`blocked` 表示确认释放，`submitted` 表示已送验，两者分别核对。释放后独立任务可使用空闲名额，仍在等前置验收的任务继续等待。`waiting_for_recovery` 给出被挡的任务、占用它的任务及执行编号。遇到相同、嵌套或无法确定的目录，先按[隔离与恢复](#隔离与恢复)核实旧会话停机，再恢复原目录。不要把业务上的解除阻塞当成进程已停。
+
 固定调度会话完成派发和绑定后运行 `devflow_runner wait-completion`。收到 `completion` 或 `periodic` 时重新读取本机项目，执行 `devflow_runner scan --completion --projects-stdin` 并处理返回的派发。没有新派发也要检查是否仍有任务在执行或送验。送验成功即可领取下一项，无需等待人工验收。详见[订阅、交付和退回](agent-subscription.md#订阅交付和退回)。
 
 1. Runner 分页读取任务，核实当前用户是主执行人或共同执行人、任务为 `todo` 或 `in_progress`、`ai_execution_confirmed` 为真、`ai_instructions` 非空、`allowed_actions` 包含 `claim_task`，并排除远程人工和禁止智能体执行的任务。草稿不自动发布。

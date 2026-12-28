@@ -155,6 +155,66 @@ def test_account_grant_cannot_approve_execution_for_itself(accounts,mcp_db):
     assert approved.status_code==200 and get(member,'tasks.get',ids=ids)['ai_execution_confirmed']
 
 
+def test_personal_work_needs_one_owner_confirmation_and_no_execution_grant(accounts,mcp_db):
+    from test_mcp import published_task
+    from test_platform_actions import get
+    _,member=accounts
+    task=published_task(mcp_db,human_confirm=False,assignee_id=None)
+    ids={'ident':task['id']}
+    queue=get(member,'tasks.list',query={'mine_view':'claimable'})
+    assert [row['id'] for row in queue]==[task['id']]
+    client=session('alice')
+    for action, fields, status in [('claim_start',{},'in_progress'),('submit_own',{'summary':'本人提交成果'},'pending_review')]:
+        data={'expected_version':task['version'],**fields}
+        url=path(post(member,'tasks.'+action,action,body=data,ids=ids))
+        assert get(member,'tasks.get',ids=ids)['status']==task['status']
+        assert session('admin').get(url).status_code==404
+        approved=client.post(url,json={'decision':'approve'})
+        assert approved.status_code==200,approved.text
+        task=get(member,'tasks.get',ids=ids)
+        assert task['status']==status and not task['ai_execution_confirmed']
+        assert not get(member,'tasks.list',query={'mine_view':'claimable'})
+    for operation in ('tasks.claim_start','tasks.submit_own','tasks.record_completed','tasks.add_todo'):
+        catalog=dispatch(member,'platform_catalog',{'action':operation})['data']
+        assert 'request_id' not in catalog['body']['required']
+    url=path(post(member,'tasks.add_todo','first-todo',body={'project_id':'p1','title':'本人核对结算'}))
+    assert not any(r['title']=='本人核对结算' for r in get(member,'tasks.list'))
+    assert session('admin').get(url).status_code==404
+    task=client.post(url,json={'decision':'approve'}).json()['result']
+    assert task['status']=='todo' and task['assignee_id']==task['acceptor_id']=='alice'
+    assert not task['ai_execution_confirmed']
+    body={'project_id':'p1','title':'补录本人已做完的事'}
+    url=path(post(member,'tasks.record_completed','manual',body=body))
+    result=client.post(url,json={'decision':'approve'}).json()['result']
+    assert result['recorded_by_self'] and not result['accepted_at'] and not result['ai_execution_confirmed']
+
+
+def test_owner_can_continue_all_stages_from_plugin_without_granting_execution(accounts,mcp_db):
+    from test_mcp import published_task
+    from test_platform_actions import get
+    _,member=accounts
+    client=session('alice')
+    task=published_task(mcp_db,type='requirement',human_confirm=False,acceptor_id='alice')
+    def approved(pending):
+        result=client.post(path(pending),json={'decision':'approve'})
+        assert result.status_code==200,result.text
+        return result.json()['result']
+    for stage in ('development','test','operations'):
+        ids={'ident':task['id']}
+        submitted=approved(post(member,'tasks.submit_own','submit-'+stage,
+            dict(expected_version=task['version'],summary='提交本轮结果'),ids=ids))
+        delivery=get(member,'tasks.deliveries',ids=ids)[0]
+        source=post(member,'tasks.accept','accept-'+stage,
+            dict(expected_version=submitted['version'],delivery_id=delivery['id']),ids=ids)
+        data={'expected_version':source['version'],'assignee_id':'alice'}
+        if stage=='operations':
+            data['test_passed']=True
+        sent=post(member,'tasks.dispatch_'+stage,'send-'+stage,data,ids=ids)
+        task=(sent if stage=='test' else approved(sent))['ticket']
+        assert task['workflow_stage']==stage and not task['ai_execution_confirmed']
+        assert task['status']=='todo' and not task['actual_release_at']
+
+
 def test_expired_confirmation_drops_its_payload_and_cannot_reopen(accounts,mcp_db):
     admin,_=accounts
     url=path(post(admin,'users.create','old',{'name':'待确认成员'},private_fields=['password']))

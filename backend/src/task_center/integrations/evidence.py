@@ -86,8 +86,13 @@ def report(db, actor, project, cadence, day, team=False, credential=None):
     events = db.scalars(select(TaskEvent).where(TaskEvent.task_id.in_(tasks.keys())))
     for event in sorted(events, key=lambda event: (stamp(event.created_at), event.id)):
         (history if stamp(event.created_at) < stop else later)[event.task_id].append(event)
-    tasks = {key:row for key, task in tasks.items()
-             if (row := task_at_cutoff(task, history[key], later[key], stop)) is not None}
+    # 新生成的报告按实际完成日列示事后补录。登记时间另列，不回写归档快照或模拟当时的执行。
+    recorded = {key for key, task in tasks.items() if task.recorded_by_self}
+    def report_task(key, task):
+        if key in recorded:
+            return task if within(task.completed_at) else None
+        return task_at_cutoff(task, history[key], later[key], stop)
+    tasks = {key:row for key, task in tasks.items() if (row := report_task(key, task)) is not None}
     for key in tasks:
         if any(event.action == 'reassign' for event in later[key]):
             # 改派也可能替换协作者。未冻结名单的老任务只认当时负责人或本人工作。
@@ -134,7 +139,8 @@ def report(db, actor, project, cadence, day, team=False, credential=None):
         accepted = within(task.accepted_at)
         planned = in_period(task.start_date or task.created_at, end=end.isoformat()) and (
             not task.accepted_at or in_period(task.accepted_at, start.isoformat()))
-        if not (evidence or accepted or planned):
+        personal = task.id in recorded
+        if not (evidence or accepted or planned or personal):
             continue
         risk = 'paused' if task.status == 'paused' else 'blocked' if task.blocked_reason else (
             'overdue' if task.status not in ('unknown','accepted') and task.due_date and task.due_date < as_of else None)
@@ -144,8 +150,13 @@ def report(db, actor, project, cadence, day, team=False, credential=None):
                           accepted_at=task.accepted_at if accepted else None, progress=task.progress,
                           blocked_reason=task.blocked_reason if risk=='blocked' and task.blocked_reason!='historical_blocked' else None,
                           due_date=task.due_date, risk=risk, next_step=next_step,
-                          missing=not evidence and not accepted, evidence=evidence))
-    return dict(project_id=project, start=str(start), end_exclusive=str(end), cadence=cadence, team=team,
+                          missing=not evidence and not accepted and not personal, evidence=evidence))
+        if personal:
+            items[-1].update(recorded_by_self=True, completed_at=task.completed_at, recorded_at=task.created_at)
+    result = dict(project_id=project, start=str(start), end_exclusive=str(end), cadence=cadence, team=team,
                 items=items, standup={key:[i['number'] for i in items if predicate(i)] for key,predicate in (
                     ('accepted',lambda i:i['accepted_at']), ('submitted',lambda i:any(e['kind']=='submit' for e in i['evidence'])),
                     ('in_progress',lambda i:i['status']=='in_progress'), ('risks',lambda i:i['risk']), ('next',lambda i:i['next_step']!='done'))})
+    if records := [i['number'] for i in items if i.get('recorded_by_self')]:
+        result['standup']['recorded'] = records
+    return result

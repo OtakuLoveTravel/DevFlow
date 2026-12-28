@@ -192,10 +192,12 @@ def get_mcp_server():
         '仅执行本人明确委托的操作。更新前读取 version，写入传唯一 request_id。'
         '有 platform_catalog 时可按页面路径、模块或关键词查本人可用操作，再按 action 查参数并用 platform_query 或 platform_execute。'
         '待确认仅返回原链接，绝不索要密码、凭证或验证码，用 platform_receipt 核对结果。'
-        '用户说接任务、直接领取或按顺序执行时，先核对 get_workbench 的 dispatch_device_ids 和 list_devices，优先用 request_run 交给本人在线订阅。'
+        '本人明确要求发布给自己做且自己验收时使用 tasks.add_todo。委托整理、建议或建草稿时不使用此操作。'
+        '本人领取、开始、送验自己的成果或补录独立已完成工作，按目录使用 tasks.claim、tasks.claim_start、tasks.submit_own 或 tasks.record_completed，缺权限时引导至 /mine。不要授权 AI 或派给订阅。'
+        '仅明确委托 AI 执行时先核对 get_workbench 的 dispatch_device_ids 和 list_devices，优先用 request_run 交给本人在线订阅。'
         '排队后由订阅扫描并启动项目会话，勿重复领取。仅明确在当前对话处理时才用 claim_task_direct。'
-        '已完成的成果按委托用 submit_results_batch 批量送验，不再逐项确认。'
-        '单项用 submit_result 送验。新增仅产生草稿。已委托的验收和 AI 执行确认优先使用 apply_task_decision。'
+        '已授权 AI 执行并完成的成果按委托用 submit_results_batch 批量送验，不再逐项确认。'
+        'AI 单项用 submit_result 送验。普通新建任务仅产生草稿。已委托的验收和 AI 执行确认优先使用 apply_task_decision。'
         '已委托直接发布和编辑时，按本人明确指令先用 get_task 核对版本与 allowed_actions，再用 publish_task 或 edit_task。'
         '普通任务凭证的管理操作需要 tasks:manage，范围限本人已有权限。自动订阅不发布或验收，不自行改派、合并或部署。')
     return Server('研发任务中心', version='1.0.0', instructions=instructions, on_list_resources=_list_resources,

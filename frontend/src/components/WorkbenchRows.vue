@@ -21,7 +21,7 @@ const path=computed(()=>'/workbench'+scope.value+(cursors.value.length?'&cursor=
 const {value:page,loading,error,refresh}=useAutomationData<{
   items:Row[];counts:Record<string,number>;as_of:string;next_cursor?:string
 }>(()=>path.value,()=>store.user?.id)
-const taskStatus=computed<Record<string,string>>(()=>({...statuses,accepted:t('已验收')}))
+const taskStatus=computed<Record<string,string>>(()=>({...statuses,accepted:props.view==='review'?t('已验收'):t('已完成')}))
 function acceptance(task:Row){
   const review=task.delivery?.reviews?.at(-1)
   if(task.status!=='accepted'||review?.result!=='accept')return ''
@@ -57,12 +57,13 @@ defineExpose({refresh})
     <article v-for="task in page.items" :key="task.id">
       <header>
         <button class="title" type="button" @click="emit('open',task.id,'detail')">{{task.title}}</button>
-        <span>{{taskStatus[task.status]}}</span>
+        <span>{{task.recorded_by_self?t('本人补录'):taskStatus[task.status]}}</span>
       </header>
       <p>{{task.number}} · {{task.project}}{{task.customer?' / '+task.customer:''}} · {{types[task.type]}} · {{task.due_date?t('{date} 截止',{date:task.due_date}):t('未设期限')}}</p>
       <p v-if="task.return_reason" class="warn">{{['pending_review','accepted'].includes(task.status)?t('上次退回原因'):t('退回原因')}}　{{task.return_reason}}</p>
       <p v-if="acceptance(task)">{{acceptance(task)}}</p>
-      <p v-if="!task.delivery&&['pending_review','accepted'].includes(task.status)">{{t('这里没有交付记录，请打开任务核对详情。')}}</p>
+      <p v-if="task.recorded_by_self">{{t('实际完成日期')}} {{task.completed_at}}</p>
+      <p v-else-if="!task.delivery&&['pending_review','accepted'].includes(task.status)">{{t('这里没有交付记录，请打开任务核对详情。')}}</p>
       <p v-if="task.delivery?.summary" class="preview">{{task.delivery.summary}}</p>
       <details v-if="task.delivery" :key="task.delivery.version">
         <summary>{{ t('交付版本 v') }}{{task.delivery.version}} · {{fmtDate(task.delivery.created_at)}} · {{t('查看说明和验证证据')}}</summary>

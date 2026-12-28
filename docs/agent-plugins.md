@@ -1,6 +1,8 @@
 # 安装 DevFlow 插件并连接设备
 
-2026-12-23 · 插件源码版本 2.1.13 · [联通测试](plugin-e2e.md) · [订阅界面记录](parallel/verification-subscription-ui.md)
+2026-12-28 · 插件源码版本 2.1.14 · [联通测试](plugin-e2e.md) · [订阅界面记录](parallel/verification-subscription-ui.md)
+
+本人做的工作可以直接在[个人工作台](personal-workflow.md)办理。插件已开通本人账号操作时，查找 `tasks.record_completed`、`tasks.claim_start` 和 `tasks.submit_own`，打开本人确认页核对并提交。只有明确委托后台执行时才配置任务授权和订阅。已安装的旧插件须同步更新后再核对入口。
 
 在网站打开「插件与订阅 → 插件与设备」。在 [DevFlow 桌面版](desktop.md)打开「连接插件」。先选客户端，再按该端的安装提示操作。装好后说「打开我的任务」。查任务和建草稿都不用绑定代码目录。想让本机定时领取任务，请另行[设置后台订阅](agent-subscription.md)。
 

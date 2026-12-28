@@ -57,6 +57,7 @@ describe('导入用户界面',()=>{
   expect(html).not.toContain('把想法整理成清晰的工作')
   expect(html).not.toContain('conversation-sidebar')
   expect(html).toContain('手工新建任务')
+  expect(html).toContain('补录已完成')
  })
  it('新建任务精简常用字段全部展开，无标签页或更多设置',async()=>{const html=await render(TaskForm,{id:'u',name:'成员',role:'manager'},{},[{id:'p'}]);for(const label of ['任务标题','所属项目','所属客户','执行人','任务负责人','截止时间','工作说明','完成要求'])expect(html).toContain(label);for(const unused of ['role="tablist"','更多设置','预计开始','预计完成','预计工时','里程碑','应用字段模板','推荐执行人','依赖任务'])expect(html).not.toContain(unused);expect(html).toContain('任务附件');expect(html).toContain('选择附件');expect(html).toContain('粘贴截图或文件');expect(html).toContain('multiple');expect(html).toContain('simple-task-form');expect(html).toContain('compact-form-footer')})
  it('已登录通过顶部助手入口打开对话，不遮挡分页或显示重复菜单',async()=>{const html=await render(App,{id:'u',name:'测试成员',role:'member'});expect(html).toContain('打开任务助手');expect(html).toMatch(/<header[^>]*>(?:(?!<\/header>)[\s\S])*aria-label="打开任务助手"/);expect(html).not.toContain('assistant-launcher');expect(html).toMatch(/aria-label="任务助手"[^>]*style="display:flex;/);expect(html).not.toContain('el-drawer');expect(html).not.toContain('to="/assistant"');expect(html).not.toContain('Agent 助手</span>')})

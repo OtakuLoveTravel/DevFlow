@@ -3,6 +3,9 @@ import {locale,t} from './i18n'
 import {api} from './api/client'
 import {desktop,syncDesktopLanguage,hasUnsavedDraft} from './desktop'
 import DevFlowMark from './components/DevFlowMark.vue'
+import DeliveryRecovery from './components/DeliveryRecovery.vue'
+import ProjectScopeFields from './components/ProjectScopeFields.vue'
+import {useNarrowScreen} from './composables/useNarrowScreen'
 import LanguageSwitch from './components/LanguageSwitch.vue'
 import MobileInstall from './components/MobileInstall.vue'
 import {computed,defineAsyncComponent,onMounted,provide,ref,watch} from 'vue'
@@ -20,6 +23,7 @@ const Feature05=defineAsyncComponent(()=>import('./components/Feature05.vue'))
 const Feature06=defineAsyncComponent(()=>import('./components/Feature06.vue'))
 const VirtualOffice=defineAsyncComponent(()=>import('./components/VirtualOffice.vue'))
 const Dashboard=defineAsyncComponent(()=>import('./components/Dashboard.vue'))
+const FirstProject=defineAsyncComponent(()=>import('./components/FirstProject.vue'))
 const TasksPanel=defineAsyncComponent(()=>import('./components/TasksPanel.vue'))
 const SettingsPanel=defineAsyncComponent(()=>import('./components/SettingsPanel.vue'))
 const PlatformReview=defineAsyncComponent(()=>import('./components/PlatformReview.vue'))
@@ -77,10 +81,11 @@ const groups=computed(()=>[
   {path:'/branches',label:t('Git 分支'),icon:Share,restricted:true},
   {path:'/settings',label:t('系统设置'),icon:Setting}]}])
 const viewer=computed(()=>store.user?.role==='viewer')
-// A normal sign-in starts members on their day. An explicit deep link, a
-// management view, or a visit to the overview after sign-in remains intentional.
+const firstProject=computed(()=>store.ready&&store.user?.role==='admin'&&!store.user.agent_id&&!store.user.delegated_by&&!store.projects.length)
+// 普通成员从登录首页或「我的任务」进入今日计划。保留具体页面的深链接和管理入口。
+const startWithPlan=computed(()=>!desktop&&!viewer.value&&!!store.user&&!isManager(store.user))
 watch(()=>store.ready&&!store.user?.must_change_password&&store.user?.id,id=>{
- if(!id||desktop||viewer.value||isManager(store.user!)||route.fullPath!=='/')return
+ if(!id||!startWithPlan.value||route.fullPath!=='/')return
  void router.replace('/feature-02')
 },{flush:'post'})
 const visibleGroups=computed(()=>groups.value.map(group=>({...group,items:group.items.filter(item=>
@@ -110,6 +115,8 @@ const pageName=computed(()=>{
  }
  return current.value?.label||t('工作空间')
 })
+const narrow=useNarrowScreen()
+const taskList=computed(()=>['/tasks','/mine'].includes(activePath.value))
 const controls=computed(()=>!platformReview.value && intent.value===null && device.value===null && install.value===null && !activePath.value.startsWith('/feature-') && !['/office','/leave','/settings','/assistant','/organization','/reports','/documents'].includes(activePath.value))
 const workspaceRole=computed(()=>viewer.value?t('只读成员'):store.user?.role==='admin'?t('组织管理员'):isManager(store.user!)?t('主管工作台'):t('成员工作台'))
 watch(()=>route.fullPath,()=>{menu.value=false})
@@ -130,6 +137,7 @@ async function logout(){
  finally{signingOut.value=false}
 }
 async function newTask(){
+ if(firstProject.value){await router.push('/');return}
  if(!['/tasks','/mine'].includes(activePath.value))await router.push('/tasks')
  createKey.value++
 }
@@ -175,7 +183,7 @@ onMounted(()=>{
    <nav :aria-label="t('主导航')">
     <template v-for="group in visibleGroups" :key="group.title">
      <span class="group-name">{{group.title}}</span>
-     <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" :title="item.label" :aria-label="item.label" :class="{active:section.parent===item.path}" @click="menu=false">
+     <RouterLink v-for="item in group.items" :key="item.path" :to="item.path==='/mine'&&startWithPlan?'/feature-02':item.path" :title="item.label" :aria-label="item.label" :class="{active:section.parent===item.path}" @click="menu=false">
       <el-icon><component :is="item.icon"/></el-icon><span>{{item.label}}</span>
      </RouterLink>
     </template>
@@ -187,20 +195,15 @@ onMounted(()=>{
    </div></div>
   </aside>
   <main class="main">
-   <header class="topbar">
+   <header class="topbar" :class="{'task-list-header':taskList}">
     <div class="breadcrumb">
      <el-button v-if="!desktop" class="menu-toggle" text :icon="menu?Close:Menu" :aria-expanded="menu" aria-controls="workspace-nav" :aria-label="t('打开导航')" @click="menu=!menu"/>
      <b>{{pageName}}</b>
      <span v-if="!desktop" class="date-text">{{dateText}}</span>
     </div>
-    <div v-if="controls&&!relayPage&&(!desktop||activePath!=='/'||store.projectId||store.customerId||store.teamId)" class="page-controls" :aria-label="t('工作区筛选与操作')">
+    <div v-if="controls&&!(taskList&&narrow)&&!relayPage&&(!desktop||activePath!=='/'||store.projectId||store.customerId||store.teamId)" class="page-controls" :aria-label="t('工作区筛选与操作')">
      <div class="heading-actions">
-      <el-select v-model="store.projectId" :aria-label="t('筛选项目')" filterable clearable :placeholder="t('全部项目')">
-       <el-option v-for="p in store.projectOptions" :key="p.id" :label="p.name" :value="p.id"/>
-      </el-select>
-      <el-select v-model="store.customerId" :aria-label="t('筛选客户')" filterable clearable :placeholder="t('全部客户')">
-       <el-option v-for="c in store.customerOptions.filter(c=>!store.projectId||store.projectCustomers.some(r=>r.project_id===store.projectId&&r.customer_id===c.id))" :key="c.id" :label="c.name" :value="c.id"/>
-      </el-select>
+      <ProjectScopeFields/>
      </div>
     </div>
     <div class="topbar-right">
@@ -212,8 +215,8 @@ onMounted(()=>{
      <button v-if="!viewer" class="assistant-trigger" :aria-label="t('打开任务助手')" :aria-expanded="assistantOpen" aria-controls="intelligent-assistant" @click="openAssistant">
       <el-icon><ChatDotRound/></el-icon><span>{{t('任务助手')}}</span>
      </button>
-     <el-button v-if="desktop&&activePath==='/'&&!viewer&&canCreateTasks(store.user,store.projects)" type="primary" :icon="Plus" aria-keyshortcuts="Alt+N" :title="t('快速建单')+' (Alt+N)'" @click="quickHost?.open()">{{t('快速建单')}}</el-button>
-     <el-button v-else-if="!relayPage&&intent===null && device===null && install===null && canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine','/automation'].includes(activePath)" type="primary" :icon="Plus" @click="newTask">{{t('新建任务')}}</el-button>
+     <el-button v-if="!firstProject&&desktop&&activePath==='/'&&!viewer&&canCreateTasks(store.user,store.projects)" type="primary" :icon="Plus" aria-keyshortcuts="Alt+N" :title="t('快速建单')+' (Alt+N)'" @click="quickHost?.open()">{{t('快速建单')}}</el-button>
+     <el-button v-else-if="!(firstProject&&activePath==='/')&&!relayPage&&intent===null && device===null && install===null && canCreateTasks(store.user,store.projects)&&['/','/tasks','/mine','/automation'].includes(activePath)" type="primary" :icon="Plus" :aria-label="t('新建任务')" @click="newTask">{{taskList&&narrow?t('新建'):t('新建任务')}}</el-button>
     </div>
    </header>
    <section v-if="demoReviewer && route.path==='/'" class="demo-tour" :aria-label="demoText('体验一张任务','Try one task')">
@@ -222,11 +225,13 @@ onMounted(()=>{
     <RouterLink :to="demoReview">{{demoText('打开示例交付','Open the sample delivery')}}</RouterLink>
    </section>
    <section class="page-content" :class="{'task-workspace':['/tasks','/mine'].includes(activePath)}">
+    <DeliveryRecovery v-if="store.recoveredText.length" :key="store.user.id"/>
     <nav v-if="current && section.links.length && route.path===activePath && !relayReview && intent===null && install===null && device===null" class="workspace-links" :aria-label="current.label">
      <RouterLink v-for="[url,zh,en] in section.links" :key="url" :to="url" :aria-current="activeSection===url?'page':undefined">{{locale==='en-US'?en:zh}}</RouterLink>
     </nav>
     <div class="page-body" :class="{'page-body--list':['/tasks','/mine','/leave','/customers','/branches','/deployments','/organization','/settings','/documents'].includes(activePath)}">
-    <DesktopHome v-if="desktop&&activePath==='/'" :key="JSON.stringify([store.user.id,store.projectId,store.customerId,store.teamId])"/>
+    <FirstProject v-if="firstProject&&activePath==='/'" :key="store.user.id" @ready="router.push('/feature-02')"/>
+    <DesktopHome v-else-if="desktop&&activePath==='/'" :key="JSON.stringify([store.user.id,store.projectId,store.customerId,store.teamId])"/>
     <Dashboard v-else-if="activePath==='/'"/>
     <PlatformReview v-else-if="platformReview" :key="store.user.id+':'+platformReview" :id="platformReview"/>
     <PluginPairing v-else-if="device!==null" :key="store.user.id+':'+device" :device="device"/>
@@ -250,7 +255,7 @@ onMounted(()=>{
     <DocumentsPanel v-else-if="activePath==='/documents'"/>
     <ReportsPanel v-else-if="activePath==='/reports'" :query="route.query" @navigate="query=>router.replace({path:'/reports',query})"/>
     <LeavePanel v-else-if="current && activePath==='/leave'" :key="store.user.id"/>
-    <OrganizationPanel v-else-if="current && activePath==='/organization'"/>
+    <OrganizationPanel v-else-if="current && activePath==='/organization'" :initial-tab="typeof route.query.tab==='string'?route.query.tab:undefined"/>
     <DeploymentsPanel v-else-if="activePath==='/deployments'"/>
     <CustomersPanel v-else-if="current && (activePath==='/customers'||activePath==='/branches')" :mode="activePath==='/customers'?'customers':'branches'"/>
     <IntentConfirmation v-else-if="current && intent!==null" :key="store.user.id+':'+intent" :intent="intent"/>
@@ -268,7 +273,7 @@ onMounted(()=>{
     <span :id="titleId" :class="titleClass">{{t('任务助手')}}</span>
     <RouterLink v-if="canCreateTasks(store.user,store.projects)" class="batch-link" to="/feature-06" @click="closeAssistant">{{locale==='en-US'?'Batch drafts from notes':'从材料批量建单'}}</RouterLink>
    </template>
-   <div id="intelligent-assistant" class="assistant-dialog-content"><AssistantPanel v-if="assistantVisited" :active="assistantOpen" @create="closeAssistant();newTask()" @configure="closeAssistant();router.push('/settings?tab=models')"/></div></el-dialog>
+   <div id="intelligent-assistant" class="assistant-dialog-content"><AssistantPanel v-if="assistantVisited" :active="assistantOpen" @open-task="closeAssistant();router.push('/tasks/'+$event)" @create="closeAssistant();newTask()" @configure="closeAssistant();router.push('/settings?tab=models')"/></div></el-dialog>
  </div>
 </template>
 <style>
@@ -296,6 +301,17 @@ onMounted(()=>{
 
 
 <style scoped>
+@media(max-width:850px){
+ .app-shell .main .task-list-header{gap:6px;padding-block:7px}
+ .app-shell .main .task-list-header :is(.topbar-right,.breadcrumb){gap:4px;flex-wrap:nowrap}
+ .app-shell .main .task-list-header .topbar-right{flex:none}
+ .task-list-header .topbar-right .el-button{padding-inline:10px;min-height:36px}
+}
+@media(max-width:420px){
+ .app-shell .main .topbar{padding-inline:9px;gap:5px}
+ .app-shell .main .topbar .breadcrumb{flex-wrap:nowrap;gap:3px}
+ .app-shell .main .topbar .topbar-right{gap:4px;flex-wrap:nowrap}
+}
 .demo-tour{margin:12px 20px 0;padding:12px 16px;border:1px solid #9ac9ba;border-radius:10px;background:#edf8f4;color:#174739}
 .demo-tour p{margin:6px 0}
 .demo-tour a{color:#075c47;text-decoration:underline;text-underline-offset:3px}

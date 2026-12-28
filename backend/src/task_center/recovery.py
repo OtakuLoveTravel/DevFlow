@@ -96,7 +96,11 @@ def _digest(conn):
     for table in BUSINESS:
         digest = hashlib.sha256()
         count = 0
-        for row in conn.execute(f'SELECT * FROM {table} ORDER BY id'):
+        # 0043 给历史任务追加默认 0。旧卷按等价的字段和默认值校验，已有列仍逐值比对。
+        fields = '*'
+        if table=='tasks' and not any(row[1]=='recorded_by_self' for row in conn.execute('PRAGMA table_info(tasks)')):
+            fields = '*, 0 AS recorded_by_self'
+        for row in conn.execute(f'SELECT {fields} FROM {table} ORDER BY id'):
             digest.update(json.dumps(row, separators=(',', ':')).encode() + b'\n')
             count += 1
         result[table] = {'count': count, 'sha256': digest.hexdigest()}

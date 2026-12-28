@@ -829,10 +829,12 @@ def validate_arguments(name, args):
 
 def _check_direct_claim(db, task, credential):
     from task_center.workbench import _blocked_dependencies
+    from task_center.task_testing import guard_stage
     if not tool_visible('claim_task_direct', credential):
         raise AppError('FORBIDDEN', '此连接没有直接领取权限', 403)
     if _blocked_dependencies(db, [task.id]):
         raise AppError('DEPENDENCY_BLOCKED', '前置任务尚未验收', 409)
+    guard_stage(db, task)
     codex_relay.guard_other_claims(db, task)
     handoff.guard_claim(db, task, credential, {})
 
@@ -1047,7 +1049,8 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
                         if not result.get('waiting_for_workspace'):
                             actions.append('claim_task_direct')
                         actions.append('submit_results_batch')
-            elif (not held and not result.get('waiting_for_workspace') and 'tasks:claim' in credential.scopes
+            elif (not held and not result.get('waiting_for_workspace') and not task.blocked_reason
+                  and not result['dependency_blocked'] and 'tasks:claim' in credential.scopes
                   and devices.dispatch_info(db, credential, task)['available']):
                 actions.append('claim_task')
             elif held and held['owned_by_me']:
@@ -1122,6 +1125,14 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
             raise AppError('FORBIDDEN', '该任务禁止 Agent 执行', 403)
         if task.version != a['expected_version']:
             raise AppError('VERSION_CONFLICT', '任务已更新，请刷新后重新决策', 409)
+        if task.blocked_reason:
+            raise AppError('TASK_BLOCKED', '任务受阻，解除阻塞后再领取', 409)
+        # 进行中任务重新领取时不会再走 start，须重新核对上游是否已退回。
+        from task_center.task_testing import guard_stage
+        guard_stage(db, task)
+        from task_center.workbench import _blocked_dependencies
+        if _blocked_dependencies(db, [task.id]):
+            raise AppError('DEPENDENCY_BLOCKED', '前置任务尚未验收', 409)
         if 'resume_lease_id' in a:
             previous = db.get(TaskLease, a['resume_lease_id'])
             if (not previous or previous.task_id != task.id or previous.assignee_id != actor.id

@@ -18,6 +18,10 @@
 | 按网页入口找操作 | `platform_catalog` | `{"page":"/mine","keyword":"测试工单"}` |
 | 按模块找操作 | `platform_catalog` | `{"module":"deployments"}` |
 | 查看参数 | `platform_catalog` | `{"action":"tasks.dispatch_test"}` |
+| 找可由本人认领的工作 | `platform_query` | `{"action":"tasks.list","query":{"mine_view":"claimable"}}` |
+| 明确要发布给自己做并自行验收 | `platform_execute` | `{"action":"tasks.add_todo","body":{"project_id":"项目编号","title":"核对账单"},"request_id":"todo-001"}` |
+| 补录本人已完成的独立工作 | `platform_execute` | `{"action":"tasks.record_completed","body":{"project_id":"项目编号","title":"修复清单导出"},"request_id":"log-001"}` |
+| 本人已完成原单并送验 | `platform_execute` | `{"action":"tasks.submit_own","ids":{"ident":"任务编号"},"body":{"expected_version":3,"summary":"核对导出列与筛选结果一致"},"request_id":"submit-001"}` |
 | 查看我本周完成的任务 | `platform_query` | `{"action":"tasks.list","query":{"mine_view":"completed","period":"week","sort_by":"completed_at"}}` |
 | 核对本人能看到的请休假 | `platform_query` | `{"action":"leave.list"}` |
 | 从已验收任务派发测试工单 | `platform_execute` | `{"action":"tasks.dispatch_test","ids":{"ident":"原任务编号"},"body":{"expected_version":3},"request_id":"qa-001"}` |
@@ -30,12 +34,13 @@
 - `page` 使用目录返回的页面路径。目录按页面归集相关业务模块，也会返回该页链接，便于回到网页操作。目录按账号角色过滤，具体对象的可用操作还取决于成员关系、状态和版本。
 - 目录里的 `ids` 是路径对象，`query` 是查询参数，`body` 是表单。文件上传传 `file.name` 和 `file.base64`，下载从 `byte_offset=0` 开始，按返回的 `next_byte_offset` 继续，直到为空。列表支持 `offset` 和 `limit`。
 - 普通业务按表中工具调用。标记「本人」的操作先返回十分钟有效的确认链接，必须由发起授权的本人登录核对。可选的 `private_fields` 只传需要本人输入的字段名，服务端不向插件返回密钥。「原页」由已有的设备、工作台或第三方授权页面完成，结果到对应业务模块核实。工具不能替本人批准自己的授权。
-- 任务列表可用 `mine_view` 选待处理、全部或已完成，用 `quick` 选待认领、逾期或受阻等条件。选择 `date_field` 后可用 `period` 或自填 `start`、`end`。筛选与排序在分页前完成。自动执行仍须走任务授权、领取、租约和送验流程，详见 [MCP 契约](mcp-contract.md)。
+- 任务列表可用 `mine_view` 选待处理、全部、已完成或可认领，用 `quick` 选待认领、逾期或受阻等条件。选择 `date_field` 后可用 `period` 或自填 `start`、`end`。筛选与排序在分页前完成。自动执行仍须走任务授权、领取、租约和送验流程，详见 [MCP 契约](mcp-contract.md)。
+- [本人办理](personal-workflow.md)时，补录、认领开工、直接送验只需外层 `request_id`。`pending` 代表等待本人在网页核对，并未写入任务。每个新操作使用不同编号，同一请求重试沿用原编号。转运维还须本人确认 `test_passed=true`，仅生成工单。
 - 本表按业务操作对照。网页的缩放、抽屉、复制、主题和动画回放等本地交互没有独立服务器接口。插件读取相同业务数据，相关显示和本机操作由客户端完成。安装软件、登录、第三方授权和私密输入保留本人参与。接入方使用的回调、握手与健康检查不作为业务操作开放。
 
 ## 对照范围
 
-本版覆盖 220 个已登录的业务接口，共 288 项操作。同一路由中的任务动作、收件箱按钮、设备控制和流程指令分开列出。路径里的花括号是需要提供的对象编号，动态动作名由服务端固定。权限以原业务服务校验为准。
+本版覆盖 229 个已登录的业务接口，共 297 项操作。同一路由中的任务动作、收件箱按钮、设备控制和流程指令分开列出。路径里的花括号是需要提供的对象编号，动态动作名由服务端固定。权限以原业务服务校验为准。
 
 [目录和动态动作核对测试](../backend/tests/test_platform_catalog.py)会在新增业务接口或指令缺少映射时报告差异。
 
@@ -85,6 +90,10 @@
 | 新建里程碑 | `milestones.create` | 执行 | `POST /api/v1/milestones` |
 | 任务中心和我的任务，按项目、团队、成员、状态、类型、关键日期或关键词筛选 | `tasks.list` | 查询 | `GET /api/v1/tasks` |
 | 创建任务、需求、开发任务、缺陷、工单、文件任务或关联草稿 | `tasks.create` | 执行 | `POST /api/v1/tasks` |
+| 发布到我的待办，由本人执行和验收，不授权 AI 执行 | `tasks.add_todo` | 执行 · 本人 | `POST /api/v1/tasks/add-todo` |
+| 补录本人已完成的独立工作，完成日期默认今天，不代验收 | `tasks.record_completed` | 执行 · 本人 | `POST /api/v1/tasks/record-completed` |
+| 我来做，认领并开始未分配任务，无需授权 AI 执行 | `tasks.claim_start` | 执行 · 本人 | `POST /api/v1/tasks/{ident}/claim-start` |
+| 我已做完，直接提交本人交付结果并送验，无需授权 AI 执行 | `tasks.submit_own` | 执行 · 本人 | `POST /api/v1/tasks/{ident}/submit-own` |
 | 任务回收站 | `tasks.recycle_bin` | 查询 | `GET /api/v1/tasks/recycled-drafts` |
 | 批量删除或恢复草稿 | `tasks.batch_drafts` | 执行 | `POST /api/v1/tasks/batch-drafts` |
 | 批量发布草稿 | `tasks.batch_publish` | 执行 | `POST /api/v1/tasks/batch-publish` |
@@ -94,6 +103,8 @@
 | 查看计划变更 | `tasks.plans` | 查询 | `GET /api/v1/tasks/{ident}/plans` |
 | 查看交付版本和验收记录 | `tasks.deliveries` | 查询 | `GET /api/v1/tasks/{ident}/deliveries` |
 | 从已完成任务一键派发测试工单，可指定测试人和截止日期 | `tasks.dispatch_test` | 执行 | `POST /api/v1/tasks/{ident}/dispatch-test` |
+| 将已验收需求转为开发任务，可指定执行人和截止日期 | `tasks.dispatch_development` | 执行 · 本人 | `POST /api/v1/tasks/{ident}/dispatch-development` |
+| 本人确认本轮测试通过后转运维，仅生成工单 | `tasks.dispatch_operations` | 执行 · 本人 | `POST /api/v1/tasks/{ident}/dispatch-operations` |
 | 推荐执行人及假期冲突 | `tasks.recommend` | 执行 | `POST /api/v1/recommendations` |
 | 任务邮件状态 | `tasks.notifications` | 查询 | `GET /api/v1/tasks/{task_id}/dispatch` |
 | 确认或取消智能体执行 | `tasks.set_ai_execution` | 执行 · 本人 | `POST /api/v1/tasks/{ident}/set_ai_execution` |
@@ -153,6 +164,7 @@
 | 移除团队成员 | `teams.remove_member` | 执行 | `DELETE /api/v1/teams/{ident}/members/{user_id}` |
 | 项目列表及授权 | `projects.list` | 查询 | `GET /api/v1/projects` |
 | 新建项目 | `projects.create` | 执行 | `POST /api/v1/projects` |
+| 创建首个项目，选择已有团队或同时创建同名团队 | `projects.first` | 执行 · 本人 · 管理员 | `POST /api/v1/projects/first` |
 | 查看项目进度 | `projects.progress` | 查询 | `GET /api/v1/projects/{ident}/progress` |
 | 修改项目、负责人、仓库地址或暂停状态 | `projects.update` | 执行 | `PATCH /api/v1/projects/{ident}` |
 | 批量维护项目成员及角色 | `projects.replace_members` | 执行 | `PUT /api/v1/projects/{ident}/members` |

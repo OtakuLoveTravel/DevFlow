@@ -2,7 +2,7 @@
 import { t as tr } from '../i18n'
 
 import {ref,watch} from 'vue'
-import {fmtDate,statusLabel,type Row} from '../domain'
+import {fmtDate,reportStatusLabel,type Row} from '../domain'
 import {usePagination} from '../composables/usePagination'
 import {useKeywordFilter} from '../composables/useKeywordFilter'
 const visible=ref(false),title=ref(''),definition=ref(''),rows=ref<Row[]>([])
@@ -36,7 +36,7 @@ defineExpose({open})
     </template>
    </el-table-column>
    <el-table-column :label="tr('状态')" width="112">
-    <template #default="{row}">{{statusLabel(row.status)}}</template>
+    <template #default="{row}">{{reportStatusLabel(row)}}</template>
    </el-table-column>
    <el-table-column :label="tr('截止日期')" prop="due_date" sortable="custom" width="142"/>
    <el-table-column :label="tr('完成日期')" prop="accepted_at" sortable="custom" min-width="171">

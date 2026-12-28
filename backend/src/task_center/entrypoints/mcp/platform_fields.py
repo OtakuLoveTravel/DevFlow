@@ -41,6 +41,8 @@ _FIELDS = {
     'tasks.update': _TASK + ' expected_version progress blocked_reason blocked_until',
     'tasks.batch_drafts': 'action tasks', 'tasks.batch_publish': 'tasks',
     'tasks.dispatch_test': 'expected_version assignee_id due_date',
+    'tasks.dispatch_development': 'expected_version assignee_id due_date',
+    'tasks.dispatch_operations': 'expected_version assignee_id due_date test_passed',
     'tasks.recommend': 'project_id owner_team_id skills due_date',
     'files.update': 'task_id shared sensitive', 'reports.generate_weekly': 'team_id week_start recipients',
     'reports.generate_personal': 'user_id team_id week_start recipients',
@@ -69,8 +71,11 @@ PRIVATE = {
        ('deployments.create','deployments.update','deployments.add_component')},
 }
 TASK_DATES = ['due_date','created_at','updated_at','latest_delivery_at','completed_at']
+PERSONAL_REQUEST_ACTIONS = frozenset(('tasks.claim_start','tasks.submit_own','tasks.record_completed',
+                                     'tasks.add_todo','projects.first'))
+
 TASK_VIEWS = {
-    'mine_view':['pending','all','completed'],
+    'mine_view':['pending','all','completed','claimable'],
     'quick':['all','execution','review','todo','in_progress','overdue','blocked','ai_unconfirmed','unassigned'],
     'sort_by':['risk','start_date','test_date','review_date','release_date',*TASK_DATES],
     'direction':['asc','desc'], 'date_field':TASK_DATES, 'period':['today','week','month']
@@ -80,6 +85,7 @@ TASK_FILTERS = ('mine mine_history project_id team_id customer_id assignee_id st
 
 
 _REQUIRED = {
+    'tasks.dispatch_operations':'test_passed',
     'account.gender':'gender', 'users.create':'name', 'teams.create':'name', 'projects.create':'name',
     'teams.replace_members':'expected_members members', 'projects.replace_members':'expected_members members',
     'teams.add_member':'user_id', 'projects.add_member':'user_id', 'projects.authorize_team':'team_id',
@@ -143,7 +149,7 @@ def _property(key):
     if key in ('expected_version','version','delivery_version','progress','timeout_seconds','max_concurrency','expires_in_days',
                'weekday','month_day','smtp_port','audit_retention_days','file_retention_days'):
         return {'type':'integer'}
-    if key in ('require_file','ai_execution_confirmed','shared','sensitive','enabled','self_service','active',
+    if key in ('require_file','ai_execution_confirmed','test_passed','shared','sensitive','enabled','self_service','active',
                'available','sent','must_change_password','permanent','allow_sensitive','account_access'):
         return {'type':'boolean'}
     if key in ('patch','fields','filters','versions'):
@@ -187,6 +193,9 @@ def describe(action):
         body = _form_schema(action)
     else:
         body=expand(body)
+    if action.name in PERSONAL_REQUEST_ACTIONS:
+        # 本人批准后由确认单生成幂等键，兼容已填写内层编号的旧请求。
+        body['required']=[key for key in body.get('required',[]) if key!='request_id']
     if action.fixed or upload:
         skip = 'action' if action.fixed else 'file'
         body.get('properties',{}).pop(skip,None)

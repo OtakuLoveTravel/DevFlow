@@ -128,12 +128,14 @@ async function saveDrafts(){
   <p v-if="error" role="alert">{{error}}</p>
   <template v-if="created.length">
     <p>{{tr('草稿已保存，未发布','Drafts saved, unpublished')}}</p>
+    <p class="muted">{{tr('点开下面的任务核对分工，选择「确认发布」后才会进入待办。','Open a task below, check the assignments, then publish it to make it available.')}}</p>
     <router-link v-for="item in created" :key="item.id" :to="'/tasks/'+item.id">{{item.number}} · {{item.title}}</router-link>
   </template>
   <p v-else-if="!store.projects.length&&!rows.length">{{tr('请联系项目负责人加入项目，加入后刷新页面。','Ask a project lead to add you, then refresh the page.')}}</p>
   <fieldset v-else :disabled="busy">
     <p v-if="source">{{tr('请先删去私人内容。下方标题、描述和核对字段将分享给有权查看草稿的成员。','Remove personal details. Authorized readers will see the title, description and confirmed fields.')}}</p>
     <template v-if="!rows.length">
+      <p class="muted">{{tr('这里只生成草稿，核对后再发布。给自己安排工作可用「添加待办」。','This saves drafts for later publication. Use Add a task for your own work.')}}</p>
       <textarea v-model="raw" maxlength="10000" rows="4" :placeholder="tr('粘贴对话，多单用单独一行 --- 分隔（最多 20 单）','Paste text. Separate up to 20 tasks with --- on its own line.')"/>
       <label>{{tr('所属项目','Project')}}<select v-model="project" @change="selected=true">
         <option value="">{{tr('选择项目','Choose project')}}</option>

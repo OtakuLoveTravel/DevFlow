@@ -5,9 +5,9 @@ import {locale} from './i18n'
 export type PlanTab='open'|'review'|'waiting'|'later'|'done'|'focus'
 export function planTabs(plan:Row){
  const groups:{key:PlanTab,label:string,rows:Row[]}[]=[
-  {key:'open',label:tr('待办','To do'),rows:[...plan.notes,...plan.running]},
-  {key:'review',label:tr('待验收','To review'),rows:plan.review},
-  {key:'waiting',label:tr('等待','Waiting'),rows:plan.waiting},
+  {key:'open',label:tr('现在能做','Ready'),rows:[...plan.notes,...plan.running]},
+  {key:'review',label:tr('待我验收','To review'),rows:plan.review},
+  {key:'waiting',label:tr('我在等','Waiting'),rows:plan.waiting},
   {key:'later',label:tr('已延后','Deferred'),rows:plan.later},
   {key:'done',label:tr('已完成','Done'),rows:plan.done}
  ]
@@ -42,6 +42,26 @@ export function planRows(plan:Row,tab:PlanTab){
 }
 
 export const planPaused=(row:Row)=>row.status==='paused'||row.project_status==='paused'
+
+export function canClearWait(row:Row){
+ return !!row.waiting&&!planPaused(row)&&!row.blocked_reason&&!row.execution_reserved&&!row.stage_stale&&
+   !row.dependency_blocked&&!['peer','blocked'].includes(row.phase)
+}
+
+export function reviewTarget(row:Row,users:Row[]){
+ const name=users.find(person=>person.id===row.acceptor_id)?.name?.trim()
+ const who=name&&/[a-z0-9]/i.test(name)?' '+name+' ':name
+ return name?tr('等'+who+'验收','Waiting for '+name+' to review'):tr('等待验收','Awaiting review')
+}
+
+export function reviewAge(stamp:string|undefined,now:number){
+ const minutes=Math.floor((now-Date.parse(stamp||''))/60000)
+ if(!Number.isFinite(minutes)||minutes<0)return ''
+ if(minutes<1)return tr('刚送验','Just submitted')
+ const [amount,zh,en]=minutes>=1440?[Math.floor(minutes/1440),'天','day'] as const:
+   minutes>=60?[Math.floor(minutes/60),'小时','hour'] as const:[minutes,'分钟','minute'] as const
+ return tr('已等 '+amount+' '+zh,'Waiting '+amount+' '+en+(amount===1?'':'s'))
+}
 
 export function planDate(row:Row,tab:PlanTab,today:string,selected=today){
  if(tab==='done'||(tab!=='later'&&planPaused(row)))return {text:'',late:false}

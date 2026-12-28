@@ -1,5 +1,6 @@
 """新会话仅写项目内成果，平台同步由调度器完成。"""
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -96,6 +97,96 @@ def test_scheduler_reports_real_block_and_releases_lease(handoff):
     assert r.state['jobs']['t1']['state'] == 'blocked'
     assert any(n == 'release_claim' for n, _ in p.calls)
     assert not any(n == 'submit_result' for n, _ in p.calls)
+
+
+@pytest.mark.parametrize('obstacle',['outdated','bad_result','external_block'])
+def test_supervisor_does_not_renew_unusable_job_forever(handoff, obstacle):
+    runner,platform,repo,clock,root=handoff
+    if obstacle=='outdated':
+        platform.task['dependency_blocked']=True
+        outcome(root, commit(repo))
+    elif obstacle=='external_block':
+        platform.task['blocked_reason']='等现场恢复'
+    else:
+        outcome(root, '', thread_id='foreign')
+        clock[0]+=runner.config.get('max_runtime_seconds',14400)+1
+    result=run(runner.scan())
+    assert result.get('blocked')==['t1'] and not result['submitted']
+    assert not json.loads((root/'control.json').read_text())['allowed']
+    assert len([n for n,_ in platform.calls if n=='release_claim'])==1
+    assert not any(n=='submit_result' for n,_ in platform.calls)
+    if obstacle=='external_block':
+        assert not any(n=='update_progress' and a.get('blocked_reason') for n,a in platform.calls)
+
+
+@pytest.mark.parametrize('supervised_first', [False, True])
+def test_block_wakes_serial_queue_once_and_protects_original_directory(handoff, tmp_path, supervised_first):
+    import time
+    from task_center.agent_runner.runner import Runner
+
+    runner, platform, repo, clock, root = handoff
+    runner.config['max_parallel_tasks'] = 1
+    runner.state['last_regular_scan_at'] = clock[0] = time.time()
+    runner.save()
+    other = tmp_path / 'other'
+    other.mkdir()
+    # 第二个开发目录有自己的仓库根。pytest 临时目录放在主仓库内时也不借用父目录。
+    subprocess.run(['git','init','-b','master',str(other)], check=True, capture_output=True)
+    commit(other, '初始：独立项目基线')
+    runner.config['projects']['p2'] = {'directory': str(other), 'codex_project_id': 'desktop-p2'}
+    original = platform.call
+    sibling = {**platform.task, 'id':'sibling', 'type':'development', 'status':'todo', 'execution_lease':None}
+    independent = {**sibling, 'id':'independent', 'project_id':'p2', 'execution_context':{'local_directory':str(other)}}
+    async def call(name, args):
+        if name == 'list_my_tasks' and 'todo' in args['status']:
+            return {'items':[sibling, independent]}
+        if name == 'get_task' and args['task_id'] != 't1':
+            return sibling if args['task_id'] == 'sibling' else independent
+        return await original(name,args)
+    platform.call = call
+    outcome(root, '', status='blocked', summary='等客户给出验收样表')
+    if supervised_first:
+        assert not run(runner.supervise())['issues']
+    assert Runner.wait_completion(runner.config, lambda _:pytest.fail('未唤醒补位')) == 'completion'
+    resumed = Runner(runner.config, platform)
+    scan = run(resumed.scan(completion=True))
+    assert [d['task_id'] for d in scan['dispatches']] == ['independent'], scan
+    assert not scan['submitted'] and not scan['issues']
+    assert scan['waiting_for_recovery']==[{'task_id':'sibling','blocked_by':'t1',
+                                         'run_id':resumed.state['jobs']['t1']['run_id']}]
+    assert resumed.state['jobs']['t1']['state'] == 'blocked'
+    assert resumed.state['jobs']['t1']['quarantined']
+    assert json.loads((root/'control.json').read_text())['allowed'] is False
+    assert run(resumed.scan(completion=True))['skipped']
+    assert len([1 for name,_ in platform.calls if name=='release_claim']) == 1
+
+
+def test_block_release_replay_wakes_queue_even_after_failed_list(handoff):
+    from task_center.agent_runner.runner import Runner
+    runner, platform, repo, clock, root = handoff
+    original = platform.call
+    releases = []
+    async def call(name, args):
+        if name == 'release_claim':
+            releases.append(args['request_id'])
+            if len(releases)==1:
+                raise TimeoutError()
+        if name == 'list_my_tasks':
+            raise TimeoutError()
+        return await original(name, args)
+    platform.call = call
+    outcome(root, '', status='blocked', summary='等待外部数据')
+    assert run(runner.supervise())['issues']
+    assert runner.state['jobs']['t1']['intent']['name']=='release_claim'
+    assert not run(runner.supervise())['issues']
+    assert releases == [releases[0]] * 2
+    with pytest.raises(TimeoutError):
+        run(runner.scan(completion=True))
+    platform.call = original
+    resumed = Runner(runner.config, platform, now=lambda:clock[0])
+    assert not run(resumed.scan(completion=True)).get('skipped')
+    assert run(resumed.scan(completion=True))['skipped']
+    assert json.loads((root/'control.json').read_text())['allowed'] is False
 
 
 def test_handoff_symlink_is_rejected_before_claim(setup_runner, tmp_path):

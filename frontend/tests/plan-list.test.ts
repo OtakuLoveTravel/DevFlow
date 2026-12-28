@@ -16,9 +16,9 @@ it('待办只列当前工作，重点在前，其他按日期排列，不复制�
 })
 it('列表切换语言时保留标签标识，空组隐藏，验收和延期有内容时恢复',()=>{
  locale.value='zh-CN'
- expect(planTabs(plan).map(t=>t.label)).toEqual(['待办','等待','已完成'])
+ expect(planTabs(plan).map(t=>t.label)).toEqual(['现在能做','我在等','已完成'])
  locale.value='en-US'
- expect(planTabs({...plan,later:[{}],review:[{}]}).map(t=>t.label)).toEqual(['To do','To review','Waiting','Deferred','Done'])
+ expect(planTabs({...plan,later:[{}],review:[{}]}).map(t=>t.label)).toEqual(['Ready','To review','Waiting','Deferred','Done'])
  expect(planTabs(plan).map(t=>t.key)).toEqual(['open','waiting','done'])
 })
 it('已完成不再显示逾期，私人速记日期不当成截止日，延期使用计划日期',()=>{

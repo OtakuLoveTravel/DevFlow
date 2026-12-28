@@ -5,6 +5,10 @@ import {computed,ref,watch} from 'vue'
 import {ArrowRight,Refresh,Search,Warning,Clock,Finished,Flag,Close} from '@element-plus/icons-vue'
 import {ElMessage} from 'element-plus'
 import {api} from '../api/client'
+import PersonalTaskEntry from './PersonalTaskEntry.vue'
+import {personalSetup} from '../personal'
+import {newRequestId} from '../browserCrypto'
+import {executes,personalGroup,nextPersonalItem,riskOrder,waitReason,claimChangeNotice} from '../workbench'
 import {businessDate,isOverdue,nameOf,types,type Row} from '../domain'
 import {scopeFor,viewTasks,focusQueue,teamLoad,nextStep,waitLabel,isOpen,deadlineWeek,deadlineLabel,orderTasks,type QueueOrder,type View} from '../workbench'
 import {taskClosure} from '../taskClosure'
@@ -27,10 +31,12 @@ const selected=ref(''),action=ref(''),busy=ref('')
 const details=ref<InstanceType<typeof MetricDetails>>()
 const validTeams=computed(()=>store.teams.filter(t=>scope.value.groups.has(t.id)))
 const validProjects=computed(()=>store.projects.filter(p=>scope.value.managed.has(p.id)&&scope.value.visible.has(p.id)))
-watch(views,options=>{
-  const preferred:View=scope.value.organization&&!props.organization?'organization':scope.value.managed.size?'project':scope.value.groups.size?'team':'mine'
+watch([views,()=>props.loading],([options,loading])=>{
+  const personal=!props.organization&&store.user?.role!=='viewer'&&props.tasks.some(row=>
+   scope.value.visible.has(row.project_id)&&isOpen(row)&&executes(row,scope.value.id))
+  const preferred:View=personal?'mine':scope.value.organization&&!props.organization?'organization':scope.value.managed.size?'project':scope.value.groups.size?'team':'mine'
   if(!options.some(v=>v.id===view.value)||!initialized.value) view.value=options.some(v=>v.id===preferred)?preferred:options[0]?.id||'mine'
-  initialized.value=true
+  if(!loading)initialized.value=true
 },{immediate:true})
 watch(validTeams,teams=>{if(!teams.some(t=>t.id===chosenTeam.value))chosenTeam.value=teams[0]?.id||''},{immediate:true})
 const projectOptions=computed(()=>store.projectOptions.filter(p=>validProjects.value.includes(p)))
@@ -46,7 +52,23 @@ const source=computed(()=>{
   return viewTasks(props.tasks,view.value,scope.value).filter(t=>
     (!projectId.value||t.project_id===projectId.value)&&(!teamId.value||t.owner_team_id===teamId.value))
 })
-const queue=computed(()=>focusQueue(source.value,view.value,day.value))
+const queue=computed(()=>{
+  const base=focusQueue(source.value,view.value,day.value)
+  if(view.value!=='mine')return base
+  const group=(t:Row)=>personalGroup(t,scope.value.id)
+  const claims=props.tasks.filter(t=>scope.value.visible.has(t.project_id)&&
+    (!projectId.value||projectId.value===t.project_id)&&(!customerId.value||customerId.value===t.customer_id)&&group(t)==='claimable')
+  const rows=base.rows.filter(t=>group(t)!=='claimable')
+    .sort((a,b)=>Number(group(a)==='waiting')-Number(group(b)==='waiting'))
+  return {rows,groups:[
+    {label:tr('现在能做'),tone:'green',rows:rows.filter(t=>group(t)==='ready')},
+    {label:tr('待我验收'),tone:'blue',rows:rows.filter(t=>group(t)==='review')},
+    {label:tr('我在等'),tone:'amber',rows:rows.filter(t=>group(t)==='waiting')},
+    {label:tr('可认领'),tone:'green',rows:riskOrder(claims,day.value)}
+  ]}
+})
+const nextReady=computed(()=>!props.loading&&!props.organization&&view.value==='mine'&&selected.value?
+  nextPersonalItem(queue.value.rows,scope.value.id,selected.value):undefined)
 const closure=computed(()=>taskClosure(source.value,store.user?.id,props.asOf))
 const recentClosed=computed(()=>[...closure.value.rows.week_closed!].sort((a,b)=>
   String(b.accepted_at||b.completed_at).localeCompare(String(a.accepted_at||a.completed_at))).slice(0,4))
@@ -139,6 +161,7 @@ const notices=computed(()=>view.value==='organization'?[
 ].filter(n=>n.count>0):[])
 const todayLabel=computed(()=>new Intl.DateTimeFormat(locale.value,{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(props.asOf))
 function reason(t:Row){
+  if(waitReason(t))return waitReason(t)
   if(t.returned_for_changes)return tr('退回待改')
   if(t.blocked_reason)return tr('受阻 · ')+t.blocked_reason
   if(t.status==='pending_review')return waitLabel(t,props.asOf).replace(tr('待验收')+' · ','')
@@ -149,6 +172,10 @@ function reason(t:Row){
 function open(t:Row,name=''){
   if(busy.value)return
   action.value=name;selected.value=t.id
+}
+function canCompleteNow(t:Row){
+  return view.value==='mine'&&t.status==='todo'&&t.allowed_actions?.includes('submit_own')===true&&
+    ['ready','claimable'].includes(personalGroup(t,scope.value.id))
 }
 function rowStep(t:Row){
   // 管理者从团队清单协调工作，不默认代替他人执行。
@@ -167,14 +194,20 @@ async function handle(t:Row){
   if(busy.value)return
   const name=rowStep(t).action
   if(name==='accept')return open(t,'deliveries')
-  if(!['claim','start'].includes(name))return open(t,name)
+  if(!['claim','claim_start','start'].includes(name))return open(t,name)
   busy.value=t.id
   try{
-    await api('/tasks/'+t.id+'/'+name,'POST',{expected_version:t.version})
-    ElMessage.success(name==='start'?tr('已开始执行'):tr('认领成功'))
+    const combined=name==='claim_start'
+    await api('/tasks/'+t.id+'/'+(combined?'claim-start':name),'POST',{
+      expected_version:t.version,...(combined?{request_id:newRequestId()}:{})})
+    if(combined){clearFilter();action.value='';selected.value=t.id}
+    ElMessage.success(name==='claim'?tr('认领成功'):tr('已开始执行'))
     emit('refresh')
-  }catch(e){ElMessage.error((e as Error).message)}
-  finally{busy.value=''}
+  }catch(e){
+    const notice=name==='start'?'':claimChangeNotice(e)
+    if(notice){ElMessage.warning(notice);emit('refresh')}
+    else ElMessage.error((e as Error).message)
+  }finally{busy.value=''}
 }
 function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内的任务')){
   details.value?.open(title,rows,note)
@@ -194,6 +227,7 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
     <option v-for="v in views" :key="v.id" :value="v.id">{{v.label}}{{v.id==='review'&&needsReview?' ('+needsReview+')':''}}</option>
    </select>
    <div class="board-tools">
+    <PersonalTaskEntry v-if="!organization&&view==='mine'" @saved="t=>{open(t);emit('refresh')}" @open="id=>open({id})"/>
     <span class="refreshed">{{todayLabel}} {{ tr('更新') }}</span>
     <el-button :loading="loading" :icon="Refresh" text circle :aria-label="tr('刷新总览')" :title="tr('刷新总览')" @click="emit('refresh')"/>
     <slot name="tools"/>
@@ -231,7 +265,7 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
   <div class="board-layout">
    <section class="board-card priority-card">
     <div class="card-title">
-     <h3>{{view==='review'?tr('待我验收'):tr('优先处理')}} <span aria-live="polite">{{filtered.length}}</span></h3>
+     <h3>{{view==='review'?tr('待我验收'):view==='mine'?(currentFilter||tr('我的待办')):tr('优先处理')}} <span aria-live="polite">{{filtered.length}}</span></h3>
      <div class="list-controls">
       <el-input v-model="keyword" clearable :prefix-icon="Search" :placeholder="tr('搜索任务、项目或成员')" :aria-label="tr('搜索优先处理事项')"/>
       <select v-model="order" :aria-label="tr('任务排序')">
@@ -269,14 +303,21 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
       <small :class="{late:isOverdue(t,day),today:t.due_date===day}" :title="t.due_date||tr('未设期限')">{{deadlineLabel(t,day)}}</small>
      </div>
      <RouterLink v-if="management&&t.blocked_reason&&!rowStep(t).action" class="text-link next-step" :to="'/office?task='+encodeURIComponent(t.id)">{{tr('查看进度')}}</RouterLink>
-     <el-button v-else :loading="busy===t.id" :disabled="!!busy||loading" text type="primary" class="next-step" @click="handle(t)">
-      {{rowStep(t).label}}
-     </el-button>
+     <div v-else class="item-steps">
+      <el-button :loading="busy===t.id" :disabled="!!busy||loading" text type="primary" class="next-step" @click="handle(t)">
+       {{t.blocked_reason&&rowStep(t).action==='progress'?tr('处理阻塞'):rowStep(t).label}}
+      </el-button>
+      <el-button v-if="canCompleteNow(t)" :disabled="!!busy||loading" text type="primary" class="next-step" @click="open(t,'submit_own')">{{tr('我已做完')}}</el-button>
+     </div>
     </article>
     <div v-if="!paged.length&&!loading" class="board-empty">
      <el-icon><Finished/></el-icon>
      <b>{{keyword||currentFilter?tr('当前条件下没有任务'):tr('当前没有待处理事项')}}</b>
      <button v-if="keyword||currentFilter" class="text-link" @click="keyword='';clearFilter()">{{ tr('清除筛选') }}</button>
+     <template v-else-if="!organization&&personalSetup(store.user,store.projects)==='ready'&&(view==='mine'||!tasks.length)">
+      <PersonalTaskEntry todo @saved="t=>{open(t);emit('refresh')}" @open="id=>open({id})"/>
+      <RouterLink class="text-link" to="/feature-02">{{tr('今日计划')}}</RouterLink>
+     </template>
      <RouterLink v-else class="text-link" to="/tasks">{{ tr('前往任务中心') }}</RouterLink>
     </div>
     </div>
@@ -302,7 +343,7 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
       </button>
      </div>
      <div class="delivery">
-      <button @click="drill(tr('本周完成'),closure.rows.week_closed,tr('本周一至今有实际完成记录的已验收任务。'))">
+      <button @click="drill(tr('本周完成'),closure.rows.week_closed,tr('按实际完成日统计本周已完成工作，含本人补录。'))">
        {{ tr('本周完成') }} <b>{{closure.totals.week_closed_count}}</b>
       </button>
       <button @click="drill(tr('按期完成率'),closure.rows.due_tasks,tr('按北京时间统计已过截止日的有效任务，包含未完成任务。'))">
@@ -328,7 +369,7 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
      </div>
     </section>
     <section v-else-if="['organization','project'].includes(view)&&projectRows.length" class="board-card portfolio">
-     <div class="card-title"><h3>{{ tr('项目进展') }}</h3><small>{{ tr('已验收 / 有效任务') }}</small></div>
+     <div class="card-title"><h3>{{ tr('项目进展') }}</h3><small>{{ tr('已完成 / 有效任务') }}</small></div>
      <div ref="insightList" class="insight-list" role="region" tabindex="0" :aria-label="tr('项目进展列表')">
      <div v-for="p in projectRows" :key="p.id" class="portfolio-entry">
       <button class="project-link" @click="drill(p.name,p.rows,tr('当前范围内的有效任务，不包含草稿、暂停和已终止任务。'))">
@@ -347,17 +388,17 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
     <section v-else-if="closure.totals.effective_count" class="board-card delivery-log">
      <div class="card-title">
       <h3>{{view==='review'?tr('已验收记录'):tr('交付进展')}}</h3>
-      <button @click="drill(tr('交付进展'),closure.rows.effective,tr('已验收数除以有效任务数，排除草稿、终止和暂停。'))">{{ tr('已验收') }} {{closure.totals.closed_count}} / {{closure.totals.effective_count}} <el-icon><ArrowRight/></el-icon></button>
+      <button @click="drill(tr('交付进展'),closure.rows.effective,tr('已完成数除以有效任务数，排除草稿、终止和暂停。本人补录计入完成数。'))">{{ view==='review'?tr('已验收'):tr('已完成') }} {{closure.totals.closed_count}} / {{closure.totals.effective_count}} <el-icon><ArrowRight/></el-icon></button>
      </div>
-     <progress :aria-label="tr('已验收进度')" max="100" :value="closure.totals.closure_rate"/>
+     <progress :aria-label="tr('完成进度')" max="100" :value="closure.totals.closure_rate"/>
      <button v-for="t in recentClosed" :key="t.id" class="recent" @click="open(t)">
-      <el-icon><Finished/></el-icon><span>{{t.title}}</span><small>{{businessDate(t.accepted_at||t.completed_at).slice(5)}}</small>
+      <el-icon><Finished/></el-icon><span>{{t.title}}</span><small>{{t.recorded_by_self?tr('本人补录')+' · ':''}}{{businessDate(t.accepted_at||t.completed_at).slice(5)}}</small>
      </button>
-     <p v-if="!recentClosed.length" class="note">{{ tr('本周暂无验收记录') }}</p>
+     <p v-if="!recentClosed.length" class="note">{{ view==='review'?tr('本周暂无验收记录'):tr('本周暂无完成记录') }}</p>
     </section>
    </aside>
   </div>
-  <TaskDetail v-if="selected" @related="id=>{selected=id;action=''}" :id="selected" :initial-action="action" @close="selected=''" @changed="emit('refresh')"/>
+  <TaskDetail v-if="selected" @related="id=>{selected=id;action=''}" :id="selected" :initial-action="action" :next-ready="nextReady" @close="selected=''" @changed="emit('refresh')"/>
   <MetricDetails :key="selectionKey" ref="details"/>
  </section>
 </template>
@@ -424,6 +465,9 @@ progress::-webkit-progress-bar{background:#e8f0eb}
 progress::-webkit-progress-value{background:#43a187;border-radius:6px}
 progress::-moz-progress-bar{background:#43a187}
 .progress-label progress{width:40px}
+.item-steps{display:flex;flex-direction:column;align-items:flex-end;min-width:0}
+.item-steps .el-button+.el-button{margin-left:0}
+.item-steps .el-button{white-space:normal;height:auto;line-height:1.35;text-align:right}
 .role-board .next-step{padding:5px 4px;box-shadow:none;color:var(--main);font-size:12px;justify-content:flex-end}
 .next-step .el-icon{margin-left:3px}
 .board-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding:60px 12px;color:var(--sub);border-top:1px solid var(--line)}
@@ -520,6 +564,7 @@ progress::-moz-progress-bar{background:#43a187}
  .role-board .list-controls select{max-width:114px}
  .work-item{grid-template-columns:minmax(0,1fr) auto;gap:7px;padding:12px 1px 9px}
  .item-main{grid-column:1/-1}
+ .item-steps{flex-direction:row;gap:4px;align-items:center}
  .task-state{flex-direction:row;gap:10px}
  .item-copy small{gap:3px 6px}
  .queue-footer{padding:10px}

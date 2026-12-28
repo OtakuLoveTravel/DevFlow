@@ -7,7 +7,7 @@ import {api,query} from '../api/client'
 import {useWorkspace} from '../stores/workspace'
 import {type Row,isOverdue,nameOf,taskStatusSummary,weeklyTaskTrend,periodComparison,selectMetricTasks,businessDate,statisticalTasks} from '../domain'
 import RoleWorkbench from './RoleWorkbench.vue'
-import {scopeFor,reviews} from '../workbench'
+import {scopeFor,reviews,handoffMetrics} from '../workbench'
 import MetricDetails from './MetricDetails.vue'
 import TaskClosureStats from './TaskClosureStats.vue'
 import QuickFilters from './QuickFilters.vue'
@@ -23,7 +23,7 @@ const myReviews=computed(()=>overviewClosure.value.rows.pending_acceptance!.filt
 const overviewOptions=computed(()=>[{value:'all',label:tr('全部'),count:authorizedTasks.value.length},{value:'execution',label:tr('我执行'),count:authorizedTasks.value.filter(t=>t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)).length},{value:'acceptance',label:tr('待我验收'),count:myReviews.value.length},{value:'overdue',label:tr('逾期未闭环'),count:overviewClosure.value.rows.overdue_open!.length}])
 const businessTasks=computed(()=>overviewScope.value==='acceptance'?myReviews.value:overviewScope.value==='overdue'?overviewClosure.value.rows.overdue_open!:overviewScope.value==='execution'?authorizedTasks.value.filter(t=>t.assignee_id===store.user?.id||t.collaborator_ids?.includes(store.user?.id)):authorizedTasks.value)
 // 首页沿用顶部条件。组织页一次读取当前账户可见任务，由工作台按所选管理视角过滤。
-const taskQuery=computed(()=>props.organization?'':query({customer_id:store.customerId,project_id:store.projectId}))
+const taskQuery=computed(()=>props.organization?'':query({customer_id:store.customerId,project_id:store.projectId,personal_plan:true}))
 const actorScope=computed(()=>{
  const user=store.user
  if(!user?.id)return ''
@@ -60,6 +60,7 @@ let analysisGeneration=0,analysisController:AbortController|undefined
 function cancelAnalysis(){analysisGeneration++;analysisController?.abort();analysisController=undefined;aiLoading.value=false}
 async function generateAnalysis(){if(aiLoading.value||overviewScope.value!=='all'||!authorizedTasks.value.length)return;const generation=++analysisGeneration,controller=new AbortController();analysisController=controller;aiLoading.value=true;aiError.value='';try{const result=await api('/dashboard/analysis','POST',{project_id:store.projectId||undefined,customer_id:store.customerId||undefined},{signal:controller.signal});if(alive&&generation===analysisGeneration)aiResult.value=result}catch(e){if(alive&&generation===analysisGeneration&&(e as Error).name!=='AbortError')aiError.value=(e as Error).message}finally{if(generation===analysisGeneration){aiLoading.value=false;analysisController=undefined}}}
 const definitions:Record<string,string>={get total(){return tr('当前项目、客户筛选及本人权限范围内所有任务，含草稿和已终止任务，排除暂停任务及暂停项目。')},get effective(){return tr('全部任务排除草稿、终止、暂停任务和暂停项目；完成率分母。')},get todo(){return tr('状态为待开始（待进行）的任务，包含已分配和未分配执行人。')},get in_progress(){return tr('状态为进行中的任务。')},get pending_review(){return tr('状态为待验收的任务。')},get accepted(){return tr('状态为已完成的任务，包含来源历史完成。')},get paused(){return tr('状态为已暂停的任务。')},get draft(){return tr('尚未发布的草稿任务。')},get cancelled(){return tr('已终止任务，计入总数，不计入有效任务。')},get unassigned(){return tr('待开始且执行人为空，可由有权限的成员认领。')}}
+const handoffGroups=computed(()=>handoffMetrics(businessTasks.value,asOf.value))
 const stats=computed(()=>[
  ['total',tr('总数')],['todo',tr('待开始')],['in_progress',tr('进行中')],['pending_review',tr('待验收')],
  ['accepted',tr('已完成')],['draft',tr('草稿')],['cancelled',tr('已终止')],['unassigned',tr('待认领')]
@@ -96,6 +97,14 @@ onUnmounted(()=>{alive=false;taskController?.abort();cancelAnalysis()})
    <div class="analysis-sheet">
     <p class="range">{{analysisScope}} {{ tr('· 当前账号可见的全部任务，排除暂停任务和暂停项目。') }}</p>
     <QuickFilters v-model="overviewScope" :options="overviewOptions" :label="tr('分析范围')"/>
+    <section class="handoff-summary">
+     <div class="analysis-title"><h3>{{tr('交接与等待')}}</h3></div>
+     <div class="handoff-groups">
+      <button v-for="g in handoffGroups" :key="g.label" :title="g.note" @click="details?.open(g.label,g.rows,g.note)">
+       <span>{{g.label}}</span><b>{{g.rows.length}}</b>
+      </button>
+     </div>
+    </section>
     <section class="trend-panel">
      <div class="analysis-title">
       <h3>{{ tr('近八周进展') }}</h3>
@@ -156,6 +165,10 @@ onUnmounted(()=>{alive=false;taskController?.abort();cancelAnalysis()})
 .analysis-sheet{color:#28483c;display:grid;gap:16px;font-size:13px;grid-template-columns:minmax(0,1fr)}
 .analysis-sheet p{margin:5px 0 0;line-height:1.65;overflow-wrap:anywhere}
 .analysis-sheet .range{margin:0}
+.handoff-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px;margin-top:8px}
+.handoff-groups button{display:flex;justify-content:space-between;gap:6px;align-items:center;text-align:left;padding:9px 10px;border:1px solid #d9e8e0;border-radius:6px;background:#f7faf9;color:#28483c;cursor:pointer;font:inherit}
+.handoff-groups button:hover{border-color:#29775e}
+.handoff-groups b{font-size:17px;color:#176955}
 .analysis-sheet .range,.analysis-sheet small,.trend-summary .comparison,.analysis-title span{color:#65776f;font-size:12px}
 .analysis-title,.trend-summary,.trend-chart,.trend-bars,.stat-row{display:flex;align-items:center}
 .analysis-title{justify-content:space-between;gap:6px}

@@ -563,14 +563,15 @@ nav .el-icon{font-size:16px}
  .is-compact .subjects:has(.el-select) .team-name{display:none}
  .is-compact .subjects .el-select{width:0;flex:1 1 0}
  .is-compact .subjects :deep(.el-select__wrapper){padding-inline:7px;gap:2px;font-size:12px}
- .is-compact .period,.is-compact .report-actions{justify-self:end}
- .is-compact .navigator{margin:0;justify-content:space-between;min-width:0;max-width:200px}
- .is-compact .navigator :deep(.el-date-editor){min-width:0}
- .is-compact .navigator button{flex:none}
+ .is-compact .period{justify-self:end}
+ .is-compact .report-actions{grid-column:1/-1;justify-self:stretch;gap:7px}
+ .is-compact .navigator{grid-column:1/-1;margin:0;justify-content:space-between;min-width:0;width:100%;max-width:none}
+ .is-compact .navigator :deep(.el-date-editor){min-width:0;flex:1;width:auto}
+ .is-compact .navigator :deep(.el-input__inner){font-size:13px;font-variant-numeric:tabular-nums}
+ .is-compact .navigator button{flex:none;width:36px;height:36px}
 }
-@media(max-width:385px){.period button{width:36px}.navigator :deep(.el-date-editor.weekly){width:138px}.report-actions{flex-wrap:wrap}
- .is-compact .navigator button{width:18px}
- .is-compact .navigator :deep(.el-input__inner){font-size:11px}
+@media(max-width:385px){.period button{width:36px}.report-actions{flex-wrap:wrap}
+ .is-compact .navigator button{width:32px}
  .is-compact .report-actions .el-button{padding-inline:5px}
 }
 .report-workspace:lang(en) .period button{width:auto;padding-inline:9px}

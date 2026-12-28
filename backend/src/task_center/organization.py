@@ -1,4 +1,5 @@
-"""团队与项目的发件人路由、成员授权。事务由调用方统一提交。"""
+"""团队、项目、发件人路由与成员授权。组合办理只在最外层提交。"""
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import load_only
 
@@ -41,6 +42,89 @@ def managed_target(db, actor, model, ident):
         if not managed:
             raise AppError('FORBIDDEN', f'无{label}管理权限', 403)
     return target
+
+
+def new_team(db, actor, data):
+    if actor.role != 'admin':
+        raise AppError('FORBIDDEN', '仅组织管理员可创建团队', 403)
+    begin_write(db, actor)
+    if not data.get('name'):
+        raise AppError('VALIDATION_ERROR', '团队名称不能为空')
+    manager_id = data.get('manager_id', actor.id)
+    manager = db.get(User, manager_id) if isinstance(manager_id, str) else None
+    if not manager or manager.role not in ('admin', 'manager'):
+        raise AppError('VALIDATION_ERROR', '请选择有效主管')
+    if data.get('default_mail_account_id') not in (None, ''):
+        raise AppError('MAIL_ROUTE_FORBIDDEN', '请先创建团队并授权邮箱，再选择团队发件人')
+    team = Team(name=data['name'], manager_id=manager_id)
+    db.add(team)
+    db.flush()
+    db.add(TeamMember(team_id=team.id, user_id=manager_id, role='manager'))
+    return team
+
+
+def new_project(db, actor, data):
+    from task_center.workspace import require_management_access, validate_git_url
+    begin_write(db, actor)
+    require_management_access(db, actor)
+    if not data.get('name'):
+        raise AppError('VALIDATION_ERROR', '项目名称不能为空')
+    status = data.get('status', 'active')
+    if status not in ('active', 'paused'):
+        raise AppError('VALIDATION_ERROR', '项目状态无效')
+    team_ids = data.get('team_ids', [])
+    if (not isinstance(team_ids, list) or any(not isinstance(tid, str) or not tid for tid in team_ids)
+            or len(set(team_ids)) != len(team_ids)):
+        raise AppError('VALIDATION_ERROR', '关联团队无效或重复')
+    for tid in team_ids:
+        managed_target(db, actor, Team, tid)
+    project = Project(name=data['name'], description=data.get('description', ''),
+                      git_url=validate_git_url(data.get('git_url', '')), status=status)
+    db.add(project)
+    db.flush()
+    db.add(ProjectMember(project_id=project.id, user_id=actor.id, role='manager'))
+    for tid in team_ids:
+        db.add(ProjectTeam(project_id=project.id, team_id=tid))
+    set_project_managers(db, actor, project, data.get('manager_ids', [actor.id]))
+    if 'mail_account_id' in data:
+        set_sender(db, actor, project, data['mail_account_id'])
+    return project
+
+
+class FirstProject(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=120)
+    create_team: bool = False
+    team_id: str | None = Field(default=None, min_length=1)
+    request_id: str = Field(min_length=1, max_length=128)
+
+
+def first_project(db, actor, data: FirstProject):
+    """空库首次设置。新建同名团队必须由管理员选择，已有团队只接受明确的编号。"""
+    from task_center.today_plan import once
+    if actor.role != 'admin' or actor.delegated_by:
+        raise AppError('FORBIDDEN', '无组织管理权限', 403)
+    begin_write(db, actor)
+
+    def create():
+        if db.scalar(select(Project.id).limit(1)):
+            raise AppError('WORKSPACE_CHANGED', '已有项目，请刷新工作台', 409)
+        if data.create_team == bool(data.team_id):
+            raise AppError('VALIDATION_ERROR', '请选择已有团队或创建同名团队', 422)
+        team_id = data.team_id
+        if data.create_team:
+            if db.scalar(select(Team.id).limit(1)):
+                raise AppError('WORKSPACE_CHANGED', '已有团队，请刷新后选择', 409)
+            team_id = new_team(db, actor, {'name': data.name}).id
+        project = new_project(db, actor, {'name': data.name, 'team_ids': [team_id]})
+        return {'project_id': project.id}
+
+    try:
+        result = once(db, actor, 'first_project', data.model_dump(), create)
+    except Exception:
+        db.rollback()
+        raise
+    return managed_target(db, actor, Project, result['project_id'])
 
 
 def _sender_team_scope(db, actor):

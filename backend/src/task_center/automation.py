@@ -180,10 +180,15 @@ def _personal_tasks(db, actor, projects, directories, keys, background_keys, cus
     if not tasks:
         return []
     if not stages_only:
+        from task_center.personal_work import add_personal_actions, reserved_tasks
+        reserved = reserved_tasks(db,list(tasks))
         service = TaskService(db, actor)
         service._view_cache = {**service._task_access_cache(list(tasks)), "projects": projects}
     dependencies = set(db.scalars(select(TaskDependency.task_id).join(
         Task, Task.id == TaskDependency.depends_on_id).where(TaskDependency.task_id.in_(tasks), Task.status != 'accepted')))
+    from task_center.task_testing import dispatch_index
+    stale = dispatch_index(db,tasks.values()).stale
+    dependencies.update(stale)
     paused_ids = [] if stages_only else [t.id for t in tasks.values() if t.status == 'paused']
     pause_reasons = {}
     if paused_ids:
@@ -239,10 +244,19 @@ def _personal_tasks(db, actor, projects, directories, keys, background_keys, cus
             gaps = []
         elif phase in ('claimed','running'):
             phase = relay_phases.get(task.id,phase)
+        if task.id in dependencies and phase not in ('handoff','peer','review'):
+            phase = 'blocked'
         stage = dict(
             id=task.id, phase=phase, handoff_state=transfer, gaps=[label for _, label in gaps],
             blocked_reason=task.blocked_reason, lease_expires_at=own_lease.expires_at if own_lease else None,
             last_report=dict(created_at=event.created_at) if event else None)
+        if task.id in dependencies:
+            stage['blocked_reason'] = task.blocked_reason or (
+                '上游已退回或重新验收，请从最新一轮交接' if task.id in stale else '前置任务尚未验收')
+        elif (phase=='missing' and task.status in ('todo','in_progress') and project.status=='active'
+              and not lease and not ai_execution_ready(task,actor.id)):
+            # phase 和 gaps 保留给旧执行器诊断。日常办理无须配置 AI 或个人工作区。
+            stage['handling'] = 'personal'
         items.append(stage)
         if stages_only:
             continue
@@ -262,6 +276,8 @@ def _personal_tasks(db, actor, projects, directories, keys, background_keys, cus
             can_edit=service.manages(task), confirmed=ai_execution_ready(task, actor.id),
             remedies=[dict(action=action, label=label) for action, label in gaps],
             delivery=deliveries.get(task.id))
+        add_personal_actions(stage['allowed_actions'],actor,task,service._view_cache['collaborators'].get(task.id,[]),
+                             project.status,task.id in dependencies,task.id in reserved)
     return items
 
 

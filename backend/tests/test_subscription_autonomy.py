@@ -30,6 +30,76 @@ class Platform:
         return dispatch(self.token,name,args)['data']
 
 
+@pytest.mark.parametrize('obstacle',['dependency','blocked'])
+def test_resuming_a_started_task_rechecks_current_blockers(mcp_db, obstacle):
+    from task_center.models import TaskDependency
+    task=published_task(mcp_db,title='不要绕开上游')
+    previous=published_task(mcp_db,title='退回的上游')
+    with mcp_db['factory']() as db:
+        service=TaskService(db,mcp_db['alice'])
+        row=service.action(task['id'],'start',dict(expected_version=task['version']))
+        if obstacle=='dependency':
+            db.add(TaskDependency(task_id=task['id'],depends_on_id=previous['id']))
+            db.commit()
+        else:
+            row=service.action(task['id'],'progress',dict(expected_version=row['version'],blocked_reason='等客户'))
+    args=dict(task_id=task['id'])
+    token=mcp_db['token']
+    info=dispatch(token,'get_task',args)['data']
+    assert 'claim_task' not in info['allowed_actions']
+    with pytest.raises(AppError) as error:
+        call(token,'claim_task',expected_version=row['version'],**args)
+    assert error.value.code==('TASK_BLOCKED' if obstacle=='blocked' else 'DEPENDENCY_BLOCKED')
+    with mcp_db['factory']() as db:
+        assert not db.scalar(select(TaskLease))
+
+
+def test_wait_for_dependency_but_run_independent_work_in_the_same_project(mcp_db, setup_runner):
+    from task_center.devices import RunRequest
+    from task_center.models import TaskDependency
+    local,_,repo,_=setup_runner
+    local.config.update(worker_handoff=True,user_id='alice',max_parallel_tasks=1)
+    runner=Runner(local.config,Platform(mcp_db['token']))
+    commit(repo,'基线')
+    parent,child,free = [published_task(mcp_db,title=name) for name in ('等客户','等前置','可以继续')]
+    with mcp_db['factory']() as db:
+        db.get(Project,'p1').git_url='https://git.example/repo.git'
+        db.add(UserWorkspace(user_id='alice',project_id='p1',local_directory=str(repo)))
+        db.add(TaskDependency(task_id=child['id'],depends_on_id=parent['id']))
+        db.commit()
+        service=TaskService(db,mcp_db['alice'])
+        started=service.action(parent['id'],'start',dict(expected_version=parent['version']))
+        blocked=service.action(parent['id'],'progress',dict(expected_version=started['version'],blocked_reason='等客户'))
+    device=run(runner.device_heartbeat())
+    plugin=client(mcp_db,dispatcher=True)
+    waiting=call(plugin,'request_run',task_id=child['id'],expected_version=child['version'],device_id=device['id'])
+    call(plugin,'request_run',task_id=free['id'],expected_version=free['version'],device_id=device['id'])
+    with mcp_db['factory']() as db:
+        db.get(RunRequest,waiting['id']).expires_at=timestamp(60)
+        db.commit()
+    runner=Runner(local.config,Platform(mcp_db['token']))
+    scan=run(runner.scan())
+    assert not scan['issues']
+    launch,=scan['dispatches']
+    assert launch['task_id']==free['id']
+    with mcp_db['factory']() as db:
+        row=db.get(RunRequest,waiting['id'])
+        assert row.status=='pending' and not row.reason and row.expires_at>timestamp(40*60)
+        submitted=TaskService(db,mcp_db['alice']).action(parent['id'],'submit',
+            dict(expected_version=blocked['version'],summary='客户已确认'))
+    run(runner.attach(free['id'],launch['run_id'],'project-thread'))
+    job=runner.state['jobs'][free['id']]
+    outcome(runner.handoff_root(job),commit(repo,free['title']),thread_id='project-thread',
+            verification_rounds=[],delivery_review='')
+    assert not run(runner.scan(completion=True))['dispatches']
+    with mcp_db['factory']() as db:
+        delivery=db.scalar(select(Delivery).where(Delivery.task_id==parent['id']))
+        TaskService(db,mcp_db['admin']).action(parent['id'],'accept',
+            dict(expected_version=submitted['version'],delivery_id=delivery.id))
+    assert [d['task_id'] for d in run(runner.scan())['dispatches']]==[child['id']]
+    assert not run(runner.scan())['dispatches']
+
+
 @pytest.mark.parametrize('directed',[True,False])
 def test_five_jobs_open_one_session_per_submission_in_queue_order(mcp_db,setup_runner,directed):
     local,_,repo,_=setup_runner

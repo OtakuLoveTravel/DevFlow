@@ -11,7 +11,7 @@ const groups=computed(()=>{
  const sections=[complete,tr('当前进度','In progress'),tr('接下来要做','Up next'),tr('需要帮助','Needs help'),tr('待核对','Needs verification')]
    .map(title=>({title,rows:[] as Item[]}))
  for(const task of items){
-   const group=task.status==='unknown'?4:task.status==='accepted'&&task.accepted_at?0:task.risk?3:task.status==='todo'?2:1
+   const group=task.status==='unknown'?4:task.status==='accepted'&&(task.accepted_at||task.recorded_by_self)?0:task.risk?3:task.status==='todo'?2:1
    sections[group].rows.push(task)
  }
  return sections.filter(section=>section.rows.length)
@@ -27,7 +27,8 @@ const range=computed(()=>{
 })
 function result(i:Item){
  const notes:string[]=[]
- if(i.status==='accepted')notes.push(i.accepted_at?tr('验收通过','Accepted')+' '+fmtDate(i.accepted_at).slice(0,10):tr('已验收','Accepted'))
+ if(i.recorded_by_self)notes.push(tr('本人补录 · 未经评审','Self-recorded · Not reviewed')+' '+fmtDate(i.completed_at))
+ else if(i.status==='accepted')notes.push(i.accepted_at?tr('验收通过','Accepted')+' '+fmtDate(i.accepted_at).slice(0,10):tr('已验收','Accepted'))
  else if(i.status==='pending_review')notes.push(tr('已送验，等待验收','Submitted for review'))
  else if(i.status==='in_progress'&&i.progress!=null)notes.push(tr('已完成 ','Progress ')+i.progress+'%')
  else if(i.status==='in_progress')notes.push(tr('进行中，进度比例未记录','In progress, percentage not recorded'))
@@ -75,6 +76,7 @@ function result(i:Item){
       <code v-else>{{e.ref||e.id}}</code>
      </p>
      <p v-if="i.accepted_at">{{tr('验收通过','Accepted')}} · {{fmtDate(i.accepted_at)}}</p>
+     <p v-if="i.recorded_by_self">{{tr('登记时间','Recorded on')}} · {{fmtDate(i.recorded_at)}}</p>
     </article>
    </details>
   </template>

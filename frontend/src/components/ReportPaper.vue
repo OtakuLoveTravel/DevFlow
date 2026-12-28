@@ -2,7 +2,7 @@
 import { t,locale } from '../i18n'
 import {computed,ref} from 'vue'
 import {Tickets} from '@element-plus/icons-vue'
-import {fmtDate,statusLabel,type Row} from '../domain'
+import {fmtDate,reportStatusLabel,type Row} from '../domain'
 import {periodLabel,type SectionKey,type ProjectSection} from '../reportCenter'
 import {useKeywordPagination} from '../composables/useKeywordFilter'
 
@@ -88,7 +88,7 @@ function viewTasks(key:SectionKey,group:ProjectSection){
   <el-input v-model="keyword" :aria-label="t('筛选项目工作明细')" :placeholder="t('搜索任务、执行人或原因')" clearable/>
   <article v-for="task in pagedRows" :key="task.id" class="task-facts">
    <RouterLink class="text-link" :to="'/tasks/'+task.id">{{task.number}} · {{task.title}}</RouterLink>
-   <p>{{task.assignee_name||t('待认领')}} · {{statusLabel(task.status)}}<template v-if="task.progress!=null"> · {{task.progress}}%</template></p>
+   <p>{{task.assignee_name||t('待认领')}} · {{reportStatusLabel(task)}}<template v-if="task.progress!=null"> · {{task.progress}}%</template></p>
    <p v-if="task.start_date||task.due_date">{{t('排期')}} {{task.start_date||t('未定')}} {{t('至')}} {{task.due_date||t('未定')}}</p>
    <p v-if="task.completed_at">{{t('完成于')}} {{fmtDate(task.completed_at)}}</p>
    <p v-if="task.reason||task.blocked_reason">{{task.reason||task.blocked_reason}}</p>
@@ -129,6 +129,7 @@ function viewTasks(key:SectionKey,group:ProjectSection){
 .task-facts{font-size:13px;line-height:1.7;padding:13px 0;border-bottom:1px solid #e0e7e4}
 .task-facts p{margin:2px 0}
 @media(max-width:640px){
+ .stage-paper .abstract,.stage-paper li{text-align:start}
  .stage-paper{padding:22px 18px;font-size:14px;line-height:1.85}
  .stage-paper h2{font-size:23px}.stage-paper h3{font-size:17px}.stage-paper h4{font-size:14px}
  .stage-paper header{margin-bottom:15px}.stage-paper section{margin-top:17px}

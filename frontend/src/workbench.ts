@@ -1,5 +1,5 @@
 import { t as tr, locale } from './i18n'
-import {fmtDate, isOverdue, statisticalTasks, type Row} from './domain'
+import {businessDate,fmtDate, isOverdue, statisticalTasks, weekStartDate, type Row} from './domain'
 
 export type View = 'mine' | 'owned' | 'review' | 'project' | 'team' | 'organization'
 export function scopeFor(user:Row, projects:Row[], teams:Row[]) {
@@ -20,7 +20,7 @@ export function scopeFor(user:Row, projects:Row[], teams:Row[]) {
 }
 export const isOpen=(t:Row)=>['todo','in_progress','pending_review'].includes(t.status)
 export const executes=(t:Row,id:string)=>t.assignee_id===id || !!t.collaborator_ids?.includes(id)
-export const reviews=(t:Row,id:string)=>(t.acceptor_id===id || !!t.owner_ids?.includes(id)) &&
+export const reviews=(t:Row,id:string)=>!t.recorded_by_self&&(t.acceptor_id===id || !!t.owner_ids?.includes(id)) &&
   (t.status!=='pending_review'||!Array.isArray(t.allowed_actions)||t.allowed_actions.some((a:string)=>a==='accept'||a==='reject'))
 export function viewTasks(tasks:Row[], view:View, scope:ReturnType<typeof scopeFor>) {
   const seen=new Set<string>()
@@ -40,7 +40,75 @@ export function viewTasks(tasks:Row[], view:View, scope:ReturnType<typeof scopeF
 }
 
 const overdue=isOverdue
-const blocked=(t:Row)=>isOpen(t) && !!t.blocked_reason
+export const blocked=(t:Row)=>isOpen(t) && !!(t.blocked_reason||t.dependency_blocked||t.stage_stale)
+export function canPrepareDelivery(row:Row|null,data:Row){
+  return !!row&&Number(data.progress)===100&&!data.blocked_reason&&!row.execution_reserved&&
+    !row.dependency_blocked&&!row.stage_stale&&row.project_status!=='paused'&&
+    ['todo','in_progress'].includes(row.status)&&!!row.allowed_actions?.includes('submit_own')
+}
+export function claimChangeNotice(error:unknown):string {
+ const code=(error as {code?:string}|null)?.code
+ return code==='NOT_FOUND'||code==='VERSION_CONFLICT'||code==='INVALID_TRANSITION'
+   ?tr('任务状态或查看权限已变化，请从最新列表选择下一项'):''
+}
+export function personalGroup(t:Row,id:string) {
+  if(!id||!isOpen(t))return ''
+  if(t.plan_hold&&(executes(t,id)||(t.status==='pending_review'&&reviews(t,id))))return 'waiting'
+  if(t.status==='pending_review'&&reviews(t,id))return blocked(t)||t.project_status==='paused'?'waiting':'review'
+  if(t.status==='todo'&&!t.assignee_id&&!blocked(t)&&!t.execution_reserved&&t.project_status!=='paused'&&
+    (t.allowed_actions?.includes('claim_start')||t.allowed_actions?.includes('claim')))return 'claimable'
+  if(!executes(t,id))return ''
+  if(t.status==='pending_review'||blocked(t)||t.project_status==='paused'||t.execution_reserved)return 'waiting'
+  return 'ready'
+}
+// 只沿用当前列表的顺序与服务端授权。查看另一项不会领取、开工或委派。
+export function nextPersonalItem(rows:Row[],id:string,exclude=''){
+  if(!id)return
+  return rows.find(row=>{
+    if(!row.id||row.id===exclude||!['todo','in_progress'].includes(row.status)||
+       row.waiting||row.plan_hold||blocked(row)||row.project_status==='paused'||row.execution_reserved||
+       ['blocked','peer','claimed','running'].includes(row.phase))return false
+    if(Array.isArray(row.allowed_actions)){
+      return executes(row,id)&&row.allowed_actions.includes('submit_own')
+    }
+    return !!row.number&&row.can_submit_own===true
+  })
+}
+export function waitReason(t:Row) {
+  if(t.stage_stale)return tr('上游已变更，请从最新一轮交接')
+  if(t.project_status==='paused')return tr('项目已暂停')
+  if(t.blocked_reason)return t.blocked_reason
+  if(t.dependency_blocked)return tr('等待前置验收')
+  if(t.execution_reserved)return tr('已派单、执行中或正在交接')
+  if(t.plan_hold){
+    if(t.plan_hold_kind==='later')return tr('今日计划已延后')
+    if(t.plan_hold_kind==='waiting')return tr('今日计划已设为等待')
+    return tr('今日计划已暂缓')
+  }
+  return ''
+}
+export function handoffMetrics(tasks:Row[],asOf:Date){
+ const day=businessDate(asOf.toISOString()),monday=weekStartDate(day)
+ const rows=[...new Map(statisticalTasks(tasks).map(row=>[row.id,row])).values()]
+ const unclaimed=rows.filter(row=>row.status==='todo'&&!row.assignee_id&&!blocked(row)&&!row.execution_reserved&&row.project_status!=='paused'&&
+  ['development','test','operations'].includes(row.workflow_stage))
+ const overdue=rows.filter(row=>{
+  if(row.status!=='pending_review'||!row.latest_delivery_at||row.stage_stale)return false
+  const sent=Date.parse(row.latest_delivery_at)
+  return Number.isFinite(sent)&&asOf.getTime()-sent>=86400000
+ })
+ const recorded=rows.filter(row=>{
+  if(row.status!=='accepted'||!row.recorded_by_self||!row.completed_at)return false
+  const completed=businessDate(row.completed_at)
+  return completed>=monday&&completed<=day
+ })
+ return [
+  {label:tr('交接后待认领'),rows:unclaimed,note:tr('已转开发、测试或运维，当前可领取且未分配的任务。')},
+  {label:tr('受阻任务'),rows:rows.filter(blocked),note:tr('本人标记受阻、等待前置验收或上游版本已变更的未完成任务，按任务去重。')},
+  {label:tr('待验收满 24 小时'),rows:overdue,note:tr('从最近一次送验起计算，缺少送验时间或上游已变更的任务不计。')},
+  {label:tr('本周本人补录'),rows:recorded,note:tr('按实际完成日统计当前范围内执行人自行登记的工作，不代表由验收人确认。')}
+ ]
+}
 const pending=(t:Row)=>t.status==='pending_review'
 const unassigned=(t:Row)=>t.status==='todo' && !t.assignee_id
 const priorities:Record<string,number>={urgent:0,high:1,normal:2,low:3}
@@ -90,14 +158,15 @@ export function waitLabel(t:Row,asOf:Date) {
   return label+' · '+fmtDate(t.latest_delivery_at).slice(0,16)
 }
 export function nextStep(t:Row) {
+  if(t.stage_stale||t.dependency_blocked||t.execution_reserved||t.project_status==='paused')return {action:'',label:tr('查看详情')}
   const candidates:Record<string,string[]>={
-    draft:['publish'], todo:t.assignee_id?['start']:['claim','reassign'],
+    draft:['publish'], todo:t.blocked_reason?['progress']:t.assignee_id?['start']:['claim_start','claim','reassign'],
     in_progress:t.blocked_reason||t.returned_for_changes?['progress','submit']:['submit','progress'],
     pending_review:['accept']
   }
   const labels:Record<string,string>={publish:tr('核对发布'),claim:tr('认领'),reassign:tr('派发'),start:tr('开始执行'),progress:tr('更新进展'),submit:tr('提交验收'),accept:tr('查看交付')}
   const action=candidates[t.status]?.find(a=>t.allowed_actions?.includes(a))||''
-  return {action,label:labels[action]||tr('查看详情')}
+  return {action,label:action==='claim_start'?tr('我来做'):labels[action]||tr('查看详情')}
 }
 
 export function teamLoad(tasks:Row[],users:Row[]) {

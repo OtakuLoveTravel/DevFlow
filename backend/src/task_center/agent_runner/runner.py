@@ -70,6 +70,7 @@ CLAIM_REJECTIONS = STOP_CODES | {
     'VERSION_CONFLICT', 'WORKSPACE_BUSY', 'DEPENDENCY_BLOCKED', 'RUN_RESERVED', 'RUN_REQUIRED', 'RUN_NOT_ALLOWED',
     'DEVICE_CONFLICT', 'DEVICE_DISABLED', 'DEVICE_OFFLINE', 'HANDOFF_PENDING', 'HANDOFF_BLOCKED',
     'RELAY_RESERVED', 'INVALID_TRANSITION', 'TASK_BLOCKED', 'PROJECT_PAUSED', 'SCOPE_REQUIRED',
+    'CONTROL_PENDING', 'DEVICE_BUSY', 'HUMAN_REQUIRED', 'CONCURRENCY_LIMIT',
 }
 
 
@@ -193,8 +194,11 @@ class Runner:
         return self.config.get('paused', False) or (self.root / 'PAUSED').exists()
 
     def completion_events(self):
-        """Wake the scheduler for new results or a delivery already sent by the supervisor."""
+        """完成与阻塞都要唤醒队列。只有送验回执能算交付。"""
         for job in self.state['jobs'].values():
+            if job['state'] == 'blocked' and job.get('release_unreported'):
+                yield job, 'released'
+                continue
             if job['state'] == 'pending_review' and job.get('submission_unreported'):
                 # 只有成功读完队列并完成补位才消费回执。中途快照中的旧标记不能吞掉它。
                 yield job, 'submitted'
@@ -212,7 +216,7 @@ class Runner:
                     if marker == job.get('completion_seen'):
                         continue
                     result = read_json(path)
-                    if (result.get('status') != 'completed' or result.get('run_id') != job['run_id']
+                    if (result.get('status') not in ('completed','blocked') or result.get('run_id') != job['run_id']
                             or result.get('thread_id') != job['thread_id']
                             or result.get('requirements_sha256') != self.requirement_digest(job['snapshot'])):
                         continue
@@ -281,20 +285,23 @@ class Runner:
         return probe.returncode != 0 and b'not a git repository' in probe.stderr
 
     def non_document_busy(self, directory=None):
+        return self._workspace_blocker(directory) is not None
+
+    def _workspace_blocker(self, directory):
         for job in self.state['jobs'].values():
             if job.get('execution_profile') in ('document-output-v1','report-output-v1'):
                 continue
             if job['state'] in ACTIVE:
-                return True
+                return job
             if not job.get('quarantined'):
                 continue
             # 异常记录仍隔离原目录，不锁住无关项目。未知目录继续保守处理。
             if not directory or not job.get('directory'):
-                return True
+                return job
             other = Path(job['directory']).resolve()
             if directory.is_relative_to(other) or other.is_relative_to(directory):
-                return True
-        return False
+                return job
+        return None
 
     def archived_binding(self, task):
         # recover() may archive a *returned* run before it delivers anything.
@@ -490,11 +497,10 @@ class Runner:
         if result.get('requirements_sha256') != self.requirement_digest(job['snapshot']):
             raise RunnerError('REQUIREMENTS_CHANGED_REVERIFY')
         if result.get('status') == 'blocked':
-            reason = result.get('summary', '').strip()
-            if not reason:
+            reason = result.get('summary')
+            if not isinstance(reason, str) or not reason.strip():
                 raise RunnerError('EVIDENCE_REQUIRED')
-            await self.stop_job(job, reason)
-            self.worker_control(job, reason=reason)
+            await self.stop_job(job, reason.strip())
             return
         if result.get('status') != 'completed':
             raise RunnerError('LOCAL_RESULT_STATUS_INVALID')
@@ -614,7 +620,8 @@ class Runner:
             job['submission_unreported'] = True
             job.pop('last_error',None)
         elif intent['name'] == 'release_claim':
-            job['state'] = 'blocked'
+            # 重放拿到回执时也保留补位信号。原任务及其目录仍隔离，不能当成送验或停机证明。
+            job.update(state='blocked', release_unreported=True)
         elif intent['name'] == 'update_progress':
             job['last_report_at'] = self.now()
             job['progress'] = intent['args']['progress']
@@ -851,11 +858,14 @@ class Runner:
         self._device = await self.platform.call('device_heartbeat', {
             'request_id':str(uuid.uuid4()), 'client':client, 'device_key':self.state['device_key'],
             'name':self.config.get('device_name') or f"{client} · {hashlib.sha256(self.state['device_key'].encode()).hexdigest()[:6]}",
-            'version':'2.0.2', 'enabled':True, 'capabilities':['execute','preflight','delivery']})
+            'version':'2.0.3', 'enabled':True, 'capabilities':['execute','preflight','delivery']})
         self._device_seen = self.now()
         return self._device
 
     async def preflight_failure(self, row, code, issues=None):
+        # 服务端临时占用及前置条件不是设备故障。保留原派单，下次扫描重新检查。
+        if code in {'CONTROL_PENDING', 'DEVICE_BUSY', 'CONCURRENCY_LIMIT', 'DEPENDENCY_BLOCKED'}:
+            return
         request = row.get('dispatch', {}).get('run_request_id')
         if request and self.state.get('device_key'):
             # Never send raw exceptions, partial command output, repository paths or tokens.
@@ -865,8 +875,7 @@ class Runner:
                       'GIT_BRANCH_MISMATCH':'分支与项目配置不一致', 'WORKSPACE_MISSING':'未登记本机工作区',
                       'CUSTOMER_BRANCH_MISSING':'客户未绑定分支', 'GIT_URL_MISSING':'项目未配置 Git 地址',
                       'GIT_REMOTE_MISMATCH':'本机仓库与项目 Git 地址不一致', 'WORKSPACE_NOT_REPO_ROOT':'请登记仓库根目录',
-                      'CLAIM_UNAVAILABLE':'当前无法领取，请核对任务授权和执行状态',
-                      'DEPENDENCY_BLOCKED':'前置任务尚未验收'}
+                      'CLAIM_UNAVAILABLE':'当前无法领取，请核对任务授权和执行状态'}
             try:
                 retry = (reason in {'WORKSPACE_DIRTY','WORKSPACE_CONFLICT','GIT_BRANCH_MISMATCH','CLI_UNAVAILABLE',
                                     'NETWORK_ERROR','NETWORK_TIMEOUT','RATE_LIMITED','GIT_CHECK_FAILED'}
@@ -938,7 +947,7 @@ class Runner:
         regular = not completion or self.periodic_due()
         previous = self.state.get('last_regular_scan_at', self.state.get('last_scan_at', 0))
         for job, marker in events:
-            if marker != 'submitted':
+            if marker not in ('submitted', 'released'):
                 job['completion_seen'] = marker
         limit = parallel_limit(self.config)
         reviewed = {ident for ident,job in self.state['jobs'].items() if job['state']=='pending_review'}
@@ -946,6 +955,10 @@ class Runner:
         result = {'dispatches': [], 'submitted':[], 'drafts': [], 'issues': list(supervision['issues'])}
         submitted = [job for job in self.state['jobs'].values()
                      if job['state']=='pending_review' and job.get('submission_unreported')]
+        released = [job for job in self.state['jobs'].values()
+                    if job['state']=='blocked' and job.get('release_unreported')]
+        if released:
+            result['blocked'] = [job['task_id'] for job in released]
         for job in submitted:
             result['submitted'].append({'task_id':job['task_id'], 'status':'pending_review', 'delivery_id':job.get('delivery_id')})
         drafts = await self.pages(['draft'])
@@ -957,7 +970,8 @@ class Runner:
         # Rank the full queue before assigning the limited worker slots.
         for row in sorted(rows, key=claim_order):
             dispatch = row.get('dispatch', {})
-            if row.get('execution_lease') or not dispatch.get('available', True) or getattr(self, '_device_blocked', False):
+            if (row.get('blocked_reason') or row.get('dependency_blocked') or row.get('execution_lease')
+                    or not dispatch.get('available', True) or getattr(self, '_device_blocked', False)):
                 continue
             if not allow_dispatch:
                 if dispatch.get('run_request_id'):
@@ -974,7 +988,10 @@ class Runner:
             if not self.config.get('worker_handoff') and row['project_id'] not in self.config.get('projects',{}):
                 await self.preflight_failure(row, 'WORKSPACE_NOT_CONFIGURED', result['issues'])
                 continue
-            if sum(j['state'] in ACTIVE or bool(j.get('quarantined')) for j in self.state['jobs'].values()) >= limit:
+            # 已释放的阻塞只隔离原目录，不能耗尽其他项目的名额。未知状态仍保守占位。
+            if sum(j['state'] in ACTIVE or bool(j.get('intent')) or
+                   (j.get('quarantined', False) and j['state'] not in ('blocked','stopped'))
+                   for j in self.state['jobs'].values()) >= limit:
                 break
             job = None
             try:
@@ -983,7 +1000,8 @@ class Runner:
                         for j in self.state['jobs'].values()):
                     continue
                 task = await self.platform.call('get_task', {'task_id': ident})
-                if task.get('execution_lease') or task.get('waiting_for_workspace'):
+                if (task.get('blocked_reason') or task.get('dependency_blocked')
+                        or task.get('execution_lease') or task.get('waiting_for_workspace')):
                     continue
                 if (task.get('id') != ident or task.get('project_id')!=row['project_id'] or task.get('status') not in {'todo','in_progress'}
                         or not includes_executor(task, self.config['user_id'])
@@ -1003,7 +1021,11 @@ class Runner:
                     raise RunnerError('RETURN_FEEDBACK_MISSING')
                 directory, mapping = self.workspace(task, allow_dirty=bool(resumption) or self.config.get('worker_handoff', False))
                 folder = self.folder_task(task, directory)
-                if not isolated and self.non_document_busy(directory):
+                blocker = None if isolated else self._workspace_blocker(directory)
+                if blocker:
+                    if blocker['state'] not in ACTIVE:
+                        result.setdefault('waiting_for_recovery', []).append({
+                            'task_id':ident, 'blocked_by':blocker['task_id'], 'run_id':blocker.get('run_id')})
                     continue
                 client = self.config.get('client','codex')
                 project_id = task['project_id']
@@ -1095,6 +1117,8 @@ class Runner:
                     await self.preflight_failure(row, code, result['issues'])
         for job in submitted:
             job.pop('submission_unreported', None)
+        for job in released:
+            job.pop('release_unreported', None)
         self.state['last_scan_at'] = self.now()
         self.state['last_regular_scan_at'] = self.state['last_scan_at'] if regular else previous
         self.state['observed'] = {'draft_count': len(drafts), 'task_count': len(rows), 'issues': result['issues'],
@@ -1252,19 +1276,37 @@ class Runner:
                     await self.replay(job)
                 if job['state'] not in ACTIVE:
                     continue
-                await self.current(job)
+                current = await self.current(job)
+                # 人已标明阻塞，保留原话。上游退回也不得继续按旧任务说明交付。
+                if current.get('blocked_reason') or current.get('dependency_blocked'):
+                    reason = current.get('blocked_reason') or '前置任务已变更，请核对最新一轮验收'
+                    self.worker_control(job, reason=reason)
+                    await self.release_blocked(job)
+                    continue
+                age = self.now() - job['started_at']
+                timed_out = (age >= self.config.get('max_runtime_seconds', 14400) or
+                             (not job.get('thread_id') and not job.get('dispatch_pending') and age >= 900))
                 child = getattr(self, 'managed_processes', {}).get(job['run_id'])
                 live = bool(child and child.pid == job.get('cli_pid') and child.poll() is None
                             and job.get('thread_id') and job['state'] == 'running')
                 await self.step_signal(job, worker=live)
                 if datetime.fromisoformat(job['expires_at']).timestamp() - self.now() <= 300:
                     await self.write(job, 'renew_claim', {'task_id': job['task_id'], 'lease_id': job['lease_id'], 'lease_version': job['lease_version'], 'lease_seconds': 900})
-                await self.reconcile_worker(job)
+                try:
+                    # 扫描晚到时，仍优先验收已写好的本轮证据。无效证据不能阻止超时释放。
+                    await self.reconcile_worker(job)
+                except (RunnerError, ValueError, OSError) as error:
+                    if not timed_out or job.get('intent') or job['state']!='running':
+                        raise
+                    issues.append({'task_id':job['task_id'],'code':self.error_code(error)})
                 if job['state'] == 'ready_to_submit':
                     job['completion_seen'] = 'ready'
                     await self.submit_ready(job)
                     continue
                 if job['state'] not in ACTIVE:
+                    continue
+                if timed_out:
+                    await self.stop_job(job, '执行超过时限或会话派发结果不确定，需要人工检查后恢复')
                     continue
                 if job.get('execution_profile') in ('document-output-v1','report-output-v1') and job['state']=='running':
                     job['note'] = '会话已绑定，等待本轮处理说明或附件'
@@ -1277,10 +1319,6 @@ class Runner:
                     if job.get('observed_worktree') != observed:
                         job.update(observed_worktree=observed, last_activity_at=self.now())
                     job['note'] = f"开发会话已绑定；工作区当前{len(status.splitlines())}个改动路径，HEAD {head[:12]}；尚未收到通过校验的完成证据，不据此判断测试通过"
-                age = self.now() - job['started_at']
-                if job['state']!='ready_to_submit' and (age >= self.config.get('max_runtime_seconds', 14400) or (not job.get('thread_id') and not job.get('dispatch_pending') and age >= 900)):
-                    await self.stop_job(job, '执行超过时限或会话派发结果不确定，需要人工检查后恢复')
-                    continue
                 if self.now() - job['last_report_at'] >= 1800:
                     await self.report(job, job['progress'], f"周期回报：{job['note']}；最后会话活动时间戳 {job['last_activity_at']}。本回报不代表新增验证通过。", periodic=True)
                 if not job.get('dispatch_pending'):
@@ -1315,9 +1353,12 @@ class Runner:
         return result
 
     async def stop_job(self, job, reason):
-        await self.report(job, job['progress'], reason, blocked_reason=reason)
-        await self.write(job, 'release_claim', {'task_id': job['task_id'], 'lease_id': job['lease_id'], 'lease_version': job['lease_version']})
         self.worker_control(job, reason=reason)
+        await self.report(job, job['progress'], reason, blocked_reason=reason)
+        await self.release_blocked(job)
+
+    async def release_blocked(self, job):
+        await self.write(job, 'release_claim', {'task_id': job['task_id'], 'lease_id': job['lease_id'], 'lease_version': job['lease_version']})
 
     async def worker_check(self, task_id, run_id, directory, thread_id):
         if self.paused():

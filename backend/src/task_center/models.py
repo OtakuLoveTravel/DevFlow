@@ -117,6 +117,7 @@ class Task(Base):
     require_file = Column(Boolean, default=False); fields = Column(JSON, default=dict)
     created_by = fk("users"); created_at = Column(String, default=now); updated_at = Column(String, default=now)
     completed_at = Column(String, nullable=True)
+    recorded_by_self = Column(Boolean, nullable=False, default=False, server_default='0')
     accepted_at = Column(String, nullable=True); actual_release_at = Column(String, nullable=True); milestone_id = fk("milestones", True)
     actual_start_at=Column(String,nullable=True);actual_test_at=Column(String,nullable=True)
     customer_id=fk('customers',True);source_status=Column(Text,default='');source_batch_id=fk('import_batches',True);source_row=Column(Integer,nullable=True)
@@ -136,7 +137,8 @@ class TaskLink(Base):
     __tablename__ = "task_links"
     task_id = Column(String, ForeignKey("tasks.id"), primary_key=True)
     source_task_id = Column(String, ForeignKey("tasks.id"), nullable=False, index=True)
-    test_round = Column(String, nullable=True)
+    stage = Column(String, nullable=True)
+    source_round = Column(String, nullable=True)
 
 
 class TaskDependency(Base):

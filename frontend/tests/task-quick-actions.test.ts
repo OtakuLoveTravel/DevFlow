@@ -15,6 +15,127 @@ const writes=()=>vi.mocked(fetch).mock.calls.filter(([,o])=>o?.method&&o.method!
 const review={id:'review',status:'pending_review',version:3,assignee_id:'v',owner_ids:['u'],title:'待负责人验收',allowed_actions:['accept','reject','edit']}
 beforeEach(()=>{vi.restoreAllMocks();vi.stubGlobal('document',{hidden:false});vi.spyOn(globalThis,'fetch').mockImplementation(async path=>new Response(JSON.stringify(String(path)==='/api/v1/tasks/review'?review:[])))})
 afterEach(()=>vi.unstubAllGlobals())
+describe('个人队列与本人交付',()=>{
+ it('按能办、待验收、等待、可认领分开，阻塞不挡下一项，认领成功后能找到任务',async()=>{
+  const {state,app}=mount(TasksPanel,{mine:true,createKey:0})
+  await flush()
+  expect(String(vi.mocked(fetch).mock.calls[0]?.[0])).toContain('include_unassigned=true')
+  const own={id:'self',assignee_id:'u',title:'自己做',status:'todo',allowed_actions:['start','submit_own']}
+  const free={id:'free',status:'todo',assignee_id:null,version:2,allowed_actions:['claim','claim_start','submit_own']}
+  const rows=[review,own,free,{...own,id:'waiting',status:'pending_review',acceptor_id:'v'},
+   {...own,id:'dependency',dependency_blocked:true,due_date:'2000-01-01'},
+   {...own,id:'reserved',execution_reserved:true},{...own,id:'blocked',blocked_reason:'等客户'},
+    {...free,id:'blocked-public',dependency_blocked:true,allowed_actions:['claim']}]
+  state.rows=rows
+  expect(state.nextAvailable.id).toBe('self')
+  expect(state.filteredRows).toHaveLength(6)
+  for(const [key,ids] of Object.entries({ready:['self'],waiting:['waiting','dependency','reserved','blocked'],review:['review'],claimable:['free']})){
+   state.setQuickFilter(key)
+   expect(state.filteredRows.map((r:any)=>r.id).sort()).toEqual(ids.sort())
+  }
+  expect(state.primaryRowAction(free)).toBe('claim_start')
+  expect(state.moreRowActions(free)).toContain('claim')
+  expect(state.moreRowActions(free)).toContain('submit_own')
+  expect(state.primaryRowAction(rows[4])).toBe('')
+  const started={...own,id:'free',status:'in_progress',allowed_actions:['submit','submit_own']}
+  vi.mocked(fetch).mockImplementation(async(_path,o)=>Response.json(o?.method==='POST'?started:[started]))
+  await state.rowAction(free,'claim_start')
+  await flush()
+  expect(writes()).toHaveLength(1)
+  expect(writes()[0]?.[0]).toBe('/api/v1/tasks/free/claim-start')
+  expect(JSON.parse(writes()[0]?.[1]?.body as string)).toMatchObject({expected_version:2,request_id:expect.any(String)})
+  expect(state.filteredRows[0]?.id).toBe('free')
+  app.unmount()
+ })
+ it.each(['NOT_FOUND','VERSION_CONFLICT'])('其他人先认领后刷新可认领清单，不重发写请求 %s',async code=>{
+  const {state,app}=mount(TasksPanel,{mine:true,createKey:0})
+  await flush()
+  const row={id:'a',status:'todo',version:2,allowed_actions:['claim_start']}
+  const next={...row,id:'b'}
+  state.rows=[row,next]
+  state.setQuickFilter('claimable')
+  vi.mocked(fetch).mockImplementation(async (_path,o)=>o?.method==='POST'
+    ?Response.json({code,message:'已不可用'},{status:code==='NOT_FOUND'?404:409}):Response.json([next]))
+  await state.rowAction(row,'claim_start')
+  await flush()
+  expect(writes()).toHaveLength(1)
+  expect(state.filteredRows.map((t:any)=>t.id)).toEqual(['b'])
+  expect(ElMessage.warning).toHaveBeenCalledWith('任务状态或查看权限已变化，请从最新列表选择下一项')
+  app.unmount()
+ })
+ it('认领并送验时原任务已不可见，关闭过时详情并刷新，不重试也不显示新的领取人',async()=>{
+  const row={id:'review',assignee_id:null,status:'todo',version:2,allowed_actions:['claim_start','submit_own']}
+  const onChanged=vi.fn(),onClose=vi.fn()
+  vi.mocked(fetch).mockImplementation(async(path,o)=>o?.method==='POST'
+    ?Response.json({code:'NOT_FOUND',message:'已不可见'},{status:404}):Response.json(String(path)==='/api/v1/tasks/review'?row:[]))
+  const {state,app,store}=mount(TaskDetail,{id:'review',initialAction:'submit_own',onChanged,onClose})
+  await flush()
+  state.actionData.summary='我的交付成果'
+  state.actionData.test_evidence='已比对 20 项'
+  state.actionData.links_text='https://example.com/list'
+  state.actionData.file_ids=['sensitive-file']
+  await state.execute('submit_own',state.actionData)
+  expect(writes()).toHaveLength(1)
+  expect(onChanged).toHaveBeenCalledOnce()
+  expect(onClose).toHaveBeenCalledOnce()
+  expect(store.recoveredText).toEqual([{summary:'我的交付成果',test_evidence:'已比对 20 项',links_text:'https://example.com/list'}])
+  store.clearSession()
+  expect(store.recoveredText).toEqual([])
+  app.unmount()
+ })
+ it('同一会话重新打开提交窗口能继续填写，不把文件选择带到另一次交付',async()=>{
+  const row={id:'review',status:'in_progress',version:2,assignee_id:'u',allowed_actions:['submit_own','submit']}
+  vi.mocked(fetch).mockImplementation(async path=>Response.json(String(path)==='/api/v1/tasks/review'?row:[]))
+  const {state,app,store}=mount(TaskDetail,{id:'review',initialAction:'submit_own'})
+  await flush()
+  Object.assign(state.actionData,{summary:'核对结果',links_text:'https://example.com',file_ids:['f']})
+  state.closeAction()
+  expect(state.actionName).toBe('')
+  await state.beginAction('submit')
+  expect(state.actionData).toMatchObject({summary:'核对结果',links_text:'https://example.com',file_ids:[]})
+  expect(writes()).toHaveLength(0)
+  state.closeAction()
+  state.task.version++
+  await state.beginAction('submit')
+  expect(state.actionData.summary).toBe('')
+  expect(store.recoveredText?.[0]?.summary).toBe('核对结果')
+  app.unmount()
+ })
+ it('已有任务的我已做完只打开交付表单，提交后保留链接，不向 AI 授权',async()=>{
+  const own={...review,status:'todo',assignee_id:'u',acceptor_id:'v',allowed_actions:['start','submit_own']}
+  vi.mocked(fetch).mockImplementation(async path=>Response.json(String(path)==='/api/v1/tasks/review'?own:[]))
+  const {state,app,store}=mount(TaskDetail,{id:'review',initialAction:'submit_own'})
+  await flush()
+  expect(state.actionName).toBe('submit_own')
+  expect(state.submitLabel).toBe('提交验收')
+  store.users.push({id:'v',name:'张三'})
+  expect(state.submitLabel).toBe('提交给张三验收')
+  expect(writes()).toHaveLength(0)
+  state.actionData.summary='已处理'
+  state.actionData.links_text='https://example.org/result'
+  await state.execute('submit_own',state.actionData)
+  expect(state.receipt).toBe('已送验，等待张三验收')
+  expect(ElMessage.success).not.toHaveBeenCalled()
+  expect(writes()).toHaveLength(1)
+  expect(writes()[0]?.[0]).toBe('/api/v1/tasks/review/submit-own')
+  expect(JSON.parse(writes()[0]?.[1]?.body as string)).toMatchObject({summary:'已处理',
+   links:[{url:'https://example.org/result'}],expected_version:3,request_id:expect.any(String)})
+  app.unmount()
+ })
+ it('本人也是指定验收人时送验后明确提示仍需单独核对',async()=>{
+  const own={...review,status:'todo',assignee_id:'u',acceptor_id:'u',allowed_actions:['start','submit_own']}
+  vi.mocked(fetch).mockImplementation(async path=>Response.json(String(path)==='/api/v1/tasks/review'?own:[]))
+  const {state,app}=mount(TaskDetail,{id:'review',initialAction:'submit_own'})
+  await flush()
+  expect(state.submitLabel).toBe('提交验收')
+  state.actionData.summary='本人开发，完成验证'
+  await state.execute('submit_own',state.actionData)
+  expect(state.receipt).toBe('已提交，请核对结果后点「验收通过」')
+  expect(ElMessage.success).not.toHaveBeenCalled()
+  expect(writes()).toHaveLength(1)
+  app.unmount()
+ })
+})
 describe('任务快捷筛选与负责人验收',()=>{
  it('负责人待验收和共同执行分类不混淆，切换快速筛选在分页前生效',async()=>{const {state,app}=mount(TasksPanel,{mine:true,createKey:0});await flush();state.rows=[review,{id:'own',status:'todo',assignee_id:'u'},{id:'collab',status:'in_progress',assignee_id:'v',collaborator_ids:['u']},{id:'manager',status:'pending_review',assignee_id:'v',owner_ids:['other']}];state.page=3;state.setQuickFilter('review');await nextTick();expect(state.page).toBe(1);expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['review']);expect(state.isReviewTask(review)).toBe(true);expect(state.isCollaborating(review)).toBe(false);state.setQuickFilter('execution');expect(new Set(state.filteredRows.map((r:any)=>r.id))).toEqual(new Set(['own','collab']));expect(state.isCollaborating(state.rows[2])).toBe(true);app.unmount()})
  it('指定验收人和多负责人均可筛选，非待验收任务不能误归入',async()=>{const {state,app}=mount(TasksPanel,{mine:true,createKey:0});await flush();state.rows=[{...review,id:'a',owner_ids:['x','u']},{...review,id:'b',owner_ids:[],acceptor_id:'u'},{...review,id:'c',status:'accepted'}];state.setQuickFilter('review');expect(state.filteredRows.map((r:any)=>r.id)).toEqual(['a','b']);app.unmount()})
@@ -22,6 +143,42 @@ describe('任务快捷筛选与负责人验收',()=>{
  it('行内验收只打开合法验收弹窗，不写状态；无权限不开放',async()=>{const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.openTaskAction(review,'accept');expect(state.selected).toBe('review');expect(state.selectedAction).toBe('accept');expect(writes()).toHaveLength(0);state.close();state.openTaskAction({...review,id:'forbidden',allowed_actions:[]},'accept');expect(state.selected).toBe('');app.unmount()})
 })
 describe('行内进度与版本状态',()=>{
+ it.each([true,false])('100% 后可以用本次说明准备交付，更新后的权限须再核对 %s',async permitted=>{
+  const {state,app,store}=mount(TasksPanel,{mine:true,createKey:0})
+  await flush()
+  const row={id:'run',assignee_id:'u',status:'in_progress',version:7,progress:40,allowed_actions:['progress','submit_own']}
+  const saved={...row,progress:100,version:8,allowed_actions:permitted?row.allowed_actions:['progress']}
+  vi.mocked(fetch).mockImplementation(async(_,o)=>Response.json(o?.method==='POST'?saved:[saved]))
+  state.openProgress(row)
+  Object.assign(state.progressForm,{progress:100,note:'检查 12 张发票'})
+  expect(state.canContinueProgress).toBe(true)
+  await state.saveProgress(true)
+  expect(writes()).toHaveLength(1)
+  expect(writes()[0]![0]).toBe('/api/v1/tasks/run/progress')
+  if(permitted){
+   expect(state.selectedAction).toBe('submit_own')
+   expect(store.deliveryText(saved)?.summary).toBe('检查 12 张发票')
+  }else expect(state.selectedAction).not.toBe('submit_own')
+  app.unmount()
+ })
+ it('详情进度保存后只打开交付草稿，不自动送验',async()=>{
+  let current={id:'review',assignee_id:'u',status:'in_progress',version:7,progress:50,allowed_actions:['progress','submit_own']}
+  vi.mocked(fetch).mockImplementation(async(path,o)=>{
+   if(o?.method==='POST')current={...current,version:8,progress:100}
+   return Response.json(String(path).startsWith('/api/v1/tasks/review/deliveries')||String(path).startsWith('/api/v1/files')?[]:current)
+  })
+  const {state,app}=mount(TaskDetail,{id:'review',initialAction:'progress'})
+  await flush()
+  Object.assign(state.actionData,{progress:100,note:'清单比对已完成',blocked_reason:'还缺签字'})
+  expect(state.canContinueProgress).toBe(false)
+  state.actionData.blocked_reason=''
+  expect(state.canContinueProgress).toBe(true)
+  await state.execute('progress',state.actionData,true)
+  expect(writes()).toHaveLength(1)
+  expect(state.actionName).toBe('submit_own')
+  expect(state.actionData.summary).toBe('清单比对已完成')
+  app.unmount()
+ })
  it('成功使用捕获的版本，进度和说明通过专用操作提交',async()=>{const {state,app}=mount(TasksPanel,{createKey:0});await flush();const row={id:'run',status:'in_progress',version:7,progress:40,allowed_actions:['progress']};state.rows=[row];state.openProgress(row);state.progressForm.progress=60;state.progressForm.note='已完成接口适配';await state.saveProgress();const [path,options]=writes()[0]!;expect(path).toBe('/api/v1/tasks/run/progress');expect(JSON.parse(String(options!.body))).toMatchObject({expected_version:7,progress:60,note:'已完成接口适配'});expect(state.progressTask).toBeNull();expect(ElMessage.success).toHaveBeenCalled();app.unmount()})
  it('拒绝无权限及空任务，服务冲突保留输入且不伪改旧行',async()=>{const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.openProgress({id:'x',allowed_actions:[]});expect(state.progressTask).toBeNull();const row={id:'run',version:2,progress:20,allowed_actions:['progress']};state.rows=[row];state.openProgress(row);state.progressForm.progress=50;state.progressForm.note='还需验证';vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({code:'VERSION_CONFLICT',message:'任务已更新'}),{status:409}));await state.saveProgress();expect(state.progressTask.id).toBe('run');expect(state.progressForm.progress).toBe(50);expect(row.progress).toBe(20);expect(ElMessage.success).not.toHaveBeenCalled();expect(ElMessage.error).toHaveBeenCalled();app.unmount()})
  it('进度重复提交只有一个请求；取消和晚返回不污染另一行',async()=>{const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.openProgress({id:'a',version:2,progress:20,allowed_actions:['progress']});let finish!:(r:Response)=>void;vi.mocked(fetch).mockImplementationOnce(async()=>new Promise(resolve=>finish=resolve));const old=state.saveProgress();await state.saveProgress();expect(writes()).toHaveLength(1);state.closeProgress();state.openProgress({id:'b',version:3,progress:30,allowed_actions:['progress']});finish(new Response('{}'));await old;expect(state.progressTask.id).toBe('b');expect(state.progressForm.progress).toBe(30);app.unmount()})
@@ -38,6 +195,24 @@ describe('任务中心我的范围和历史记录',()=>{
 })
 
 describe('任务表单保持精简和保存保护',()=>{
+ it('无客户项目优先自己做，团队草稿保留原入口，已保存的草稿或只读账号不能换成本人办理',async()=>{
+  const {state,app,store}=mount(TasksPanel,{mine:true,createKey:0})
+  store.projects=[{id:'p',name:'内部',team_ids:['team']}]
+  await flush()
+  state.openNewDraft()
+  expect(state.entryMode).toBe('todo')
+  expect(state.canSelectEntry).toBe(true)
+  await state.cancelDraft()
+  store.customers=[{id:'c',name:'客户'}]
+  state.openNewDraft()
+  expect(state.entryMode).toBe('team')
+  state.savedDraft={id:'saved'}
+  expect(state.canSelectEntry).toBe(false)
+  state.savedDraft=null
+  store.user={role:'viewer',id:'v'}
+  expect(state.canSelectEntry).toBe(false)
+  app.unmount()
+ })
  it('正式任务表单保存期间禁用输入，不再增加额外日期字段',async()=>{
   const {readFileSync}=await import('node:fs');const {resolve}=await import('node:path')
   const content=readFileSync(resolve(__dirname,'../src/components/TaskContentForm.vue'),'utf8')

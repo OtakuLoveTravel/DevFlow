@@ -202,11 +202,15 @@ def _pending_for_device(db, actor, credential, device):
         RunRequest.expires_at > now(), RunRequest.expected_version == Task.version)))
     if not pending or not device.enabled or device.paused:
         return bool(pending)
-    # 等待同目录或本执行器的在途开发任务时不消耗派单窗口。只在本人设备心跳时续期，
+    # 等待前置验收、同目录或本执行器的在途开发任务时不消耗派单窗口。只在本人设备心跳时续期，
     # 每五分钟至多写一次。离线、已过期、变更版本、预检失败的请求不能借此恢复。
     cutoff = timestamp(REQUEST_SECONDS - 5*60)
     waiting = {r.task_id:r for r in pending if not r.reason and r.expires_at < cutoff}
-    for ident in busy_code_tasks(db, actor.id, list(waiting), serial_credential_id=credential.id):
+    if not waiting:
+        return True
+    from task_center.workbench import _blocked_dependencies
+    busy = busy_code_tasks(db, actor.id, list(waiting), serial_credential_id=credential.id)
+    for ident in busy | _blocked_dependencies(db, list(waiting)):
         try:
             task = authorized_task(db, actor, credential, ident)
             check_subscription_task(credential, task)

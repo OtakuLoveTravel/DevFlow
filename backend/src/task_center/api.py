@@ -11,7 +11,7 @@ from task_center.core.errors import AppError
 from task_center.models import *
 from task_center.services import TYPES,TaskService,serialize,check_date,invalidate_task_leases
 from task_center.files import save_upload,public_file
-from task_center import identity, organization, leave
+from task_center import identity, organization, leave, personal_work
 
 router=APIRouter(prefix='/api/v1')
 
@@ -247,18 +247,9 @@ def teams(actor=Depends(get_principal),db=Depends(get_db)):
 
 @router.post('/teams')
 def create_team(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    if actor.role!='admin':raise AppError('FORBIDDEN','仅组织管理员可创建团队',403)
-    organization.begin_write(db, actor)
-    if not data.get('name'):raise AppError('VALIDATION_ERROR','团队名称不能为空')
-    manager_id=data.get('manager_id',actor.id)
-    manager=db.get(User,manager_id) if isinstance(manager_id,str) else None
-    if not manager or manager.role not in ('admin','manager'):raise AppError('VALIDATION_ERROR','请选择有效主管')
-    if data.get('default_mail_account_id') not in (None,''):
-        raise AppError('MAIL_ROUTE_FORBIDDEN','请先创建团队并授权邮箱，再选择团队发件人')
-    t=Team(name=data['name'],manager_id=manager_id)
-    db.add(t);db.flush()
-    db.add(TeamMember(team_id=t.id,user_id=manager_id,role='manager'))
-    db.commit();return serialize(t)
+    team=organization.new_team(db,actor,data)
+    db.commit()
+    return serialize(team)
 
 def team_manage(db,actor,ident):
     return organization.managed_target(db, actor, Team, ident)
@@ -296,26 +287,13 @@ def projects(actor=Depends(get_principal),db=Depends(get_db)):
 
 @router.post('/projects')
 def create_project(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
-    from task_center.workspace import require_management_access, validate_git_url
-    organization.begin_write(db, actor)
-    require_management_access(db,actor)
-    if not data.get('name'):raise AppError('VALIDATION_ERROR','项目名称不能为空')
-    status=data.get('status','active')
-    if status not in ('active','paused'):raise AppError('VALIDATION_ERROR','项目状态无效')
-    team_ids=data.get('team_ids',[])
-    if (not isinstance(team_ids,list) or any(not isinstance(tid,str) or not tid for tid in team_ids)
-            or len(set(team_ids))!=len(team_ids)):
-        raise AppError('VALIDATION_ERROR','关联团队无效或重复')
-    for tid in team_ids:team_manage(db,actor,tid)
-    git_url=validate_git_url(data.get('git_url',''))
-    p=Project(name=data['name'],description=data.get('description',''),git_url=git_url,status=status)
-    db.add(p);db.flush()
-    db.add(ProjectMember(project_id=p.id,user_id=actor.id,role='manager'))
-    for tid in team_ids:db.add(ProjectTeam(project_id=p.id,team_id=tid))
-    organization.set_project_managers(db,actor,p,data.get('manager_ids',[actor.id]))
-    if 'mail_account_id' in data:
-        organization.set_sender(db,actor,p,data['mail_account_id'])
-    db.commit();return project_public(db,p)
+    project=organization.new_project(db,actor,data)
+    db.commit()
+    return project_public(db,project)
+
+@router.post('/projects/first')
+def create_first_project(data:organization.FirstProject,actor=Depends(get_principal),db=Depends(get_db)):
+    return project_public(db,organization.first_project(db,actor,data))
 
 @router.get('/projects/{ident}/progress')
 def project_progress(ident:str,actor=Depends(get_principal),db=Depends(get_db),customer_id:str|None=None):
@@ -448,12 +426,26 @@ def create_milestone(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
 @router.get('/tasks')
 def tasks(request:Request,actor=Depends(get_principal),db=Depends(get_db)):
     filters=dict(request.query_params)
-    if 'mine' in filters:filters['mine']=filters['mine'] in ('1','true','yes')
-    return TaskService(db,actor).list_tasks(filters)
+    personal_plan=filters.pop('personal_plan','') in ('1','true','yes')
+    for flag in ('mine','include_unassigned'):
+        if flag in filters:filters[flag]=filters[flag] in ('1','true','yes')
+    rows = TaskService(db,actor).list_tasks(filters)
+    if personal_plan:
+        from task_center.today_plan import mark_personal_holds
+        mark_personal_holds(db, actor, rows)
+    return rows
 
 @router.post('/tasks')
 def create_task(data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     return TaskService(db,actor).create_task(data)
+
+@router.post('/tasks/add-todo')
+def add_todo(data: personal_work.AddTodo, actor=Depends(get_principal), db=Depends(get_db)) -> dict:
+    return personal_work.add_todo(db,actor,data)
+
+@router.post('/tasks/record-completed')
+def record_completed(data: personal_work.RecordCompleted, actor=Depends(get_principal), db=Depends(get_db)) -> dict:
+    return personal_work.record_completed(db,actor,data)
 
 @router.get('/tasks/recycled-drafts')
 def recycled_drafts(request:Request,actor=Depends(get_principal),db=Depends(get_db)):
@@ -471,7 +463,7 @@ def batch_publish_tasks(data:dict,actor=Depends(get_principal),db=Depends(get_db
 @router.get('/tasks/{ident}')
 def task_detail(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
     service = TaskService(db, actor)
-    task = service.get_task(ident)
+    task = service.get_task(ident,include_prerequisites=True)
     task['related_tasks'] = service.related_tasks(ident)
     return task
 
@@ -489,10 +481,28 @@ def plans(ident:str,actor=Depends(get_principal),db=Depends(get_db)):
 def deliveries(ident:str,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).list_deliveries(ident)
 
 @router.post('/tasks/{ident}/dispatch-test')
-def dispatch_test(ident: str, data: dict, actor=Depends(get_principal), db=Depends(get_db)):
+def dispatch_test(ident: str, data: dict, actor=Depends(get_principal), db=Depends(get_db)) -> dict:
     from task_center.task_testing import dispatch
     return dispatch(db, actor, ident, data)
 
+@router.post('/tasks/{ident}/dispatch-development')
+def dispatch_development(ident: str, data: dict, actor=Depends(get_principal), db=Depends(get_db)) -> dict:
+    from task_center.task_testing import dispatch
+    return dispatch(db, actor, ident, data, 'development')
+
+@router.post('/tasks/{ident}/dispatch-operations')
+def dispatch_operations(ident: str, data: dict, actor=Depends(get_principal), db=Depends(get_db)) -> dict:
+    from task_center.task_testing import dispatch
+    return dispatch(db, actor, ident, data, 'operations')
+
+
+@router.post('/tasks/{ident}/claim-start')
+def claim_start(ident: str, data: personal_work.ClaimStart, actor=Depends(get_principal), db=Depends(get_db)) -> dict:
+    return personal_work.handle_own(db,actor,ident,data)
+
+@router.post('/tasks/{ident}/submit-own')
+def submit_own(ident: str, data: personal_work.SubmitOwn, actor=Depends(get_principal), db=Depends(get_db)) -> dict:
+    return personal_work.handle_own(db,actor,ident,data)
 
 @router.post('/tasks/{ident}/{action}')
 def task_action(ident:str,action:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).action(ident,action,data)
