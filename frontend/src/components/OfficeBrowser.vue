@@ -2,7 +2,7 @@
 import {computed,ref,watch} from 'vue'
 import {tr} from '../execution05'
 import {t} from '../i18n'
-import type {OfficeSnapshot,OfficeDesk} from '../office'
+import {liveDesks,officeNames,type OfficeSnapshot,type OfficeDesk} from '../office'
 import {agentName,listLabel,matches,officeTime,relatedTasks,taskMatches,taskMembers,workIndex,workStatus,type OfficeList,type WorkIndex} from '../officeWork'
 import OfficeResults from './OfficeResults.vue'
 import OfficeFlow from './OfficeFlow.vue'
@@ -23,7 +23,8 @@ const filters=computed(()=>{
 const people=computed(()=>props.desks.filter(d=>matches(query.value,[d.name,...d.profile?.teams.map(team=>team.name)??[]]))
  .map(d=>({desk:d,work:workIndex([d])})))
 const records=computed(()=>{
- const names=new Map(props.snapshot.desks.map(d=>[d.id,d.name]))
+ const names=officeNames(props.snapshot)
+ const seated=new Set(liveDesks(props.snapshot).map(d=>d.id))
  const projects=new Map(props.projects.map(p=>[p.id,p.name]))
  const participants=new Map<string,Set<string>>()
  for(const d of props.desks)for(const id of workIndex([d]).open){
@@ -38,7 +39,7 @@ const records=computed(()=>{
   if(node.status==='pending_review'||node.needs_review||key==='closed'){
    if(node.acceptor_id)ids.add(node.acceptor_id)
   }
-  const people=[...ids].filter(id=>names.has(id)).map(id=>({id,name:names.get(id)!}))
+  const people=[...ids].filter(id=>names.has(id)).map(id=>({id,name:names.get(id)!,seated:seated.has(id)}))
   const searchNames=[...ids,...related.value.get(node.id)??[]].flatMap(id=>names.get(id)??[])
   const previousOwner=node.last_claim&&node.last_claim.actor_id!==node.assignee_id?
     names.get(node.last_claim.actor_id)??tr('成员未知','Unknown member'):undefined
@@ -83,7 +84,7 @@ watch(selected,n=>{if(!n)detail.value=''})
       <div class="line">
        <div class="members">
         <span v-if="n.needs_claim">{{t('公共收件位')}}</span>
-        <button v-for="m in members" :key="m.id" class="link" @click="$emit('select',m.id)">
+        <button v-for="m in members" :key="m.id" class="link" :disabled="!m.seated" @click="$emit('select',m.id)">
          {{m.id===n.assignee_id?t('执行人'):m.id===n.acceptor_id?t('验收人'):tr('参与人','Participant')}} {{m.name}}
         </button>
         <span v-if="n.last_claim">{{[tr('最近领取','Last pickup'),previousOwner,agentName(n.last_claim.agent)].filter(Boolean).join(' · ')}}</span>

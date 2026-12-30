@@ -7,7 +7,7 @@ import {leaveLabel,overlapsLeave} from '../leave'
 import {calendarDay} from '../workCalendar'
 import {statusLabel} from '../domain'
 import {useWorkspace} from '../stores/workspace'
-import {type OfficeDesk,focusRunningSession,historicalDesks,newHandoffs,type OfficeSnapshot,type OfficeHandoff} from '../office'
+import {type OfficeDesk,focusRunningSession,historicalDesks,liveDesks,newHandoffs,officeNames,type OfficeSnapshot,type OfficeHandoff} from '../office'
 import OfficeDecisions from './OfficeDecisions.vue'
 import {downstreamLabels} from '../officeNext'
 import OfficeDirectory from './OfficeDirectory.vue'
@@ -35,7 +35,8 @@ const drawer=ref(false),tab=ref('工作队列')
 const browser=ref<OfficeList|''>(''),flowTask=ref('')
 const projects=computed(()=>store.projectOptions.map(p=>({id:p.id,name:p.name})))
 const filtered=computed(()=>!!(project.value||department.value||role.value||filter.value||mode.value!=='all'))
-const cast=computed(()=>castFor(snapshot.value?.desks??[]))
+const roster=computed(()=>snapshot.value?liveDesks(snapshot.value):[])
+const cast=computed(()=>castFor(roster.value))
 const focused=ref(''),lastSync=ref('')
 const requested=computed(()=>{
  const route=router?.currentRoute?.value
@@ -107,7 +108,7 @@ const event=computed(()=>timeline.value[point.value<0?timeline.value.length-1:po
 const seating=computed(()=>{
  const data=snapshot.value
  if(!data)return []
- if(point.value<0)return data.desks
+ if(point.value<0)return roster.value
  // 回放仅用当前有权查看的团队关系确定位置，不把当前队列、假期或会话带入历史。
  const profiles=new Map(data.desks.map(d=>[d.id,d.profile]))
  return historicalDesks(data,replayId.value).map(d=>({...d,profile:profiles.get(d.id)}))
@@ -123,12 +124,11 @@ const all=computed(()=>seating.value.map(d=>{
  // 直达并行任务只切换本地显示焦点，不调整排队顺序。
  return {...d,current:active,parallel:[d.current,...d.parallel??[]].filter(item=>item.id!==active.id)}
 }))
-const roster=computed(()=>all.value.filter(d=>d.profile?.active!==false||d.current||d.queue.length||d.waiting.length))
 const departments=computed(()=>teamList(roster.value))
 function clearFilters(){
  department.value='';role.value='';filter.value='';mode.value='all'
 }
-const desks=computed(()=>((focused.value||point.value>=0)&&!screen.value?all.value:roster.value).filter(d=>{
+const desks=computed(()=>all.value.filter(d=>{
  if(!inDepartment(d,department.value))return false
  if(role.value==='lead'){
   if(!d.profile?.teams.some(team=>team.role==='manager'&&(!department.value||department.value===team.id)))return false
@@ -174,7 +174,7 @@ const chosen=computed(()=>{
  if(drawer.value)return match
  return match??desks.value.find(d=>d.id===mine.value?.id)??desks.value[0]
 })
-const names=computed(()=>new Map<string,string>([['@inbox',t('公共收件位')],...all.value.map(d=>[d.id,d.name] as const)]))
+const names=computed(()=>officeNames(snapshot.value).set('@inbox',t('公共收件位')))
 const recent=computed(()=>snapshot.value?.handoffs.slice().reverse()??[])
 const related=computed(()=>drawer.value&&!focused.value&&snapshot.value&&chosen.value?memberTasks(snapshot.value,chosen.value):[])
 const agents=computed(()=>chosen.value?agentGroups(chosen.value,related.value):[])

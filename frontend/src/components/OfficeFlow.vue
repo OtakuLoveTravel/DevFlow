@@ -2,7 +2,7 @@
 import {computed,ref,watch} from 'vue'
 import {tr,stepName} from '../execution05'
 import {t} from '../i18n'
-import type {OfficeNode, OfficeSnapshot} from '../office'
+import {officeNames,type OfficeNode,type OfficeSnapshot} from '../office'
 import {agentName,inFlow,matches,officeActions,officeTime,signalLabels,taskTrail,workStatus,type FlowEntry} from '../officeWork'
 import OfficeResults from './OfficeResults.vue'
 
@@ -10,7 +10,7 @@ const props=defineProps<{snapshot:OfficeSnapshot;nodes:OfficeNode[];initial?:str
 const emit=defineEmits<{open:[id:string,delivery?:string];select:[id:string]}>()
 const task=ref(props.initial??''),query=ref('')
 const transfersOnly=ref(false),memberOnly=ref(false)
-const names=computed(()=>new Map(props.snapshot.desks.map(d=>[d.id,d.name])).set('@inbox',t('公共收件位')))
+const names=computed(()=>officeNames(props.snapshot).set('@inbox',t('公共收件位')))
 const selected=computed(()=>props.single?props.nodes[0]:props.nodes.find(n=>n.id===task.value))
 watch(task,id=>emit('select',id))
 watch(()=>props.nodes,()=>{if(task.value&&!selected.value)task.value=''})

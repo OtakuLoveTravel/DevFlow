@@ -64,6 +64,23 @@ def test_office_mcp_read_requires_scope_project_and_type(mcp_db):
     assert exc.value.status == 403
 
 
+def test_plugin_office_keeps_task_history_separate_from_disabled_desks(mcp_db):
+    from task_center.models import User
+    task = published_task(mcp_db)
+    with mcp_db['factory']() as db:
+        token = issue_credential(db, mcp_db['admin'], dict(
+            name='office', user_id='admin', project_ids=['p1'],
+            scopes=['tasks:manage', 'tasks:read']))['token']
+        db.get(User, 'alice').active = False
+        db.commit()
+    for params in ({}, {'task_id': task['id']}):
+        result = dispatch(token, 'get_team_flow', dict(project_id='p1', **params))['data']
+        assert 'alice' not in {desk['id'] for desk in result['desks']}
+        assert all('profile' not in desk for desk in result['desks'])
+        assert result['history_people'] == [{'id': 'alice', 'name': '成员甲'}]
+        assert [node['id'] for node in result['nodes']] == [task['id']]
+
+
 def test_mcp_scope_bound_flow_cursor_and_node(mcp_db):
     task = published_task(mcp_db)
     def issue():

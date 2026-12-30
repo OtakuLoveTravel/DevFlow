@@ -73,7 +73,21 @@ export interface OfficeSnapshot {
  unassigned?:Pick<OfficeTask,'id'|'number'|'title'|'blocked'>[]
  as_of:string
  desks:OfficeDesk[]
+ history_people?:Pick<OfficeDesk,'id'|'name'>[]
  handoffs:OfficeHandoff[]
+}
+
+// 旧快照可能把仅参与过交接、没有当前通讯录资料的人也列在 desks 中。
+export function liveDesks(snapshot:OfficeSnapshot){
+ return snapshot.desks.filter(d=>d.profile?.active===true)
+}
+
+// 任务署名可包含已离职成员，仅在历史回放时为他们还原工位。
+export function officeNames(snapshot:OfficeSnapshot|null){
+ const names=new Map<string,string>()
+ for(const person of snapshot?.desks??[])names.set(person.id,person.name)
+ for(const person of snapshot?.history_people??[])names.set(person.id,person.name)
+ return names
 }
 
 // A new connection is a baseline. Never animate an initial or recovered history.
@@ -93,7 +107,7 @@ interface OfficeState {
  dependency_blocked?:boolean;needs_claim?:boolean;paused_review?:boolean;created_at?:string;due_date?:string|null
 }
 export function historicalDesks(snapshot:OfficeSnapshot,eventId:string):OfficeDesk[]{
- const desks:OfficeDesk[]=snapshot.desks.map(({id,name})=>({
+ const desks:OfficeDesk[]=Array.from(officeNames(snapshot),([id,name])=>({
   id,name,current:null,complete:false,parallel:[],waiting:[],queue:[]
  }))
  const byId=new Map(desks.map(d=>[d.id,d]))

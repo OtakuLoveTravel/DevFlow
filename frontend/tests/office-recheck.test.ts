@@ -9,7 +9,7 @@ import {downstreamLabels} from '../src/officeNext'
 import type {OfficeNode} from '../src/office'
 
 const at='2026-12-16T06:00:00Z'
-const worker={id:'u',name:'小林',complete:true,current:null,queue:[],waiting:[]}
+const worker={id:'u',name:'小林',complete:true,current:null,queue:[],waiting:[],profile:{role:'member',active:true,teams:[]}}
 const manager={...worker,id:'m',name:'主管'}
 const node={id:'t',number:'TC-1',title:'修复列表',status:'accepted',updated_at:at,assignee_id:'u',acceptor_id:'m',sessions:[],next_actions:[],steps:[{id:'e',at,actor_id:'m',action:'accept'}],deliveries:[{from_id:'u',id:'v1',version:1,at},{from_id:'u',id:'v2',version:2,at}]}
 const base={viewer_id:'m',as_of:at,desks:[worker,manager],nodes:[node],handoffs:[],edges:[],decisions:[]}

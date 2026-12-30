@@ -10,7 +10,7 @@ import * as work from '../src/officeWork'
 
 const at='2026-12-24T06:00:00Z',next='2026-12-24T06:01:00Z'
 const first={key:'1a2b3c',client:'codex'},second={key:'a2b3c4',client:'codex'}
-const desk:OfficeDesk={id:'u',name:'小林',complete:true,current:null,waiting:[],queue:[]}
+const desk:OfficeDesk={id:'u',name:'小林',complete:true,current:null,waiting:[],queue:[],profile:{role:'member',active:true,teams:[]}}
 const other={...desk,id:'m',name:'周宁'}
 const signal:OfficeSession={session_alias:'session-1',attempt_id:'first',current:false,client:'codex',step_id:'audit',
  actor_id:'u',agent:first,state:'succeeded',summary:'核对样表',occurred_at:at,received_at:at}
@@ -76,6 +76,16 @@ it('成员的多 Agent 视图显示已完成任务和去重后的会话，任务
   expect(await trail()).not.toMatch(/提交验收|流转|查看任务|认领|成功|会话上报/)
  }finally{locale.value='zh-CN'}
 })
+it('离职成员只在任务和交接记录中保留署名，不能从历史署名进入实时工位',async()=>{
+ const data={...snapshot,viewer_id:other.id,desks:[other],history_people:[{id:desk.id,name:desk.name}]}
+ const render=(initial:'people'|'closed')=>renderToString(h(OfficeBrowser,{
+  snapshot:data,desks:data.desks,initial,work:work.workIndex(data.desks),projects:[]
+ }))
+ expect(await render('people')).not.toContain(desk.name)
+ expect(await render('closed')).toMatch(/<button[^>]*disabled[^>]*>\s*执行人 小林/)
+ expect(await renderToString(h(OfficeFlow,{snapshot:data,nodes:data.nodes}))).toContain(desk.name)
+})
+
 it('从阻塞进入弹窗只列出该组任务，显示可检索入口与负责人',async()=>{
  const blocked={...task,status:'in_progress',blocked:true}
  const waiting={...blocked,priority:'normal',role:'execute' as const}

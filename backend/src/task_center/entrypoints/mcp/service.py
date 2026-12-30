@@ -931,8 +931,11 @@ def _execute(db, credential, actor, name, a, *, confirmed_interactive=False, rel
             from task_center.team_flow import get_node_activity
             return get_node_activity(db, human, a['project_id'], a['run_id'], a['node_id'],
                                      task_types=credential.task_types or None)
-        return build_team_flow(db, human, a['project_id'], task_id=a.get('task_id'), cursor_owner=credential.id,
-                               task_types=credential.task_types or None)
+        from task_center.office_roster import attach_roster
+        snapshot = build_team_flow(db, human, a['project_id'], task_id=a.get('task_id'), cursor_owner=credential.id,
+                                   task_types=credential.task_types or None)
+        attach_roster(db, human, snapshot, a['project_id'], existing_only=True)
+        return snapshot
     if name == 'get_task_confirmation':
         from task_center.workbench import plugin_confirmation
         return plugin_confirmation(db,credential,actor,a['intent_id'])

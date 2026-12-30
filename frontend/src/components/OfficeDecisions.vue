@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,ref,watch} from 'vue'
 import {locale} from '../i18n'
-import {decisionQueue,unknownSignal,type OfficeSnapshot,type OfficeNode} from '../office'
+import {decisionQueue,officeNames,unknownSignal,type OfficeSnapshot,type OfficeNode} from '../office'
 import {tr,taskPage} from '../execution05'
 const props=defineProps<{snapshot:OfficeSnapshot}>()
 const emit=defineEmits<{task:[id:string],execution:[id:string]}>()
@@ -9,7 +9,7 @@ const page=ref(1),unassigned=ref(false)
 const all=computed(()=>decisionQueue(props.snapshot))
 const waiting=computed(()=>all.value.filter(item=>item.node.needs_claim))
 const visible=computed(()=>taskPage(unassigned.value?waiting.value:all.value,page.value,5))
-const names=computed(()=>new Map(props.snapshot.desks.map(d=>[d.id,d.name])))
+const names=computed(()=>officeNames(props.snapshot))
 watch(unassigned,()=>{page.value=1})
 watch(()=>waiting.value.length,n=>{if(!n)unassigned.value=false})
 function reason(n:OfficeNode){

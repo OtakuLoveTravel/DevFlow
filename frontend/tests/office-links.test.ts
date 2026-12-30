@@ -8,7 +8,7 @@ import OfficeDirectory from '../src/components/OfficeDirectory.vue'
 import DeskActivity from '../src/components/DeskActivity.vue'
 
 const at='2026-12-16T06:00:00Z'
-const worker={id:'u',name:'小林',complete:true,current:null,queue:[],waiting:[]}
+const worker={id:'u',name:'小林',complete:true,current:null,queue:[],waiting:[],profile:{role:'member',active:true,teams:[]}}
 const manager={...worker,id:'m',name:'主管'}
 const node={id:'t',number:'TC-1',title:'修复列表',status:'accepted',updated_at:at,assignee_id:'u',acceptor_id:'m',sessions:[],next_actions:[],steps:[{id:'e',at,actor_id:'m',action:'accept'}],deliveries:[{from_id:'u',id:'v1',version:1,at},{from_id:'u',id:'v2',version:2,at}]}
 const base={viewer_id:'m',as_of:at,desks:[worker,manager],nodes:[node],handoffs:[],edges:[],decisions:[]}
@@ -34,6 +34,29 @@ async function office(payload:any=base,route='/office?task=t'){
  return {app,state,router}
 }
 afterEach(()=>vi.unstubAllGlobals())
+it('离职和停用成员不占实时工位，任务直达、回放和返回时仍有历史署名',async()=>{
+ const disabled={...worker,id:'former',name:'已停用',profile:{active:false,teams:[]},queue:[node]}
+ const historical={...worker,id:'old',name:'原同事',profile:undefined}
+ const event={id:'handoff',from_id:'u',to_id:'m',recorded:true,task_id:'t',step_id:'e',at,number:'TC-1'}
+ const payload={...base,desks:[manager,disabled,historical],history_people:[{id:worker.id,name:worker.name}],handoffs:[event]}
+ const {state,app}=await office(payload)
+ try{
+  expect(state.focused).toBe('t')
+  expect(state.desks.map((d:any)=>d.id)).toEqual(['m'])
+  expect(state.names.get('u')).toBe('小林')
+  state.drawer=false
+  state.filter='小林'
+  expect(state.desks).toHaveLength(0)
+  state.startReplay()
+  expect(state.desks.map((d:any)=>d.id)).toContain('u')
+  expect(state.handover).toEqual(event)
+  state.replayId=''
+  expect(state.desks.map((d:any)=>d.id)).toEqual(['m'])
+  state.screen=true
+  expect(state.desks.map((d:any)=>d.id)).toEqual(['m'])
+ }finally{app.unmount()}
+})
+
 it('从已验收任务打开原执行人工位和该任务步骤，不生成假动画，撤权后关闭',async()=>{
  const {state,app}=await office()
  expect(state.events).toEqual([]);expect(state.tools).toBe(false);expect(state.point).toBe(-1)

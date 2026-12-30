@@ -22,31 +22,44 @@ def office_position(responsibilities):
     return titles.get(lines[0].strip().lower()) if len(lines) == 1 else None
 
 
-def attach_roster(db, actor, desks, project_id):
-    teams = {team.id: team for team in allowed_teams(db, actor)}
-    accounts = select(User.id, User.name, User.role, User.active, User.responsibilities, User.gender)
+def attach_roster(db, actor, snapshot: dict, project_id: str | None, *, existing_only: bool = False) -> None:
+    """任务直达和项目插件只筛选原有工位，不补充其他成员或账号资料。"""
+    # 协作流包含历史交接双方，不能直接用作实时花名册。
+    by_id = {desk['id']: desk for desk in snapshot['desks']}
+    accounts = select(User.id, User.name, User.role, User.responsibilities, User.gender).where(User.active.is_(True))
     if not reads_organization(actor):
         visible = [user.id for user in allowed_users(db, actor)]
         accounts = accounts.where(User.id.in_(visible))
     if project_id:
         accounts = accounts.where(User.id.in_(select(ProjectMember.user_id).where(
             ProjectMember.project_id == project_id)))
-    by_id = {desk['id']: desk for desk in desks}
+    if existing_only:
+        accounts = accounts.where(User.id.in_(by_id))
+    desks = []
     profiles = {}
-    for uid, name, role, active, responsibilities, gender in db.execute(accounts):
-        desk = by_id.get(uid)
+    for uid, name, role, responsibilities, gender in db.execute(accounts.order_by(User.name, User.id)):
+        desk = by_id.pop(uid, None)
         if desk is None:
-            if not active:
-                continue
             desk = dict(id=uid, name=name, complete=False, current=None, parallel=[], queue=[], waiting=[])
-            desks.append(desk)
-        # 停用登录不会撤销任务，保留原工位供核查和回放。
-        profiles[uid] = desk['profile'] = dict(role=role, active=active, teams=[])
+        desks.append(desk)
+        if existing_only:
+            continue
+        profiles[uid] = desk['profile'] = dict(role=role, active=True, teams=[])
         if gender:
             profiles[uid]['gender'] = gender
         position = office_position(responsibilities)
         if position:
             profiles[uid]['position'] = position
+    snapshot['desks'] = desks
+    # 只保留可见任务中的原有署名，不带出账号资料或没有参与任务的停用成员。
+    participants = {uid for h in snapshot['handoffs'] for uid in (h['from_id'], h['to_id'])}
+    snapshot['history_people'] = [
+        dict(id=uid, name=d['name']) for uid, d in by_id.items()
+        if uid in participants or d['current'] or d['queue'] or d['waiting']
+    ]
+    if existing_only:
+        return
+    teams = {team.id: team for team in allowed_teams(db, actor)}
     memberships = {key: {} for key in teams}
     for team_id, uid, role in db.execute(select(
             TeamMember.team_id, TeamMember.user_id, TeamMember.role
@@ -58,4 +71,3 @@ def attach_roster(db, actor, desks, project_id):
             roles[team.manager_id] = 'manager'
         for uid, role in roles.items():
             profiles[uid]['teams'].append(dict(id=team.id, name=team.name, role=role))
-    desks.sort(key=lambda item: (item['name'], item['id']))

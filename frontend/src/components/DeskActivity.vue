@@ -3,11 +3,11 @@ import {computed,ref,watch} from 'vue'
 import {locale,t} from '../i18n'
 import {statusLabel} from '../domain'
 import {stepName} from '../execution05'
-import type {OfficeDesk,OfficeSnapshot,OfficeSession,OfficeNode} from '../office'
+import {officeNames,type OfficeDesk,type OfficeSnapshot,type OfficeSession,type OfficeNode} from '../office'
 import {clientName,memberTasks,officeActions,signalLabels,agentName} from '../officeWork'
 const props=defineProps<{snapshot:OfficeSnapshot,desk:OfficeDesk,initial?:string,tab?:string,linked?:boolean}>()
 defineEmits<{open:[id:string,delivery?:string];select:[id:string]}>()
-const names=computed(()=>new Map(props.snapshot.desks.map(d=>[d.id,d.name])))
+const names=computed(()=>officeNames(props.snapshot))
 const tasks=computed(()=>{
  if(props.linked)return props.snapshot.nodes.filter(n=>n.id===props.initial)
  return memberTasks(props.snapshot,props.desk)

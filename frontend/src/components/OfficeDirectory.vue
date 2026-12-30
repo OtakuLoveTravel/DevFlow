@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,ref} from 'vue'
-import type {OfficeSnapshot,OfficeDesk} from '../office'
+import {officeNames,type OfficeSnapshot,type OfficeDesk} from '../office'
 import {locale} from '../i18n'
 import {statusLabel} from '../domain'
 const props=defineProps<{snapshot:OfficeSnapshot,desks:OfficeDesk[],projects:{id:string,name:string}[],lanes:boolean,positions?:boolean}>()
@@ -49,7 +49,7 @@ const groupedProjects=computed(()=>{
  }
  return [...groups].map(([id,nodes])=>({id,name:projects.get(id)??(en.value?'Project':'项目'),nodes}))
 })
-const names=computed(()=>new Map(props.snapshot.desks.map(d=>[d.id,d.name])))
+const names=computed(()=>officeNames(props.snapshot))
 const date=(stamp:string)=>new Date(stamp).toLocaleString(locale.value,{timeZone:'Asia/Shanghai'})
 </script>
 <template>
@@ -81,7 +81,7 @@ const date=(stamp:string)=>new Date(stamp).toLocaleString(locale.value,{timeZone
     </div>
    </section>
   </template>
-  <p v-else-if="!snapshot.desks.length">{{en?'No visible desks':'暂无可见工位'}}</p>
+  <p v-else-if="!desks.length">{{en?'No visible desks':'暂无可见工位'}}</p>
   <table v-else>
    <thead><tr><th v-for="label in en?['Member','Active','Queue','Review','Blocked','Lost signal','Sent today','Updated (Beijing)']:['成员','在做','排队','待确认','阻塞','信号未知','今日已交付','最近更新时间（北京）']" :key="label">{{label}}</th></tr></thead>
    <tbody v-for="r in rows" :key="r.d.id">
