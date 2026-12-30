@@ -309,6 +309,7 @@
   "账号、密码和路径直接供当前授权人员查看、复制；修改后保存即可，清除密码需勾选清除。": "Authorized users can view and copy accounts, passwords and paths. Save changes after editing. Select Clear to remove a password.",
   "运维说明": "Operations",
   "最近保存": "Last saved",
+  "最近部署": "Last deployed",
   "· 最近部署": "· Last deployed",
   "保存实施信息": "Save deployment",
   "原始部署说明（只读）": "Original instructions (read-only)",

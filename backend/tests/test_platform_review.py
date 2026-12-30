@@ -131,6 +131,27 @@ def test_deployments_use_real_project_roles_and_protect_credentials(accounts,mcp
     assert cleared.status_code==200 and not get(member,'deployments.get',ids=ids)['has_server_password']
 
 
+def test_project_member_reads_customer_summary_without_privileged_component_access(accounts, mcp_db):
+    from test_platform_actions import get
+    from test_plugin_workspace_sections import provision, read
+
+    admin, member = accounts
+    customer = post(admin, 'customers.create', 'customer', {'name': '客户甲'})
+    post(admin, 'customers.link', 'link', {'customer_id': customer['id']}, ids={'project_id': 'p1'})
+    filters = {'project_id': 'p1', 'customer_id': customer['id']}
+    record = post(admin, 'deployments.create', 'deploy', dict(
+        filters, name='应用服务', server_ip='192.0.2.8', server_username='private-account', notes='private-notes'))
+    ids = {'ident': record['id']}
+    summary = get(member, 'deployments.get', ids=ids)
+    assert summary['can_edit'] is False and 'private-' not in str(summary)
+    assert get(member, 'deployments.list', query=filters) == [summary]
+    assert get(member, 'deployments.components', ids={'project_customer_id': record['project_customer_id']}) == [summary]
+    blocked(post, member, 'deployments.update', 'edit', {'expected_version': 1, 'status': 'deployed'}, ids=ids)
+    preview = read(provision(mcp_db), 'deployments')['items']
+    assert [item['title'] for item in preview] == ['应用服务']
+    assert '192.0.2.8' not in str(preview) and 'private-' not in str(preview)
+
+
 def test_only_explicitly_requested_deployment_passwords_can_be_cleared(accounts):
     admin,_=accounts
     client=session('admin')

@@ -1,8 +1,9 @@
-"""实施信息维护；不连接服务器，不执行命令。负责人可查看完整档案，只读成员只能查阅业务摘要。"""
+"""实施信息维护。负责人维护完整档案，项目成员只读关联客户的业务摘要。"""
 import json
 import ipaddress
 import os
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 from cryptography.fernet import Fernet,InvalidToken
 from fastapi import APIRouter,Depends
@@ -15,6 +16,7 @@ from task_center.deployment_models import Deployment
 from task_center.services import TaskService,serialize
 
 router=APIRouter(prefix='/api/v1')
+DeploymentAccess = Literal['manager', 'owner', 'summary']
 STATUSES={'not_deployed','deploying','deployed','update_pending','failed','disabled'}
 ENVIRONMENTS={'development','test','staging','production','custom'}
 TEXT_FIELDS={'name','environment','status','server_ip','server_username','database_address','database_username','database_schema','deploy_directory','backup_instructions','startup_instructions','restart_instructions','update_instructions','build_instructions','notes'}
@@ -39,8 +41,16 @@ def decrypt(value):
 
 class DeploymentService:
     def __init__(self,db,actor):self.db,self.actor=db,actor
+
+    def _project_role(self, project_id: str) -> str | None:
+        if self.actor.role == 'viewer' or self.actor.agent_id:
+            return None
+        return self.db.scalar(select(ProjectMember.role).where(
+            ProjectMember.project_id == project_id, ProjectMember.user_id == self.actor.id))
+
     def manager(self,project_id):
-        return self.actor.role!='viewer' and not self.actor.agent_id and bool(self.db.scalar(select(ProjectMember.id).where(ProjectMember.project_id==project_id,ProjectMember.user_id==self.actor.id,ProjectMember.role=='manager')))
+        return self._project_role(project_id) == 'manager'
+
     def binding(self,data,project_id,row=None):
         explicit=data.get('project_customer_id')
         customer=data.get('customer_id',row.customer_id if row else None)
@@ -51,33 +61,58 @@ class DeploymentService:
             link=self.db.scalar(select(ProjectCustomer).where(ProjectCustomer.project_id==project_id,ProjectCustomer.customer_id==customer)) if customer else None
         if not link:raise AppError('VALIDATION_ERROR','实施信息必须绑定有效客户项目')
         return link
-    def visible(self,row):
-        if self.actor.agent_id or not TaskService(self.db,self.actor).project_access(row.project_id):return False
-        if self.actor.role=='viewer' or self.manager(row.project_id):return True
-        link=self.db.get(ProjectCustomer,row.project_customer_id) if row.project_customer_id else None
-        return bool(link and link.project_id==row.project_id and link.customer_id==row.customer_id and self.actor.id in (row.implementation_owner_ids or []) and self.db.scalar(select(ProjectMember.id).where(ProjectMember.project_id==row.project_id,ProjectMember.user_id==self.actor.id)))
-    def load(self,ident):
-        row=self.db.get(Deployment,ident)
-        if not row or not self.visible(row):raise AppError('NOT_FOUND','实施信息不存在或无权访问',404)
-        return row
-    def view(self,row):
-        data=serialize(row)
-        for name in ('server_secret','database_secret','source_secret','customer_key'):data.pop(name,None)
-        data.update(has_server_password=bool(row.server_secret),has_database_password=bool(row.database_secret),has_source_document=bool(row.source_secret and row.source_reference),can_edit=True,can_manage_deployers=self.manager(row.project_id),project_name=self.db.get(Project,row.project_id).name,customer_name=self.db.get(Customer,row.customer_id).name if row.customer_id else '')
+
+    def _access(self, row: Deployment) -> DeploymentAccess | None:
+        if self.actor.agent_id or not TaskService(self.db, self.actor).project_access(row.project_id):
+            return None
+        if self.actor.role == 'viewer':
+            return 'summary'
+        role = self._project_role(row.project_id)
+        if role == 'manager':
+            return 'manager'
+        # 组织管理权限不能代替项目成员关系，失效的客户关联也不授予读取权。
+        if not role or not row.project_customer_id:
+            return None
+        link = self.db.get(ProjectCustomer, row.project_customer_id)
+        if not link or link.project_id != row.project_id or link.customer_id != row.customer_id:
+            return None
+        return 'owner' if self.actor.id in (row.implementation_owner_ids or []) else 'summary'
+
+    def visible(self, row: Deployment) -> bool:
+        return self._access(row) is not None
+
+    def _load(self, ident: str) -> tuple[Deployment, DeploymentAccess]:
+        row = self.db.get(Deployment, ident)
+        access = self._access(row) if row else None
+        if access is None:
+            raise AppError('NOT_FOUND', '实施信息不存在或无权访问', 404)
+        return row, access
+
+    def _view(self, row: Deployment, access: DeploymentAccess) -> dict:
+        if access == 'summary':
+            # 运维说明和导入命令也可能含凭据。只收集业务摘要，不序列化原文或密文。
+            columns = ('id', 'project_id', 'customer_id', 'project_customer_id', 'name', 'environment',
+                       'status', 'implementation_owner_ids', 'deployer_ids', 'server_ip', 'deploy_directory',
+                       'created_at', 'updated_at', 'last_deployed_at')
+            data = {key: getattr(row, key) for key in columns}
+        else:
+            data = serialize(row)
+            for name in ('server_secret', 'database_secret', 'source_secret', 'customer_key'):
+                data.pop(name, None)
+            data.update(has_server_password=bool(row.server_secret), has_database_password=bool(row.database_secret),
+                        has_source_document=bool(row.source_secret and row.source_reference))
+        data.update(can_edit=access != 'summary', can_manage_deployers=access == 'manager',
+                    project_name=self.db.get(Project, row.project_id).name,
+                    customer_name=self.db.get(Customer, row.customer_id).name if row.customer_id else '')
         data['deployer_names']=[u.name for u in (self.db.get(User,i) for i in (row.deployer_ids or [])) if u]
         data['implementation_owner_names']=[u.name for u in (self.db.get(User,i) for i in (row.implementation_owner_ids or [])) if u]
-        if self.actor.role == 'viewer':
-            # 档案正文、来源说明及导入命令也可能含凭据，只公开摘要字段。
-            columns = ('id', 'project_id', 'customer_id', 'project_customer_id', 'project_name', 'customer_name',
-                       'name', 'environment', 'status', 'implementation_owner_ids', 'implementation_owner_names',
-                       'deployer_ids', 'deployer_names', 'server_ip', 'deploy_directory',
-                       'created_at', 'updated_at', 'last_deployed_at')
-            return dict({key: data[key] for key in columns}, can_edit=False, can_manage_deployers=False)
         return data
+
     def detail(self,ident):
         """授权人员打开单条实施档案时直接显示可读凭据，不向列表扩散。"""
-        row=self.load(ident);data=self.view(row)
-        if self.actor.role == 'viewer' or self.actor.delegated_by:return data
+        row, access = self._load(ident)
+        data = self._view(row, access)
+        if access == 'summary' or self.actor.delegated_by:return data
         data['server_password']=decrypt(row.server_secret)
         data['database_password']=decrypt(row.database_secret)
         source=self.source_data(row)
@@ -119,7 +154,10 @@ class DeploymentService:
         q=select(Deployment).order_by(Deployment.updated_at.desc(),Deployment.id)
         for name in ('project_customer_id','project_id','customer_id','status'):
             if (filters or {}).get(name):q=q.where(getattr(Deployment,name)==filters[name])
-        return [self.view(row) for row in self.db.scalars(q) if self.visible(row)]
+        if self.actor.role != 'viewer':
+            q = q.where(Deployment.project_id.in_(select(ProjectMember.project_id).where(
+                ProjectMember.user_id == self.actor.id)))
+        return [self._view(row, access) for row in self.db.scalars(q) if (access := self._access(row))]
     def validate(self,data,project_id,row=None):
         permitted=TEXT_FIELDS|{'project_customer_id','project_id','customer_id','deployer_ids','implementation_owner_ids','server_password','database_password','expected_version'}
         if set(data)-permitted:raise AppError('VALIDATION_ERROR','实施信息含不允许字段')
@@ -162,11 +200,12 @@ class DeploymentService:
         values=self.protected_text_changes(data);values.update(self.secret_changes(data))
         row=Deployment(id=uid(),project_customer_id=link.id,project_id=project_id,customer_id=customer,customer_key=customer or '',deployer_ids=ids,implementation_owner_ids=owners,created_by=self.actor.id,updated_by=self.actor.id,**values)
         if data.get('status')=='deployed':row.last_deployed_at=now()
-        self.db.add(row);self.db.flush();self.audit(row,'create',data.keys());self.db.commit();return self.view(row)
+        self.db.add(row);self.db.flush();self.audit(row,'create',data.keys());self.db.commit();return self._view(row,'manager')
     def patch(self,ident,data):
-        if self.actor.role=='viewer':raise AppError('FORBIDDEN','只读成员无权修改实施档案',403)
-        TaskService(self.db,self.actor).write_lock();row=self.load(ident)
-        if not self.manager(row.project_id) and set(data)&{'project_customer_id','project_id','customer_id','deployer_ids','implementation_owner_ids'}:raise AppError('FORBIDDEN','仅项目负责人可调整客户项目关联与实施人员',403)
+        TaskService(self.db,self.actor).write_lock()
+        row, access = self._load(ident)
+        if access == 'summary':raise AppError('FORBIDDEN','只读成员无权修改实施档案',403)
+        if access != 'manager' and set(data)&{'project_customer_id','project_id','customer_id','deployer_ids','implementation_owner_ids'}:raise AppError('FORBIDDEN','仅项目负责人可调整客户项目关联与实施人员',403)
         if data.get('project_id',row.project_id)!=row.project_id:raise AppError('VALIDATION_ERROR','实施信息不能跨项目移动')
         link=self.binding(data,row.project_id,row)
         customer,ids,owners=self.validate(data,row.project_id,row)
@@ -176,10 +215,10 @@ class DeploymentService:
         if data.get('status')=='deployed' and row.status!='deployed':values['last_deployed_at']=now()
         changed=self.db.execute(update(Deployment).where(Deployment.id==ident,Deployment.version==version).values(**values).execution_options(synchronize_session=False))
         if changed.rowcount!=1:self.db.rollback();raise AppError('VERSION_CONFLICT','实施信息已更新，请刷新后重试',409)
-        self.db.refresh(row);self.audit(row,'update',data.keys());self.db.commit();return self.view(row)
+        self.db.refresh(row);self.audit(row,'update',data.keys());self.db.commit();return self._view(row,access)
     def reveal(self,ident,kind):
-        if self.actor.role=='viewer':raise AppError('FORBIDDEN','只读成员无权读取凭据',403)
-        row=self.load(ident)
+        row, access = self._load(ident)
+        if access == 'summary':raise AppError('FORBIDDEN','只读成员无权读取凭据',403)
         if kind not in ('server','database','source'):raise AppError('VALIDATION_ERROR','凭据类型无效')
         value=decrypt(getattr(row,kind+'_secret'));self.audit(row,'reveal',[kind]);self.db.commit()
         if kind=='source':

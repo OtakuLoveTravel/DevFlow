@@ -198,6 +198,8 @@
 
 入口 `/deployments`、`/settings`
 
+例如询问「查看我参与的甲项目给乙客户部署的组件和状态」。按本人账号查询时，`deployments.list` 可同时筛选 `project_id` 和 `customer_id`。`deployments.get` 和 `deployments.components` 使用[同一套项目和客户权限](project-workflow.md#按项目和客户查看实施档案)。项目成员可读摘要，参与项目不授予修改、查看密码或原件的权限。只授权项目工作区的插件仍通过 `get_workspace_section` 查看实施状态。客户端无法展示卡片时，可从网页「实施管理」筛选项目和客户。
+
 | 前端操作 | 插件 action | 调用 | 接口 |
 | --- | --- | --- | --- |
 | 实施管理列表 | `deployments.list` | 查询 | `GET /api/v1/deployments` |

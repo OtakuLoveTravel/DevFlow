@@ -23,9 +23,18 @@ def test_deployment_credentials_private_encrypted_and_explicit_reveal(api_ctx,mo
     from task_center.deployment_models import Deployment
     with factory() as db:
         stored=db.get(Deployment,row['id']);assert stored.server_secret and stored.server_secret!='server-secret-value'
-    login('bob');assert c.get('/api/v1/deployments').json()==[]
-    assert c.get('/api/v1/deployments/'+row['id']).status_code==404
-    assert c.post('/api/v1/deployments/'+row['id']+'/reveal',json={'kind':'server'}).status_code==404
+    login('bob')
+    path='/api/v1/deployments/'+row['id']
+    summary=c.get(path).json()
+    assert c.get('/api/v1/deployments').json()==[summary]
+    assert summary['id']==row['id'] and not summary['can_edit'] and not summary['can_manage_deployers']
+    assert summary['server_ip']=='192.0.2.10' and summary['deploy_directory']=='/opt/app'
+    assert not set(summary) & {'server_password','database_password','server_username','database_username',
+                               'database_address','backup_instructions','source_reference','source_secret'}
+    for kind in ('server','database','source'):
+        assert c.post(path+'/reveal',json={'kind':kind}).status_code==403
+    assert c.patch(path,json={'expected_version':row['version'],'notes':'不得修改'}).status_code==403
+    assert c.post('/api/v1/deployments',json=payload(name='不得创建')).status_code==403
     login('alice');assert c.get('/api/v1/deployments/'+row['id']).status_code==200
     r=c.post('/api/v1/deployments/'+row['id']+'/reveal',json={'kind':'database'});assert r.json()['password']=='database-secret-value'
     r=c.patch('/api/v1/deployments/'+row['id'],json={'expected_version':row['version'],'status':'deployed'});assert r.status_code==200
@@ -40,11 +49,11 @@ def test_deployment_optimistic_changes_and_deployer_cannot_expand_access(api_ctx
     assert c.post(path+'/reveal',json={'kind':'server'}).json()['password']=='server-secret-value'
     assert c.patch(path,json={'expected_version':r.json()['version'],'server_password':None}).json()['has_server_password'] is False
 
-def test_global_admin_without_project_manager_relationship_cannot_view_deployment(api_ctx,monkeypatch):
+def test_global_admin_needs_project_membership_to_read_deployment(api_ctx,monkeypatch):
     monkeypatch.setenv('TASK_CENTER_MAIL_MASTER_KEY',Fernet.generate_key().decode())
     c,login,factory,_=api_ctx;grant_implementation(factory);login('admin');row=create(c)
     with factory() as db:
-        db.scalar(select(ProjectMember).where(ProjectMember.user_id=='admin',ProjectMember.project_id=='project')).role='member';db.commit()
+        db.delete(db.scalar(select(ProjectMember).where(ProjectMember.user_id=='admin',ProjectMember.project_id=='project')));db.commit()
     assert c.get('/api/v1/deployments').json()==[]
     assert c.get('/api/v1/deployments/'+row['id']).status_code==404
 
@@ -83,10 +92,14 @@ def test_source_reveal_does_not_expose_whole_file_to_one_project_staff(api_ctx,m
 def reset_payload():
     payload.implementation=False
 
-def test_only_deployer_is_not_customer_implementation_owner(api_ctx,monkeypatch):
+def test_deployer_can_read_summary_but_cannot_edit_or_reveal(api_ctx,monkeypatch):
     monkeypatch.setenv('TASK_CENTER_MAIL_MASTER_KEY',Fernet.generate_key().decode())
     c,login,factory,_=api_ctx;grant_implementation(factory);login('admin');r=c.post('/api/v1/deployments',json=payload(implementation_owner_ids=[]));assert r.status_code==200;row=r.json()
-    login('alice');assert c.get('/api/v1/deployments/'+row['id']).status_code==404
+    login('alice')
+    path='/api/v1/deployments/'+row['id']
+    assert c.get(path).json()['can_edit'] is False
+    assert c.patch(path,json={'expected_version':row['version'],'status':'deployed'}).status_code==403
+    assert c.post(path+'/reveal',json={'kind':'server'}).status_code==403
 
 def test_implementation_requires_valid_project_customer_binding(api_ctx,monkeypatch):
     monkeypatch.setenv('TASK_CENTER_MAIL_MASTER_KEY',Fernet.generate_key().decode())
@@ -104,7 +117,45 @@ def test_project_customer_implementation_routes_share_same_record_and_permission
     assert result.status_code==200,result.text
     row=result.json();assert row['project_customer_id']==link_id and row['customer_id']=='impl-customer'
     assert [r['id'] for r in c.get(f'/api/v1/project-customers/{link_id}/implementations').json()]==[row['id']]
-    login('bob');assert c.get(f'/api/v1/project-customers/{link_id}/implementations').json()==[]
+    login('bob')
+    assert c.get(f'/api/v1/project-customers/{link_id}/implementations').json()==[
+        c.get('/api/v1/deployments/'+row['id']).json()]
+
+
+def test_member_deployments_intersect_customer_project_and_live_membership(api_ctx,monkeypatch):
+    from task_center.models import Customer,ProjectCustomer
+    monkeypatch.setenv('TASK_CENTER_MAIL_MASTER_KEY',Fernet.generate_key().decode())
+    c,login,factory,_=api_ctx
+    grant_implementation(factory)
+    with factory() as db:
+        db.add(Customer(id='second',name='另一客户'))
+        db.flush()
+        db.add_all([ProjectCustomer(project_id='project',customer_id='second'),
+                    ProjectCustomer(project_id='secret',customer_id='impl-customer'),
+                    ProjectMember(project_id='secret',user_id='admin',role='manager')])
+        db.commit()
+    login('admin')
+    first=create(c)
+    other=c.post('/api/v1/deployments',json=payload(customer_id='second',name='另一客户环境')).json()
+    hidden=c.post('/api/v1/deployments',json=payload(project_id='secret',name='同一客户的其他项目',
+                                                   implementation_owner_ids=[],deployer_ids=[])).json()
+    login('bob')
+    def ids(**filters):
+        return {r['id'] for r in c.get('/api/v1/deployments',params=filters).json()}
+    assert ids()=={first['id'],other['id']}
+    assert ids(customer_id='impl-customer')=={first['id']}
+    assert ids(project_id='project',customer_id='second')=={other['id']}
+    assert not ids(project_customer_id=first['project_customer_id'],customer_id='second')
+    assert not ids(project_id='secret')
+    assert c.get(f"/api/v1/project-customers/{hidden['project_customer_id']}/implementations").json()==[]
+    assert c.get('/api/v1/deployments/'+hidden['id']).status_code==404
+    with factory() as db:
+        db.delete(db.scalar(select(ProjectMember).filter_by(project_id='project',user_id='bob')))
+        db.commit()
+    assert not ids()
+    path='/api/v1/deployments/'+first['id']
+    assert c.get(path).status_code==404
+    assert c.post(path+'/reveal',json={'kind':'server'}).status_code==404
 
 def test_implementation_owner_cannot_rebind_and_stale_binding_revokes_access(api_ctx,monkeypatch):
     monkeypatch.setenv('TASK_CENTER_MAIL_MASTER_KEY',Fernet.generate_key().decode())

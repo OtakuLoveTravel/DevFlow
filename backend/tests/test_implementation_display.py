@@ -24,10 +24,13 @@ def test_authorized_detail_displays_passwords_without_separate_reveal(api_ctx,mo
     data=result.json();assert data['server_password']=='server-secret-display' and data['database_password']=='database-secret-display'
     assert data['deploy_directory']=='/opt/app'
     assert 'server_password' not in c.get('/api/v1/deployments').json()[0]
-    login('bob');assert c.get('/api/v1/deployments/'+row['id']).status_code==404
+    login('bob')
+    summary=c.get('/api/v1/deployments/'+row['id']).json()
+    assert summary['can_edit'] is False and 'server_password' not in summary and 'database_password' not in summary
     with factory() as db:
         db.scalar(select(ProjectMember).where(ProjectMember.project_id=='project',ProjectMember.user_id=='admin')).role='member';db.commit()
-    login('admin');assert c.get('/api/v1/deployments/'+row['id']).status_code==404
+    login('admin')
+    assert c.get('/api/v1/deployments/'+row['id']).json()==summary
     with factory() as db:
         events=list(db.scalars(select(AuditEvent).where(AuditEvent.action=='deployment.detail')))
         assert events and 'server-secret-display' not in str([e.details for e in events])
@@ -57,7 +60,7 @@ def test_sensitive_manual_update_stays_encrypted_and_survives_next_detail(api_ct
         assert 'restart using server-secret-display' in decrypt(stored.source_secret)
 
 
-def test_agent_and_revoked_owner_cannot_read_detail(api_ctx,monkeypatch):
+def test_agent_denied_and_revoked_owner_falls_back_to_member_summary(api_ctx,monkeypatch):
     import pytest
     from task_center.deployments import DeploymentService
     from task_center.core.security import Principal
@@ -66,8 +69,17 @@ def test_agent_and_revoked_owner_cannot_read_detail(api_ctx,monkeypatch):
     with factory() as db:
         with pytest.raises(AppError) as denied:DeploymentService(db,Principal(id='admin',name='管理员',role='admin',agent_id='agent')).detail(row['id'])
         assert denied.value.code=='NOT_FOUND'
-        db.get(Deployment,row['id']).implementation_owner_ids=[];db.commit()
-    login('alice');assert c.get('/api/v1/deployments/'+row['id']).status_code==404
+        stored=db.get(Deployment,row['id'])
+        stored.implementation_owner_ids=[]
+        stored.server_secret=stored.source_secret='cannot-decrypt'
+        stored.notes='private'
+        db.commit()
+    login('alice')
+    path='/api/v1/deployments/'+row['id']
+    summary=c.get(path).json()
+    assert summary['can_edit'] is False and 'server_password' not in summary and 'notes' not in summary
+    assert c.post(path+'/reveal',json={'kind':'server'}).status_code==403
+    assert c.patch(path,json={'expected_version':row['version'],'name':'修改'}).status_code==403
 
 
 def test_explicit_placeholder_edit_never_restores_old_import_value(api_ctx,monkeypatch):
