@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {t} from '../i18n'
+import {locale,t} from '../i18n'
 import {computed,onBeforeUnmount,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {CopyDocument} from '@element-plus/icons-vue'
@@ -13,7 +13,7 @@ const store=useWorkspace()
 const admin=computed(()=>store.user?.role==='admin')
 const verifying=ref(false),error=ref('')
 const counts={get users(){return t('成员')},get projects(){return t('项目')},get tasks(){return t('任务')},get report_snapshots(){return t('报告快照')},get files(){return t('附件')},get import_sources(){return t('导入原件')}}
-type Trial={verified:boolean;backup_id:string}&Record<keyof typeof counts,number>
+type Trial={verified:boolean;backup_id:string;business_scope?:'team'}&Record<keyof typeof counts,number>
 const result=ref<Trial|null>(null)
 const commandField=ref<HTMLTextAreaElement>()
 const command=computed(()=> '.venv/bin/python scripts/restore.py ./data/backups/'+props.backupId+' ../devflow-restored-'+props.backupId)
@@ -82,6 +82,7 @@ async function copyCommand(){
     <p v-else-if="error" class="failure" role="alert">{{ t('试恢复未通过。') }}{{error}}</p>
     <div v-else-if="result" class="trial-result">
      <strong>{{ t('校验并试恢复通过') }}</strong>
+     <p v-if="result.business_scope==='team'">{{locale==='en-US'?'The full backup was verified. Counts below cover team data only.':'已核验完整备份，下方仅显示团队数据数量。'}}</p>
      <dl>
       <div v-for="(label,key) in counts" :key="key"><dt>{{label}}</dt><dd>{{result[key]}}</dd></div>
      </dl>

@@ -53,8 +53,13 @@ async function load(){
 const counts=computed(()=>taskStatusSummary(businessTasks.value)),trend=computed(()=>weeklyTaskTrend(businessTasks.value,asOf.value)),currentWeek=computed(()=>trend.value.at(-1)!),previousWeek=computed(()=>trend.value.at(-2)!),maxTrend=computed(()=>Math.max(1,...trend.value.flatMap(w=>[w.created,w.completed])))
 const activeTasks=computed(()=>businessTasks.value.filter(t=>['todo','in_progress','pending_review'].includes(t.status)))
 const pending=computed(()=>activeTasks.value.filter(t=>t.status==='pending_review')),overdue=computed(()=>activeTasks.value.filter(t=>isOverdue(t,businessDate(asOf.value.toISOString())))),blocked=computed(()=>activeTasks.value.filter(t=>t.blocked_reason))
-const dueSoon=computed(()=>{const d=new Date(asOf.value);d.setDate(d.getDate()+3);const end=businessDate(d.toISOString()),start=businessDate(asOf.value.toISOString());return activeTasks.value.filter(t=>t.due_date&&t.due_date>=start&&t.due_date<=end)})
-const attention=computed(()=>{const ids=new Set([...pending.value,...overdue.value,...blocked.value,...dueSoon.value].map(t=>t.id));return activeTasks.value.filter(t=>ids.has(t.id)).sort((a,b)=>Number(isOverdue(b))-Number(isOverdue(a))||Number(!!b.blocked_reason)-Number(!!a.blocked_reason)||(a.due_date||'9999').localeCompare(b.due_date||'9999'))})
+const dueSoon=computed(()=>{
+ const start=businessDate(asOf.value.toISOString()),d=new Date(start+'T00:00:00Z')
+ d.setUTCDate(d.getUTCDate()+3)
+ const end=d.toISOString().slice(0,10)
+ return activeTasks.value.filter(t=>{const due=businessDate(t.due_date);return due&&due>=start&&due<=end})
+})
+const attention=computed(()=>{const ids=new Set([...pending.value,...overdue.value,...blocked.value,...dueSoon.value].map(t=>t.id));return activeTasks.value.filter(t=>ids.has(t.id)).sort((a,b)=>Number(isOverdue(b))-Number(isOverdue(a))||Number(!!b.blocked_reason)-Number(!!a.blocked_reason)||(businessDate(a.due_date)||'9999-12-31').localeCompare(businessDate(b.due_date)||'9999-12-31'))})
 const aiLoading=ref(false),aiResult=ref<Row|null>(null),aiError=ref('')
 let analysisGeneration=0,analysisController:AbortController|undefined
 function cancelAnalysis(){analysisGeneration++;analysisController?.abort();analysisController=undefined;aiLoading.value=false}

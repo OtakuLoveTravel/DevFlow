@@ -29,7 +29,7 @@ function acceptance(task:Row){
   return [t('验收通过'),reviewer,fmtDate(review.created_at)].filter(Boolean).join(' · ')
 }
 const filters=computed(():Record<string,string>=>props.view==='review'?
-  {review:t('待验收'),completed:t('已验收')}:{all:t('全部'),...taskStatus.value})
+  {review:t('待验收'),coordination:t('待协调'),completed:t('已验收')}:{all:t('全部'),...taskStatus.value})
 const groups=computed(()=>Object.entries(filters.value).map(([key,label])=>({
   key:key==='all'?'':key,label,count:page.value?.counts[key]||0
 })))

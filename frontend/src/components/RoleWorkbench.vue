@@ -300,7 +300,7 @@ function drill(title:string,rows:Row[],note=tr('当前视角和所选范围内�
        <progress :aria-label="tr('任务进度')" :value="t.progress??0" max="100"/>{{t.progress??0}}%
       </span>
       <StatusBadge v-else :status="t.status"/>
-      <small :class="{late:isOverdue(t,day),today:t.due_date===day}" :title="t.due_date||tr('未设期限')">{{deadlineLabel(t,day)}}</small>
+      <small :class="{late:isOverdue(t,day),today:businessDate(t.due_date)===day}" :title="t.due_date||tr('未设期限')">{{deadlineLabel(t,day)}}</small>
      </div>
      <RouterLink v-if="management&&t.blocked_reason&&!rowStep(t).action" class="text-link next-step" :to="'/office?task='+encodeURIComponent(t.id)">{{tr('查看进度')}}</RouterLink>
      <div v-else class="item-steps">

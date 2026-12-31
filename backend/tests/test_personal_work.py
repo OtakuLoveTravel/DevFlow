@@ -421,6 +421,7 @@ def test_edit_of_a_draft_with_a_hidden_prerequisite_does_not_drop_the_relation(a
 
 def test_hidden_prerequisite_still_controls_eligibility_in_all_views(api_ctx):
     from task_center.core.security import principal_for_user
+    from task_center.inbox import get_notifications
     from task_center.team_flow import build_team_flow
     client,login,factory,_=api_ctx
     login('admin')
@@ -436,6 +437,9 @@ def test_hidden_prerequisite_still_controls_eligibility_in_all_views(api_ctx):
             me=principal_for_user(db.get(User,'alice'))
             graph=build_team_flow(db,me,task_id=child['id'])
             assert parent['id'] not in str(graph)
+            messages = get_notifications(db, me)['items']
+            assert parent['id'] not in str(messages) and parent['title'] not in str(messages)
+            assert any(m['task_id'] == child['id'] and m['kind'] == 'blocked' for m in messages) is blocked
             node,=graph['nodes']
             assert node['blocked'] is blocked
         plan=client.get('/api/v1/today/plan').json()

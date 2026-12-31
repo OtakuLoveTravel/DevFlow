@@ -8,10 +8,12 @@ from sqlalchemy import select,or_,func
 from task_center.core.database import get_db,DATA_DIR
 from task_center.core.security import session_cookie,get_principal,principal_for_user,hash_password,verify_password,require_manager,reads_organization
 from task_center.core.errors import AppError
+from task_center.opc.visibility import team_scope_version
+from task_center.opc.service import entry_flags
 from task_center.models import *
 from task_center.services import TYPES,TaskService,serialize,check_date,invalidate_task_leases
 from task_center.files import save_upload,public_file
-from task_center import identity, organization, leave, personal_work
+from task_center import identity, organization, leave, personal_work, dependency_replacement, review_rounds
 
 router=APIRouter(prefix='/api/v1')
 
@@ -61,7 +63,8 @@ def me(request:Request,actor=Depends(get_principal),db=Depends(get_db)):
         return {**user_public(user, include_gender=True), 'locale':user.locale}
     token=request.cookies.get(session_cookie(),'');session=db.scalar(select(WebSession).where(WebSession.token_hash==hashlib.sha256(token.encode()).hexdigest()))
     user = db.get(User, actor.id)
-    return {**user_public(user, include_gender=True), 'locale': user.locale, 'csrf_token': session.csrf}
+    return {**user_public(user, include_gender=True), **entry_flags(db, actor),
+            'locale': user.locale, 'csrf_token': session.csrf}
 
 
 @router.post('/auth/gender')
@@ -160,6 +163,8 @@ def bootstrap(actor=Depends(get_principal),db=Depends(get_db)):
     people = allowed_users(db, actor, ids)
     account = next(person for person in people if person.id == actor.id)
     user = {**user_public(account, include_gender=True), 'locale': account.locale}
+    user['team_scope_version'] = team_scope_version(actor, projects, teams)
+    user.update(entry_flags(db, actor))
     user['managed_project_ids'] = [p['id'] for p in projects
                                    if actor.role == 'admin' or (actor.role != 'viewer' and actor.id in p['manager_ids'])]
     user['managed_team_ids'] = [t['id'] for t in teams if actor.role == 'admin' or (actor.role != 'viewer' and any(
@@ -219,7 +224,16 @@ def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_d
     if data.get('active') is False:
         # 停用只关闭登录。保留项目/团队关系、执行分工、邮件设置与可用性。
         db.query(WebSession).filter(WebSession.user_id==ident).delete(synchronize_session=False)
+    watched = review_rounds.for_member(db,ident) if data.get('role',user.role) != user.role else set()
+    if 'role' in data and 'viewer' in (data['role'], user.role):
+        # 旧库中降权遗留的派单也不能在恢复角色时复活。
+        from task_center.devices import cancel_viewer_requests
+        cancel_viewer_requests(db, actor, ident)
     if data.get('role') == 'viewer' and user.role != 'viewer':
+        from task_center.assignment_review import capture_pending
+        from task_center.handoff import capture_assignment_stop
+        capture_pending(db, actor, ident)
+        capture_assignment_stop(db, actor, user_id=ident)
         # 旧的写凭证及任务租约不能随角色切换继续执行。
         identity.revoke_credentials(db, ident)
     if 'username' in data:
@@ -235,6 +249,7 @@ def patch_user(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_d
     if data.get('password'):
         if not isinstance(data['password'],str) or not 8<=len(data['password'])<=1024:raise AppError('VALIDATION_ERROR','密码至少8位')
         user.password_hash=hash_password(data['password']);user.must_change_password=True;identity.revoke_credentials(db,ident)
+    review_rounds.refresh(db,watched)
     db.add(AuditEvent(actor_id=actor.id,action='user.update',details={'user_id':ident,'fields':list(data)}));identity.commit_identity(db);return user_public(user, include_gender=actor.role == 'admin' or user.id == actor.id)
 
 @router.get('/organization/mail-senders')
@@ -320,6 +335,7 @@ def patch_project(ident:str,data:dict,actor=Depends(get_principal),db=Depends(ge
     organization.begin_write(db, actor)
     p=project_manage(db,actor,ident)
     old_repository=p.git_url or ''
+    watched = review_rounds.watch(db, Task.project_id == ident) if 'manager_ids' in data or 'status' in data else set()
     if 'status' in data:
         if data['status'] not in ('active','paused'):raise AppError('VALIDATION_ERROR','项目状态无效')
         p.status=data['status']
@@ -334,24 +350,34 @@ def patch_project(ident:str,data:dict,actor=Depends(get_principal),db=Depends(ge
         invalidate_task_leases(db, select(Task.id).where(Task.project_id==ident))
     for k in ('name','description'):
         if k in data:setattr(p,k,data[k])
+    review_rounds.refresh(db,watched)
     db.commit();return project_public(db,p)
 
 @router.put('/projects/{ident}/members')
 def replace_project_members(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     organization.begin_write(db, actor)
-    result=organization.replace_members(db, actor, project_manage(db,actor,ident), data)
+    project = project_manage(db,actor,ident)
+    watched = review_rounds.watch(db, Task.project_id == ident)
+    result=organization.replace_members(db, actor, project, data)
+    review_rounds.refresh(db,watched)
     db.commit();return result
 
 @router.post('/projects/{ident}/members')
 def project_member(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
     organization.begin_write(db, actor)
-    member=organization.upsert_member(db, actor, project_manage(db,actor,ident), data)
+    project = project_manage(db,actor,ident)
+    watched = review_rounds.watch(db, Task.project_id == ident)
+    member=organization.upsert_member(db, actor, project, data)
+    review_rounds.refresh(db,watched)
     db.commit();return serialize(member)
 
 @router.delete('/projects/{ident}/members/{user_id}')
 def remove_project_member(ident:str,user_id:str,actor=Depends(get_principal),db=Depends(get_db)):
     organization.begin_write(db, actor)
-    organization.remove_member(db, actor, project_manage(db,actor,ident), user_id)
+    project = project_manage(db,actor,ident)
+    watched = review_rounds.watch(db, Task.project_id == ident)
+    organization.remove_member(db, actor, project, user_id)
+    review_rounds.refresh(db,watched)
     db.commit();return {'ok':True}
 
 @router.post('/projects/{ident}/teams')
@@ -503,6 +529,16 @@ def claim_start(ident: str, data: personal_work.ClaimStart, actor=Depends(get_pr
 @router.post('/tasks/{ident}/submit-own')
 def submit_own(ident: str, data: personal_work.SubmitOwn, actor=Depends(get_principal), db=Depends(get_db)) -> dict:
     return personal_work.handle_own(db,actor,ident,data)
+
+@router.post('/tasks/{ident}/replace-dependency')
+def replace_dependency(ident:str, data:dependency_replacement.Replacement, actor=Depends(get_principal), db=Depends(get_db)):
+    return dependency_replacement.replace(db, actor, ident, data)
+
+
+@router.post('/tasks/{ident}/retain_delivery')
+def retain_delivery(ident:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):
+    return TaskService(db,actor).retain_delivery(ident,data)
+
 
 @router.post('/tasks/{ident}/{action}')
 def task_action(ident:str,action:str,data:dict,actor=Depends(get_principal),db=Depends(get_db)):return TaskService(db,actor).action(ident,action,data)

@@ -1,0 +1,53 @@
+.solo .opc-desk{margin-top:24px;scroll-margin-top:16px;min-width:0;outline:none}
+.opc-desk .line,.opc-desk .tools,.opc-desk .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;justify-content:space-between}
+.opc-desk .toolbar{margin-bottom:12px}
+.opc-desk h2,.opc-desk h3,.opc-desk p,.opc-desk fieldset{margin:0;padding:0;border:0;min-width:0}
+.opc-desk h2{font-size:21px;font-weight:650;line-height:1.4}
+.opc-desk h3{font-size:16px;font-weight:650;margin-bottom:9px}
+.opc-desk small,.opc-desk p{color:var(--muted);font-size:13px;line-height:1.65}
+.opc-desk .row small{display:block}
+.opc-desk .sheet{background:white;border:1px solid var(--rule);border-radius:14px;margin:12px 0;padding:clamp(16px,2.3vw,26px);min-width:0}
+.opc-desk .welcome{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;background:linear-gradient(110deg,#e8f2ed,#fff)}
+.opc-desk .welcome strong{font-size:17px}
+.opc-desk .inset,.opc-desk .warn{background:#f0f6f3;margin:15px 0;border-radius:9px;padding:14px 16px}
+.opc-desk .warn{background:#fff4df;color:#754616}
+.opc-desk button.button,.opc-desk button.link,.opc-desk .row{font:inherit;min-height:40px;line-height:1.55;background:none;border:0;color:var(--green);padding:0;text-align:left;max-width:100%;overflow-wrap:anywhere}
+.opc-desk button.button{font-weight:600;padding:8px 14px;border:1px solid #b8d2c8;background:#fff;border-radius:8px;text-align:center}
+.opc-desk button.primary{background:var(--green);color:white;border-color:var(--green)}
+.opc-desk button.primary:hover:not(:disabled){background:#104d40}
+.opc-desk .link:hover,.opc-desk .row:hover strong{text-decoration:underline}
+.opc-desk .row{width:100%;border-top:1px solid var(--rule);padding:10px 0}
+.opc-desk .row:hover{background:#f4f9f7}
+.opc-desk .goal-row{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr) auto;padding:14px 0}
+.opc-desk .goal-row strong{color:#143930;font-size:15px}
+.opc-desk .tag{background:#e6f1eb;color:#125440;padding:4px 12px;border-radius:6px;font-size:13px}
+.opc-desk time{font-size:13px;font-variant-numeric:tabular-nums;color:var(--muted)}
+.opc-desk .late{color:#aa4626}
+.opc-desk .pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 22px}
+.opc-desk label{display:flex;align-items:center;gap:8px;min-height:40px;font-weight:600}
+.opc-desk input:not([type=checkbox]),.opc-desk textarea,.opc-desk select{display:block;box-sizing:border-box;width:100%;min-width:0;max-width:100%;border-radius:7px;padding:10px 11px;font:inherit;color:#14392e;background:#fff;border:1px solid #bdcfc8;margin:0 0 8px}
+.opc-desk input[type=checkbox]{width:17px;height:17px}
+.opc-desk textarea{resize:vertical;line-height:1.7}
+.opc-desk details{margin-top:12px;border-top:1px solid var(--rule)}
+.opc-desk summary{color:var(--green);font-weight:600;cursor:pointer;padding:12px 0}
+.opc-desk .footer{justify-content:flex-end;padding-top:10px;gap:12px 16px}
+.opc-desk .footer small{margin-right:auto}
+.opc-desk .detail h2{margin:12px 0 5px}
+.opc-desk .manual,.opc-desk .sources{margin:20px 0 14px}
+.opc-desk pre{white-space:pre-wrap;overflow:auto;max-height:280px;line-height:1.6}
+.opc-desk .inset .link{margin-left:8px}
+@media(max-width:720px){
+ .solo .opc-desk{margin-top:18px}
+ .opc-desk .pair,.opc-desk .goal-row{grid-template-columns:minmax(0,1fr);gap:4px}
+ .opc-desk button.button{min-height:44px}
+ .opc-desk .footer small{width:100%}
+ .opc-desk h2{font-size:18px}
+ .opc-desk .editor input,.opc-desk .editor textarea,.opc-desk .editor select{font-size:16px}
+ .opc-desk .line>*{min-width:0}
+ .opc-desk .tools{gap:7px}
+ .opc-desk .inset{padding:12px}
+}
+
+.opc-desk .decision-inbox{margin-bottom:12px;padding:0 16px;border:1px solid var(--rule);background:#fff;border-radius:10px}
+.opc-desk .decision-inbox summary{padding:12px 0;font-size:14px;font-weight:650;cursor:pointer;color:#174e3f}
+.opc-desk .decision-inbox a.row{text-decoration:none;font-size:14px}

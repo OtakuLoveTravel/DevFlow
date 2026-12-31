@@ -52,7 +52,11 @@ def test_imported_paused_task_without_previous_stage(ctx, start, due, expected):
     db = ctx[0]
     db.get(Task, row["id"]).fields = {"source": {"line": 15}}
     db.commit()
-    resumed = lead.action(row["id"], "resume", {"expected_version": row["version"]})
+    with pytest.raises(AppError) as err:
+        lead.action(row["id"], "resume", {"expected_version": row["version"]})
+    assert err.value.code == "VALIDATION_ERROR"
+    resumed = lead.action(row["id"], "resume", {"expected_version": row["version"],
+                                                   "start_date":day(), "due_date":day(expected)})
     assert (resumed["status"], resumed["start_date"], resumed["due_date"]) == ("todo", day(), day(expected))
     assert resumed["fields"]["source"] == {"line": 15}
 

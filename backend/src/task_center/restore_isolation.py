@@ -13,6 +13,7 @@ _ISOLATION = {
     'agent_credentials': ('active=0', 'active=1'),
     'task_leases': ('active=0', 'active=1'),
     'agent_devices': ('enabled=0, paused=1', 'enabled=1 OR paused=0'),
+    'opc_pilots': ('enabled=0, version=version+1', 'enabled=1'),
     'agent_run_requests': ("status='cancelled'", "status IN ('pending','failed')"),
     'message_rules': ('enabled=0', 'enabled=1'),
     'activity_sources': ('enabled=0', 'enabled=1'),

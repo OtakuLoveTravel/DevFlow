@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import TaskSuggestions from './TaskSuggestions.vue'
+import TaskPrerequisites from './TaskPrerequisites.vue'
+import TaskExecutorSelect from './TaskExecutorSelect.vue'
 import GitHubReferencePicker from './GitHubReferencePicker.vue'
 import { applyIssuePreview,githubIssueField,normalizeGitHubReference,type GitHubReference } from '../githubReference'
 import { t as tr } from '../i18n'
@@ -70,7 +72,16 @@ function pasteAttachments(event:ClipboardEvent){
 function dropAttachments(event:DragEvent){event.preventDefault();if(props.initial?.id||props.busy)return;addAttachments(Array.from(event.dataTransfer?.files||[]))}
 function selectAttachments(event:Event){const input=event.target as HTMLInputElement;addAttachments(Array.from(input.files||[]));input.value=''}
 function removeAttachment(uid:string){if(props.busy)return;attachments.value=attachments.value.filter(row=>row.uid!==uid||['uploading','uploaded'].includes(row.status))}
-const executorIds=computed<string[]>({get:()=>[...new Set([form.assignee_id,...(form.collaborator_ids||[])].filter(Boolean))],set:ids=>{const values=[...new Set(ids||[])];form.assignee_id=values[0]||'';form.collaborator_ids=values.slice(1)}})
+const executorIds=computed<string[]>({
+ get:()=>[...new Set([form.assignee_id,...(form.collaborator_ids||[])].filter(Boolean))],
+ set:ids=>{
+  const values=[...new Set(ids||[])]
+  // 已有共同执行人的待认领草稿仅在明确指定主执行人时改派。
+  if(!form.assignee_id&&form.collaborator_ids?.length){form.collaborator_ids=values;return}
+  form.assignee_id=values[0]||''
+  form.collaborator_ids=values.slice(1)
+ }
+})
 const templateId=ref('')
 const guide=computed(()=>taskGuides[form.type])
 const materialsByType=new Map<string,Row>()
@@ -116,6 +127,8 @@ const defaultAcceptor=computed(()=>defaultReviewer.value?store.assignmentLabel(d
 watch(()=>form.project_id,(projectId,previousProjectId)=>{
  if(previousProjectId!==undefined&&projectId!==previousProjectId){
   applyRecommendationBatch(form,[])
+  delete form.dependency_ids
+  delete form.strict_dependency_ids
   form.owner_ids=(form.owner_ids||[]).filter((id:string)=>projectUsers.value.some(u=>u.id===id))
   if(!form.owner_ids.length)form.owner_ids=defaultOwners()
  }
@@ -130,6 +143,11 @@ const teamDetails=()=>JSON.stringify({...form,title:''})
 const defaults=teamDetails()
 const pendingTeamDetails=computed(()=>attachments.value.length>0||teamDetails()!==defaults)
 defineExpose({title:computed(()=>form.title),copyTitle,pendingTeamDetails})
+function updatePrerequisites(dependencies:string[],strict:string[]){
+ if(props.initial?.has_hidden_dependencies)return
+ form.dependency_ids=dependencies
+ form.strict_dependency_ids=strict
+}
 function attachIssue(value:GitHubReference){
  if(props.busy)return
  const preview=applyIssuePreview(form,value)
@@ -137,7 +155,7 @@ function attachIssue(value:GitHubReference){
  Object.assign(form,preview)
  if(suggestedCustomer&&form.customer_id===suggestedCustomer)selectCustomer()
 }
-function submit(){if(props.busy||waitingForSpace.value)return;if(!store.projects.length)return;if(!form.owner_ids?.length){ElMessage.warning(tr('请选择任务负责人'));return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning(tr('请填写标题、项目和主责团队'));return}if(customerRequired.value&&!String(form.customer_id||'').trim()){ElMessage.warning(tr('请选择所属客户'));return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=defaultReviewer.value?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
+function submit(){if(props.busy||waitingForSpace.value)return;if(!store.projects.length)return;if(!form.owner_ids?.length){ElMessage.warning(tr('请选择任务负责人'));return}if(!form.title.trim()||!form.project_id||!form.owner_team_id){ElMessage.warning(tr('请填写标题、项目和主责团队'));return}if(customerRequired.value&&!String(form.customer_id||'').trim()){ElMessage.warning(tr('请选择所属客户'));return}const keys=['related_task_id','execution_mode','owner_ids','customer_id','title','type','priority','project_id','owner_team_id','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','due_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','milestone_id','recommendation_id'];const data:Row=Object.fromEntries(keys.filter(k=>form[k]!==undefined).map(k=>[k,form[k]]));data.fields={...form.fields};if(form.has_hidden_dependencies)delete data.dependency_ids;else if(form.strict_dependency_ids)data.strict_dependency_ids=form.strict_dependency_ids;if(!data.acceptor_id&&!props.initial?.id)data.acceptor_id=defaultReviewer.value?.id;if(!data.deliverable&&data.acceptance_criteria)data.deliverable=data.acceptance_criteria;['customer_id','due_date','assignee_id','acceptor_id','milestone_id'].forEach(k=>{if(!data[k])data[k]=null});emit('save',data,attachments.value)}
 </script>
 <template>
 <p v-if="!store.projects.length&&!savedDraftId&&!initial?.id">{{tr('请联系项目负责人加入项目，加入后刷新页面。')}}</p>
@@ -151,7 +169,10 @@ function submit(){if(props.busy||waitingForSpace.value)return;if(!store.projects
   <el-form-item :label="tr('所属客户')" :required="customerRequired"><span v-if="noCustomers" class="muted small">{{tr('暂无可选客户，请联系管理员添加。')}}</span><el-select v-else filterable :model-value="form.customer_id" @update:model-value="selectCustomer" clearable :placeholder="githubInternalTask?tr('内部任务可不选择客户'):tr('请选择所属客户')"><el-option v-for="c in projectCustomers" :key="c.id" :label="c.name" :value="c.id"/></el-select></el-form-item>
   <el-form-item :label="tr('优先级')"><PrioritySelect v-model="form.priority"/></el-form-item>
   <el-form-item :label="tr('任务负责人')"><el-select v-model="form.owner_ids" multiple filterable><el-option v-for="u in projectOwners" :key="u.id" :label="store.assignmentLabel(u,form)" :value="u.id"/></el-select></el-form-item>
-  <el-form-item :label="tr('执行人（可多选）')"><el-select v-model="executorIds" multiple clearable filterable :placeholder="tr('留空待认领')"><el-option v-for="u in projectUsers" :key="u.id" :label="store.assignmentLabel(u,form)" :value="u.id"/></el-select></el-form-item>
+  <el-form-item :label="tr('执行人（可多选）')">
+   <TaskExecutorSelect v-model="executorIds" :primary-id="form.assignee_id" :users="projectUsers" :task="form"
+    allow-unassigned @primary="id=>form.assignee_id=id"/>
+  </el-form-item>
   <el-form-item :label="tr('验收人')"><el-select v-model="form.acceptor_id" filterable clearable :placeholder="defaultReviewer?tr('默认 · ')+defaultAcceptor:defaultAcceptor"><el-option v-for="u in acceptors" :key="u.id" :label="store.assignmentLabel(u,form)" :value="u.id"/></el-select></el-form-item>
   <el-form-item :label="tr('截止时间')"><el-date-picker :calendar-project="form.project_id" v-model="form.due_date" type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" :placeholder="tr('最晚完成日期')"/></el-form-item>
  </div>
@@ -160,6 +181,7 @@ function submit(){if(props.busy||waitingForSpace.value)return;if(!store.projects
   <el-form-item :label="tr('工作说明')"><el-input v-model="form.description" type="textarea" :rows="2" maxlength="20000" :placeholder="guide?.input"/></el-form-item>
   <el-form-item :label="tr('完成要求')"><el-input v-model="form.acceptance_criteria" type="textarea" :rows="2" :placeholder="guide?.output"/></el-form-item>
  </div>
+ <TaskPrerequisites v-if="!form.staged&&form.project_id" :key="form.project_id" :task="form" @change="updatePrerequisites"/>
  <GitHubReferencePicker kind="issue" :project="form.project_id" :initial="form.fields?.[githubIssueField]" :disabled="busy" @apply="attachIssue"/>
  <details class="material-fields" :open="form.type==='ticket'">
   <summary>{{types[form.type]}}{{ tr('材料（选填）') }}</summary>

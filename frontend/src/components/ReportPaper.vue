@@ -91,6 +91,7 @@ function viewTasks(key:SectionKey,group:ProjectSection){
    <p>{{task.assignee_name||t('待认领')}} · {{reportStatusLabel(task)}}<template v-if="task.progress!=null"> · {{task.progress}}%</template></p>
    <p v-if="task.start_date||task.due_date">{{t('排期')}} {{task.start_date||t('未定')}} {{t('至')}} {{task.due_date||t('未定')}}</p>
    <p v-if="task.completed_at">{{t('完成于')}} {{fmtDate(task.completed_at)}}</p>
+   <p v-if="task.recorded_by_self&&task.recorded_at">{{t('登记时间')}} {{fmtDate(task.recorded_at)}}</p>
    <p v-if="task.reason||task.blocked_reason">{{task.reason||task.blocked_reason}}</p>
   </article>
   <el-empty v-if="!pagedRows.length" :description="t('暂无匹配任务')" :image-size="56"/>

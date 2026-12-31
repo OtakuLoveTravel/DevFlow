@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {t} from '../i18n'
 import AccountGender from './AccountGender.vue'
+import OpcPilotAccess from './OpcPilotAccess.vue'
 import {reactive,ref} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api} from '../api/client'
@@ -78,6 +79,7 @@ async function changePassword(){
     </el-descriptions-item>
    </el-descriptions>
   </section>
+  <OpcPilotAccess v-if="store.user?.role==='admin'&&store.user?.opc_admin"/>
   <details :open="!store.user?.email_verified">
    <summary>{{store.user?.email_verified?t('更换邮箱'):t('绑定本人邮箱')}}</summary>
    <p>{{ t('验证后，这个邮箱可接收任务通知和你订阅的报告。') }}</p>

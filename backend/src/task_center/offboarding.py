@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Column, ForeignKey, JSON, String, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from task_center import identity, organization, handoff, codex_relay
+from task_center import identity, organization, handoff, codex_relay, review_rounds
 from task_center.feature01 import Subscription
 from task_center.records03 import Rule
 from task_center.core.database import Base, get_db
@@ -274,6 +274,9 @@ class TransferService(TaskService):
 
 def _transfer(db, actor, uid, item, replacement):
     TransferService(db, actor).replace(item, uid, replacement)
+    if item['status'] == 'pending_review':
+        # 和单项接替共用保存点，失败回滚时不可唤醒邮件或改变已读。
+        review_rounds.refresh(db, {item['id']})
 
 
 def confirm_offboarding(db, actor, user_id, request_id, preview_version, replacements):
@@ -298,6 +301,10 @@ def confirm_offboarding(db, actor, user_id, request_id, preview_version, replace
     result = dict(status='complete', completed=[], pending=[], in_flight=plan['in_flight'])
     try:
         with db.begin_nested():
+            # 撤销访问会重置原角色，旧交付须先按变更前的办理条件承接提醒。
+            pending = [t['id'] for t in tasks if t['status'] == 'pending_review']
+            if pending:
+                review_rounds.watch(db, Task.id.in_(pending))
             _revoke(db, user, resources)
         result['completed'].append('access')
         for item in tasks:

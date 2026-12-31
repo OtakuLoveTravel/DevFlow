@@ -62,11 +62,14 @@ def guard_other_claims(db, task):
 
 def validate_target(db, key, actor, task):
     from task_center.entrypoints.mcp.service import task_executor, lease_is_current
+    from task_center.task_testing import guard_stage
     from task_center.workbench import _blocked_dependencies
     device = check_device(db, key)
     require(task_executor(db, task, actor.id) and agent_executable(task)
             and task.status in ('todo','in_progress') and not task.blocked_reason)
+    guard_stage(db,task)
     require(not devices.reservation(db, task.id) and not handoff.pending(db, task.id)
+            and not handoff.assignment_stop_ids(db, [task.id])
             and not _blocked_dependencies(db, [task.id]), 'RELAY_BLOCKED')
     guard_other_claims(db, task)
     require(not lease_is_current(db, db.scalar(select(TaskLease).where(TaskLease.task_id == task.id)), task),
@@ -225,6 +228,7 @@ def lookup(db, key, actor, args):
 
 def execute(db, key, actor, name, args):
     from task_center.entrypoints.mcp.service import _execute
+    from task_center.task_testing import guard_stage
     from task_center.workbench import _blocked_dependencies
     row, task = lookup(db,key,actor,args)
     if name == 'get_codex_relay':
@@ -232,6 +236,7 @@ def execute(db, key, actor, name, args):
     check_device(db,key,row.device_id)
     devices.authorized_task(db,actor,key,task.id)
     require(row.version == args['expected_version'] == task.version and state(db,row) in LIVE)
+    guard_stage(db,task)
     require(not devices.reservation(db,task.id) and not _blocked_dependencies(db,[task.id]), 'RELAY_BLOCKED')
     pending = handoff.pending(db,task.id)
     if name == 'reserve_codex_successor':

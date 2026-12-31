@@ -67,6 +67,32 @@ def test_formal_edit_rejects_deadline_before_existing_start(ext_ctx):
     assert error.value.code=='VALIDATION_ERROR'
 
 
+def test_restricted_published_task_keeps_legacy_fields_on_edit(ext_ctx):
+    from task_center.automation import automation
+    db, admin, alice, *_ = ext_ctx
+    manager = TaskService(db, principal_for_user(admin))
+    draft = ext_draft(db, admin)
+    key = draft['id']
+    fields = {'agent_execution_allowed':False, 'source':{'row':3}}
+    db.get(Task, key).fields = fields
+    db.commit()
+    row = manager.action(key, 'publish', {'expected_version':draft['version']})
+    with pytest.raises(AppError) as error:
+        manager.update_task(key, dict(title='尝试解除', expected_version=row['version'],
+                                      fields={**fields, 'agent_execution_allowed':True}))
+    assert error.value.code == 'VALIDATION_ERROR'
+    db.rollback()
+    edited = manager.update_task(key, dict(title='只修改标题', expected_version=row['version']))
+    assert edited['title'] == '只修改标题' and edited['fields'] == fields
+    assert not edited['ai_execution_confirmed']
+    with pytest.raises(AppError) as error:
+        authorize(db, alice, edited)
+    assert error.value.code == 'AGENT_EXECUTION_FORBIDDEN'
+    db.rollback()
+    remedies = automation(db=db, actor=principal_for_user(alice))['tasks'][0]['remedies']
+    assert dict(action='detail',label='任务禁止智能执行') in remedies
+
+
 def test_personal_confirmation_and_revocation_are_isolated(ext_ctx):
     from task_center.automation import automation
     db,admin,alice,bob,*_=ext_ctx

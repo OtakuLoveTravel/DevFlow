@@ -33,7 +33,7 @@ router.include_router(native_approval_router)
 @router.get('/agent-credentials')
 def list_credentials(db=Depends(get_db), actor=Depends(get_principal)):
     actor=human_credential_actor(db,actor,allow_viewer=True)
-    query = select(AgentCredential).where(AgentCredential.active.is_(True))
+    query = select(AgentCredential).where(AgentCredential.active.is_(True), ~AgentCredential.id.startswith('opc-'))
     if actor.role != 'admin':
         query = query.where(AgentCredential.user_id == actor.id)
     return [credential_public(row) for row in db.scalars(query).all()
@@ -51,7 +51,7 @@ def revoke_credential(credential_id: str, db=Depends(get_db), actor=Depends(get_
     credential = db.get(AgentCredential, credential_id)
     if actor.role=='viewer' and (not credential or credential.scopes!=[PLATFORM_SCOPE]):
         raise AppError('FORBIDDEN','只读成员只能撤销本人的平台连接',403)
-    if not credential or (actor.role != 'admin' and credential.user_id != actor.id):
+    if not credential or credential.id.startswith('opc-') or (actor.role != 'admin' and credential.user_id != actor.id):
         raise AppError('NOT_FOUND', '凭证不存在', 404)
     credential.active = False
     db.add(AuditEvent(actor_id=actor.id, action='agent.credential.revoke', details={'credential_id': credential.id}))
@@ -140,7 +140,7 @@ def rotate_credential(credential_id: str, data: dict | None = None, db=Depends(g
     from .service import token_digest, credential_expiry
     actor=human_credential_actor(db,actor)
     credential = db.get(AgentCredential, credential_id)
-    if not credential or (actor.role != 'admin' and credential.user_id != actor.id):
+    if not credential or credential.id.startswith('opc-') or (actor.role != 'admin' and credential.user_id != actor.id):
         raise AppError('NOT_FOUND', '凭证不存在', 404)
     if PLATFORM_SCOPE in credential.scopes:
         raise AppError('FORBIDDEN','平台连接须由本人撤销后重新连接',403)

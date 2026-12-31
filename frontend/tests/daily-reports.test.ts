@@ -40,6 +40,35 @@ function mount(component:any,role='manager',props:Record<string,any>={}){
 const posts=()=>vi.mocked(fetch).mock.calls.filter(([,opts])=>opts?.method==='POST')
 afterEach(()=>vi.unstubAllGlobals())
 describe('个人与团队阶段报告',()=>{
+ it('同一成员权限变化后隔离团队筛选并丢弃旧请求和历史明细',async()=>{
+  vi.stubGlobal('sessionStorage',{getItem:vi.fn(),setItem:vi.fn()})
+  const {state,app,store}=mount(ReportsPanel)
+  store.user!.team_scope_version='v1'
+  await flush()
+  state.saveFilters()
+  expect(sessionStorage.setItem).toHaveBeenCalledWith('devflow.reports.team.u.v1',expect.any(String))
+  state.report={title:'旧明细'}
+  state.history=[{snapshot_id:'旧版本'}]
+  state.historyDialog=true
+  store.user!.team_scope_version='v2'
+  expect(state.report).toBeNull()
+  expect(state.history).toEqual([])
+  expect(state.historyDialog).toBe(false)
+  await flush()
+  let resolveOld!:(value:Response)=>void
+  vi.mocked(fetch).mockImplementationOnce(()=>new Promise<Response>(resolve=>{resolveOld=resolve}))
+  const oldRead=state.loadReport()
+  await nextTick()
+  store.user!.team_scope_version='v3'
+  await flush()
+  resolveOld(response({snapshot_id:'旧资料'}))
+  await oldRead
+  expect(state.report?.snapshot_id).not.toBe('旧资料')
+  state.saveFilters()
+  expect(sessionStorage.setItem).toHaveBeenLastCalledWith('devflow.reports.team.u.v3',expect.any(String))
+  expect(JSON.stringify(vi.mocked(sessionStorage.setItem).mock.calls)).not.toContain('旧资料')
+  app.unmount()
+ })
  it('按北京时间自然周定位，跨年周的周日和周一分别归属正确',async()=>{
   const {state,app}=mount(ReportsPanel)
   state.date='2027-01-03';await flush()

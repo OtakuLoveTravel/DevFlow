@@ -1,5 +1,6 @@
 {
   "工作分析.": "Work analysis.",
+  "日期异常": "Invalid date",
   "分析周期": "Analysis period",
   "本周": "This week",
   "上周": "Last week",
@@ -13,6 +14,7 @@
   "任务总计": "Total tasks",
   "有效任务": "Active tasks",
   "当前逾期": "Overdue now",
+  "截止日期异常 {invalid} 项，未设置 {missing} 项，均未计入到期任务。": "Tasks with invalid ({invalid}) or missing ({missing}) due dates are excluded from deadline counts.",
   "当前阻塞": "Blocked now",
   "区间完成数": "Completed in period",
   "筛选明细：搜索成员名称": "Search members",

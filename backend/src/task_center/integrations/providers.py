@@ -105,7 +105,7 @@ def _anthropic_input(messages):
     return system,result
 
 
-def stream_provider(config,provider,model,messages,cancel=None,tools=True,on_response=None):
+def stream_provider(config,provider,model,messages,cancel=None,tools=True,on_response=None,*,max_output_tokens=None):
     """Yield text_delta/tool_call/usage from three explicit API modes."""
     base=provider['base_url'].rstrip('/'); key=get_secret(provider); kind=provider['name']; mode=provider.get('api_mode','responses')
     headers={'Content-Type':'application/json'}
@@ -122,6 +122,9 @@ def stream_provider(config,provider,model,messages,cancel=None,tools=True,on_res
         endpoint=base+'/responses'; headers['Authorization']='Bearer '+key
         payload={'model':model,'input':_openai_input(messages),'stream':True}
         if tools: payload['tools']=[dict(type='function',**t) for t in TOOLS]
+    if max_output_tokens is not None:
+        limit = 'max_tokens' if kind=='anthropic' else ('max_completion_tokens' if mode=='chat_completions' else 'max_output_tokens')
+        payload[limit] = max_output_tokens
     timeout=max(1,min(int(config.get('timeout_seconds',60)),300))
     partial={}; terminal=False
     try:

@@ -50,6 +50,48 @@ def database(tmp_path):
     admin=User(name='维护管理员',username='admin',email='admin@test',password_hash='x',role='admin');db.add(admin);db.commit()
     return db,Principal(admin.id,'admin',admin.name)
 
+@pytest.mark.parametrize('archive', [True, False])
+def test_returned_archive_can_repair_reviewer_and_claim(tmp_path, archive):
+    from openpyxl import load_workbook
+    from sqlalchemy import select
+    from task_center.api import patch_user
+    from task_center.core.security import principal_for_user
+    from task_center.models import User
+    from task_center.services import TaskService
+
+    path = workbook(tmp_path)
+    book = load_workbook(path)
+    book.active['D3'], book.active['Q3'] = '开发完成（等待测试）', '签字甲'
+    book.active['J3'] = None
+    if archive:
+        book.active['P3'] = '2026-01-04'
+    book.save(path)
+    db, admin = database(tmp_path)
+    result = importer().apply_workbook(db, admin, importer().parse_workbook(path), tmp_path/'volume')
+    key = result['created_task_ids'][1]
+    service = TaskService(db, admin)
+    original = service.get_task(key)
+    patch_user(original['acceptor_id'], {'role':'viewer'}, admin, db)
+    row = service.action(key, 'reject', dict(expected_version=original['version'], reason='补证据'))
+    history = service.list_deliveries(key)
+    assert bool(history) == archive
+    assert row['acceptor_blocked'] and 'reassign' in row['allowed_actions']
+    assert not {'claim','claim_start','submit_own'}.intersection(row['allowed_actions'])
+    fixed = service.action(key, 'reassign', dict(expected_version=row['version'], reason='更换签字人',
+                                                acceptor_id=admin.id))
+    assert not fixed.get('acceptor_blocked') and 'claim' in fixed['allowed_actions']
+    assert fixed['assignee_id'] is None and fixed['status'] == 'todo' and fixed['progress'] == 0
+    assert fixed['source_batch_id'] == original['source_batch_id']
+    assert service.list_deliveries(key) == history
+    event = next(e for e in service.list_events(key) if e['action'] == 'change_acceptor')
+    assert event['details']['old_acceptor_id'] == original['acceptor_id']
+    assert event['details']['acceptor_id'] == admin.id
+    worker = TaskService(db, principal_for_user(db.scalar(select(User).where(User.username == '开发甲'))))
+    claimed = worker.action(key, 'claim', dict(expected_version=fixed['version']))
+    assert claimed['assignee_id'] == worker.actor.id and claimed['acceptor_id'] == admin.id
+    db.close()
+
+
 def test_apply_is_idempotent_preserves_admin_and_historical_evidence(tmp_path):
     from sqlalchemy import select,func
     from task_center.models import Task,User,ImportRow,TaskCollaborator,WorkLog,File,ProjectMember,Delivery
@@ -218,6 +260,56 @@ def test_import_defaults_chinese_initial_login_and_source_creator_ownership(tmp_
     assert list(db.scalars(select(TaskOwner.user_id).where(TaskOwner.task_id==task.id)))==[creator.id]
     assert task.completed_at.startswith('2026-01-04') and task.accepted_at is None
     assert all(row['temp_password']=='123456' for row in result['credentials'])
+
+
+@pytest.mark.parametrize('developers,archive,claimable', [
+    (None, False, True), (None, True, True), ('开发甲', False, False), ('开发甲,开发乙', True, False),
+    ('仅共同执行人', False, False),
+])
+def test_return_imported_review_to_claim_queue_only_when_unstaffed(tmp_path, developers, archive, claimable):
+    from openpyxl import load_workbook
+    from sqlalchemy import select
+    from task_center.core.security import principal_for_user
+    from task_center.inbox import get_notifications
+    from task_center.integrations.records import Notification
+    from task_center.models import ARCHIVED_DELIVERY, Delivery, Task, TaskEvent, User
+    from task_center.services import TaskService
+
+    path = workbook(tmp_path)
+    book = load_workbook(path)
+    book.active['D3'], book.active['Q3'] = '开发完成（等待测试）', '签字甲'
+    book.active['J3'] = '开发甲,开发乙' if developers == '仅共同执行人' else developers
+    if archive:
+        book.active['P3'] = '2026-01-04'
+    book.save(path)
+    db, admin = database(tmp_path)
+    result = importer().apply_workbook(db, admin, importer().parse_workbook(path), tmp_path/'volume')
+    key = result['created_task_ids'][1]
+    if developers == '仅共同执行人':
+        db.get(Task, key).assignee_id = None
+        db.commit()
+    service = TaskService(db, admin)
+    original = service.get_task(key)
+    row = service.action(key, 'reject', dict(expected_version=original['version'], reason='补完整材料'))
+    assert row['return_reason'] == '补完整材料' and row['source_batch_id'] == original['source_batch_id']
+    assert (row['status'],row['progress']) == (('todo',0) if claimable else ('in_progress',90))
+    assert row['assignee_id'] == original['assignee_id'] and row['collaborator_ids'] == original['collaborator_ids']
+    assert list(db.scalars(select(Delivery.summary).where(Delivery.task_id == key))) == ([ARCHIVED_DELIVERY] if archive else [])
+    event = db.scalar(select(TaskEvent).where(TaskEvent.task_id == key, TaskEvent.action == 'reject'))
+    assert event.details['office_after']['needs_claim'] is claimable
+    assert event.details['historical_without_delivery'] is (not archive)
+    if claimable:
+        assert row['actual_start_at'] is None and 'claim' in row['allowed_actions']
+        assert not db.scalar(select(Notification.id).where(Notification.task_id == key))
+        worker = TaskService(db, principal_for_user(db.scalar(select(User).where(User.username == '开发甲'))))
+        assert key in {t['id'] for t in worker.list_tasks(dict(mine=True, include_unassigned=True))}
+        claimed = worker.action(key, 'claim', dict(expected_version=row['version']))
+        assert claimed['assignee_id'] == worker.actor.id and not claimed['collaborator_ids']
+        assert 'claim' not in claimed['allowed_actions'] and 'start' in claimed['allowed_actions']
+        actions = {n['next_action'] for n in get_notifications(db, worker.actor)['items'] if n['task_id'] == key}
+        assert 'start' in actions and 'submit' not in actions
+        started = worker.action(key, 'start', dict(expected_version=claimed['version']))
+        assert started['return_reason'] == '补完整材料' and 'submit' in started['allowed_actions']
 
 
 def test_imported_review_without_delivery_preserves_audit_and_version_checks(tmp_path):

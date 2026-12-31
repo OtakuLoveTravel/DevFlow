@@ -1,0 +1,1126 @@
+{
+  "normal": {
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "41bd2144d14a7f82d2dac9fe66a3c562983197ddcfbdccc2193ac55b8d23ffea",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "scenario": "normal",
+    "start": "2026-12-30T11:33:09.303229+00:00",
+    "finish": "2026-12-30T11:33:12.571914+00:00",
+    "task": "TC-B464710B93",
+    "plan": "1f4a2fef35b00613c6669300d53c4f990d13f0b970ef849707274320574c2206",
+    "grant": 2,
+    "timeline": [
+      {
+        "step": "S1",
+        "epoch": 1,
+        "generation": 1,
+        "lease_version": 1,
+        "attempt_id": "f587d3878b924522889ea321505a0801",
+        "input_digest": "4c52bfeb8126d94e364a74b225e6d3149b8b49cc7b17c17a81a6630443c5d2f6",
+        "receipt": "1867b43183124b57bb4b1f17ef974b5b",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:09.663657+00:00",
+        "observed": "2026-12-30T11:33:09.669025+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:33:09.689321+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5654,
+          "started_at": "2026-12-30T11:33:09.645124+00:00",
+          "ended_at": "2026-12-30T11:33:09.662589+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 17,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S2",
+        "epoch": 2,
+        "generation": 1,
+        "lease_version": 2,
+        "attempt_id": "3111e3f375be40149a5faae3d6f010e2",
+        "input_digest": "74892efcdcdebcb7f32868a0ef185e24ab168ea7e5df109bbeec8a3fabeee4b8",
+        "receipt": "4b0c11ca6daf4c1eb25c56570234dad1",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:10.191949+00:00",
+        "observed": "2026-12-30T11:33:10.197341+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:33:10.216979+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5656,
+          "started_at": "2026-12-30T11:33:10.173622+00:00",
+          "ended_at": "2026-12-30T11:33:10.190789+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 17,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S3",
+        "epoch": 3,
+        "generation": 1,
+        "lease_version": 3,
+        "attempt_id": "e272cc9de0594cdfbf4654359652c6c3",
+        "input_digest": "a902ae57d021cb34c74aed5dd9157c8a64cd776c387bc6ec29473bfc1ca41eb8",
+        "receipt": "fb85f61edd83489dbb68a91cefceacea",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:10.645885+00:00",
+        "observed": "2026-12-30T11:33:10.651624+00:00",
+        "registered": [
+          {
+            "kind": "checklist",
+            "sha256": "0eb7e3f62ac0531eedfe3f1a08f8f59206ef169f6cde39fe9cb9d76005390986"
+          },
+          {
+            "kind": "rollback",
+            "sha256": "ae1cabd580bd31d71dcc1ff86c494cd3f1a99eea6a683eec8de134863725cbeb"
+          }
+        ],
+        "stopped": "2026-12-30T11:33:10.706387+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5658,
+          "started_at": "2026-12-30T11:33:10.578795+00:00",
+          "ended_at": "2026-12-30T11:33:10.644018+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 65,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S4",
+        "epoch": 4,
+        "generation": 1,
+        "lease_version": 4,
+        "attempt_id": "d03e44ff7f584e0ebfa7b113de7ebc64",
+        "input_digest": "804dd6f6a2721de0fa2ce99bba77da7a490b24c7ed03db297e2fc6905329b85c",
+        "receipt": "ba9c9646205541c7891788a557529886",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:11.133297+00:00",
+        "observed": "2026-12-30T11:33:11.139556+00:00",
+        "registered": [
+          {
+            "kind": "reply_draft",
+            "sha256": "e7ece83fb2e73204c457fd8920c78848e94f73678b82b98f6fbbf8c53bdf17b9"
+          }
+        ],
+        "stopped": "2026-12-30T11:33:11.178211+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5661,
+          "started_at": "2026-12-30T11:33:11.074231+00:00",
+          "ended_at": "2026-12-30T11:33:11.131779+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 58,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S5",
+        "epoch": 5,
+        "generation": 1,
+        "lease_version": 5,
+        "attempt_id": "052ffe9d7373474b919efcebe253ede2",
+        "input_digest": "af9b56fb96596b738a610d292f7bed4236672468b4148d409ba6a17cccba4735",
+        "receipt": "064075b9e0f1498c98cfc44bcdb3a940",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:11.571639+00:00",
+        "observed": "2026-12-30T11:33:11.577247+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:33:11.597659+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5663,
+          "started_at": "2026-12-30T11:33:11.552343+00:00",
+          "ended_at": "2026-12-30T11:33:11.570350+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S6",
+        "epoch": 6,
+        "generation": 1,
+        "lease_version": 6,
+        "attempt_id": "fb1aa01ea6fa4cf9959ccc7d469a30ae",
+        "input_digest": "b2f880609d827782e93b909f1fe3124d725684a22952a2034572a56bc768bf00",
+        "receipt": "be84353b9ccc4740964b8943df611bbb",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:11.986630+00:00",
+        "observed": "2026-12-30T11:33:11.992450+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:33:12.013660+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5665,
+          "started_at": "2026-12-30T11:33:11.968935+00:00",
+          "ended_at": "2026-12-30T11:33:11.985592+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 17,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": {
+          "id": "e975d2bdde0e47ae8abb5d8a129f3638",
+          "version": 1,
+          "round": 1,
+          "fingerprint": "620e8b59aa0ba7eb5367ffee6a76a49b10d894d0247ae766e9c30dbeeec78851",
+          "status": "pending_review"
+        }
+      }
+    ],
+    "processes": [
+      {
+        "start": "2026-12-30T11:33:08.535574+00:00",
+        "ended": "2026-12-30T11:33:08.806600+00:00",
+        "pid": 5612,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:08.806674+00:00",
+        "ended": "2026-12-30T11:33:09.106779+00:00",
+        "pid": 5614,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:09.332777+00:00",
+        "ended": "2026-12-30T11:33:09.750301+00:00",
+        "pid": 5641,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:09.769332+00:00",
+        "ended": "2026-12-30T11:33:10.272911+00:00",
+        "pid": 5655,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:10.289936+00:00",
+        "ended": "2026-12-30T11:33:10.762098+00:00",
+        "pid": 5657,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:10.780453+00:00",
+        "ended": "2026-12-30T11:33:11.238259+00:00",
+        "pid": 5660,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:11.256781+00:00",
+        "ended": "2026-12-30T11:33:11.652706+00:00",
+        "pid": 5662,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:11.670968+00:00",
+        "ended": "2026-12-30T11:33:12.147352+00:00",
+        "pid": 5664,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:12.152532+00:00",
+        "ended": "2026-12-30T11:33:12.492051+00:00",
+        "pid": 5666,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "requests": {
+      "opc_device_heartbeat": 8,
+      "list_opc_steps": 7,
+      "claim_opc_step": 6,
+      "record_opc_checkpoint": 6,
+      "report_opc_step": 6,
+      "stop_opc_step": 6,
+      "put_opc_output": 3
+    },
+    "faults": [],
+    "delays": [],
+    "initial": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 6,
+      "files": 3,
+      "received": 6,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 1,
+      "submissions": 1,
+      "decisions": 0,
+      "calls": 0
+    },
+    "simulated_owner": "accept",
+    "team_equal": true,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "delivery": "e975d2bdde0e47ae8abb5d8a129f3638",
+    "sent_at": "2026-12-30T11:33:12.076685+00:00",
+    "stopped": true,
+    "loopback_stopped": true
+  },
+  "retry": {
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "41bd2144d14a7f82d2dac9fe66a3c562983197ddcfbdccc2193ac55b8d23ffea",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "scenario": "retry",
+    "start": "2026-12-30T11:33:19.128896+00:00",
+    "finish": "2026-12-30T11:35:53.524327+00:00",
+    "task": "TC-340CA4F9BB",
+    "plan": "55c30fcc831f228cb7fc9ae84a38d24966ff00e5f60188bc6915dcb338c5451e",
+    "grant": 2,
+    "timeline": [
+      {
+        "step": "S1",
+        "epoch": 1,
+        "generation": 1,
+        "lease_version": 1,
+        "attempt_id": "177b0d449f9a424c884806e4e166d417",
+        "input_digest": "96c5c3aa30e764cf195be2b284ff5eb2b249165f0c8e743341a1d2d134989bec",
+        "receipt": null,
+        "outcome": "transient",
+        "local": null,
+        "observed": null,
+        "registered": [],
+        "stopped": "2026-12-30T11:33:19.497837+00:00",
+        "retry_at": "2026-12-30T11:33:49.497837+00:00",
+        "process": {
+          "pid": 5810,
+          "started_at": "2026-12-30T11:33:19.479981+00:00",
+          "ended_at": "2026-12-30T11:33:19.493174+00:00",
+          "exit_code": 75,
+          "elapsed_ms": 13,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S1",
+        "epoch": 2,
+        "generation": 2,
+        "lease_version": 2,
+        "attempt_id": "35fb93ad8470409f9e72cb3d9b1f7083",
+        "input_digest": "96c5c3aa30e764cf195be2b284ff5eb2b249165f0c8e743341a1d2d134989bec",
+        "receipt": null,
+        "outcome": "transient",
+        "local": null,
+        "observed": null,
+        "registered": [],
+        "stopped": "2026-12-30T11:33:49.971707+00:00",
+        "retry_at": "2026-12-30T11:35:49.971707+00:00",
+        "process": {
+          "pid": 6056,
+          "started_at": "2026-12-30T11:33:49.954320+00:00",
+          "ended_at": "2026-12-30T11:33:49.967355+00:00",
+          "exit_code": 75,
+          "elapsed_ms": 13,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S1",
+        "epoch": 3,
+        "generation": 3,
+        "lease_version": 3,
+        "attempt_id": "511710ffdadc4875bf515815be81b818",
+        "input_digest": "96c5c3aa30e764cf195be2b284ff5eb2b249165f0c8e743341a1d2d134989bec",
+        "receipt": "ce64830c1abd458281f38529f528caeb",
+        "outcome": "completed",
+        "local": "2026-12-30T11:35:50.515098+00:00",
+        "observed": "2026-12-30T11:35:50.520720+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:35:50.544026+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 7472,
+          "started_at": "2026-12-30T11:35:50.496916+00:00",
+          "ended_at": "2026-12-30T11:35:50.514088+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 17,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S2",
+        "epoch": 4,
+        "generation": 1,
+        "lease_version": 4,
+        "attempt_id": "221167db357a4726a225f750f39b5fc5",
+        "input_digest": "8f94f340ef39b3fe07117ab128cd780d857fcc0656474ada67ae85fd9c4c8d31",
+        "receipt": "98f4a7a00a6441cc8f9dbe8a14fddef6",
+        "outcome": "completed",
+        "local": "2026-12-30T11:35:50.939334+00:00",
+        "observed": "2026-12-30T11:35:50.944724+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:35:50.964025+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 7474,
+          "started_at": "2026-12-30T11:35:50.921200+00:00",
+          "ended_at": "2026-12-30T11:35:50.938300+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 17,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S3",
+        "epoch": 5,
+        "generation": 1,
+        "lease_version": 5,
+        "attempt_id": "5d5b2e7dda374e6e9d1faed83e82c38b",
+        "input_digest": "39d790171910caae5802b40084845f59dd8341f47d65c3663a8f553189bd9362",
+        "receipt": "7d32aa3cfd7044a5a373601fccee7a67",
+        "outcome": "completed",
+        "local": "2026-12-30T11:35:51.452275+00:00",
+        "observed": "2026-12-30T11:35:51.458382+00:00",
+        "registered": [
+          {
+            "kind": "checklist",
+            "sha256": "ad0499672088fcbd6a917fbbc5d129d891445e88bdcc33a35735519b9059cebd"
+          },
+          {
+            "kind": "rollback",
+            "sha256": "c60d69917e83e7f051d2d82fa055b4bd91bbe9dd9127c8443337b7651821bd22"
+          }
+        ],
+        "stopped": "2026-12-30T11:35:51.518424+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 7476,
+          "started_at": "2026-12-30T11:35:51.367824+00:00",
+          "ended_at": "2026-12-30T11:35:51.450167+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 82,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S4",
+        "epoch": 6,
+        "generation": 1,
+        "lease_version": 6,
+        "attempt_id": "44ef159e4ee543bc947930dac8317d08",
+        "input_digest": "04d6d4947fa61de8fd012b761101e7b97da25059732fd1c7e986ce586969b474",
+        "receipt": "8cae3ecae87f425099680ac873c353cc",
+        "outcome": "completed",
+        "local": "2026-12-30T11:35:51.947309+00:00",
+        "observed": "2026-12-30T11:35:51.952843+00:00",
+        "registered": [
+          {
+            "kind": "reply_draft",
+            "sha256": "b0e83b25d01202c39dc755cb890d900708327e38c0850fa1c8c3de5d75dceba3"
+          }
+        ],
+        "stopped": "2026-12-30T11:35:51.989438+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 7478,
+          "started_at": "2026-12-30T11:35:51.888101+00:00",
+          "ended_at": "2026-12-30T11:35:51.945538+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 57,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S5",
+        "epoch": 7,
+        "generation": 1,
+        "lease_version": 7,
+        "attempt_id": "501fec5c3ba14154b1ea73f39a249d0b",
+        "input_digest": "c37d0abb27b4d4bd4ed1e6d6f4e814e8e2dbfbd7e059aef911f3cab3fb0def28",
+        "receipt": "d8fdcad8232440d18cfe9c8a83f0e557",
+        "outcome": "completed",
+        "local": "2026-12-30T11:35:52.394209+00:00",
+        "observed": "2026-12-30T11:35:52.399606+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:35:52.419340+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 7481,
+          "started_at": "2026-12-30T11:35:52.375370+00:00",
+          "ended_at": "2026-12-30T11:35:52.393140+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S6",
+        "epoch": 8,
+        "generation": 1,
+        "lease_version": 8,
+        "attempt_id": "afe07fdcd610441ab918dda45812df4e",
+        "input_digest": "77c9745d08240905efdce4de5f614ad8f7426a2129fde9642f2e77068745c83e",
+        "receipt": "c818e0a17dc3401b9198617f87c083f2",
+        "outcome": "completed",
+        "local": "2026-12-30T11:35:52.801586+00:00",
+        "observed": "2026-12-30T11:35:52.807013+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:35:52.828842+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 7484,
+          "started_at": "2026-12-30T11:35:52.783148+00:00",
+          "ended_at": "2026-12-30T11:35:52.800468+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 17,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": {
+          "id": "97b8b657e2bc4561af1335b42ca9cc34",
+          "version": 1,
+          "round": 1,
+          "fingerprint": "8be28ed377ccbc8833be76ad2d22fd1ce35cc8330b16305a34c8d8994eea0ca0",
+          "status": "pending_review"
+        }
+      }
+    ],
+    "processes": [
+      {
+        "start": "2026-12-30T11:33:18.320573+00:00",
+        "ended": "2026-12-30T11:33:18.620453+00:00",
+        "pid": 5769,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:18.620531+00:00",
+        "ended": "2026-12-30T11:33:18.932835+00:00",
+        "pid": 5770,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:19.166077+00:00",
+        "ended": "2026-12-30T11:33:19.556056+00:00",
+        "pid": 5797,
+        "command": "scan",
+        "exit": 0,
+        "state": "failed",
+        "code": "S1",
+        "fault": true
+      },
+      {
+        "start": "2026-12-30T11:33:49.599464+00:00",
+        "ended": "2026-12-30T11:33:50.028762+00:00",
+        "pid": 6054,
+        "command": "scan",
+        "exit": 0,
+        "state": "failed",
+        "code": "S1",
+        "fault": true
+      },
+      {
+        "start": "2026-12-30T11:35:50.073633+00:00",
+        "ended": "2026-12-30T11:35:50.603637+00:00",
+        "pid": 7471,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:35:50.623130+00:00",
+        "ended": "2026-12-30T11:35:51.043653+00:00",
+        "pid": 7473,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:35:51.061624+00:00",
+        "ended": "2026-12-30T11:35:51.576815+00:00",
+        "pid": 7475,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:35:51.595361+00:00",
+        "ended": "2026-12-30T11:35:52.053615+00:00",
+        "pid": 7477,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:35:52.074962+00:00",
+        "ended": "2026-12-30T11:35:52.476631+00:00",
+        "pid": 7479,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:35:52.493974+00:00",
+        "ended": "2026-12-30T11:35:53.146989+00:00",
+        "pid": 7482,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:35:53.151725+00:00",
+        "ended": "2026-12-30T11:35:53.447286+00:00",
+        "pid": 7485,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "requests": {
+      "opc_device_heartbeat": 10,
+      "list_opc_steps": 9,
+      "claim_opc_step": 8,
+      "stop_opc_step": 8,
+      "record_opc_checkpoint": 6,
+      "report_opc_step": 6,
+      "put_opc_output": 3
+    },
+    "faults": [],
+    "delays": [
+      {
+        "seconds": 30,
+        "checks": 6,
+        "blocked_early": true,
+        "waited": 30.003
+      },
+      {
+        "seconds": 120,
+        "checks": 24,
+        "blocked_early": true,
+        "waited": 120.004
+      }
+    ],
+    "initial": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 8,
+      "files": 3,
+      "received": 6,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 1,
+      "submissions": 1,
+      "decisions": 0,
+      "calls": 0
+    },
+    "simulated_owner": "accept",
+    "team_equal": true,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "delivery": "97b8b657e2bc4561af1335b42ca9cc34",
+    "sent_at": "2026-12-30T11:35:53.079865+00:00",
+    "stopped": true,
+    "loopback_stopped": true
+  },
+  "disconnect": {
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "41bd2144d14a7f82d2dac9fe66a3c562983197ddcfbdccc2193ac55b8d23ffea",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "scenario": "disconnect",
+    "start": "2026-12-30T11:33:13.818112+00:00",
+    "finish": "2026-12-30T11:33:17.785730+00:00",
+    "task": "TC-7B7632BCA0",
+    "plan": "461b3738f47dc2a331a03f546159a39a7d5ca914501eabe81b8acb15661bc87d",
+    "grant": 2,
+    "timeline": [
+      {
+        "step": "S1",
+        "epoch": 1,
+        "generation": 1,
+        "lease_version": 1,
+        "attempt_id": "bc73b4605bf24c6a823932318b6a1a2d",
+        "input_digest": "d3346c5e7a4343afe59c16df45d1c0c2c3359af73a91025cad01b3dd51bdfc42",
+        "receipt": "57e42bfc26a742b28425e0df4c345a6b",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:14.327401+00:00",
+        "observed": "2026-12-30T11:33:14.332764+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:33:14.353181+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5718,
+          "started_at": "2026-12-30T11:33:14.309342+00:00",
+          "ended_at": "2026-12-30T11:33:14.326266+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 17,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S2",
+        "epoch": 2,
+        "generation": 1,
+        "lease_version": 2,
+        "attempt_id": "2bb21a9d04614cae8960496620eb56aa",
+        "input_digest": "4a156f58f19faa74c0ecaff944cb81958f27382c08da245b4d330789d22fa95e",
+        "receipt": "2504213a616940c180ad23f963953714",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:14.743767+00:00",
+        "observed": "2026-12-30T11:33:14.749409+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:33:14.768645+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5732,
+          "started_at": "2026-12-30T11:33:14.723446+00:00",
+          "ended_at": "2026-12-30T11:33:14.742650+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 19,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S3",
+        "epoch": 3,
+        "generation": 1,
+        "lease_version": 3,
+        "attempt_id": "5adf32ddc71c4132a4aa45729aeb4dda",
+        "input_digest": "d1d71ccfb61b932610f8cf356292024ac1e4a6bff4148604610919d4001a3c92",
+        "receipt": "99ffda8dfdf340ee938085e653bf1206",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:15.223149+00:00",
+        "observed": "2026-12-30T11:33:15.229161+00:00",
+        "registered": [
+          {
+            "kind": "checklist",
+            "sha256": "52f2fe60b52dc0e2dd279e4875b17e2418a4c2fa305c82b3eb5416c690ab6166"
+          },
+          {
+            "kind": "rollback",
+            "sha256": "83b4065bb847089b88b8ed226bc7160e7fb341e4a7044de35c12017035c3852a"
+          }
+        ],
+        "stopped": "2026-12-30T11:33:15.616357+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5739,
+          "started_at": "2026-12-30T11:33:15.147352+00:00",
+          "ended_at": "2026-12-30T11:33:15.221088+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 74,
+          "stopped": true
+        },
+        "recovered": true,
+        "delivery": null
+      },
+      {
+        "step": "S4",
+        "epoch": 4,
+        "generation": 1,
+        "lease_version": 4,
+        "attempt_id": "e3cd6d81fc8c4145b0d80139e4a231a9",
+        "input_digest": "48dd9d060515de49fd5ec7af9fbe98e8881018bcc0a8226397f8fcd99bb4aa5f",
+        "receipt": "1e79444465924e45b1852ed00cec3917",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:16.046097+00:00",
+        "observed": "2026-12-30T11:33:16.051573+00:00",
+        "registered": [
+          {
+            "kind": "reply_draft",
+            "sha256": "adfb59505799179c833dc6ed9c48d196aec87fff6c809a23db16c8a2653a98db"
+          }
+        ],
+        "stopped": "2026-12-30T11:33:16.088760+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5752,
+          "started_at": "2026-12-30T11:33:15.989032+00:00",
+          "ended_at": "2026-12-30T11:33:16.044405+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 55,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S5",
+        "epoch": 5,
+        "generation": 1,
+        "lease_version": 5,
+        "attempt_id": "d0816e88b06d48c99822eeb6b1fddca5",
+        "input_digest": "e0555a7029218d2774d25af4f1e4d591c5f82b16d1be6ac034e7e243b68aa371",
+        "receipt": "b880ca381247491e9afb216e744bc01f",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:16.496956+00:00",
+        "observed": "2026-12-30T11:33:16.502990+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:33:16.522724+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5758,
+          "started_at": "2026-12-30T11:33:16.474767+00:00",
+          "ended_at": "2026-12-30T11:33:16.495831+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 21,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S6",
+        "epoch": 6,
+        "generation": 1,
+        "lease_version": 6,
+        "attempt_id": "f5d1efa4753b4a8e91d4179d939b1587",
+        "input_digest": "9a7fda0dd610394d5a38f7f502f32a902797454586f9a883870d59fa5b92cfe6",
+        "receipt": "f562fdb2a3b746bda5169f8a7c7ab5e6",
+        "outcome": "completed",
+        "local": "2026-12-30T11:33:16.913244+00:00",
+        "observed": "2026-12-30T11:33:16.918961+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T11:33:16.942463+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 5761,
+          "started_at": "2026-12-30T11:33:16.894300+00:00",
+          "ended_at": "2026-12-30T11:33:16.912126+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": true,
+        "delivery": {
+          "id": "15b92a862a944721845a57f895aae036",
+          "version": 1,
+          "round": 1,
+          "fingerprint": "e516eaccf70c5f78721c2f78df378cc2537fb5cd09fb5b8e93e399271fc58007",
+          "status": "pending_review"
+        }
+      }
+    ],
+    "processes": [
+      {
+        "start": "2026-12-30T11:33:13.049953+00:00",
+        "ended": "2026-12-30T11:33:13.319614+00:00",
+        "pid": 5713,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:13.319688+00:00",
+        "ended": "2026-12-30T11:33:13.622792+00:00",
+        "pid": 5714,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:13.846019+00:00",
+        "ended": "2026-12-30T11:33:14.410466+00:00",
+        "pid": 5716,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:14.428420+00:00",
+        "ended": "2026-12-30T11:33:14.823130+00:00",
+        "pid": 5731,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:14.840751+00:00",
+        "ended": "2026-12-30T11:33:15.304129+00:00",
+        "pid": 5733,
+        "command": "scan",
+        "exit": 1,
+        "state": null,
+        "code": "NETWORK_ERROR",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:15.315843+00:00",
+        "ended": "2026-12-30T11:33:15.671126+00:00",
+        "pid": 5750,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:15.689485+00:00",
+        "ended": "2026-12-30T11:33:16.151059+00:00",
+        "pid": 5751,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:16.168476+00:00",
+        "ended": "2026-12-30T11:33:16.581816+00:00",
+        "pid": 5753,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:16.599081+00:00",
+        "ended": "2026-12-30T11:33:17.077149+00:00",
+        "pid": 5759,
+        "command": "scan",
+        "exit": 1,
+        "state": null,
+        "code": "NETWORK_ERROR",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:17.082565+00:00",
+        "ended": "2026-12-30T11:33:17.400478+00:00",
+        "pid": 5762,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T11:33:17.403187+00:00",
+        "ended": "2026-12-30T11:33:17.711900+00:00",
+        "pid": 5765,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "requests": {
+      "opc_device_heartbeat": 10,
+      "list_opc_steps": 7,
+      "claim_opc_step": 6,
+      "record_opc_checkpoint": 6,
+      "report_opc_step": 6,
+      "stop_opc_step": 6,
+      "put_opc_output": 3,
+      "get_opc_step_receipt": 2
+    },
+    "faults": [
+      {
+        "at": "2026-12-30T11:33:15.253260+00:00",
+        "operation": "put_opc_output",
+        "committed": true,
+        "error": "NETWORK_ERROR",
+        "pre_recovery": {
+          "tasks": 1,
+          "starts": 1,
+          "attempts": 3,
+          "files": 1,
+          "received": 2,
+          "open_slots": 1,
+          "active": 1,
+          "pending": 0,
+          "submissions": 0,
+          "decisions": 0,
+          "calls": 0
+        }
+      },
+      {
+        "at": "2026-12-30T11:33:17.027290+00:00",
+        "operation": "stop_opc_step",
+        "committed": true,
+        "error": "NETWORK_ERROR",
+        "pre_recovery": {
+          "tasks": 1,
+          "starts": 1,
+          "attempts": 6,
+          "files": 3,
+          "received": 6,
+          "open_slots": 0,
+          "active": 0,
+          "pending": 1,
+          "submissions": 1,
+          "decisions": 0,
+          "calls": 0
+        }
+      }
+    ],
+    "delays": [],
+    "initial": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 6,
+      "files": 3,
+      "received": 6,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 1,
+      "submissions": 1,
+      "decisions": 0,
+      "calls": 0
+    },
+    "simulated_owner": "accept",
+    "team_equal": true,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "delivery": "15b92a862a944721845a57f895aae036",
+    "sent_at": "2026-12-30T11:33:17.005816+00:00",
+    "stopped": true,
+    "loopback_stopped": true
+  },
+  "controls": {
+    "old_client": "OPC_CLIENT",
+    "unsupported": "OPC_CLIENT",
+    "team_tool": "FORBIDDEN",
+    "project_paused": "NOT_FOUND",
+    "offline": "GRANT_CHANGED",
+    "competing_device": "NOT_FOUND",
+    "claims": 1,
+    "unknown_stop": "STOP_REQUIRED",
+    "wrong_release": "NOT_FOUND",
+    "revoked_renewal": "STOP_REQUIRED",
+    "late": "LEASE_CONFLICT",
+    "unauthorized_writes": 0,
+    "stopped": true
+  }
+}

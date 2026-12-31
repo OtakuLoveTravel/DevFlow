@@ -231,6 +231,11 @@ def apply_workbook(db, actor: Principal, parsed: dict, data_dir: Path, *, batch_
                 row=ImportRow(batch_id=batch.id,row_number=record['row_number'],sheet_name=parsed['sheet_name'],raw={**record['raw'],'images':record['images']},warnings=record['warnings']);db.add(row)
             if n is None: continue
             project=projects[n['project']];customer=customers.get(n['customer'])
+            if n['status'] in ('todo', 'in_progress', 'pending_review'):
+                if project.status == 'paused':
+                    raise AppError('PROJECT_PAUSED','项目已暂停，不能导入新的执行任务',409)
+                if n['developers'] and users[n['developers'][0]].role == 'viewer':
+                    raise AppError('ASSIGNMENT_BLOCKED','请指定可办理的主执行人，只读成员不能主办',409)
             if customer and not db.scalar(select(ProjectCustomer.id).where(ProjectCustomer.project_id==project.id,ProjectCustomer.customer_id==customer.id)):
                 db.add(ProjectCustomer(project_id=project.id,customer_id=customer.id,git_branch=''))
             for name in dict.fromkeys(n['creators']+n['developers']+n['testers']+n['signers']):
@@ -252,7 +257,7 @@ def apply_workbook(db, actor: Principal, parsed: dict, data_dir: Path, *, batch_
                     db.add(TaskFile(task_id=task.id,file_id=f.id,shared=True));linked_files.append(f.id)
             links=list(dict.fromkeys(link['target'] for link in record['raw']['hyperlinks'] if link.get('target')))
             if links or linked_files or n['actual_delivery_at']:
-                delivery=Delivery(task_id=task.id,version=1,summary=ARCHIVED_DELIVERY,file_ids=[],links=links,created_by=actor.id)
+                delivery=Delivery(task_id=task.id,version=1,summary=ARCHIVED_DELIVERY,attribution={'mode':'archive'},file_ids=[],links=links,created_by=actor.id)
                 if n['actual_delivery_at']:
                     delivery.created_at=n['actual_delivery_at']
                 else:

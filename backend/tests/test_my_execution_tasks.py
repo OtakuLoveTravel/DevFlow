@@ -1,3 +1,4 @@
+import pytest
 from test_extended import ext_ctx,ext_draft
 from test_api import api_ctx
 from test_mcp import mcp_db,published_task
@@ -81,6 +82,90 @@ def test_mine_http_summary_and_exports_match_and_history_is_explicit(api_ctx):
     exported=c.get('/api/v1/exports',params={'mine':'true','status':'accepted','format':'xlsx'});assert exported.status_code==200,exported.text
     book=load_workbook(BytesIO(exported.content));rows=list(book['任务明细'].values)
     assert len(rows)==2 and rows[1][0]==done.number
+
+
+def test_selected_export_preserves_history_order_and_keeps_paused_out_of_statistics(api_ctx):
+    from io import BytesIO
+    from docx import Document
+    from openpyxl import load_workbook
+    from task_center.models import User
+    c, login, factory, _ = api_ctx
+    with factory() as db:
+        admin = db.get(User, 'admin')
+        todo, done, paused = [add(db, admin, status=s) for s in ('todo', 'accepted', 'paused')]
+    login('alice')
+    filters = dict(mine=True, mine_history=True)
+    listing = c.get('/api/v1/tasks', params=filters).json()
+    assert {t['id'] for t in listing} == {todo.id, done.id, paused.id}
+    selected = [done, paused, todo]
+    for subset, more in [(selected, {}), ([paused], {'status': 'paused'}), ([done], {'status': 'accepted'})]:
+        params = dict(filters, task_ids=','.join(t.id for t in subset), **more)
+        expected = [t.number for t in subset]
+        excel = c.get('/api/v1/exports', params=dict(params, format='xlsx'))
+        assert excel.status_code == 200
+        book = load_workbook(BytesIO(excel.content), read_only=True)
+        assert [r[0] for r in list(book['任务明细'].values)[1:]] == expected
+        assert dict(book['统计汇总'].values)['有效工单'] == sum(t.status != 'paused' for t in subset)
+        word = c.get('/api/v1/exports', params=dict(params, format='docx'))
+        assert word.status_code == 200
+        doc = Document(BytesIO(word.content))
+        assert [p.text.split()[0] for p in doc.paragraphs if p.text.startswith('TC-')] == expected
+    with factory() as db:
+        db.get(Project, 'project').status = 'paused'
+        db.commit()
+    export = c.get('/api/v1/exports', params=dict(filters, task_ids=todo.id))
+    book = load_workbook(BytesIO(export.content), read_only=True)
+    assert list(book['任务明细'].values)[1][0] == todo.number
+    assert dict(book['统计汇总'].values)['有效工单'] == 0
+    assert c.get('/api/v1/reports/summary', params={'mine':True}).json()['tasks'] == []
+
+
+@pytest.mark.parametrize('fmt', ['xlsx', 'docx'])
+def test_claimable_export_rechecks_claim_pause_and_mixed_selection(api_ctx, fmt):
+    from test_ticket_workflow import draft, action
+    from test_rule_r03 import change_project
+    c, login, _, _ = api_ctx
+    login('admin')
+    first, other = [action(c, draft(c, title=title, assignee_id=None, acceptor_id='admin').json(),
+                          'publish') for title in ('待交接', '复核')]
+    def export(ids, **params):
+        return c.get('/api/v1/exports',params=dict(format=fmt, task_ids=ids, **params))
+    ids = first['id']+','+other['id']
+    assert export(ids, claimable=True).status_code == 200
+    login('bob')
+    action(c, first, 'claim')
+    login('admin')
+    for filters in [dict(claimable=True),dict(unassigned_only=True)]:
+        for chosen in [first['id'],ids]:
+            denied = export(chosen, **filters)
+            assert denied.status_code == 404 and denied.json()['code']=='NOT_FOUND'
+    assert export(ids).status_code == 200
+    change_project(c, 'paused')
+    assert export(other['id'], claimable=True).status_code == 404
+    assert export(other['id'], unassigned_only=True).status_code == 200
+
+
+def test_selected_export_rechecks_list_scope_and_rejects_empty_selection(api_ctx):
+    from task_center.models import User
+    c, login, factory, _ = api_ctx
+    with factory() as db:
+        admin = db.get(User, 'admin')
+        row = add(db, admin, assignee_id='bob', created_by='bob', acceptor_id='bob')
+        db.add(TaskOwner(task_id=row.id, user_id='alice'))
+        db.commit()
+    login('alice')
+    def export(**filters):
+        return c.get('/api/v1/exports', params=filters).status_code
+    assert export(task_ids=row.id, task_scope='related') == 200
+    assert export(task_ids=row.id, mine=True, mine_history=True) == 404
+    assert export(task_ids=row.id, status='paused') == 404
+    assert export(task_ids=row.id, q='不存在的标题') == 404
+    assert export(task_ids=', ,') == 400
+    assert export(task_ids='') == 400
+    with factory() as db:
+        db.query(TaskOwner).filter_by(task_id=row.id, user_id='alice').delete()
+        db.commit()
+    assert export(task_ids=row.id, task_scope='related') == 404
 
 
 def test_mcp_default_pending_and_explicit_own_history_remain_queryable(mcp_db):

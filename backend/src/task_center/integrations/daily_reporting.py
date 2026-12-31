@@ -15,6 +15,7 @@ from task_center.integrations.reporting import SHANGHAI, display_time, effective
 from task_center.integrations.stage_content import _recorded
 from task_center.models import TaskEvent, Team, User
 from task_center.services import TaskService
+from task_center.opc.visibility import contains_personal_scope
 
 SECTIONS = {
     'added': '当日新增', 'completed': '当日完成', 'progressed': '当日推进',
@@ -76,6 +77,8 @@ class DailyScope:
         return self._tasks
 
     def allows(self, snapshot: ReportSnapshot) -> bool:
+        if contains_personal_scope(snapshot.data):
+            return False
         if snapshot.cadence != 'daily' or snapshot.team_id != self.team.id or snapshot.subject_user_id != self.user_id:
             return False
         if not set(snapshot.data['_project_ids']).issubset(self.projects):

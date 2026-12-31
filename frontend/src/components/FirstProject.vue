@@ -47,6 +47,7 @@ async function create(){
 <template>
  <section v-if="eligible" class="first-project">
   <h2>{{tr('创建第一个项目','Create your first project')}}</h2>
+  <a v-if="store.user?.opc_available" class="text-link" href="/opc">{{tr('一个人经营？创建我的工作空间','Working solo? Create my workspace')}}</a>
   <p>{{tr('项目用来归集待办和完成记录。一个人也可以开始，之后再邀请同事。','A project keeps tasks and completed work together. Start on your own and invite teammates later.')}}</p>
   <el-form label-position="top" @submit.prevent="create" :disabled="busy">
    <el-form-item :label="tr('项目名称','Project name')" required>

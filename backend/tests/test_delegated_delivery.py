@@ -196,6 +196,28 @@ def test_owner_can_change_delegation_and_revoke_without_repairing(paired, mcp_db
     assert 'start_here' in board(token)['items'][0]['allowed_actions']
 
 
+def test_f11_handover_rechecks_single_and_batch(delegated, mcp_db):
+    from task_center.models import TaskCollaborator, User
+    task=published_task(mcp_db,title='交接前核对')
+    good=published_task(mcp_db,title='可独立办理')
+    with mcp_db['factory']() as db:
+        db.get(Task,task['id']).assignee_id='admin'
+        db.add(TaskCollaborator(task_id=task['id'],user_id='alice'))
+        db.commit()
+    held=call(delegated,CLAIM,**target(task))
+    with mcp_db['factory']() as db:
+        db.get(User,'admin').role='viewer'
+        db.commit()
+    data=delivery(held,lease_id=held['lease_id'])
+    with pytest.raises(AppError) as failure:
+        dispatch(delegated,'submit_result',dict(data,request_id='blocked'))
+    assert failure.value.code=='ASSIGNMENT_BLOCKED'
+    result=dispatch(delegated,BATCH,dict(request_id='handover',items=[data,delivery(good)]))['data']
+    assert result['submitted']==1 and result['items'][0]['code']=='ASSIGNMENT_BLOCKED'
+    with mcp_db['factory']() as db:
+        assert not db.scalar(select(Delivery).filter_by(task_id=task['id']))
+
+
 def test_batch_isolates_failures_rolls_back_claims_and_replays_once(delegated, mcp_db):
     first, stale, other, last = [published_task(mcp_db, title=t) for t in ('第一项','变更','已被领取','最后一项')]
     missing = published_task(mcp_db, title='文件缺失', require_file=True)

@@ -101,7 +101,7 @@ def _task_view(rows, params, user_id):
         if quick=='execution':
             return row.get('assignee_id')==user_id or user_id in row.get('collaborator_ids',[])
         if quick=='review':
-            return row['status']=='pending_review' and (
+            return row['status']=='pending_review' and 'accept' in row['allowed_actions'] and row['project_status']!='paused' and (
                 row.get('acceptor_id')==user_id or user_id in row.get('owner_ids',[]))
         if quick=='unassigned':
             return row['status']=='todo' and not row.get('assignee_id')

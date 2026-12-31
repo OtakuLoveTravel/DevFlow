@@ -27,7 +27,18 @@ with sync_playwright() as pw:
     context.route('**/api/v1/github-references/preview',preview)
     page=context.new_page()
     page.set_default_timeout(16000)
-    page.goto(base)
+    # 先让匿名会话恢复结束，再返回本机演示开关。慢响应也应显示团队演示入口。
+    availability = base + '/api/v1/demo/availability'
+    pending = []
+    page.route(availability, lambda route: pending.append(route), times=1)
+    with page.expect_request(availability):
+        page.goto(base, wait_until='domcontentloaded')
+    expect(page.locator('.login-form')).to_be_visible()
+    assert len(pending) == 1
+    expect(page.get_by_role('button',name='直接体验示例验收',exact=True)).to_have_count(0)
+    with page.expect_response(availability) as availability_response:
+        pending[0].continue_()
+    assert availability_response.value.ok and availability_response.value.json() == {'enabled':True}
     page.get_by_role('button',name='直接体验示例验收',exact=True).click()
     expect(page).to_have_url(re.compile('/tasks/demo-task-2'))
     # Hold the lazy task workspace until after the shell button is clicked.

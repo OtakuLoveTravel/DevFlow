@@ -62,6 +62,18 @@ describe('备份与隔离试恢复',()=>{
   vi.spyOn(ElMessage,'warning').mockImplementation(vi.fn())
  })
  afterEach(()=>{vi.restoreAllMocks();vi.unstubAllGlobals()})
+ it('恢复完整卷后团队页面只显示可见计数，原普通团队保留摘要',async()=>{
+  const {state,app}=await mount(BackupSettings)
+  const business={files:{count:1},tasks:{count:2}}
+  vi.mocked(fetch).mockResolvedValueOnce(response({backup_id:'point',business_scope:'team',business,quarantined:{opc_pilots:1}}))
+  await state.checkRecovery('preview','point')
+  expect(state.teamCountsOnly).toBe(true)
+  expect(state.isolatedItems.opc_pilots).toEqual(['一人公司试点资格','Solo workspace access'])
+  vi.mocked(fetch).mockResolvedValueOnce(response({backup_id:'ordinary',business:{files:{count:1,sha256:'digest'}}}))
+  await state.checkRecovery('preview','ordinary')
+  expect(state.teamCountsOnly).toBe(false)
+  app.unmount()
+ })
  it('只展示最新摘要和文件总数，旧清单及个人路径不进入指标',async()=>{
   const {state,app}=await mount(BackupSettings)
   expect(state.latest).toEqual({id:row.id,created_at:row.created_at,files:0,imports:2})

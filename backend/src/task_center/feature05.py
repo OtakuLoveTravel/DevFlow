@@ -111,7 +111,9 @@ def execute(db, credential, actor, name, a):
     elif name == 'confirm_handoff_stop':
         result = handoff.confirm_stop(db, task, credential, actor, a)
     else:
-        _, lease = valid_lease(db, credential, actor, task.id, a['lease_id'])
+        # 保留冻结交接、阻塞和停机回报，不能把前置失效等同于设备已停止。
+        advancing = name == 'report_step_event' and a['kind'] in ('starting', 'running', 'succeeded')
+        _, lease = valid_lease(db, credential, actor, task.id, a['lease_id'], advancing=advancing)
         if name == 'report_step_event':
             return report_step_event(db, task, lease, a)
         result = handoff.save_handoff(db, task, lease, a['evidence'])

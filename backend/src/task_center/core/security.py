@@ -4,6 +4,7 @@ import os
 import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from urllib.parse import unquote
 from fastapi import Depends, Request
 from sqlalchemy import select
 from task_center.core.database import get_db
@@ -77,6 +78,10 @@ def get_principal(request: Request, db=Depends(get_db)):
         user = db.get(User, session.user_id)
         if not user or not user.active:
             raise AppError("UNAUTHENTICATED", "账号已禁用", 401)
+        # 同源标签页共用 Cookie。客户端只能要求账号仍然匹配，不能用请求头指定身份。
+        expected = request.headers.get("x-devflow-account")
+        if expected is not None and unquote(expected) != user.id:
+            raise AppError("SESSION_CHANGED", "登录账号已变更，请重新打开工作空间", 401)
         if request.method not in ("GET", "HEAD", "OPTIONS") and not hmac.compare_digest(request.headers.get("x-csrf-token", ""), session.csrf):
             raise AppError("CSRF_INVALID", "请求校验失败，请重新登录", 403)
     allowed = {'/api/v1/auth/me', '/api/v1/auth/logout', '/api/v1/auth/password/change'}

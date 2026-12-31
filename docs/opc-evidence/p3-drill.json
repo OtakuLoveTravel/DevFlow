@@ -1,0 +1,1792 @@
+{
+  "synthetic": true,
+  "task": "TC-C51D6E2E24",
+  "real_cases": 0,
+  "confirmed_historical_baselines": 0,
+  "scope": "仅本机资料准备。脚本模拟审核及手动操作，所有主单和交付编号仅在隔离库有效。真实样本和可比历史待补，不扩大。",
+  "mail_check": [
+    {
+      "team_preview_before_first_order": 1,
+      "opc_messages": 0,
+      "attempts": 0
+    },
+    {
+      "team_preview_before_first_order": 1,
+      "opc_messages": 0,
+      "attempts": 0
+    },
+    {
+      "team_preview_before_first_order": 1,
+      "opc_messages": 0,
+      "attempts": 0
+    }
+  ],
+  "version": {
+    "os": "Darwin",
+    "system": "27.3.1",
+    "arch": "arm64",
+    "python": "3.13.18",
+    "runner": "1.0.0",
+    "protocol": "opc_step_v1",
+    "mcp": "2.3.0",
+    "service": "1.0.0",
+    "uvicorn": "0.56.0",
+    "fastapi": "0.167.0",
+    "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+    "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+  },
+  "team_before": {
+    "passed": 197,
+    "order_hash": "cc46f8c82393f44ea24c635a9e6923e60a89238c0b6cf49b2c4385f14b303e4c",
+    "census": "fc54598ef79ca3b137b26eca5352c1b4eaf64340f82c365afb55f28a9ca1da93",
+    "files": {
+      "tests": 197
+    },
+    "seconds": 75.48
+  },
+  "team_after": {
+    "passed": 197,
+    "order_hash": "cc46f8c82393f44ea24c635a9e6923e60a89238c0b6cf49b2c4385f14b303e4c",
+    "census": "fc54598ef79ca3b137b26eca5352c1b4eaf64340f82c365afb55f28a9ca1da93",
+    "files": {
+      "tests": 197
+    },
+    "seconds": 75.99
+  },
+  "drill": {
+    "passed": 3,
+    "order_hash": "e910153f2d92c34999e7164706bdf49aca04a5fa9139714c96ab03ef3b6f017c",
+    "census": "f7b2cd411e585a3e5865993830d82ac8125ade6654c4f42645a8e04027aa3a4b",
+    "files": {
+      "tests.opc_pilot_drill": 3
+    },
+    "seconds": 311.46
+  },
+  "periods": {
+    "manual": [
+      "2026-12-30T14:42:34.321674+00:00",
+      "2026-12-30T14:42:43.807686+00:00"
+    ],
+    "runner": [
+      "2026-12-30T14:42:44.237668+00:00",
+      "2026-12-30T14:47:38.206240+00:00"
+    ]
+  },
+  "team_equal": true,
+  "manual": {
+    "first": {
+      "accept": 7,
+      "reject": 2,
+      "pending": 1
+    },
+    "decided": 9,
+    "final": {
+      "accepted": 9,
+      "pending_review": 1
+    },
+    "attempts": 68,
+    "deliveries": 12,
+    "documents": 35,
+    "cost": null,
+    "first_seconds": 6.416,
+    "first_start_lag": 0.367,
+    "pause_seconds": 0.173,
+    "answers": 2,
+    "extra_plan_approvals": 2,
+    "extra_grants": 0,
+    "transfers": 0,
+    "manual_starts": 60,
+    "manual_checks": 50,
+    "rework_steps": 8,
+    "unknown_charges": 0,
+    "pending_charges": 0
+  },
+  "runner": {
+    "first": {
+      "accept": 7,
+      "reject": 2,
+      "pending": 1
+    },
+    "decided": 9,
+    "final": {
+      "accepted": 9,
+      "pending_review": 1
+    },
+    "attempts": 68,
+    "deliveries": 12,
+    "documents": 35,
+    "cost": null,
+    "first_seconds": 35.585,
+    "first_start_lag": 4.201,
+    "pause_seconds": 1.715,
+    "answers": 2,
+    "extra_plan_approvals": 2,
+    "extra_grants": 2,
+    "transfers": 0,
+    "manual_starts": 0,
+    "manual_checks": 0,
+    "rework_steps": 8,
+    "unknown_charges": 68,
+    "pending_charges": 68
+  },
+  "primary_statuses": {
+    "200": 662,
+    "202": 89
+  },
+  "requests": {
+    "opc_device_heartbeat": 89,
+    "list_opc_steps": 86,
+    "claim_opc_step": 68,
+    "record_opc_checkpoint": 68,
+    "report_opc_step": 68,
+    "stop_opc_step": 68,
+    "put_opc_output": 35,
+    "get_opc_step_receipt": 2
+  },
+  "peak_http_per_minute": 192,
+  "after_cut": [
+    {
+      "initial": 200,
+      "repeated": 500,
+      "cuts": 1,
+      "operation": "put_opc_output"
+    },
+    {
+      "initial": 200,
+      "repeated": 500,
+      "cuts": 1,
+      "operation": "stop_opc_step"
+    }
+  ],
+  "pacing": [
+    {
+      "before": "D03",
+      "seconds": 60.863
+    },
+    {
+      "before": "D05",
+      "seconds": 60.826
+    },
+    {
+      "before": "D07",
+      "seconds": 60.859
+    },
+    {
+      "before": "D09",
+      "seconds": 60.839
+    }
+  ],
+  "time_rules": "各单从手动批准或设备授权至首次送验，冲突等待为独立步骤完成至重新批准或授权。间隔等待在下单前，费用未知为 null。",
+  "rows": [
+    {
+      "key": "D01",
+      "name": "青榆资料站",
+      "origin": "2.1",
+      "target": "2.2",
+      "focus": "归档目录与查询页",
+      "conflicting": null,
+      "sources": {
+        "D01-实施记录.txt": "97912d19015fe25211d8d477201255054bf0aa79fa73c32b73caa4c45dc22fec",
+        "D01-登记表.txt": "32724bdb30bfa22a7360cc027ecbc5e38acf6ead21b5336bfa7ed1a9bd3ab068",
+        "资料单.txt": "697a7630c4c9388a58eebe4fd2d63aa0e999d85efef512684917954fe0e52981"
+      },
+      "criterion": null,
+      "manual": {
+        "task": "TC-1DE3972363",
+        "grants": [
+          {
+            "action": "approved",
+            "version": 1,
+            "at": "2026-12-30T14:42:34.508813+00:00",
+            "plan": "e547600436d65cbca5d075dfb1b333fc8fc47e5894fb65ba0e071884da9682d4",
+            "materials": [
+              "D01-登记表.txt",
+              "D01-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:35.222335+00:00",
+            "delivery": "fbdc9ef875d4443a83dfa329954e6485",
+            "files": {
+              "checklist": "df0669d60ee98b251526fddf27ebba8277f4d8f78ae699faddf10903f137aa3a",
+              "rollback": "14ba4dec0440610913cf0c3896d201a0c48fc037f43943e59e773c0261282fcb",
+              "reply_draft": "854b71b900e0117e823843b8a350e5b24407a6b0a910afd1acabd445d980f166"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:35.310842+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [],
+        "first_seconds": 0.714,
+        "first_start_lag": 0.04,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 6,
+        "manual_checks": 5,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 0,
+        "pending_charges": 0
+      },
+      "runner": {
+        "task": "TC-D81115F2CA",
+        "grants": [
+          {
+            "action": "authorized",
+            "version": 2,
+            "at": "2026-12-30T14:42:45.114188+00:00",
+            "plan": "dfc4a76eec181b56f9a85b0f946860ad7c324d5755021dd52587572c5943069f",
+            "materials": [
+              "D01-登记表.txt",
+              "D01-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:48.618324+00:00",
+            "delivery": "5b02ab2e571a499bbdb6088965afdeb9",
+            "files": {
+              "checklist": "831fd115d72fd8f1e4b2b94b0848296a98f5931bfa10f93cfd64864bb731f33a",
+              "rollback": "3ede81433c8668be8a59999e3557e95458f9f318892082fea59590ead0a34725",
+              "reply_draft": "d99d393fdc9e19d87a75a6d92061aff0a444635bb8441558abb6ee6d007bfe5b"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:49.139987+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [
+          "a60cc453ce294e00a7c0b2e1958e993c",
+          "2f9f1c6338d94949aaeeaf632ebd98a5",
+          "e43efd7c175f40629b87c237c1d0847e",
+          "62f4f2fcccf74988a8b647db2a39f987",
+          "466c6f1dfbf94b3eab97a3e2b67adbbf",
+          "95e4f7940d8340bdb80ade4f23efc1f7"
+        ],
+        "first_seconds": 3.504,
+        "first_start_lag": 0.383,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 0,
+        "manual_checks": 0,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 6,
+        "pending_charges": 6
+      },
+      "observed": {
+        "focus_in_first_draft": false
+      }
+    },
+    {
+      "key": "D02",
+      "name": "白桦档案室",
+      "origin": "2.1.25",
+      "target": "2.1.26",
+      "focus": "批量归档与附件预览",
+      "conflicting": null,
+      "sources": {
+        "D02-实施记录.txt": "751b6d29361bd0838adfc37e2c2cdcedddb5ae0275bd0dbf1f2b6ea6e60d40e9",
+        "D02-登记表.txt": "8b27c13dc353df39a1324fecb10cff7a55ab9828231fe8e6803eb7e131d4abd5",
+        "资料单.txt": "a8547acfa87c02736cf493552386027509457ecb32049792ab029f5447a96e3a"
+      },
+      "criterion": null,
+      "manual": {
+        "task": "TC-41B4C0F969",
+        "grants": [
+          {
+            "action": "approved",
+            "version": 1,
+            "at": "2026-12-30T14:42:35.429238+00:00",
+            "plan": "260ee6296df744970c94e97acd24893b354648b74522fa48f994a58ce1970f3a",
+            "materials": [
+              "D02-登记表.txt",
+              "D02-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:36.025587+00:00",
+            "delivery": "f7d93d03b72c43cab9eb9644de634fca",
+            "files": {
+              "checklist": "9b186af7a8a385875304f66de6a0ecdca5047411616580000671deeeb208396c",
+              "rollback": "d9f8584a33a96da8b459b756c793556936e57f00fdd2f33bf1dd3be9446dba5b",
+              "reply_draft": "30ad2dd34c797c8f52f12f9b966f1ed4f7512e3e88dd701a22dec4c19116f50e"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:36.098954+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [],
+        "first_seconds": 0.596,
+        "first_start_lag": 0.035,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 6,
+        "manual_checks": 5,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 0,
+        "pending_charges": 0
+      },
+      "runner": {
+        "task": "TC-1E16AD79D2",
+        "grants": [
+          {
+            "action": "authorized",
+            "version": 2,
+            "at": "2026-12-30T14:42:49.438709+00:00",
+            "plan": "e822a68aee65a2d0b7d655ecf19ff67965cc324eade196b261cb382bfc1fa864",
+            "materials": [
+              "D02-登记表.txt",
+              "D02-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:52.523211+00:00",
+            "delivery": "c5e46feddbcd4bd08107170d837ee8a2",
+            "files": {
+              "checklist": "69c7131d87860f62f92c0b73faa4944434925caa289b9c3f86596fea63b0a1af",
+              "rollback": "2c00a3595e9ac10b06db3b721bcc2db83eaecf0b0b379ee1ce2b16444e97090d",
+              "reply_draft": "7d2eb918a484b27dd87311032ea526aea08a3ac0737705ce7153a93913e08a94"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:53.017760+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [
+          "d40d3a971ae147b1867ecd882f72cccb",
+          "494db9ed628b40198f3ad23d26ba691a",
+          "e86390c8158f4acab9bec1e3c1f82749",
+          "2d34437ccea54769ad3c1efb1c0632de",
+          "c67f2c58d51f4b02a8eb30b2fc7590b0",
+          "211d157c610f49fd9e60a13652641cfc"
+        ],
+        "first_seconds": 3.085,
+        "first_start_lag": 0.376,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 0,
+        "manual_checks": 0,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 6,
+        "pending_charges": 6
+      },
+      "observed": {
+        "focus_in_first_draft": false
+      }
+    },
+    {
+      "key": "D03",
+      "name": "海棠工作室",
+      "origin": "3.4.1",
+      "target": "3.5.0",
+      "focus": "工单筛选与导出",
+      "conflicting": "3.4.0",
+      "sources": {
+        "D03-实施记录.txt": "4becf29fcde13f1e0fa01819b4ffe463eedab339b44b62f1ef47ad1b4f01844e",
+        "D03-登记表.txt": "9f54157c905c4daf3893ad6fcf652d937b83258632f59cad23006c51d3e7bdec",
+        "D03-补充核验记录.txt": "2381a5cbfd726c0f05fa9e047eafcdb658f8d29e1f899fdfdb28b1984fbe7039",
+        "资料单.txt": "2e63202b13e4f11fcc1dca7b22d3b97401f3b427933e8ce16bb300e4ce7cf549"
+      },
+      "criterion": null,
+      "manual": {
+        "task": "TC-B6AF3C8D03",
+        "grants": [
+          {
+            "action": "approved",
+            "version": 1,
+            "at": "2026-12-30T14:42:36.217394+00:00",
+            "plan": "f6b63dafe3769c267e9fed5d3365e2ccea6de60abf1b39f029b22b260d9a4544",
+            "materials": [
+              "D03-登记表.txt",
+              "D03-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          },
+          {
+            "action": "approved",
+            "version": 3,
+            "at": "2026-12-30T14:42:36.387946+00:00",
+            "plan": "e4acdbae68cfa1f98bab70e1ed60f18cfd7dd8e75f4708ac4479d2529f0b6f2b",
+            "materials": [
+              "D03-补充核验记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:36.954470+00:00",
+            "delivery": "d2b1ec6c020d48dd8fc326fca8aadbf5",
+            "files": {
+              "checklist": "e4fbb8f98bf914da899d359eaa04cf334880b6b09ffe9e6a5bb52147cb6e6290",
+              "rollback": "d3529dbf9e44de400c4f5c9aedd6aa106a85f22fc8c85ff92d6852ae5fc81106",
+              "reply_draft": "e686f2973c0f0205a7f4322a8478ccfe98187e1ec9cc1b946ef4eaeb03ea1a4e"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:37.030515+00:00"
+          }
+        ],
+        "steps": [
+          "S2",
+          "S1",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [],
+        "first_seconds": 0.737,
+        "first_start_lag": 0.04,
+        "pause_seconds": 0.088,
+        "answers": 1,
+        "extra_plan_approvals": 1,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 6,
+        "manual_checks": 5,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 0,
+        "pending_charges": 0
+      },
+      "runner": {
+        "task": "TC-18D8091EE7",
+        "grants": [
+          {
+            "action": "authorized",
+            "version": 2,
+            "at": "2026-12-30T14:43:54.081483+00:00",
+            "plan": "9447ecf51213579ce7c09b03b5119d83f7bba9f5c1665d54ce69b96de212b8a8",
+            "materials": [
+              "D03-登记表.txt",
+              "D03-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          },
+          {
+            "action": "authorized",
+            "version": 5,
+            "at": "2026-12-30T14:43:55.454416+00:00",
+            "plan": "21d507df0e5f30f0193970beaf31850156ad2beb432f2d767bec02b7b270f8cc",
+            "materials": [
+              "D03-补充核验记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:43:58.126720+00:00",
+            "delivery": "a518a6965e8b46baa650c2c72bcf66eb",
+            "files": {
+              "checklist": "609e5455ac0fadb1352c34f279a0e4be88809437ae8cad850337f3465245efd8",
+              "rollback": "b6192d99b0c38325390ba7f7cde7d7104db836454924772568bf95eb84c7f0cd",
+              "reply_draft": "b1907afbfbb4e7d2eac3e233b6a731ab37a08513245ba2b4696e5a5c2024f5ad"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:43:58.686672+00:00"
+          }
+        ],
+        "steps": [
+          "S2",
+          "S1",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [
+          "42fd8541678645ed8c6ded76c3da5b16",
+          "cf9b45847e3b4e0993f5ecfdcfa51c2f",
+          "ea7ce848270b4f7f8fb5410e773de325",
+          "74129053fda74eee9e697084532c8421",
+          "ea0b2035935f4eb0be4c7d1f34a3e240",
+          "0801e6a2d87c422fbf6850aac962b977"
+        ],
+        "first_seconds": 4.045,
+        "first_start_lag": 0.424,
+        "pause_seconds": 0.855,
+        "answers": 1,
+        "extra_plan_approvals": 1,
+        "extra_grants": 1,
+        "transfers": 0,
+        "manual_starts": 0,
+        "manual_checks": 0,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 6,
+        "pending_charges": 6
+      },
+      "observed": {
+        "focus_in_first_draft": false
+      }
+    },
+    {
+      "key": "D04",
+      "name": "杉木培训处",
+      "origin": "5.7",
+      "target": "5.8",
+      "focus": "课程检索与签到清单",
+      "conflicting": null,
+      "sources": {
+        "D04-实施记录.txt": "c8741088ac0a034ccd719410dd0aa4bf5bdaa569b678dfa025594cd5ea91775f",
+        "D04-登记表.txt": "01605fe3377ea0f92f9426dc1ea87caf570762bc24650a0673e8941f29a47b03",
+        "资料单.txt": "6fbaa3b956a8fa4505f105c2d16235514ca30319fb2bd62ad427edefeac2e803"
+      },
+      "criterion": "B",
+      "manual": {
+        "task": "TC-6B9D40AB72",
+        "grants": [
+          {
+            "action": "approved",
+            "version": 1,
+            "at": "2026-12-30T14:42:37.151611+00:00",
+            "plan": "45c07e22c3c6b896ecd80ec6015a25289c2157950c9ad5d2bbf01d2b1778fb70",
+            "materials": [
+              "D04-登记表.txt",
+              "D04-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          },
+          {
+            "action": "approved",
+            "version": 2,
+            "at": "2026-12-30T14:42:37.853113+00:00",
+            "plan": "45c07e22c3c6b896ecd80ec6015a25289c2157950c9ad5d2bbf01d2b1778fb70",
+            "materials": [
+              "D04-登记表.txt",
+              "D04-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          }
+        ],
+        "faults": [],
+        "first": "reject",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:37.755927+00:00",
+            "delivery": "c6ef12c7030847f19e28eabff06730be",
+            "files": {
+              "checklist": "8254bffa7232adc415f70b997db8fe77c431cf3b2093a4c780538d03c67a148e",
+              "rollback": "535a8d78438c82de5dc73fa8000a8db2e3ee4c716feb9616e636f08e7fa05bf0",
+              "reply_draft": "064b834e9573f65ab3313a92e08cf3b69d3e3eb7516809377552d5b2d7348370"
+            },
+            "decision": "reject",
+            "decided_at": "2026-12-30T14:42:37.830971+00:00"
+          },
+          {
+            "round": 2,
+            "at": "2026-12-30T14:42:38.176339+00:00",
+            "delivery": "3c7025bed7484bbca9adf7c542773de0",
+            "files": {
+              "checklist": "6d207a697c0f065ec900b30ede6f2f92bcf03c17f6e2c0f97032e7147afbbc77",
+              "rollback": "18b09c8abeef6122fc61bc9a1d4e0e08edcba250b3db0100a325b1b2e5c9b487",
+              "reply_draft": "064b834e9573f65ab3313a92e08cf3b69d3e3eb7516809377552d5b2d7348370"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:38.249317+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6",
+          "S3",
+          "S5",
+          "S6"
+        ],
+        "receipts": [],
+        "first_seconds": 0.604,
+        "first_start_lag": 0.034,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 6,
+        "manual_checks": 5,
+        "rework_steps": 3,
+        "cost": null,
+        "unknown_charges": 0,
+        "pending_charges": 0
+      },
+      "runner": {
+        "task": "TC-FF12637E84",
+        "grants": [
+          {
+            "action": "authorized",
+            "version": 2,
+            "at": "2026-12-30T14:43:58.838684+00:00",
+            "plan": "58fcec79ff7474df908ca8df64fd8df22192a7067431361147be99e834ad413d",
+            "materials": [
+              "D04-登记表.txt",
+              "D04-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          },
+          {
+            "action": "authorized",
+            "version": 4,
+            "at": "2026-12-30T14:44:02.934553+00:00",
+            "plan": "58fcec79ff7474df908ca8df64fd8df22192a7067431361147be99e834ad413d",
+            "materials": [
+              "D04-登记表.txt",
+              "D04-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          }
+        ],
+        "faults": [],
+        "first": "reject",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:44:02.026947+00:00",
+            "delivery": "11a69729e961433fb0ab6c96a64e8ee4",
+            "files": {
+              "checklist": "26b1775a0e3aa01794b613b6b2d8445c9e3af93b81bc6699a2fb44dc1021e37b",
+              "rollback": "353e0dc788e0eb71935ce58dbaac3dc4cd410c56fbafb874b26a42e9ab70b86a",
+              "reply_draft": "f7a425b540a49dc51244dae03cefcaae408ff389aa579dc6771af857bfbd7a47"
+            },
+            "decision": "reject",
+            "decided_at": "2026-12-30T14:44:02.531750+00:00"
+          },
+          {
+            "round": 2,
+            "at": "2026-12-30T14:44:04.728353+00:00",
+            "delivery": "d4c6374e3fea48e5a1b98ca192a4143e",
+            "files": {
+              "checklist": "ef9d8a5c8c6050277f751221dfdcc29ec4d08ee25d106f9e5905e06ba3c66341",
+              "rollback": "208553c5037d6265e4d2681e3213c6098169fa3155ea80189e2f56a7ff2bc38e",
+              "reply_draft": "f7a425b540a49dc51244dae03cefcaae408ff389aa579dc6771af857bfbd7a47"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:44:05.285773+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6",
+          "S3",
+          "S5",
+          "S6"
+        ],
+        "receipts": [
+          "6488581d45574eff999b7b5a3bf3deee",
+          "9b33cf42c7634f37aa9d202baa08a281",
+          "8c1529f0054e4b63af470a1eefa3a760",
+          "3a8da3a56e0a49e9a149d3380bb21f48",
+          "2ab8d3345f274f1d8817300e308011b0",
+          "6e718dc0920f40cfb5a5f84a985e029f",
+          "1d3fa6568213479e9f91a897cde86d01",
+          "0b7a892eff444d1c96897915d690b20e",
+          "3279277bfdbf44b9a266a6f4703c7050"
+        ],
+        "first_seconds": 3.188,
+        "first_start_lag": 0.368,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 0,
+        "manual_checks": 0,
+        "rework_steps": 3,
+        "cost": null,
+        "unknown_charges": 9,
+        "pending_charges": 9
+      },
+      "observed": {
+        "focus_in_first_draft": false,
+        "text_changed": [
+          "checklist",
+          "rollback"
+        ],
+        "changed_beyond_edition": []
+      }
+    },
+    {
+      "key": "D05",
+      "name": "竹影资料库",
+      "origin": "10.3.4",
+      "target": "10.3.10",
+      "focus": "目录同步与全文索引",
+      "conflicting": null,
+      "sources": {
+        "D05-实施记录.txt": "83f7a4dd072e6f50af53507bd1ccae9a35aaae2b7ba401d547a9748ade6d0491",
+        "D05-登记表.txt": "a3d3fb737716ff9a0fbeaba9f2012ede01559ff31d6600f1c3221469e376d156",
+        "资料单.txt": "fc106d0cc63c1f5923ba4a9c215a41f8a3541c49e7bdaf6c9a41fa515614ab44"
+      },
+      "criterion": null,
+      "manual": {
+        "task": "TC-CAF48CF119",
+        "grants": [
+          {
+            "action": "approved",
+            "version": 1,
+            "at": "2026-12-30T14:42:38.362808+00:00",
+            "plan": "8d72746c1d2c5512c8bbcdcff6aa69af0bc46cb6687c811ee5dbde68d91a1894",
+            "materials": [
+              "D05-登记表.txt",
+              "D05-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:38.946224+00:00",
+            "delivery": "0dfe3a33d019449a89face1ccfd8c3b9",
+            "files": {
+              "checklist": "c2e2a8990a5e67b8d678c5d2fc884ef6b5e89afd703daafd37bd698899abf995",
+              "rollback": "b776f792754460a8ad3f4c47bad1d7b28ee72f88df9431e39432ddc6452790de",
+              "reply_draft": "874ad550421cfa81ebfbf8d215d2e4aeb284997968495c8741895c49b7fc45a8"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:39.017608+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [],
+        "first_seconds": 0.583,
+        "first_start_lag": 0.036,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 6,
+        "manual_checks": 5,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 0,
+        "pending_charges": 0
+      },
+      "runner": {
+        "task": "TC-DF559C92B7",
+        "grants": [
+          {
+            "action": "authorized",
+            "version": 2,
+            "at": "2026-12-30T14:45:06.299051+00:00",
+            "plan": "ecc27eb6ffcae69bea382191570ae1bd89a0b6223d7983e701e7ad8d17edb4d9",
+            "materials": [
+              "D05-登记表.txt",
+              "D05-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          }
+        ],
+        "faults": [
+          {
+            "operation": "put_opc_output",
+            "at": "2026-12-30T14:45:07.841124+00:00",
+            "recovered": true,
+            "before": {
+              "tasks": 1,
+              "starts": 1,
+              "attempts": 3,
+              "files": 1,
+              "received": 2,
+              "open_slots": 1,
+              "active": 1,
+              "pending": 0,
+              "submissions": 0,
+              "decisions": 0,
+              "calls": 0
+            }
+          }
+        ],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:45:09.872509+00:00",
+            "delivery": "5cee0896f4224b96bb2ef2d8f49c50c2",
+            "files": {
+              "checklist": "63d05a4696274b00e15cef3911fc7d0ee87d108a838d66574879d80d47a7d209",
+              "rollback": "a683b6e6b31b00fd57d4a488af26157038920680af109d26cbb38a0c4e85be2f",
+              "reply_draft": "7027422245a31a26f0c6f098a1800ab1ea950a9122a23bf2e2b5bdc671d31418"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:45:10.429797+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [
+          "c2e53ceab9ed4be1bb1aaadccaba3cdb",
+          "917ef964ce1541fa9962d845dfbc62db",
+          "9885f0ecb33d453b93469034b1a42386",
+          "a563a3fc3bc74c969ee729f9ac8331b9",
+          "7a31c8b6aee741f4b74affabd9d10d73",
+          "55eff8a6cd21409fb3e150480a503e3b"
+        ],
+        "first_seconds": 3.573,
+        "first_start_lag": 0.459,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 0,
+        "manual_checks": 0,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 6,
+        "pending_charges": 6
+      },
+      "observed": {
+        "focus_in_first_draft": false
+      }
+    },
+    {
+      "key": "D06",
+      "name": "云杉演示区",
+      "origin": "1.9.9",
+      "target": "2.0.0",
+      "focus": "演示账号与样例查询",
+      "conflicting": null,
+      "sources": {
+        "D06-实施记录.txt": "aae1a230af751917bcd263ae1d3fdb7347e7633ceaa995693d7ca7e56b68add1",
+        "D06-登记表.txt": "f6686ac558bbf5c1ecf1b0de74ba5ef48d04caec6d9d64b3eb1b031d91c242fc",
+        "资料单.txt": "10020eaed7dabe27720ea1e6362875c8a44d0d4be55cf1a2d1261003123b4904"
+      },
+      "criterion": null,
+      "manual": {
+        "task": "TC-2458F7C5BC",
+        "grants": [
+          {
+            "action": "approved",
+            "version": 1,
+            "at": "2026-12-30T14:42:39.131777+00:00",
+            "plan": "5ac2faa46dd858f5c323e1c214005514741cbff26af1b482cda27425e02db2b0",
+            "materials": [
+              "D06-登记表.txt",
+              "D06-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:39.725461+00:00",
+            "delivery": "27a76250b546418eaa5e914dffb162b4",
+            "files": {
+              "checklist": "6877924189ed6c7e918ced79b632782c82a23c18e8db0f28b29c0d48df6ca69f",
+              "rollback": "6b200167f1dc1528b7b21b0c6135e0e9d94ad7bc4969c5568ba9edf0234a71a3",
+              "reply_draft": "5a7c0d2c3ae428409e1f589ff10b2aec18f2c30336e4b1ad83d79dff850e55f4"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:39.796537+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [],
+        "first_seconds": 0.594,
+        "first_start_lag": 0.035,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 6,
+        "manual_checks": 5,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 0,
+        "pending_charges": 0
+      },
+      "runner": {
+        "task": "TC-FF0987C081",
+        "grants": [
+          {
+            "action": "authorized",
+            "version": 2,
+            "at": "2026-12-30T14:45:10.609850+00:00",
+            "plan": "cd896e0c6a05c1da1082f70be31825c4beaaff92e0aef1764790dfd57bb56264",
+            "materials": [
+              "D06-登记表.txt",
+              "D06-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          }
+        ],
+        "faults": [
+          {
+            "operation": "stop_opc_step",
+            "at": "2026-12-30T14:45:13.778485+00:00",
+            "recovered": true,
+            "before": {
+              "tasks": 1,
+              "starts": 1,
+              "attempts": 6,
+              "files": 3,
+              "received": 6,
+              "open_slots": 0,
+              "active": 0,
+              "pending": 1,
+              "submissions": 1,
+              "decisions": 0,
+              "calls": 0
+            }
+          }
+        ],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:45:13.758691+00:00",
+            "delivery": "495704c46c914715a70588606fb0293d",
+            "files": {
+              "checklist": "cf3f773dc9434f3c29c207d9d40a2ffbb443b5e44226c0486eea1f53e2124149",
+              "rollback": "2668877f2bef23dbed0db9386fcb43cbf353c7b8913a168a51cf34c1e37d7775",
+              "reply_draft": "567b6b4da6e4f9f2ea70e68db16160171f4b7cdf795485f1f4be81a23f1a7737"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:45:14.609817+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [
+          "c755e6a3fc4e43d48d6e42929b2d4e17",
+          "5e6768c365584a4bb7f7a646ff3cd530",
+          "81e7cd971ce54584b3075a4be2e2e0a7",
+          "168fd5991fa145c5bf181805c24c10c6",
+          "d35914c16f984e03ba0a936566d5cd58",
+          "a60eaf11fc074221bfa01bab95720c69"
+        ],
+        "first_seconds": 3.149,
+        "first_start_lag": 0.4,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 0,
+        "manual_checks": 0,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 6,
+        "pending_charges": 6
+      },
+      "observed": {
+        "focus_in_first_draft": false
+      }
+    },
+    {
+      "key": "D07",
+      "name": "栀子协作站",
+      "origin": "4.8",
+      "target": "4.9",
+      "focus": "通知订阅与协作记录",
+      "conflicting": "4.7",
+      "sources": {
+        "D07-实施记录.txt": "a7a294bef478825265143e15dbf1d1e8426c474b73f747e71706981b8776c541",
+        "D07-登记表.txt": "a26bfe2688c8c8e37d8f6042443cf8f5a1ca32cf3c727713a644dcb73954adc4",
+        "D07-补充核验记录.txt": "2d1ddba28628960a3b626583a246f2552f30c29d776398040687fe0bb4e94c03",
+        "资料单.txt": "961a3ece638c3b49074ea2274499a78e04a0a5d1530f671835a4f20da7c66b9f"
+      },
+      "criterion": null,
+      "manual": {
+        "task": "TC-B3E8D28E60",
+        "grants": [
+          {
+            "action": "approved",
+            "version": 1,
+            "at": "2026-12-30T14:42:39.912300+00:00",
+            "plan": "42e3188ff6b839e1e63cc4dbc30460a0533dfc5b0ebf646770af38a5e5292715",
+            "materials": [
+              "D07-登记表.txt",
+              "D07-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          },
+          {
+            "action": "approved",
+            "version": 3,
+            "at": "2026-12-30T14:42:40.083990+00:00",
+            "plan": "be198e4e7cdeaf2cf832fe89f8cf244b059486c6ddd01a1ef7807bdedd9c73cf",
+            "materials": [
+              "D07-补充核验记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:40.663604+00:00",
+            "delivery": "2781dfacf2b8426b851906046172b265",
+            "files": {
+              "checklist": "fcbb0ddb1705eaa461e68b52a8cec1e236f009dc06d78268d51a0c4ff6f3020c",
+              "rollback": "b9a81f1b7ba4aedb18570dd44117fecdbcb3b276383749905a33f2b703769654",
+              "reply_draft": "44054170d5c0794cc916b89e545549330d0ce97641f1c02996d4c1c22347e1b5"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:40.741531+00:00"
+          }
+        ],
+        "steps": [
+          "S2",
+          "S1",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [],
+        "first_seconds": 0.751,
+        "first_start_lag": 0.043,
+        "pause_seconds": 0.085,
+        "answers": 1,
+        "extra_plan_approvals": 1,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 6,
+        "manual_checks": 5,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 0,
+        "pending_charges": 0
+      },
+      "runner": {
+        "task": "TC-9F93ECC5A3",
+        "grants": [
+          {
+            "action": "authorized",
+            "version": 2,
+            "at": "2026-12-30T14:46:15.688611+00:00",
+            "plan": "24e3720800549f4aa2a1bcc18108b542bdf9e366012fbd1deb3b02bc2e1acd42",
+            "materials": [
+              "D07-登记表.txt",
+              "D07-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          },
+          {
+            "action": "authorized",
+            "version": 5,
+            "at": "2026-12-30T14:46:17.133072+00:00",
+            "plan": "1e33803a4449c1fc98a710b2433a762611091715cfa52c6e96ac1ded22b19054",
+            "materials": [
+              "D07-补充核验记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:46:19.825585+00:00",
+            "delivery": "4e6021666f4d47ec91ffe5bef71b3b44",
+            "files": {
+              "checklist": "add2c9492a7503f2f1f7533a5bac1d37be476caf82ab34e52a90e32dfd4229a4",
+              "rollback": "eb50a5f607392eaa34f8bd3aef5b540bdd7faf308ab3d412b5aab626a49f8e91",
+              "reply_draft": "52ae23cfd91d9efc3fa5042c0dd7dd95f139c9c226b2ac86193d3eca6f396154"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:46:20.322423+00:00"
+          }
+        ],
+        "steps": [
+          "S2",
+          "S1",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [
+          "54de0c35b6854370bf95a363146cf534",
+          "b06e0bdca4a44f978d37737a997585ad",
+          "2447ba34d2c5413d928aeba7c8441dee",
+          "386f7a51b2fc4745bb8a80906b377f1d",
+          "35e088220cee4ad4bcc9bbae51a64e70",
+          "e6756b8edf4f456e8722129326847b2b"
+        ],
+        "first_seconds": 4.137,
+        "first_start_lag": 0.487,
+        "pause_seconds": 0.86,
+        "answers": 1,
+        "extra_plan_approvals": 1,
+        "extra_grants": 1,
+        "transfers": 0,
+        "manual_starts": 0,
+        "manual_checks": 0,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 6,
+        "pending_charges": 6
+      },
+      "observed": {
+        "focus_in_first_draft": false
+      }
+    },
+    {
+      "key": "D08",
+      "name": "银杏制表室",
+      "origin": "7.10.2",
+      "target": "7.11.0",
+      "focus": "制表预览与打印",
+      "conflicting": null,
+      "sources": {
+        "D08-实施记录.txt": "5114fcd9e1561f48ac5dd23a8a36a3e9deb1f31319e733be8a3b6d3af4fac139",
+        "D08-登记表.txt": "f52d179223fcb0818db33b8183bbc58387ddc358730897af6feeceaf506eb8c8",
+        "资料单.txt": "8b177dad04fc7cc4ec46fdc221cb85881c74473c90cfd2ad8b66756aced80bdb"
+      },
+      "criterion": "A",
+      "manual": {
+        "task": "TC-C53F615EB6",
+        "grants": [
+          {
+            "action": "approved",
+            "version": 1,
+            "at": "2026-12-30T14:42:40.857445+00:00",
+            "plan": "0675cae63574177d58c16577cb02cf9f2c2ba51648eda443aade24b3073674e3",
+            "materials": [
+              "D08-登记表.txt",
+              "D08-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          },
+          {
+            "action": "approved",
+            "version": 2,
+            "at": "2026-12-30T14:42:41.545734+00:00",
+            "plan": "0675cae63574177d58c16577cb02cf9f2c2ba51648eda443aade24b3073674e3",
+            "materials": [
+              "D08-登记表.txt",
+              "D08-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          }
+        ],
+        "faults": [],
+        "first": "reject",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:41.454752+00:00",
+            "delivery": "911f5fed3f3a45fd8af23ab9f138cdaf",
+            "files": {
+              "checklist": "6c348bdd65d2d6d51ea4ea19e4f81192a0f953bf77db82d425dd8476662aeeff",
+              "rollback": "54221b4dd7863e6242b634bfa535d4817c73a1112bbff344a91360f16bd2ad53",
+              "reply_draft": "f83f9d13f7e4ccaddd8b5b3f21d6bc86348b8f519693fa104ddeb667fafa614f"
+            },
+            "decision": "reject",
+            "decided_at": "2026-12-30T14:42:41.524983+00:00"
+          },
+          {
+            "round": 2,
+            "at": "2026-12-30T14:42:42.102921+00:00",
+            "delivery": "eaff6ab9921940ea8bb2ddc064850730",
+            "files": {
+              "checklist": "39de80683b02426ca0bc60f5b9c1144e7124cc03d3874d687198820868c98d0b",
+              "rollback": "26884d84724e8caa79b618bd64dbbfa4801175e1c0aba1ac791376e6c426746a",
+              "reply_draft": "5623e7639c21514d538988394afce361982c99c7a7009e590c0c18facf51eb16"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:42.174667+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6",
+          "S1",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [],
+        "first_seconds": 0.597,
+        "first_start_lag": 0.034,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 6,
+        "manual_checks": 5,
+        "rework_steps": 5,
+        "cost": null,
+        "unknown_charges": 0,
+        "pending_charges": 0
+      },
+      "runner": {
+        "task": "TC-C2E47CE809",
+        "grants": [
+          {
+            "action": "authorized",
+            "version": 2,
+            "at": "2026-12-30T14:46:20.474477+00:00",
+            "plan": "b06a0ff68ebdadf362721942b5fb9fe25727914b4abc5dd3b8c12ccab275c279",
+            "materials": [
+              "D08-登记表.txt",
+              "D08-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          },
+          {
+            "action": "authorized",
+            "version": 4,
+            "at": "2026-12-30T14:46:24.583644+00:00",
+            "plan": "b06a0ff68ebdadf362721942b5fb9fe25727914b4abc5dd3b8c12ccab275c279",
+            "materials": [
+              "D08-登记表.txt",
+              "D08-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          }
+        ],
+        "faults": [],
+        "first": "reject",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:46:23.696329+00:00",
+            "delivery": "aa6786d8691644a79fb599125ee7ed9e",
+            "files": {
+              "checklist": "163c8acea7b6c2dc7f81d790d36c19a03d74b05dc0fadef98af63cb043c511ce",
+              "rollback": "1f7b609d9cdb4d7615759afa9f352a5d15ebebb1ad1294c16696a433e28639fd",
+              "reply_draft": "f66b287f9555da19cd1d2fda8a6ccea34617378006cbbd64cd0364bbcf778139"
+            },
+            "decision": "reject",
+            "decided_at": "2026-12-30T14:46:24.191317+00:00"
+          },
+          {
+            "round": 2,
+            "at": "2026-12-30T14:46:27.200588+00:00",
+            "delivery": "7711d9f05d7f4542bac6f6ced9172472",
+            "files": {
+              "checklist": "04ebd230c092e81ef82e30aa7573e8fa7e36542dc8e77713b13f74f97f13d7ba",
+              "rollback": "64630839ed6d941df527ce3cab6abf77af4f30d2ca1eb87b9f2e2491fc0db16d",
+              "reply_draft": "56883c6478fb2d66c6b2a79ac97714fefbf582200123df50f8da68140a30aa47"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:46:27.720071+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6",
+          "S1",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [
+          "6da1b162fc9f4649b07abf66dbd12b50",
+          "7836c5ad274f489aaa343ac4f8e8ac9a",
+          "c191b83b5e0346ffb3105f6499f9d7da",
+          "54f6dc43014a4539a4789239feeb3e41",
+          "cff2e38dec8f4210b72114f0f4b1d923",
+          "55da97303f5a45b3bdfc1bf26932af60",
+          "ec27c28d11e44de8b1a7d41357c773fa",
+          "e3013f77dc184f37908c684e76ba34df",
+          "c6cfc5e2a5be4c41b5a9c34ff6a68d81",
+          "5ca315598ae44f4492e7a6fe268ef3e4",
+          "88b90ecd62b7452aa1ef5b17ab1adb07"
+        ],
+        "first_seconds": 3.222,
+        "first_start_lag": 0.37,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 0,
+        "manual_checks": 0,
+        "rework_steps": 5,
+        "cost": null,
+        "unknown_charges": 11,
+        "pending_charges": 11
+      },
+      "observed": {
+        "focus_in_first_draft": false,
+        "text_changed": [
+          "checklist",
+          "rollback"
+        ],
+        "changed_beyond_edition": []
+      }
+    },
+    {
+      "key": "D09",
+      "name": "桐花样本库",
+      "origin": "6.0",
+      "target": "6.0.1",
+      "focus": "样本编号与筛选条件",
+      "conflicting": null,
+      "sources": {
+        "D09-实施记录.txt": "b0ec26292322bc4a60e5303bdfa8c560aae0113f736d857e5bd2e01ab9c0ad81",
+        "D09-登记表.txt": "779cb9c9cd09b6da491f1c01c39cfb6be83a07cd5e015600268ee2491c163dfb",
+        "资料单.txt": "16a9f8fc8b353f61be1d29fc4e008249fd24c4ae52d40433c74822936032fbfe"
+      },
+      "criterion": null,
+      "manual": {
+        "task": "TC-A3305167D1",
+        "grants": [
+          {
+            "action": "approved",
+            "version": 1,
+            "at": "2026-12-30T14:42:42.287734+00:00",
+            "plan": "f781feac856278996eae1499fec3541635ced1979b394ae4e487f91b395acff6",
+            "materials": [
+              "D09-登记表.txt",
+              "D09-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:42.926545+00:00",
+            "delivery": "1d2d6745fc2145f1b6e1c5ec157b82bb",
+            "files": {
+              "checklist": "2b7e020f7cb80f995900a1aa5823ec36a4b7d6c13ca332162a9f8a443a1d6940",
+              "rollback": "8603dfaf50ba7ef2cfe9ce26c461589714620a4074032d39d5b44551bd24e593",
+              "reply_draft": "b6ea787bc9c402155c7ac5e6bc35ca059ed49c04b625f534dc0217ba18ff6504"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:42:42.997983+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [],
+        "first_seconds": 0.639,
+        "first_start_lag": 0.036,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 6,
+        "manual_checks": 5,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 0,
+        "pending_charges": 0
+      },
+      "runner": {
+        "task": "TC-9D6ACA5F2A",
+        "grants": [
+          {
+            "action": "authorized",
+            "version": 2,
+            "at": "2026-12-30T14:47:28.762489+00:00",
+            "plan": "12a30410989d3fea0e3490c1632721e45dce22e27e6c82ceddcd92092d33fa39",
+            "materials": [
+              "D09-登记表.txt",
+              "D09-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          }
+        ],
+        "faults": [],
+        "first": "accept",
+        "final": "accepted",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:47:32.568026+00:00",
+            "delivery": "2253d25356d54a15a2ecfd0a6d1fac0e",
+            "files": {
+              "checklist": "da5854103235f51a45e20a3b98f48029e19ec3703ccbf0eee44f9a0f79d91e57",
+              "rollback": "59d50c198aef7900f6718d5cdad73206b13f4666ab941d7e78b2e795498e2285",
+              "reply_draft": "af527bf25a2be9a0a849cc823c8bd215a41ad1fb7b5fde276d4bea5fc644dbba"
+            },
+            "decision": "accept",
+            "decided_at": "2026-12-30T14:47:33.267278+00:00"
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [
+          "ed7bcfc31cd144029078b3afab704e47",
+          "b477cdfa26674499a93c1a4d40b3aca6",
+          "c0e9a8e6859245479f5a8e69d29f8f2a",
+          "6c011c19b9ae41d08052ec086e53540f",
+          "5e29850050e54ae3867b773c626576e6",
+          "d986837723d54074a5195de6ed509a3a"
+        ],
+        "first_seconds": 3.806,
+        "first_start_lag": 0.495,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 0,
+        "manual_checks": 0,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 6,
+        "pending_charges": 6
+      },
+      "observed": {
+        "focus_in_first_draft": false
+      }
+    },
+    {
+      "key": "D10",
+      "name": "松岚资料室",
+      "origin": "8.3.2",
+      "target": "8.4.0",
+      "focus": "资料批注与历史版本",
+      "conflicting": null,
+      "sources": {
+        "D10-实施记录.txt": "73ee0d119b9a1b4a6c93654ac84a09882f9905a242fb9ae956f7ddb199f75721",
+        "D10-登记表.txt": "96b2715518fa575e3fd0d1e86a061966298be7159aaf0cb2af3f39a2cd85c7c9",
+        "资料单.txt": "45f9e73af949389b34b6f1c6b6e9b20e258601e438e5bddcc29de935052c7494"
+      },
+      "criterion": null,
+      "manual": {
+        "task": "TC-0381F75477",
+        "grants": [
+          {
+            "action": "approved",
+            "version": 1,
+            "at": "2026-12-30T14:42:43.127685+00:00",
+            "plan": "0ae759fb76efacf4d39fa719e364138f05f4cc39b7ea977d9cb56b92fe19012d",
+            "materials": [
+              "D10-登记表.txt",
+              "D10-实施记录.txt"
+            ],
+            "scope": "手动逐步，未授权自动执行"
+          }
+        ],
+        "faults": [],
+        "first": "pending",
+        "final": "pending_review",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:42:43.728914+00:00",
+            "delivery": "1d7e1b08149a4dd8b7a6eb57798cc233",
+            "files": {
+              "checklist": "d81776c0fcf9ff9f0e929f78d0d980572cf6ecfca66a9da0cbb5a4ee83cd4b9a",
+              "rollback": "6a529ef4fc9f01a6ecd71800132ed46172297a2082fc859e6df9f7ef636f5f26",
+              "reply_draft": "3b9b12a9b6b94b197d424c8345da7de54b2d80ea74e96ae2310bf0fb30befb90"
+            },
+            "decision": "pending",
+            "decided_at": null
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [],
+        "first_seconds": 0.601,
+        "first_start_lag": 0.034,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 6,
+        "manual_checks": 5,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 0,
+        "pending_charges": 0
+      },
+      "runner": {
+        "task": "TC-DFE58D0E41",
+        "grants": [
+          {
+            "action": "authorized",
+            "version": 2,
+            "at": "2026-12-30T14:47:33.454572+00:00",
+            "plan": "a0d953e14099b9bb23912b51b50ae0c6d474e8aa64798dc2c06edfd5a6b03aed",
+            "materials": [
+              "D10-登记表.txt",
+              "D10-实施记录.txt"
+            ],
+            "scope": "本机单设备固定流程，最多120分钟、12次"
+          }
+        ],
+        "faults": [],
+        "first": "pending",
+        "final": "pending_review",
+        "deliveries": [
+          {
+            "round": 1,
+            "at": "2026-12-30T14:47:37.330228+00:00",
+            "delivery": "db2028f8ac754d2d90d965c2f430d78f",
+            "files": {
+              "checklist": "a39669c364ac72ceaa684d882a1618a18e1e68ff13aff01fd178dfa8148a88bb",
+              "rollback": "a2942db39fb792b7e169ecac1ccc5f863a3c5a6ba047b67f4539dbda295e6041",
+              "reply_draft": "c91a4416989a592b32d730f20459289ee55ea10573cf414e4b423ea5f1ca482b"
+            },
+            "decision": "pending",
+            "decided_at": null
+          }
+        ],
+        "steps": [
+          "S1",
+          "S2",
+          "S3",
+          "S4",
+          "S5",
+          "S6"
+        ],
+        "receipts": [
+          "dc3f734e7bdf4bf5b2bafacea00bc5a0",
+          "e4608212c9424c4999c38f793f1ab6b1",
+          "bd084280f3fd48ac8c3a6bc12bd25f22",
+          "836c9465c56b4aeebca41e5511a9d8fb",
+          "9004cab63604473eb869169d1481082d",
+          "76d2cb86aa8b45e4bdc9e3717cc11aa5"
+        ],
+        "first_seconds": 3.876,
+        "first_start_lag": 0.439,
+        "pause_seconds": 0,
+        "answers": 0,
+        "extra_plan_approvals": 0,
+        "extra_grants": 0,
+        "transfers": 0,
+        "manual_starts": 0,
+        "manual_checks": 0,
+        "rework_steps": 0,
+        "cost": null,
+        "unknown_charges": 6,
+        "pending_charges": 6
+      },
+      "observed": {
+        "focus_in_first_draft": false
+      }
+    }
+  ],
+  "bounded": {
+    "synthetic": true,
+    "separate": true,
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "task": "TC-12F2B5FB06",
+    "scenario": "D09",
+    "from_plan": "8790d5712e4d862d43c5b4ba0d0cfdea16d192b166d65d22972cffc9c8cfce76",
+    "authorized_plan": "d6ea5d2cb72df9ff19e07011bb4a5f21da6a344fdb4e5d47b73c6066c8edbc0e",
+    "actual_plan": "d6ea5d2cb72df9ff19e07011bb4a5f21da6a344fdb4e5d47b73c6066c8edbc0e",
+    "same_grant": true,
+    "sequence": [
+      "S2",
+      "S1",
+      "Q1",
+      "S3",
+      "S4",
+      "S5",
+      "S6"
+    ],
+    "receipts": [
+      "9a8c610af7d94afaa4fba77424914fe9",
+      "479e0b1b39b74ce48b31f2b7ac9a3ca3",
+      "238cbf93e43743e181660afbadb52d64",
+      "0530be69b2c14a96bac810a6c679c703",
+      "c37c3d47951a4e67a44c24feb64b0d4d",
+      "cc75a578203b4767add90b50148cf0af",
+      "ac5d06c0c02b4d0bbe13ae6b49632110"
+    ],
+    "authorizations": 1,
+    "tools": [
+      "read_source",
+      "cite"
+    ],
+    "version_before": 4,
+    "version_after": 3,
+    "writer_before": 25,
+    "writer_after": 18,
+    "delivery": {
+      "round": 1,
+      "at": "2026-12-30T14:47:43.723702+00:00",
+      "delivery": "765be83d142d4bdca4940dc84c8d7823",
+      "files": {
+        "checklist": "119d2f0af74e072b64faf844183ad77b33a741029dc04cd9217ac05449d5cbe8",
+        "rollback": "c407576ce0322ddc30a92e3150a02613f314a26aad4a085b84b0b506ce373420",
+        "reply_draft": "b9ddccd01ee15e3b6852a0214e40c4ad867e7206e830f6307ce6daff3c9b150f"
+      }
+    },
+    "decision": "pending",
+    "cost": null,
+    "team_equal": true
+  }
+}

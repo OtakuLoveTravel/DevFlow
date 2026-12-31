@@ -332,3 +332,15 @@ it('本人未委托 AI 的任务可以直接开始，已退回上游不能推荐
  expect(taskNextStep({...row,stage_stale:true},null).action).toBe('')
  expect(taskNextStep({...row,recorded_by_self:true,status:'accepted'},null).label).toContain('本人补录')
 })
+
+it('团队交付待协调时保留上游变更原因和交付核对入口',()=>{
+ const row={status:'pending_review',stage_stale:true,allowed_actions:['reject']}
+ for(const signal of [{needs_coordination:true},{phase:'coordination'}]){
+  const next=taskNextStep({...row,...signal},null)
+  expect(next.action).toBe('deliveries')
+  expect(next.label).toContain('待协调')
+  expect(next.label).toContain('上游已变更')
+  expect(next.label).not.toContain('验收通过')
+ }
+ expect(taskNextStep({...row,needs_coordination:true,project_status:'paused'},null).action).toBe('')
+})

@@ -96,6 +96,10 @@ def test_upgrade_previous_volume(tmp_path, monkeypatch):
     result = r.restore(point, tmp_path/'new', upgrade=True)
     assert result['business']['deliveries']['count'] == 1
     assert result['revision'] == r.head()
+    with sqlite3.connect(tmp_path/'new'/'db'/'task-center.sqlite3') as upgraded:
+        assert upgraded.execute('select attribution from deliveries').fetchone()==(None,)
+        upgraded.execute("""update deliveries set attribution='{"mode":"direct"}' where id='d'""")
+        assert r._digest(upgraded)['deliveries']!=result['business']['deliveries']
     with sqlite3.connect(source) as db:
         assert db.execute('select version_num from alembic_version').fetchone()[0] == '0029'
     engine.dispose()

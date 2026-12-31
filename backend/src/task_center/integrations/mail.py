@@ -14,6 +14,7 @@ import httpx
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import func, select, update
 from task_center.core.errors import AppError
+from task_center.opc.scope import personal_reference
 from task_center.integrations.records import MailAccount, Notification, NotificationAttempt, Setting, ReportSnapshot, now, uid
 
 REPORT_PREFIXES = ('weekly:', 'personal:', 'daily:', 'monthly:')
@@ -87,6 +88,7 @@ def route_account(db, task=None, team_id=None):
 
 TASK_MAIL_ACTIONS = {
     'publish': ('任务发布', '请查看完成要求并安排执行。'),
+    'replace_dependency': ('任务前置已替换', '请核对当前前置和交付材料，满足全部条件后再继续。'),
     'return_accepted': ('验收后退回', '请查看验收后的退回原因，修改后重新送验。'),
     'reject': ('验收退回', '请查看退回原因，修改后重新送验。'),
     'submit': ('任务送验', '请核对最新交付和验证证据，决定通过或退回。'),
@@ -94,12 +96,14 @@ TASK_MAIL_ACTIONS = {
 }
 TASK_MAIL_EN = {
     'publish': ('Task assigned', 'Review the requirements and plan your work.'),
+    'replace_dependency': ('Prerequisite changed', 'Check all prerequisites and the evidence before continuing.'),
     'return_accepted': ('Reopened after acceptance', 'Review the reason and resubmit the updated work.'),
     'reject': ('Changes requested', 'Check the feedback and resubmit your work.'),
     'submit': ('Ready for review', 'Review the latest delivery and verification evidence.'),
     'reassign': ('Task reassigned', 'You are now responsible for this task.'),
 }
 _PAUSED_REVIEW = '任务已暂停，送验通知暂时失效，恢复待验收后重新核对'
+_WAITING_REVIEW = '交付暂不可验收，恢复后重新核对本轮通知'
 
 
 def task_mail_issue(db, account, team_id, user) -> str:
@@ -172,7 +176,7 @@ def _refresh_task_message(db, note, user, task, link):
 def enqueue_notification(db, task, action: str, recipients=None) -> None:
     """按事件版本和收件人去重，与业务动作一起提交。"""
     from task_center.models import Project, User, TaskCollaborator
-    if task.status == 'draft' or (action == 'publish' and not task.assignee_id):
+    if personal_reference(vars(task)) or task.status == 'draft' or (action == 'publish' and not task.assignee_id):
         return
     executors = [task.assignee_id, *db.scalars(select(TaskCollaborator.user_id).where(
         TaskCollaborator.task_id == task.id))]
@@ -186,7 +190,7 @@ def enqueue_notification(db, task, action: str, recipients=None) -> None:
         if not target:
             continue
         user = target if isinstance(target, User) else db.get(User, target)
-        if not user:
+        if not user or (user.role == 'viewer' and action in ('publish','reassign','reject','return_accepted','replace_dependency')):
             continue
         email = user.email or ''
         prefix = f'task:{task.id}:{action}:v{task.version}:'
@@ -208,6 +212,16 @@ def enqueue_notification(db, task, action: str, recipients=None) -> None:
     db.flush()
 
 
+def resume_ready_reviews(db, tasks, ready) -> None:
+    """只重验原来因业务条件受阻而静默的未发通知，不能为历史交付另建队列行。"""
+    held = select(Notification.task_id).where(
+        Notification.task_id.in_(ready), Notification.status == 'preview',
+        Notification.error.in_((_WAITING_REVIEW, _PAUSED_REVIEW)), Notification.attempts == 0,
+        Notification.sent_at.is_(None), Notification.locked_until.is_(None))
+    for key in set(db.scalars(held)):
+        resume_review_notification(db, tasks[key])
+
+
 def resume_review_notification(db, task) -> None:
     """恢复待验收时只复用本次送验未尝试的队列行，保持原收件人、发件路由和去重键。"""
     from task_center.models import User
@@ -219,7 +233,7 @@ def resume_review_notification(db, task) -> None:
         Notification.dedupe_key.startswith(f'task:{task.id}:submit:'),
         Notification.attempts == 0, Notification.sent_at.is_(None), Notification.locked_until.is_(None),
         (Notification.status == 'pending') |
-        ((Notification.status == 'preview') & (Notification.error == _PAUSED_REVIEW)),
+        ((Notification.status == 'preview') & Notification.error.in_((_PAUSED_REVIEW, _WAITING_REVIEW))),
     ).order_by(Notification.created_at.desc()).limit(1).execution_options(populate_existing=True))
     if not note:
         return
@@ -313,17 +327,21 @@ def _check_task_notice(db, note, task, user, action: str) -> None:
     from task_center.models import Delivery, Project, TaskCollaborator, TaskEvent
 
     phases = {'publish': ('todo',), 'reassign': ('todo', 'in_progress'),
+              'replace_dependency': ('todo', 'in_progress'),
               'reject': ('in_progress',), 'return_accepted': ('in_progress','todo'), 'submit': ('pending_review',)}
     if action not in phases:
         return
     stale = AppError('MAIL_TASK_STALE', '任务阶段、分工或交付版本已变化，通知已失效', 409)
+    if user.role == 'viewer' and action != 'submit':
+        raise stale
     paused_review = (action == 'submit' and task.status == 'paused'
                      and (task.fields or {}).get('_paused_from') == 'pending_review')
-    if (task.status not in phases[action] and not paused_review) or db.get(Project, task.project_id).status == 'paused':
+    project_paused = db.get(Project, task.project_id).status == 'paused'
+    if (task.status not in phases[action] and not paused_review) or (project_paused and action != 'submit'):
         raise stale
     # 同一人可能被改派回来，同一阶段也可能在下一轮交付中重现。
     # 进展和登记测试不会替代送验，不能简单按任务总版本作废。
-    replaced_by = ['cancel', 'accept', 'submit', 'reject', 'return_accepted']
+    replaced_by = ['cancel', 'accept', 'submit', 'reject', 'return_accepted', 'replace_dependency']
     pause_at = None
     if action != 'submit':
         replaced_by.extend(('pause', 'reassign'))
@@ -372,6 +390,13 @@ def _check_task_notice(db, note, task, user, action: str) -> None:
                     raise stale
         elif paused_review:
             raise stale
+        # 已经入队不代表仍能验收。出箱和人工重试都复用收件人当前的动作判断。
+        from task_center.review_rounds import routes
+        if project_paused or not any(person == user.id and kind == 'review'
+                                     for _, person, kind in routes(db, {task.id:task})):
+            if note.attempts:
+                raise stale
+            raise AppError('MAIL_TASK_STALE', _WAITING_REVIEW, 409, {'paused_review': True})
         return
     executor = task.assignee_id == user.id or bool(db.scalar(select(TaskCollaborator.id).where(
         TaskCollaborator.task_id == task.id, TaskCollaborator.user_id == user.id)))
@@ -522,7 +547,10 @@ def process_outbox():
             db.add(NotificationAttempt(notification_id=note_id, status=status, detail=detail,
                                        created_at=attempt_started_at))
             if completed.rowcount and paused_review:
-                # 恢复操作可能恰在本线程完成暂停核对、写回队列之前提交。
+                # 恢复可能恰在核对与写回之间。清除本次预检读到的旧角色、前置和项目缓存。
                 from task_center.models import Task
-                resume_review_notification(db, db.get(Task, note.task_id, populate_existing=True))
+                task_id = note.task_id
+                db.flush()
+                db.expire_all()
+                resume_review_notification(db, db.get(Task, task_id))
             db.commit()

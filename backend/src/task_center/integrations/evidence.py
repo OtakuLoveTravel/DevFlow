@@ -8,7 +8,8 @@ from task_center.core.errors import AppError
 from task_center.integrations.activity_store import Activity
 from task_center.integrations.reporting import SHANGHAI, in_period
 from task_center.integrations.task_history import stamp, task_at_cutoff
-from task_center.models import ARCHIVED_DELIVERY, Delivery, Project, ProjectMember, Task, TaskCollaborator, TaskEvent
+from task_center.delivery_origin import archived
+from task_center.models import Delivery, Project, ProjectMember, Task, TaskCollaborator, TaskEvent
 from task_center.services import TaskService, ai_execution_ready, recycled
 
 
@@ -117,7 +118,7 @@ def report(db, actor, project, cadence, day, team=False, credential=None):
                     continue
                 fact = dict(kind=row.kind, at=row.occurred_at, outcome=row.outcome, source=row.source.split(':')[0], ref=row.evidence_ref, version=row.version)
             elif model == Delivery:
-                if not within(row.created_at) or row.summary == ARCHIVED_DELIVERY or not team and row.created_by != actor.id:
+                if not within(row.created_at) or archived(row) or not team and row.created_by != actor.id:
                     continue
                 fact = dict(kind='submit', at=row.created_at, version=row.version)
             else:

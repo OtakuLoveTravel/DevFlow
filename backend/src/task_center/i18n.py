@@ -50,6 +50,20 @@ _MESSAGES = {
     '项目已暂停，暂不能交接': 'This project is paused. Handoffs are unavailable.',
     '项目已暂停，暂不能补录': 'This project is paused. You cannot log work yet.',
     '项目暂停中': 'The project is paused.',
+    '请由项目主管核对全部前置后操作': 'Ask a project manager to review all prerequisites first.',
+    '仅可替换待开始或进行中的普通任务前置，待验收请先退回': 'Only tasks awaiting start or in progress can change a prerequisite. Return pending reviews first.',
+    '请先核实停机并解除执行占用': 'Confirm that execution has stopped and release the reservation first.',
+    '请选择一项已终止前置和一项不同的替代任务': 'Select one cancelled prerequisite and a different replacement.',
+    '替代项须为同项目已发布且未终止的任务': 'Select a published, non-cancelled task from the same project.',
+    '替代任务已变更，请重新核对': 'The replacement has changed. Check it again.',
+    '请核对跟随本轮验收的前置任务': 'Check the prerequisites tied to this review round.',
+    '请先选择需要跟随本轮验收的前置任务': 'Select the prerequisites to track for this review round first.',
+    '前置轮次已失效，请从最新一轮交接': 'This prerequisite has changed. Hand over from the latest review round.',
+    '跟随本轮验收的草稿须由项目主管确认发布': 'The project manager must confirm publication of drafts tied to a review round.',
+    '请由验收人核对本轮交付材料，缺少同版证据时请退回补齐': 'The reviewer must check evidence for this round. Return the delivery if matching evidence is missing.',
+    '请指定可办理的主执行人，只读成员不能主办': 'Select a primary assignee who can act on the task. Viewers cannot be the primary assignee.',
+    '项目已暂停，请保留草稿，恢复后再发布': 'Project paused. Keep the draft and publish after the project resumes.',
+    '项目已暂停，不能导入新的执行任务': 'Cannot import new actionable tasks into a paused project.',
     '请选择请假或休假': 'Select leave or vacation.',
     '假期备注最多1000字': 'Leave notes are limited to 1,000 characters.',
     '请填写有效的起止日期': 'Enter a valid date range.',
@@ -809,4 +823,8 @@ _CODES = {
 def message(source: str, code: str = '') -> str:
     if current_locale.get() != 'en-US':
         return source
+    if code == 'VALIDATION_ERROR':
+        label, separator, context = source.partition(' · ')
+        if separator and label in ('截止日期不能早于开始日期', 'start_date 必须为 YYYY-MM-DD', 'due_date 必须为 YYYY-MM-DD'):
+            return _MESSAGES[label] + separator + context
     return _MESSAGES.get(source, _CODES.get(code, source))

@@ -3,9 +3,10 @@ from io import BytesIO
 import re
 
 from task_center.i18n import current_locale
-from task_center.integrations.stage_english import (STATUSES, english_title, english_period, english_headings,
+from task_center.integrations.stage_english import (english_status, english_title, english_period, english_headings,
                                                     english_progress, localized_report)
-from task_center.integrations.reporting import STATUS_NAMES, display_time
+from task_center.integrations.reporting import _completion_status, display_time
+from task_center.integrations.weekly_contributions import contribution_table
 from task_center.integrations.stage_content import headings, period_label, progress_line, report_title
 
 
@@ -36,6 +37,8 @@ def document_content(report: dict, locale: str) -> dict:
                        headings=english_headings(report) if english else headings(report))
         if progress_line(report):
             content['progress'] = english_progress(report) if english else progress_line(report)
+        if report['cadence']=='weekly':
+            content['contributions'] = contribution_table(report,english)
     labels = {'daily': '今日总结', 'weekly': '本周总结', 'monthly': '本月总结'}
     content['summary_label'] = 'Summary' if english else labels[report['cadence']]
     content['empty'] = 'No records.' if english else '暂无相关记录。'
@@ -102,6 +105,16 @@ def word_document(stage: dict, english: bool) -> bytes:
                 doc.add_heading((f'{index}. ' if english else _index(index) + '、') + _xml(group['project_name']), level=2)
                 for point in group['points']:
                     doc.add_paragraph(_xml(point), 'List Bullet')
+    if roles := stage.get('contributions'):
+        doc.add_paragraph(roles['title']).runs[0].bold = True
+        table = doc.add_table(rows=0, cols=4)
+        table.style = 'Light Shading Accent 1'
+        for values in (roles['headings'], *roles['rows']):
+            for cell, value in zip(table.add_row().cells, values):
+                cell.text = _xml(str(value))
+        for name, detail in roles['records']:
+            doc.add_paragraph(_xml(f"{roles['headings'][3]} · {name} · {detail}"), 'List Bullet')
+        doc.add_paragraph(roles['note'], 'Subtitle')
     note = doc.add_paragraph(stage['note'], 'Subtitle')
     note.paragraph_format.keep_with_next = False
     note.paragraph_format.space_before = Pt(10)
@@ -138,6 +151,19 @@ def build_stage_excel(report: dict) -> bytes:
         sheet.append([metric_labels[key] if english else label, stage['totals'][key]])
     sheet.append(['Notes' if english else '统计说明', stage['note']])
     sheet.append(['Snapshot ID' if english else '固定快照', report.get('snapshot_id')])
+    if report['cadence']=='weekly' and (roles := contribution_table(report,english)):
+        sheet.append([])
+        sheet.append(roles['headings'])
+        for cell in sheet[sheet.max_row]:
+            cell.font = Font(color='FFFFFF', bold=True)
+            cell.fill = PatternFill('solid', fgColor='173F52')
+        for name, *counts in roles['rows']:
+            sheet.append([_xml(name),*counts])
+        for name, detail in roles['records']:
+            sheet.append([roles['headings'][3],_xml(f'{name} · {detail}')])
+        sheet.append([roles['title'],roles['note']])
+        for column in ('C','D'):
+            sheet.column_dimensions[column].width = 19
     for key, label in (english_headings(report) if english else headings(report)).items():
         details = book.create_sheet(label)
         details.append(['Project', 'ID', 'Task', 'Assignee', 'Status', 'Progress (%)', 'Reason unfinished',
@@ -146,21 +172,31 @@ def build_stage_excel(report: dict) -> bytes:
                         '实际完成', '计划来源', '下期安排' if key == 'next_plan' else '工作摘要'])
         for group in stage['sections'][key]:
             sheet.append([_xml(label + '　' + group['project_name']), _xml('\n'.join(group['points']))])
+        show_recorded = any(row.get('recorded_by_self') for row in stage[key])
+        if show_recorded:
+            details.cell(1, 13, 'Logged at' if english else '登记时间')
         for task in stage[key]:
             sources = {'scheduled': 'Scheduled', 'carryover': 'Carryover'} if english else {'scheduled': '已排期', 'carryover': '本期结转'}
             source = sources.get(task['plan_kind'], '')
             details.append([_xml(task['project_name']), _xml(task['number']), _xml(task['title']),
-                            _xml(task['assignee_name']), (STATUSES if english else STATUS_NAMES).get(task['status']), task['progress'],
+                            _xml(task['assignee_name']), (english_status if english else _completion_status)(task), task['progress'],
                             _xml(task['reason']), task['start_date'], task['due_date'], display_time(task['completed_at']),
                             source,
                             _xml(task['plan'] if key == 'next_plan' else task['summary'])])
+            if show_recorded and task.get('recorded_at'):
+                details.cell(details.max_row, 13, display_time(task['recorded_at']))
+        if show_recorded:
+            details.column_dimensions['E'].width = 34
+            details.column_dimensions['M'].width = 23
     for tab in book:
         tab.freeze_panes = 'A2'
         if tab != sheet:
             tab.auto_filter.ref = tab.dimensions
         widths = (28, 98) if tab == sheet else (23, 20, 42, 15, 14, 13, 36, 16, 16, 23, 18, 18, 15, 68)
         for index, width in enumerate(widths, 1):
-            tab.column_dimensions[get_column_letter(index)].width = width
+            letter = get_column_letter(index)
+            if letter not in tab.column_dimensions:
+                tab.column_dimensions[letter].width = width
         for row in tab:
             for cell in row:
                 if isinstance(cell.value, str):

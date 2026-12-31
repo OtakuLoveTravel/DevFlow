@@ -100,7 +100,9 @@ function scopeParams(){
   ...(cadence.value==='daily'?{}:{cadence:cadence.value})}
 }
 function params(){return {...scopeParams(),date:date.value}}
-const requestKey=computed(()=>JSON.stringify([user.value.id,mode.value,eligible.value,params()]))
+const filterKey=()=> ['devflow.reports','team',encodeURIComponent(user.value.id),
+  user.value.team_scope_version || user.value.role].join('.')
+const requestKey=computed(()=>JSON.stringify([filterKey(),mode.value,eligible.value,params()]))
 const isCurrentReport=computed(()=>!viewer.value&&mode.value==='report'&&eligible.value&&!selectedSnapshot.value&&
  date.value===current.value&&(scope.value==='team'||subject.value===user.value.id))
 const canSubscribeHere=computed(()=>isCurrentReport.value&&!!report.value&&
@@ -261,7 +263,6 @@ function more(command:string){
  if(command==='send'){recipients.value='';sendDialog.value=true}
 }
 
-const filterKey=()=> 'devflow.reports.'+user.value.id
 function restore(){
  try{
   const cached=JSON.parse(sessionStorage.getItem(filterKey())||'null')

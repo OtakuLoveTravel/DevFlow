@@ -1,5 +1,28 @@
 import {describe,it,expect} from 'vitest'
 import {handoffMetrics} from '../src/workbench'
+import {businessDate,isOverdue,taskNextStep} from '../src/domain'
+
+it.each(['2020-12-31','20201231','2020-W53-4','2020-12-30T16:00:00Z'])('G10 历史日期 %s 按北京日筛选',raw=>{
+ expect(businessDate(raw)).toBe('2020-12-31')
+ expect(isOverdue({status:'todo',due_date:raw},'2020-12-31')).toBe(false)
+ expect(isOverdue({status:'todo',due_date:raw},'2021-01-01')).toBe(true)
+})
+it.each(['2020-02-30','2021-W53-1','2020-13-40',''])('G10 无效日期 %s 不算逾期',raw=>{
+ expect(businessDate(raw)).toBe('')
+ expect(isOverdue({status:'todo',due_date:raw},'2021-01-01')).toBe(false)
+})
+
+it.each([{dependency_blocked:true},{dependency_round_blocked:true},{assignment_blocked:true},{stage_stale:true},{}])(
+ 'G08 待协调保留交付核对入口，不提示催审或计入超时 %o',fields=>{
+ const now=new Date('2026-12-28T04:00:00+08:00')
+ const row={id:'ready',status:'pending_review',latest_delivery_at:'2026-12-27T04:00:00+08:00',allowed_actions:['accept','reject']}
+ const held={...row,...fields,id:'held',needs_coordination:true,allowed_actions:['reject']}
+ expect(taskNextStep(held,null)).toMatchObject({action:'deliveries',label:expect.stringContaining('待协调')})
+ expect(taskNextStep(row,null).label).toContain('核对交付并验收')
+ const paused={...row,id:'paused',project_status:'paused'}
+ const phase={...row,id:'phase',phase:'coordination'}
+ expect(handoffMetrics([row,held,paused,phase,row],now)[2].rows.map(t=>t.id)).toEqual(['ready'])
+})
 
 it('交接分析以真实交接和送验时间为准，区分未领、受阻、等验收与补录',()=>{
  const now=new Date('2026-12-28T04:00:00+08:00')

@@ -1,13 +1,17 @@
 """交接只传公开证据。旧端停机和接收预检均需显式回执。"""
 import re
+from collections.abc import Collection
 from hashlib import sha256
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from task_center.core.errors import AppError
+from task_center.core.security import Principal
 from task_center.devices import Device, timestamp
-from task_center.entrypoints.mcp.models import TaskLease
-from task_center.execution_records import Handoff
+from task_center.entrypoints.mcp.models import AgentCredential, TaskLease
+from task_center.execution_records import FlowNode, Handoff, StepEvent
+from task_center.models import Task, TaskEvent
 
 
 def require(ok, code='HANDOFF_BLOCKED'):
@@ -28,6 +32,48 @@ def attempt(lease):
     return sha256(lease.id.encode()).hexdigest()[:24]
 
 
+def capture_assignment_stop(db: Session, actor: Principal, *, task_id: str | None = None,
+                            user_id: str | None = None) -> None:
+    """在同一事务内先记录被动中断的设备实例，再由原入口撤销写租约。"""
+    if (task_id is None) == (user_id is None):
+        raise ValueError('须指定改派任务或转只读的用户')
+    scope = TaskLease.task_id == task_id if task_id is not None else TaskLease.credential_id.in_(
+        select(AgentCredential.id).where(AgentCredential.user_id == user_id))
+    # 已主动释放的租约不是运行证据。流程节点、冻结和待接收交接沿用各自协议。
+    rows = db.execute(select(TaskLease, Device.id).join(Task, Task.id == TaskLease.task_id)
+        .outerjoin(Device, Device.credential_id == TaskLease.credential_id).where(
+            scope, TaskLease.active.is_(True), Task.status == 'in_progress',
+            ~select(FlowNode.task_id).where(FlowNode.task_id == TaskLease.task_id).exists(),
+            ~select(Handoff.id).where(Handoff.task_id == TaskLease.task_id,
+                                      Handoff.state.in_(('ready', 'frozen'))).exists()))
+    for lease, device_id in rows:
+        instance = attempt(lease)
+        if not device_id and not db.scalar(select(StepEvent.cursor).where(
+                StepEvent.task_id == lease.task_id, StepEvent.attempt_id == instance).limit(1)):
+            continue
+        db.add(TaskEvent(task_id=lease.task_id, actor_id=actor.id, action='execution_stop',
+                         details=dict(attempt=instance, source='assignment', reason='分工变更，请核实原设备已停止')))
+
+
+def assignment_stop_ids(db: Session, ids: Collection[str]) -> set[str]:
+    """批量投影仍待核实或待主管恢复的实例，旧轮次和历史派单都不能占用新一轮。"""
+    if not ids:
+        return set()
+    from task_center.orchestration import CONTROL_RESETS
+    rows = db.execute(select(TaskLease, TaskEvent.action, TaskEvent.details)
+        .join(Task, Task.id == TaskLease.task_id).join(TaskEvent, TaskEvent.task_id == Task.id)
+        .where(TaskLease.task_id.in_(ids), TaskLease.active.is_(False), Task.status == 'in_progress',
+               TaskEvent.action.in_((*CONTROL_RESETS, 'execution_stop')))
+        .order_by(TaskEvent.created_at, TaskEvent.id))
+    waiting = set()
+    for lease, action, details in rows:
+        if action in CONTROL_RESETS:
+            waiting.discard(lease.task_id)
+        elif details.get('source') == 'assignment' and details.get('attempt') == attempt(lease):
+            waiting.add(lease.task_id)
+    return waiting
+
+
 def pending(db, task_id):
     return db.scalar(select(Handoff).where(Handoff.task_id == task_id, Handoff.state.in_(['ready', 'frozen']))
                      .order_by(Handoff.created_at.desc()).limit(1))
@@ -42,7 +88,6 @@ def guard_claim(db, task, credential, a):
 
 def guard_write(db, lease):
     require(not pending(db, lease.task_id))
-    from task_center.models import Task
     from task_center.orchestration import guard_transition
     task = db.get(Task, lease.task_id)
     guard_transition(db, task, 'progress', None)

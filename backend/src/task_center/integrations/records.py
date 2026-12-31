@@ -6,7 +6,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from task_center.core.database import Base
-from task_center.integrations import report_index_v1
+from task_center.integrations import report_index_v1, report_index_v2
 
 
 def uid():
@@ -100,7 +100,7 @@ snapshot_refs = Table(
            primary_key=True),
     Column('data', JSON, nullable=False),
 )
-for sql in report_index_v1.CREATE_SQL:
+for sql in report_index_v2.CREATE_SQL:
     event.listen(snapshot_refs, 'after_create', DDL(sql).execute_if(dialect='sqlite'))
 for sql in report_index_v1.DROP_SQL:
     event.listen(snapshot_refs, 'before_drop', DDL(sql).execute_if(dialect='sqlite'))

@@ -13,6 +13,7 @@ const summary=ref<{tasks:number;unread:number;by_kind:Record<string,number>}>()
 const channels=ref<string[]>([]), prefs=ref<Row>(), tasks=ref<Row[]>([]), saved=ref(false)
 const kinds=computed<Record<string,string>>(()=>({
  all:l('全部待处理','All pending'),unread:l('未读','Unread'),later:l('稍后','Later'),assigned:l('新分配给我','Assigned to me'),
+ coordination:l('待协调','Needs coordination'),
  returned:l('退回修改','Changes requested'),review:l('待验收','Review'),blocked:l('遇到困难，需协助','Needs help'),
  due:l('已到期','Due'),stale:l('七天未更新','Inactive for 7 days'),
  failed:l('执行失败','Run failed'),unknown:l('发送结果待核对','Check delivery'),following:l('关注','Following'),reminder:l('提醒','Reminder')

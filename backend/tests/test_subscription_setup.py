@@ -162,9 +162,11 @@ def update_subscription(tmp_path,monkeypatch):
     m=module();key,manifest,profile=resources(tmp_path);version=['one']
     def package():
         stream=io.BytesIO()
+        # 清单和下载会分别生成同一版包。与正式打包保持一致，不把当前时间写入 ZIP。
+        stamp=(2026,1,1,0,0,0)
         with zipfile.ZipFile(stream,'w') as z:
-            z.writestr('devflow-subscription/SKILL.md',version[0])
-            z.writestr('devflow-subscription/runtime/scripts/codex_runner.py','# runtime '+version[0])
+            z.writestr(zipfile.ZipInfo('devflow-subscription/SKILL.md',stamp),version[0])
+            z.writestr(zipfile.ZipInfo('devflow-subscription/runtime/scripts/codex_runner.py',stamp),'# runtime '+version[0])
         return stream.getvalue()
     def fetch(url,headers=None,limit=4194304):
         if url.endswith('/profile'):return json.dumps(profile).encode()

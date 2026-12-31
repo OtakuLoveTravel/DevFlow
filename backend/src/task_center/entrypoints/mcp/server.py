@@ -217,7 +217,8 @@ class AuthenticatedMCPApp:
             origins.append(f'{parsed.scheme}://{parsed.netloc}')
         hosts.extend(filter(None, os.environ.get('TASK_CENTER_MCP_ALLOWED_HOSTS', '').split(',')))
         origins.extend(filter(None, os.environ.get('TASK_CENTER_MCP_ALLOWED_ORIGINS', '').split(',')))
-        self.session_manager = StreamableHTTPSessionManager(self.mcp_server, stateless=True, json_response=True, security_settings=TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins), max_request_body_size=1048576)
+        self._transport = TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins)
+        self.session_manager = StreamableHTTPSessionManager(self.mcp_server, stateless=True, json_response=True, security_settings=self._transport, max_request_body_size=1048576)
         self._requests = defaultdict(deque)
 
     async def __call__(self, scope, receive, send):
@@ -229,8 +230,9 @@ class AuthenticatedMCPApp:
             check_transport(request, token)
             def check():
                 with database.SessionLocal() as db:
-                    authenticate(db, token, mcp=True)
-            await anyio.to_thread.run_sync(check)
+                    credential, _ = authenticate(db, token, mcp=True)
+                    return credential.id.startswith("opc-") and tool_visible("put_opc_output",credential)
+            personal_upload = await anyio.to_thread.run_sync(check)
         except AppError as error:
             await JSONResponse({'code': error.code, 'message': str(getattr(error, 'message', error))}, status_code=401, headers={'WWW-Authenticate': challenge()})(scope, receive, send)
             return
@@ -248,6 +250,15 @@ class AuthenticatedMCPApp:
             for old_key in list(self._requests):
                 if not self._requests[old_key] or self._requests[old_key][-1] <= current - 60:
                     self._requests.pop(old_key, None)
+        # 原团队传输仍为 1 MiB。仅已认证的个人执行端按需接收 3 MiB 文件的 Base64 和请求元数据。
+        if personal_upload and request.method == "POST":
+            length = request.headers.get("content-length","")
+            if not length.isdecimal() or len(length)>8 or int(length)>1048576:
+                uploads = StreamableHTTPSessionManager(self.mcp_server, stateless=True, json_response=True,
+                    security_settings=self._transport, max_request_body_size=4*1024*1024+65536)
+                async with uploads.run():
+                    await uploads.handle_request(scope,receive,send)
+                return
         await self.session_manager.handle_request(scope, receive, send)
 
 

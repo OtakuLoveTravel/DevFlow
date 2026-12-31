@@ -68,10 +68,13 @@ export function planDate(row:Row,tab:PlanTab,today:string,selected=today){
  const deferred=tab==='later'
  const key=deferred?row.day:row.due_date
  if(!key)return {text:'',late:false}
+ const date=new Date(key+'T00:00:00Z')
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(key)||key.startsWith('0000')||!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==key)
+   return {text:tr('日期异常','Invalid date'),late:false}
  const late=!deferred&&key<today
  const label=selected===today&&key===today?tr('今天','Today'):selected===today&&key===shiftDay(today,1)?tr('明天','Tomorrow'):
    new Intl.DateTimeFormat(locale.value,{timeZone:'UTC',month:'short',day:'numeric',
-     year:key.slice(0,4)===today.slice(0,4)?undefined:'numeric'}).format(new Date(key+'T00:00:00Z'))
+     year:key.slice(0,4)===today.slice(0,4)?undefined:'numeric'}).format(date)
  const prefix=late?tr('逾期 ','Overdue '):deferred?tr('延至 ','Until '):''
  return {text:prefix+label,late}
 }

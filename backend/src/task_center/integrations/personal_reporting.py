@@ -1,12 +1,12 @@
 """按报告主体隔离周报、授权范围与持久邮件队列。"""
-from datetime import date, datetime, timedelta
+from datetime import timedelta
 import hashlib
 from sqlalchemy import select
 from task_center.core.errors import AppError
 from task_center.core.security import principal_for_user
 from task_center.models import User, Team, TeamMember, ProjectTeam, ProjectMember
 from task_center.integrations.records import ReportSnapshot, ReportSubscription, now
-from task_center.integrations.reporting import summary, SHANGHAI, in_period, effective_completion_time, display_time, enrich_weekly_report
+from task_center.integrations.reporting import summary, display_time, enrich_weekly_report
 
 
 def personal_scope(db, actor, team_id, user_id):
@@ -43,10 +43,8 @@ def personal_snapshot(db, actor, team_id, user_id=None, week_start=None, generat
     from task_center.extended import weekly_members
     if actor.role=='viewer' and generate:raise AppError('FORBIDDEN','只读成员不能保存报告',403)
     subject,projects=personal_scope(db,actor,team_id,user_id or actor.id)
-    try:
-        start=date.fromisoformat(week_start) if week_start else datetime.now(SHANGHAI).date()
-        start-=timedelta(days=start.weekday())
-    except (ValueError,TypeError):raise AppError('VALIDATION_ERROR','周起始日期不正确')
+    from task_center.report_dates import weekly_start
+    start=weekly_start(week_start)
     end=(start+timedelta(days=7)).isoformat()
     scope_key=hashlib.sha256(','.join(projects).encode()).hexdigest()[:16]
     key=f'personal:{team_id}:{subject.id}:{start.isoformat()}:{scope_key}'
@@ -93,8 +91,6 @@ def personal_snapshot(db, actor, team_id, user_id=None, week_start=None, generat
         data = ReportAccess(db, actor, [data]).visible_materials(data)
     if with_details:
         weekly_members(data,start.isoformat(),end)
-        member=data['members'][0]
-        member.update(accepted=[t for t in data['tasks'] if t['status']=='accepted' and in_period(effective_completion_time(t),start.isoformat(),end)],blocked=data['blocked_tasks'],carryover=data['carryover'],next_week=data['next_week'])
         data=enrich_weekly_report(data)
     return {k:v for k,v in data.items() if not k.startswith('_')}
 

@@ -35,10 +35,24 @@ with sync_playwright() as pw:
     page.get_by_role("link", name="3. 查看团队周报", exact=True).click()
     expect(page).to_have_url(re.compile(r"/reports\?tab=team"))
     page.get_by_role("button", name="查看周报明细", exact=True).click()
-    field = page.get_by_role("textbox", name="搜索周报任务明细")
-    field.fill("TC-DEMO-002")
-    link = page.locator(f'a[href="{task}"]:visible')
+    weekly = page.locator(".weekly-complete:visible")
+    details = weekly.locator(".report-section").filter(
+        has=page.get_by_role("heading", name="任务与完成明细", exact=True))
+    expect(details).to_be_visible()
+    total = weekly.locator(":scope > .report-stats > div").filter(
+        has=page.get_by_text("任务总计", exact=True)).get_by_role("button")
+    expect(total).to_have_text(re.compile(r"^[1-9]\d*$"))
+    count = int(total.inner_text())
+    field = details.get_by_role("textbox", name="搜索周报任务明细")
+    if count > 10:
+        field.fill("TC-DEMO-002")
+    else:
+        expect(field).to_have_count(0)
+        expect(details.locator("tr.el-table__row")).to_have_count(count)
+    row = details.locator("tr.el-table__row").filter(has=page.get_by_text("TC-DEMO-002", exact=True))
+    link = row.locator(f'a[href="{task}"]')
     expect(link).to_be_visible()
+    print(f"Weekly detail: {count} tasks, search={count > 10}", flush=True)
     link.click()
     expect(page).to_have_url(re.compile(task + r"$"))
     expect(page.locator(".task-drawer").get_by_role("tab", name="交付历史 2", exact=True)).to_be_visible()

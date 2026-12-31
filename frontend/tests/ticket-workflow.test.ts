@@ -9,6 +9,13 @@ import {useWorkspace} from '../src/stores/workspace'
 import {types,taskFieldDefinitions,taskNextStep,deliveryFiles,relatedDraft,publicationRecipients} from '../src/domain'
 
 describe('五类工作单',()=>{
+ it('G04 送验前有负责人可接收时继续办理，已送验无人接收时提示主管核对',()=>{
+  const row={status:'in_progress',assignee_id:'worker',acceptor_id:'reader',acceptor_blocked:true,allowed_actions:['submit','reassign']}
+  expect(taskNextStep({...row,review_recipient_missing:true},null).action).toBe('reassign')
+  expect(taskNextStep({...row,review_recipient_missing:false},null).action).toBe('submit')
+  const pending={status:'pending_review',acceptor_id:'reader',review_recipient_missing:true,allowed_actions:['reject','accept']}
+  expect(taskNextStep(pending,null)).toMatchObject({action:'deliveries',responsible:'',label:expect.stringContaining('主管')})
+ })
  it('工单表单补充来源、现象、影响及期望回复，可指定验收人和必交文件',async()=>{
   const pinia=createPinia(),store=useWorkspace(pinia)
   store.user={id:'u'};store.projects=[{id:'p',team_ids:['a','b']}];store.teams=[{id:'a'},{id:'b'}]

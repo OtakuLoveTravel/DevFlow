@@ -44,6 +44,17 @@ it('首次进入看星标，未星标且无待办时显示待本人验收或等�
  expect([...myReviews(submitted)]).toEqual(['r'])
 })
 
+it('异常日期独立提示，正常项按业务日判断逾期',()=>{
+ const dates=['20261220','2026-W52-1','2026-02-29','0000-01-01','2028-02-29','2028-03-01',null]
+ const rows=dates.map(due_date=>planDate({due_date},'open','2028-03-01'))
+ expect(rows.slice(0,4)).toEqual(Array(4).fill({text:'日期异常',late:false}))
+ expect(rows.slice(4).map(r=>r.late)).toEqual([true,false,false])
+ expect(rows[5].text).toBe('今天')
+ expect(rows[6].text).toBe('')
+ locale.value='en-US'
+ expect(planDate({day:'2026-W01-1'},'later',plan.today)).toEqual({text:'Invalid date',late:false})
+})
+
 it('暂停工作在等待和重点中不标逾期，延后时仍按计划日展示',()=>{
  for(const row of [{status:'paused'},{status:'todo',project_status:'paused'}]){
    const task={...row,due_date:'2026-12-12',day:'2026-12-17'}

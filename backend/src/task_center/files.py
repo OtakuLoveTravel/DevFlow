@@ -181,6 +181,16 @@ async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',sha
         if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
         if kind=='output' and task.status not in ('todo','in_progress') and not service.manages(task):raise AppError('INVALID_TRANSITION','当前状态不能上传产出')
     elif actor.agent_id or (actor.role not in ('admin','manager') and not any(service.can_create_tasks(p['id']) for p in service.get_visible_projects())):raise AppError('FORBIDDEN','需要已授权项目才能上传任务材料',403)
+    inspection=await inspect_upload(upload)
+    service.write_lock()
+    if task_id:
+        task=load_for_upload();db.refresh(task)
+        if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
+    return await store_inspected(service,upload,inspection,task_id,kind,shared,sensitive)
+
+
+async def inspect_upload(upload):
+    """在进入写事务前完成共享格式和体积检查。"""
     filename=Path((upload.filename or 'file').replace('\\','/')).name[:200]
     def inspect_file():
         stream=upload.file
@@ -192,14 +202,35 @@ async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',sha
         source=stream if Path(filename).suffix.lower() in DOCUMENT_EXTENSIONS else stream.read()
         return size,digest,validate_and_parse(filename,source)
     limiter=LARGE_PARSE_LIMITER if (upload.size or 0)>MAX_FILE else PARSE_LIMITER
-    size,digest,(content_type,text,status,evidence)=await anyio.to_thread.run_sync(inspect_file,limiter=limiter)
-    service.write_lock()
-    if task_id:
-        task=load_for_upload();db.refresh(task)
-        if kind=='template' and task.status!='draft':raise AppError('INVALID_TRANSITION','发布后模板版本固定，不可替换')
-        if len(service.task_files(task_id))>=20:raise AppError('QUOTA_EXCEEDED','单任务最多20个附件')
-    used=db.scalar(select(func.sum(File.size))) or 0
+    return filename, await anyio.to_thread.run_sync(inspect_file,limiter=limiter)
+
+
+def check_capacity(service,task_id,size):
+    db=service.db
+    if task_id and len(service.task_files(task_id))>=20:raise AppError('QUOTA_EXCEEDED','单任务最多20个附件')
+    # 实例物理容量覆盖所有空间。只读取总字节数，不能使用按团队过滤的文件列表。
+    used=db.scalar(select(func.sum(File.__table__.c.size))) or 0
     if used+size>MAX_STORAGE:raise AppError('QUOTA_EXCEEDED','总存储容量不足')
+
+
+def register_inspected(service,inspection,task_id,kind,shared,sensitive,storage_key):
+    db,actor=service.db,service.actor
+    filename,(size,digest,(content_type,text,status,evidence))=inspection
+    record=File(id=uid(),task_id=task_id,kind=kind,filename=filename,storage_key=storage_key,sha256=digest,size=size,content_type=content_type,shared=bool(shared) if kind=='source' else True,sensitive=bool(sensitive),created_by=actor.id,text=text,parse_status=status,evidence=evidence,ready=True)
+    if task_id and kind=='source' and shared:
+        invalidate_task_leases(db,[task_id])
+    db.add(record)
+    from task_center.opc.scope import _LedgerSession
+    if not isinstance(db,_LedgerSession):
+        db.add(AuditEvent(actor_id=actor.agent_id or actor.id,action='file.upload',details={'file_id':record.id,'task_id':task_id,'kind':kind}))
+    service.finish()
+    return public_file(record)
+
+
+async def store_inspected(service,upload,inspection,task_id,kind,shared,sensitive):
+    """由完成任务权限复核并已持写锁的服务保存同一个已解析流。"""
+    db=service.db
+    check_capacity(service,task_id,inspection[1][0])
     storage_key=uid();path=DATA_DIR/'files'/storage_key
     try:
         def persist():
@@ -207,11 +238,7 @@ async def save_upload(db,actor,upload: UploadFile,task_id=None,kind='output',sha
             with open(path,'xb') as f:
                 shutil.copyfileobj(upload.file,f,1024*1024)
         await anyio.to_thread.run_sync(persist)
-        record=File(id=uid(),task_id=task_id,kind=kind,filename=filename,storage_key=storage_key,sha256=digest,size=size,content_type=content_type,shared=bool(shared) if kind=='source' else True,sensitive=bool(sensitive),created_by=actor.id,text=text,parse_status=status,evidence=evidence,ready=True)
-        if task_id and kind=='source' and shared:
-            invalidate_task_leases(db,[task_id])
-        db.add(record);db.add(AuditEvent(actor_id=actor.agent_id or actor.id,action='file.upload',details={'file_id':record.id,'task_id':task_id,'kind':kind}));service.finish()
-        return public_file(record)
+        return register_inspected(service,inspection,task_id,kind,shared,sensitive,storage_key)
     except Exception:
         db.rollback();path.unlink(missing_ok=True);raise
 

@@ -4,6 +4,7 @@ from sqlalchemy import Column, Integer, JSON, String, UniqueConstraint, select
 from task_center.models import Base, pk, now, ProjectMember, Task, Project
 from task_center.services import TaskService, recycled
 from task_center.core.errors import AppError
+from task_center.opc.scope import personal_project
 
 
 class Revision(Base):
@@ -42,6 +43,8 @@ def require(ok, message='记录不存在或无权访问', status=403):
 
 
 def manager(db, actor, project_id):
+    if personal_project(project_id):
+        return False
     return not actor.agent_id and (actor.role == 'admin' or (
         actor.role != 'viewer' and bool(db.scalar(select(ProjectMember.id).filter_by(
             project_id=project_id,user_id=actor.id,role='manager')))))

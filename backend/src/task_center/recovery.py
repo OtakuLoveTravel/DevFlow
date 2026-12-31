@@ -23,6 +23,7 @@ from task_center.core.security import get_principal
 from task_center.integrations import operations as ops
 from task_center.integrations.records import Setting, uid
 from task_center.models import AuditEvent
+from task_center.opc.snapshot import team_counts
 
 router = APIRouter(prefix='/api/v1/operations/recovery')
 REGISTRY = 'recovery_points_v1'
@@ -100,6 +101,9 @@ def _digest(conn):
         fields = '*'
         if table=='tasks' and not any(row[1]=='recorded_by_self' for row in conn.execute('PRAGMA table_info(tasks)')):
             fields = '*, 0 AS recorded_by_self'
+        # 0046 仅为原交付追加空归属。已升级的卷仍逐值核验，包括所有代录信息。
+        if table=='deliveries' and not any(row[1]=='attribution' for row in conn.execute('PRAGMA table_info(deliveries)')):
+            fields = '*, NULL AS attribution'
         for row in conn.execute(f'SELECT {fields} FROM {table} ORDER BY id'):
             digest.update(json.dumps(row, separators=(',', ':')).encode() + b'\n')
             count += 1
@@ -107,7 +111,7 @@ def _digest(conn):
     return result
 
 
-def restore(source, target, upgrade=False, expected_hash=None):
+def restore(source, target, upgrade=False, expected_hash=None, *, target_backend=None):
     """Publish a new quarantined volume only after the whole drill passes."""
     source, target = Path(source).absolute(), Path(target).absolute()
     if target.exists() or target.is_symlink() or target.resolve().is_relative_to(source.resolve()):
@@ -140,6 +144,8 @@ def restore(source, target, upgrade=False, expected_hash=None):
             result['revision'] = None
             if conn.execute("SELECT 1 FROM sqlite_master WHERE name='alembic_version'").fetchone():
                 result['revision'] = conn.execute('SELECT version_num FROM alembic_version').fetchone()[0]
+            from task_center.opc.restore_guard import compatible
+            compatible(conn,target_backend,result['revision'])
         stage.rename(target)
     return result
 
@@ -205,7 +211,15 @@ def preview(ident: str, db=Depends(get_db), actor=Depends(get_principal)):
             raise AppError('NOT_FOUND', '恢复点不存在', 404)
         directory, _ = _point(_root(), entry)
         with TemporaryDirectory(dir=ops.DATA_DIR) as scratch:
-            result = restore(directory, Path(scratch)/'drill', expected_hash=entry['manifest_sha256'])
+            drill = Path(scratch)/'drill'
+            result = restore(directory, drill, expected_hash=entry['manifest_sha256'])
+            database = drill/'db/task-center.sqlite3'
+            with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as conn:
+                counts = team_counts(conn)
+            if any(counts[key] != result['business'][key]['count'] for key in BUSINESS):
+                result['business_scope'] = 'team'
+                result['business'] = {key: {'count': counts[key]} for key in BUSINESS}
+                result['files'] = counts['ready_files']
         db.add(AuditEvent(actor_id=actor.id, action='recovery.preview', details={'id': ident}))
         db.commit()
         return result

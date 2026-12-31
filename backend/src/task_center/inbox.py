@@ -8,7 +8,9 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert
 from task_center.core.errors import AppError
 from task_center.integrations.records import Notification
-from task_center.models import ARCHIVED_DELIVERY, Delivery, Task, TaskDependency
+from task_center.delivery_origin import archived_sql
+from task_center.models import Delivery, ProjectMember, Task
+from task_center import review_rounds
 from task_center.records03 import InboxState, Rule, RuleRun
 from task_center.services import TaskService
 
@@ -55,17 +57,26 @@ def _items(db, actor, project_id=None, task_types=None):
     clock = datetime.now(UTC)
     today = clock.astimezone(ZoneInfo('Asia/Shanghai')).date().isoformat()
     execution = public_execution_status(db, tasks, actor)
-    # 只取受阻的本方任务 ID，前置任务可能对当前成员不可见。
-    blocked = set(db.scalars(select(TaskDependency.task_id)
-        .join(Task, Task.id == TaskDependency.depends_on_id)
-        .where(TaskDependency.task_id.in_(tasks), Task.status != 'accepted')))
     from task_center.execution_records import FlowNode
     from task_center.orchestration import guard_transition
     flow_ids = set(db.scalars(select(FlowNode.task_id).where(FlowNode.task_id.in_(tasks))))
+    legacy = review_rounds.legacy_stamps(db, [key for key, task in tasks.items()
+        if task['status']=='pending_review' and review_rounds.PREFIX + key not in states])
+    managed_projects = set(db.scalars(select(ProjectMember.project_id).where(
+        ProjectMember.user_id == actor.id, ProjectMember.role == 'manager'))) if any(
+            t.get('review_recipient_missing') and t['status'] == 'pending_review' for t in tasks.values()) else set()
     results = []
     for key, task in tasks.items():
         def add(kind, action, source='task', event=None, *, deliveries=None, sources=None):
             ident = f"{key}:{kind}:{task['version']}"
+            episode = {}
+            if kind in ('review','coordination'):
+                route = states.get(review_rounds.PREFIX + key, {})
+                if route.get('kind') == kind:
+                    episode = route
+                    ident = route['id']
+                else:
+                    ident += legacy.get(key,'')
             if event:
                 ident += ':' + event.id
             if deliveries:
@@ -75,7 +86,7 @@ def _items(db, actor, project_id=None, task_types=None):
                                 version=task['version'], kind=kind, source=source, next_action=action,
                                 sources=sources or [source],
                                 updated_at=max(at for _, at in deliveries) if deliveries else (
-                                    event.created_at if event else task['updated_at']),
+                                    event.created_at if event else episode.get('at', task['updated_at'])),
                                 read=value.get('read', False), later=value.get('until', '') > clock.isoformat(),
                                 url='/tasks/' + key))
         mail, channel = uncertain.get(key, []), channels.get(key, [])
@@ -90,24 +101,30 @@ def _items(db, actor, project_id=None, task_types=None):
             continue
         mine = actor.id in [task['assignee_id'], *task['collaborator_ids']]
         reviewing = task['status'] == 'pending_review'
-        reviewer = actor.id in [task['acceptor_id'], *task['owner_ids']] and 'accept' in task['allowed_actions']
-        waiting = task['status'] == 'todo' and key in blocked
-        if key in flow_ids and (mine or reviewer):
-            # 与人工入口共用 guard_transition → orchestration.ready，含重新送验后的汇合判断。
-            transition = 'accept' if reviewing else ('start' if task['status'] == 'todo' else 'submit')
+        reviewer = actor.id in [task['acceptor_id'], *task['owner_ids']] and 'reject' in task['allowed_actions']
+        # 与任务可办动作共用全部前置的判断，不展开不可见任务。
+        waiting = task['status'] in ('todo', 'in_progress') and task['dependency_blocked']
+        if key in flow_ids and mine and not reviewing:
+            # 送验后的汇合条件已由任务服务计算。
+            transition = 'start' if task['status'] == 'todo' else 'submit'
             try:
                 guard_transition(db, db.get(Task, key), transition, actor)
             except AppError:
                 waiting = True
         if reviewing:
-            if reviewer and not waiting:
+            if (task.get('review_recipient_missing') and task['project_id'] in managed_projects
+                    and 'reject' in task['allowed_actions']):
+                add('coordination', 'open')
+            elif reviewer and task.get('needs_coordination'):
+                add('coordination', 'open')
+            elif reviewer and 'accept' in task['allowed_actions']:
                 add('review', 'review')
             continue
         if (waiting or task['blocked_reason']) and (mine or actor.id in task['owner_ids']):
             add('blocked', 'help')
         if not mine or waiting or task['blocked_reason']:
             continue
-        if task['returned_for_changes']:
+        if task['returned_for_changes'] and 'submit' in task['allowed_actions']:
             add('returned', 'submit')
         elif task['status'] == 'todo' and 'start' in task['allowed_actions']:
             add('assigned', 'start')
@@ -118,13 +135,13 @@ def _items(db, actor, project_id=None, task_types=None):
         if execution.get(key, {}).get('state') == 'failed':
             add('failed', 'verify', 'execution')
     # 仅对通过任务授权、验收人和流程判断的消息定位最新版。旧台账归档不算送验。
-    reviews = {row['task_id']:row for row in results if row['kind']=='review'}
+    reviews = {row['task_id']:row for row in results if row['kind'] in ('review','coordination')}
     if reviews:
         latest = (select(Delivery.task_id, func.max(Delivery.version).label('version'))
                   .where(Delivery.task_id.in_(reviews)).group_by(Delivery.task_id).subquery())
         versions = (select(Delivery.task_id, Delivery.id, Delivery.version)
                     .join(latest, (Delivery.task_id==latest.c.task_id) & (Delivery.version==latest.c.version))
-                    .where(Delivery.summary != ARCHIVED_DELIVERY))
+                    .where(Delivery.summary.is_not(None), ~archived_sql()))
         for key, delivery_id, version in db.execute(versions):
             row = reviews[key]
             row.update(delivery_id=delivery_id, delivery_version=version,

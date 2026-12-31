@@ -14,6 +14,7 @@ import './styles.css'
 import App from './App.vue'
 const routes=['/','/feature-01','/feature-02','/feature-03','/feature-05','/feature-06','/office','/leave','/platform-review/:id','/tasks','/tasks/:id','/mine','/timeline','/documents','/reports','/assistant','/organization','/deployments','/customers','/branches','/settings','/automation'].map(path=>({path,component:{template:'<span />'}}))
 const router=createRouter({history:createWebHistory(),routes:[
+ {path:'/opc',component:{template:'<span />'}},
  ...routes,{path:'/feature-04',redirect:to=>({path:'/reports',query:{...to.query,tab:'activity'},hash:to.hash})}
 ]})
 dayjs.extend(updateLocale)

@@ -21,6 +21,14 @@ def merge_maintenance_admin(db,actor,old_user_id):
     if db.bind.dialect.name=='sqlite':db.connection().exec_driver_sql('BEGIN IMMEDIATE')
     inspector=inspect(db.bind);tables=inspector.get_table_names();columns={name:{c['name'] for c in inspector.get_columns(name)} for name in tables}
     ids={'old':old.id,'new':target.id}
+    # 本工具随后会用原始 SQL 重定向历史外键。不得隐式继承个人空间或原试点资格。
+    if ('opc_pilots' in tables and db.scalar(text(
+            'SELECT 1 FROM opc_pilots WHERE user_id=:old OR changed_by=:old LIMIT 1'),ids)
+            or 'opc_spaces' in tables and db.scalar(text('SELECT 1 FROM opc_spaces WHERE owner_id=:old'),ids)
+            or 'teams' in tables and db.scalar(text(
+                "SELECT 1 FROM teams WHERE manager_id=:old AND substr(id,1,6)='opc:t:' LIMIT 1"),ids)):
+        db.rollback()
+        raise AppError('OPC_IDENTITY_CONFLICT','维护账号涉及个人空间或试点记录，不能合并',409)
     # Old identity's authentication material must disappear, never become a new
     # working session or credential for the real administrator.
     if 'agent_credentials' in tables:

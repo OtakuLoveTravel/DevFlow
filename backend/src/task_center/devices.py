@@ -5,14 +5,14 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import Boolean, ForeignKey, Index, JSON, String, UniqueConstraint, delete, select, text
+from sqlalchemy import Boolean, ForeignKey, Index, JSON, String, UniqueConstraint, delete, or_, select, text, update
 from sqlalchemy.orm import Mapped, mapped_column
 
 from task_center.core.database import Base, get_db
 from task_center.core.errors import AppError
 from task_center.core.security import get_principal, Principal
 from task_center.entrypoints.mcp.models import AgentCredential, TaskLease, IdempotencyRecord, new_id, now
-from task_center.models import AuditEvent, Task, User
+from task_center.models import AuditEvent, Task, TaskCollaborator, User
 from task_center.services import TaskService, ai_execution_ready
 from task_center.workspace import busy_code_tasks
 
@@ -87,16 +87,55 @@ def public_request(row, task=None, *, disconnected=False):
 
 def own_device(db, actor, ident):
     pair = db.execute(select(Device, AgentCredential).join(AgentCredential).where(
-        Device.id == ident, AgentCredential.user_id == actor.id)).first()
+        Device.id == ident, AgentCredential.user_id == actor.id, ~AgentCredential.id.startswith('opc-'))).first()
     if not pair:
         raise AppError('NOT_FOUND', '设备不存在或不属于本人', 404)
     return pair
 
 
+def effective_reservations(column=RunRequest):
+    """有效占用按角色与当前分工判断。关闭网页登录不改变线下分工。"""
+    shared = select(TaskCollaborator.id).where(
+        TaskCollaborator.task_id == RunRequest.task_id,
+        TaskCollaborator.user_id == RunRequest.user_id).exists()
+    return (select(column).select_from(RunRequest)
+            .join(Task, Task.id == RunRequest.task_id).join(User, User.id == RunRequest.user_id)
+            .where(RunRequest.status.in_(('pending', 'failed')), User.role != 'viewer',
+                   or_(RunRequest.user_id == Task.assignee_id, shared)))
+
+
 def reservation(db, task_id):
-    # Failed/expired requests retain the reservation until the owner acts.
+    return db.scalar(effective_reservations().where(RunRequest.task_id == task_id))
+
+
+def _stored_reservation(db, task_id):
+    # 写入时也需查到旧记录，释放唯一索引占用。
     return db.scalar(select(RunRequest).where(RunRequest.task_id == task_id,
                                              RunRequest.status.in_(['pending', 'failed'])))
+
+
+def cancel_viewer_requests(db, actor, user_id):
+    """在角色变更事务内撤销未领取请求，保留领取历史及冻结交接。"""
+    for row in db.scalars(select(RunRequest).where(
+            RunRequest.user_id == user_id, RunRequest.status.in_(('pending', 'failed')))):
+        row.status = 'cancelled'
+        row.reason = '成员已转为只读，取消未领取的派单。' + row.reason
+        audit(db, actor, 'cancel_ineligible', row.device_id, row.id)
+
+
+def cancel_departed_reservation(db, actor, task, previous_executors):
+    """改派事务内按最终协作关系处理未领取请求，已领取的记录由租约流程管理。"""
+    db.flush()
+    row = _stored_reservation(db, task.id)
+    # 只有改派前后一直参与执行的人才能保留请求，避免改回原人时旧派单复活。
+    if not row or (row.user_id in previous_executors and reservation(db, task.id) is not None):
+        return
+    result = db.execute(update(RunRequest).where(
+        RunRequest.id == row.id, RunRequest.task_id == task.id, RunRequest.user_id == row.user_id,
+        RunRequest.status.in_(['pending', 'failed'])
+    ).values(status='cancelled', reason='任务已改派，原派单人不再参与执行。' + row.reason))
+    if result.rowcount:
+        audit(db, actor, 'cancel_reassigned', row.device_id, row.id)
 
 
 def device_for(db, credential):
@@ -136,6 +175,7 @@ def authorized_task(db, actor, credential, task_id):
 
 def create_request(db, actor, args):
     from task_center.entrypoints.mcp.service import lease_is_current, validate_request_id
+    from task_center.task_testing import dispatch_index
     rid = validate_request_id(args.get('request_id'))
     version = args.get('expected_version')
     if type(version) is not int or not isinstance(args.get('device_id'), str):
@@ -153,15 +193,19 @@ def create_request(db, actor, args):
     guard_other_claims(db, task)
     if version != task.version:
         raise AppError('VERSION_CONFLICT', '任务已更新，请重新确认', 409)
+    # 普通前置可以预排。旧轮已不能继续，禁止为它新增占用，原请求仍可查看和撤销。
+    if task.id in dispatch_index(db, [task]).invalid:
+        raise AppError('DEPENDENCY_BLOCKED','前置轮次已失效，请从最新一轮交接',409)
     if lease_is_current(db, db.scalar(select(TaskLease).where(TaskLease.task_id == task.id)), task):
         raise AppError('LEASE_CONFLICT', '已有有效租约，不能重复派发', 409)
-    from task_center.handoff import pending
+    from task_center.handoff import assignment_stop_ids, pending
     if pending(db, task.id):
         raise AppError('HANDOFF_PENDING', '任务正在交接，请在执行进度中核对接手状态', 409)
-    previous = reservation(db, task.id)
+    if assignment_stop_ids(db, [task.id]):
+        raise AppError('CONTROL_PENDING', '请在执行进度中核实原设备已停止，并由主管恢复办理', 409)
+    previous = _stored_reservation(db, task.id)
     if previous:
-        from task_center.entrypoints.mcp.service import task_executor
-        if task_executor(db, task, previous.user_id) and (
+        if reservation(db, task.id) is not None and (
                 previous.user_id != actor.id or (not previous.reason and public_request(previous, task)['status'] == 'pending'
                                                 and not disconnected_device(db, previous.device_id))):
             raise AppError('RUN_RESERVED', '已有执行请求，请先取消或等待设备领取', 409)
@@ -209,8 +253,10 @@ def _pending_for_device(db, actor, credential, device):
     if not waiting:
         return True
     from task_center.workbench import _blocked_dependencies
+    from task_center.task_testing import dispatch_index_for_ids
     busy = busy_code_tasks(db, actor.id, list(waiting), serial_credential_id=credential.id)
-    for ident in busy | _blocked_dependencies(db, list(waiting)):
+    extend = busy | _blocked_dependencies(db, list(waiting))
+    for ident in extend - dispatch_index_for_ids(db, extend).invalid:
         try:
             task = authorized_task(db, actor, credential, ident)
             check_subscription_task(credential, task)
@@ -231,6 +277,11 @@ def heartbeat(db, actor, credential, args):
     if device and (device.key_hash != proof or device.client != args['client']
                    or executing != ('execute' in device.capabilities)):
         raise AppError('DEVICE_CONFLICT', '该凭证已绑定其他客户端，请使用独立凭证', 409)
+    opc_returned = ('opc_step_v1' in args['capabilities'] and 'opc:execute' in credential.scopes
+                    and executing and args['enabled'] and (not device or not device.enabled or
+                    device.last_seen_at <= timestamp(-ONLINE_SECONDS) or
+                    'opc_step_v1' not in device.capabilities or
+                    ('opc_workspace_ready' in args['capabilities'] and 'opc_workspace_ready' not in device.capabilities)))
     if not device:
         device = Device(id=new_id(), credential_id=credential.id, key_hash=proof, client=args['client'])
         db.add(device)
@@ -244,6 +295,9 @@ def heartbeat(db, actor, credential, args):
         from task_center.plugin_renewal import renew_from_heartbeat
         renew_from_heartbeat(db, actor, credential, device)
     db.flush()
+    if opc_returned:
+        from task_center.opc.events import device_returned
+        device_returned(db, actor, device)
     # Heartbeats carry no business result. Bound the per-minute replay cache.
     db.execute(delete(IdempotencyRecord).where(IdempotencyRecord.credential_id == credential.id,
         IdempotencyRecord.tool == 'device_heartbeat', IdempotencyRecord.created_at < timestamp(-3600)))
@@ -258,16 +312,18 @@ def check_interactive_device(db, credential):
 
 
 def guard_claim(db, credential, task, args):
-    from task_center.entrypoints.mcp.service import task_executor
     device = device_for(db, credential)
-    row = reservation(db, task.id)
+    row = _stored_reservation(db, task.id)
     if device:
         check_device(device, credential)
         check_subscription_task(credential, task)
         if device.key_hash != key_hash(args.get('device_key')):
             raise AppError('DEVICE_CONFLICT', '设备身份不匹配', 409)
         authorized_task(db, db.get(User, credential.user_id), credential, task.id)
-    if row and not task_executor(db, task, row.user_id):
+        if not args.get('resume_lease_id'):
+            from task_center.opc.schedule import guard_team_capacity
+            guard_team_capacity(db, device, credential.user_id)
+    if row and reservation(db, task.id) is None:
         row.status = 'cancelled'  # A reassigned task must not be stranded behind the former executor.
         row = None
     if not row:
@@ -289,30 +345,35 @@ def guard_claim(db, credential, task, args):
 
 
 def dispatch_info(db, credential, task):
-    if 'workbench:execute' in credential.scopes:
+    from task_center.handoff import assignment_stop_ids
+    if 'workbench:execute' in credential.scopes or assignment_stop_ids(db, [task.id]):
         return {'available':False}
     return _availability(db, device_for(db,credential), task, reservation(db,task.id))
 
 
 def dispatch_page(db, credential, rows):
+    from task_center.handoff import assignment_stop_ids
     if 'workbench:execute' in credential.scopes:
         for row in rows:
             row['dispatch'] = {'available':False}
         return
     device = device_for(db, credential)
-    reserved = {r.task_id:r for r in db.scalars(select(RunRequest).where(
-        RunRequest.task_id.in_([item['id'] for item in rows]), RunRequest.status.in_(['pending','failed'])))}
+    waiting = assignment_stop_ids(db, [r['id'] for r in rows])
+    reserved = {r.task_id:r for r in db.scalars(effective_reservations().where(
+        RunRequest.task_id.in_([item['id'] for item in rows])))}
     busy = busy_code_tasks(db, credential.user_id, [r['id'] for r in rows
                            if r['type'] in ('development','bug') and r['status'] in ('todo','in_progress')])
     for row in rows:
+        if row['id'] in waiting:
+            row['dispatch'] = {'available': False}
+            continue
         row['dispatch'] = _availability(db,device,db.get(Task,row['id']),reserved.get(row['id']))
         if row['id'] in busy and row['dispatch']['available']:
             row['dispatch'].update(available=False, waiting_for_workspace=True)
 
 
 def _availability(db, device, task, row):
-    from task_center.entrypoints.mcp.service import task_executor
-    if not row or not task_executor(db, task, row.user_id):
+    if not row:
         return {'available': not device or (device.mode == 'automatic' and device.enabled and not device.paused)}
     if not device or device.id != row.device_id:
         return {'available':False}
@@ -322,7 +383,7 @@ def _availability(db, device, task, row):
 
 def list_devices(db, actor, credential=None):
     pairs = db.execute(select(Device, AgentCredential).join(AgentCredential)
-                       .where(AgentCredential.user_id == actor.id)).all()
+                       .where(AgentCredential.user_id == actor.id, ~AgentCredential.id.startswith('opc-'))).all()
     connected = [info for device, key in pairs if not (info := public_device(device,key))['revoked']]
     device_ids = {item['id'] for item in connected}
     requests = db.scalars(select(RunRequest).where(RunRequest.user_id == actor.id)
@@ -426,16 +487,17 @@ def cancel_run(ident:str, db=Depends(get_db), actor=Depends(get_principal)):
 def workbench_dispatch_options(db, credential, actor, page):
     """Each entry is an authorized executor row and whether it is free of holds."""
     from task_center.entrypoints.mcp.service import _credential_projects
+    from task_center.handoff import assignment_stop_ids
     if not page or not credential or not {'tasks:dispatch', 'tasks:read'}.issubset(credential.scopes):
         return {}
     ids = [row['id'] for row, _ in page]
-    reserved = {r.task_id:r for r in db.scalars(select(RunRequest).where(
-        RunRequest.task_id.in_(ids), RunRequest.status.in_(['pending','failed'])))}
+    waiting = assignment_stop_ids(db, ids)
+    reserved = {r.task_id:r for r in db.scalars(effective_reservations().where(RunRequest.task_id.in_(ids)))}
     available = []
     disconnected = set()
     user = db.get(User,actor.id)
     for device, key in db.execute(select(Device, AgentCredential).join(AgentCredential)
-                                  .where(AgentCredential.user_id == actor.id)):
+                                  .where(AgentCredential.user_id == actor.id, ~AgentCredential.id.startswith('opc-'))):
         if public_device(device, key)['revoked']:
             disconnected.add(device.id)
             continue
@@ -458,7 +520,7 @@ def workbench_dispatch_options(db, credential, actor, page):
             if (held.device_id not in disconnected and held.status == 'pending' and not held.reason
                     and held.expected_version == row['version'] and held.expires_at > now()):
                 continue
-        if (not free or row['status'] not in ('todo','in_progress') or not row['agent_executable']
+        if (not free or ident in waiting or row['status'] not in ('todo','in_progress') or not row['agent_executable']
                 or row['blocked_reason']):
             continue
         devices.extend(device for device, projects, kinds, upload in available if row['project_id'] in projects

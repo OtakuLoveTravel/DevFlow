@@ -9,6 +9,12 @@ STATUSES = {'accepted': 'Completed', 'in_progress': 'In progress',
             'pending_review': 'In review', 'todo': 'To do'}
 
 
+def english_status(row: dict) -> str:
+    if row.get('recorded_by_self'):
+        return 'Self-recorded, not reviewed'
+    return STATUSES.get(row['status'], row['status'])
+
+
 def _english_task(row: dict) -> dict:
     title = row['title']
     reason = row['reason']
@@ -18,7 +24,7 @@ def _english_task(row: dict) -> dict:
         if reason.startswith('验收退回，'):
             reason = 'Returned for changes: ' + reason.split('，', 1)[1]
     progress = '' if row['progress'] is None else f" ({row['progress']}%)"
-    summary = f"{title} — {STATUSES.get(row['status'], row['status'])}{progress}"
+    summary = f"{title} — {english_status(row)}{progress}"
     if reason:
         summary += '. ' + reason
     # 历史月报只保留合成后的证据短句，不能对用户提供的工作说明做字符串替换。
@@ -44,14 +50,20 @@ def localized_report(report: dict, locale: str | None = None) -> dict:
         rows = {row['id']: _english_task(row) for row in source[key]}
         stage[key] = list(rows.values())
         field = 'plan' if key == 'next_plan' else 'summary'
-        stage['sections'][key] = [
-            dict(group, points=[rows[tid][field] for tid in group['task_ids']])
-            for group in source['sections'][key]
-        ]
+        stage['sections'][key] = []
+        for group in source['sections'][key]:
+            items = [rows[tid] for tid in group['task_ids']]
+            points = [row[field] for row in items]
+            recorded = sum(bool(row.get('recorded_by_self')) for row in items)
+            if recorded:
+                points.insert(0, f'Completed {len(items)} tasks. Self-recorded, not reviewed: {recorded}.')
+            stage['sections'][key].append(dict(group, points=points))
     counts = stage['totals']
     lines = [f"Completed {counts['completed']} of {counts['total']} tasks."]
     if stage['completed']:
-        lines.append('Delivered: ' + ', '.join(t['title'] for t in stage['completed'][:3]) + '.')
+        lines.append('Completed work: ' + ', '.join(
+            t['title'] + (' (Self-recorded, not reviewed)' if t.get('recorded_by_self') else '')
+            for t in stage['completed'][:3]) + '.')
     blocked = next((row for row in stage['unfinished'] if row['blocked_reason']), None)
     if blocked:
         lines.append(f"Blocked: {blocked['title']} — {blocked['blocked_reason']}.")
@@ -114,4 +126,7 @@ def english_stage_email(report: dict) -> str:
             lines.extend('• ' + point for point in group['points'])
         if not stage['sections'][key]:
             lines.append('No records.')
+    if report['cadence']=='weekly':
+        from task_center.integrations.weekly_contributions import contribution_table, contribution_lines
+        lines.extend(['',*contribution_lines(contribution_table(report,True))])
     return '\n'.join([*lines, '', stage['note']])

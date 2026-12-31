@@ -27,17 +27,22 @@ def login(browser, name, password, errors):
     page.get_by_placeholder('请输入用户名或已绑定邮箱').fill(name+'@example.local')
     page.get_by_placeholder('请输入登录密码').fill(password)
     button(page, '登录').click()
-    expect(page.locator('.role-board')).to_be_visible()
+    if name == 'admin':
+        expect(page.locator('.role-board')).to_be_visible()
+    else:
+        expect(page).to_have_url(BASE + '/feature-02')
+        expect(page.locator('.breadcrumb b')).to_have_text('我的任务')
     return page
 
 
 def act(page, label, fill=None):
     button(page.locator('.task-drawer'), label).click()
-    dialog = page.get_by_role('dialog', name=label, exact=True)
+    submitting = label == '提交验收'
+    dialog = page.get_by_role('dialog', name='提交成果' if submitting else label, exact=True)
     expect(dialog).to_be_visible()
     if fill:
         fill(dialog)
-    button(dialog, label).click()
+    button(dialog, '提交给组织管理员验收' if submitting else label).click()
     expect(dialog).to_be_hidden()
     page.wait_for_load_state('networkidle')
 
@@ -48,6 +53,13 @@ def run():
     OUT.mkdir(parents=True, exist_ok=True)
     errors = []
     with sync_playwright() as p:
+        availability = p.request.new_context(base_url=BASE)
+        try:
+            response = availability.get('/api/v1/demo/availability', max_redirects=0)
+            if not response.ok or response.json() != {'enabled': True}:
+                raise ValueError('仅允许使用演示库')
+        finally:
+            availability.dispose()
         browser = p.chromium.launch(channel='chrome', headless=True)
         admin = login(browser,'admin','Admin123!',errors)
         worker = login(browser,'alice','Member123!',errors)
@@ -59,8 +71,10 @@ def run():
             if route=='/reports':
                 expect(admin.get_by_text('本周总结',exact=True)).to_be_visible()
                 button(admin,'团队报告').click()
-                tabs = admin.get_by_role('navigation', name='报告范围').get_by_role('button')
-                expect(tabs).to_have_count(4)
+                nav = admin.get_by_role('navigation', name='报告范围')
+                for label in ('个人报告', '团队报告', '工作记录', '周期分析', '邮件订阅'):
+                    expect(nav.get_by_role('button', name=label, exact=True)).to_be_visible()
+                tabs = nav.get_by_role('button')
                 for width in (1440, 1303, 1024, 768, 390, 360):
                     admin.set_viewport_size({'width': width, 'height': 940})
                     boxes = [tab.bounding_box() for tab in tabs.all()]

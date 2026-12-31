@@ -16,7 +16,7 @@ from task_center.entrypoints.mcp.service import _credential_projects, authorized
 from task_center.integrations.mail import TASK_MAIL_ACTIONS
 from task_center.integrations.records import Notification
 from task_center.models import (Customer, Delivery, File, Project, ProjectMember, Task, TaskCollaborator,
-                                TaskDependency, TaskEvent, TaskFile, User, UserWorkspace, now)
+                                TaskEvent, TaskFile, User, UserWorkspace, now)
 from task_center.services import TaskService, agent_executable, ai_execution_ready
 
 router = APIRouter(prefix='/api/v1', tags=['任务派发与个人订阅'])
@@ -110,7 +110,7 @@ def _task_gaps(task, user_id, project, configured, dependency_blocked, keys, lea
     if task.execution_mode == 'remote':
         gaps.append(('set_execution_mode', '远程任务需人工处理'))
     elif not agent_executable(task):
-        gaps.append(('edit', '任务禁止智能执行'))
+        gaps.append(('detail', '任务禁止智能执行'))
     elif not ai_execution_ready(task, user_id):
         gaps.append(('set_ai_execution', '请本人确认 AI 自主执行'))
     if dependency_blocked:
@@ -179,16 +179,23 @@ def _personal_tasks(db, actor, projects, directories, keys, background_keys, cus
     tasks = {task.id: task for task, _ in rows}
     if not tasks:
         return []
-    if not stages_only:
-        from task_center.personal_work import add_personal_actions, reserved_tasks
-        reserved = reserved_tasks(db,list(tasks))
-        service = TaskService(db, actor)
-        service._view_cache = {**service._task_access_cache(list(tasks)), "projects": projects}
-    dependencies = set(db.scalars(select(TaskDependency.task_id).join(
-        Task, Task.id == TaskDependency.depends_on_id).where(TaskDependency.task_id.in_(tasks), Task.status != 'accepted')))
+    from task_center.dependency_rules import prerequisites
     from task_center.task_testing import dispatch_index
-    stale = dispatch_index(db,tasks.values()).stale
+    requirements = prerequisites(db, tasks)
+    dependencies = {key for key, state in requirements.items() if state.blocked}
+    index = dispatch_index(db, tasks.values())
+    stale = index.stale
     dependencies.update(stale)
+    if stages_only:
+        from task_center.handoff import assignment_stop_ids
+        waiting = assignment_stop_ids(db, list(tasks))
+    else:
+        from task_center.personal_work import reservation_state
+        reserved, waiting = reservation_state(db, list(tasks))
+        service = TaskService(db, actor)
+        service._view_cache = dict(service._task_access_cache(list(tasks)), projects=projects,
+            listed=tasks, reserved=(reserved, waiting), dispatch_index=index,
+            viewers=set(db.scalars(select(User.id).where(User.role == 'viewer'))))
     paused_ids = [] if stages_only else [t.id for t in tasks.values() if t.status == 'paused']
     pause_reasons = {}
     if paused_ids:
@@ -244,13 +251,17 @@ def _personal_tasks(db, actor, projects, directories, keys, background_keys, cus
             gaps = []
         elif phase in ('claimed','running'):
             phase = relay_phases.get(task.id,phase)
-        if task.id in dependencies and phase not in ('handoff','peer','review'):
+        if task.id in waiting:
+            phase, gaps = 'blocked', []
+        elif task.id in dependencies and phase not in ('handoff','peer','review'):
             phase = 'blocked'
         stage = dict(
             id=task.id, phase=phase, handoff_state=transfer, gaps=[label for _, label in gaps],
             blocked_reason=task.blocked_reason, lease_expires_at=own_lease.expires_at if own_lease else None,
             last_report=dict(created_at=event.created_at) if event else None)
-        if task.id in dependencies:
+        if task.id in waiting:
+            stage['blocked_reason'] = '请在执行进度中核实原设备已停止，并由主管恢复办理'
+        elif task.id in dependencies:
             stage['blocked_reason'] = task.blocked_reason or (
                 '上游已退回或重新验收，请从最新一轮交接' if task.id in stale else '前置任务尚未验收')
         elif (phase=='missing' and task.status in ('todo','in_progress') and project.status=='active'
@@ -266,18 +277,24 @@ def _personal_tasks(db, actor, projects, directories, keys, background_keys, cus
             ident for ident, pair in device_keys.items()
             if not _credential_issue(task, [pair], None, missing_input_access)
         ] if phase == 'ready' else []
+        state = requirements.get(task.id)
+        confirmed = ai_execution_ready(task, actor.id)
+        facts = dict(project_status=project.status, ai_execution_confirmed=confirmed,
+                     agent_executable=confirmed and project.status != 'paused',
+                     collaborator_ids=service._view_cache['collaborators'].get(task.id, []),
+                     returned_for_changes=bool(task.id in returns and returns[task.id].returned),
+                     dependency_blocked=task.id in dependencies,
+                     dependency_round_blocked=bool(state and state.changed & state.strict))
+        service.apply_action_rules(task, facts)
         stage.update(
             version=task.version, number=task.number, title=task.title, type=task.type, project=project.name,
             project_id=project.id, customer_id=task.customer_id, customer=customer_name, due_date=task.due_date,
             status=task.status, progress=task.progress, pause_reason=pause_reasons.get(task.id, ''),
             return_reason=returns[task.id].reason if task.id in returns else '',
-            allowed_actions=service.task_actions(task, service._view_cache['collaborators'].get(task.id, []),
-                                                 ai_execution_ready(task, actor.id) and project.status != 'paused'),
-            can_edit=service.manages(task), confirmed=ai_execution_ready(task, actor.id),
+            allowed_actions=facts['allowed_actions'],
+            can_edit=service.manages(task), confirmed=confirmed,
             remedies=[dict(action=action, label=label) for action, label in gaps],
             delivery=deliveries.get(task.id))
-        add_personal_actions(stage['allowed_actions'],actor,task,service._view_cache['collaborators'].get(task.id,[]),
-                             project.status,task.id in dependencies,task.id in reserved)
     return items
 
 

@@ -15,6 +15,14 @@ const displayMetrics=computed(()=>[
  {key:'completion_rate',label:t('完成率')},{key:'blocked',label:t('受阻')}
 ])
 const showMemberAnalysis=computed(()=>!props.personal)
+const contributions=computed(()=>[
+ {key:'primary',label:t('主办完成')},{key:'participant',label:t('共同参与')},{key:'record_only',label:t('仅代录')}
+])
+function drillRole(row:Row,key:string,label:string){
+ const items=key==='record_only'?row.recorded_tasks||[]:(row.task_details||[]).filter((item:Row)=>
+  item.completed_this_week&&!item.recorded_by_self&&((item.assignee_id===row.user_id)===(key==='primary')))
+ details.value?.open(label,items,'')
+}
 const progressTasks=computed(()=>tasks.value.filter(task=>!['draft','cancelled','paused'].includes(task.status)&&task.project_status!=='paused'))
 function progressOf(source:Row[]){const total=source.length,completed=source.filter(task=>task.status==='accepted').length;return {total,completed,unfinished:total-completed,progress:total?Math.round(source.reduce((sum,task)=>sum+(task.status==='accepted'?100:Math.min(100,Math.max(0,Number(task.progress)||0))),0)/total*10)/10:0}}
 const overallProgress=computed(()=>progressOf(progressTasks.value))
@@ -43,11 +51,20 @@ function drill(key:string,row?:Row){
   <h3>{{t('报告内任务当前进度')}} · {{overallProgress.progress}}%</h3>
   <el-progress :percentage="overallProgress.progress" :show-text="false"/>
  <h3>{{personal?t('我的项目进展'):t('各项目进度')}}</h3><el-input v-if="projectProgress.length>10" v-model="projectKeyword" clearable :placeholder="t('筛选项目明细')" :aria-label="t('搜索周报项目进度')" class="list-keyword"/><el-table :data="projectRows" :empty-text="t('本报告暂无有效项目任务')"><el-table-column prop="name" :label="t('项目')" min-width="180"/><el-table-column :label="t('有效任务')" min-width="100"><template #default="{row}"><button class="metric-link" @click="progressDrill('total',row)">{{row.total}}</button></template></el-table-column><el-table-column :label="t('当前已完成')" min-width="110"><template #default="{row}"><button class="metric-link" @click="progressDrill('completed',row)">{{row.completed}}</button></template></el-table-column><el-table-column v-if="!personal" :label="t('尚未完成')" min-width="110"><template #default="{row}"><button class="metric-link" @click="progressDrill('unfinished',row)">{{row.unfinished}}</button></template></el-table-column><el-table-column :label="t('当前进度')" min-width="170"><template #default="{row}"><div class="project-progress-value"><el-progress :percentage="row.progress" :show-text="false"/><button class="metric-link" @click="progressDrill('progress',row)">{{row.progress}}%</button></div></template></el-table-column></el-table><el-pagination v-if="filteredProjects.length>10" v-model:current-page="projectPage" v-model:page-size="projectSize" :total="filteredProjects.length" :page-sizes="[10,20,50,100]" layout="total, sizes, prev, pager, next"/></section>
+ <p v-if="members.length&&!members.some(row=>row.contribution_counts)">{{t('旧报告未区分代录和本人参与。')}}</p>
+ <section v-if="personal&&members[0]?.contribution_counts" class="report-section">
+  <el-button v-for="role in contributions" :key="role.key" link @click="drillRole(members[0],role.key,role.label)">{{role.label}} {{members[0].contribution_counts[role.key]}}</el-button>
+ </section>
  <section v-if="showMemberAnalysis&&members.length" class="report-section member-analysis">
   <h3>{{t('成员工作分析')}}</h3>
   <el-input v-if="members.length>10" v-model="memberKeyword" :placeholder="t('筛选成员明细')" :aria-label="t('搜索周报成员')" clearable class="list-keyword"/>
   <el-table :data="memberRows">
    <el-table-column :label="t('成员')" min-width="120"><template #default="{row}">{{row.name||row.user_name||nameOf(store.users,row.user_id)}}</template></el-table-column>
+   <template v-if="members.some(row=>row.contribution_counts)">
+    <el-table-column v-for="role in contributions" :key="role.key" :label="role.label" min-width="96">
+     <template #default="{row}"><button v-if="row.contribution_counts" class="metric-link" @click="drillRole(row,role.key,role.label)">{{row.contribution_counts[role.key]}}</button></template>
+    </el-table-column>
+   </template>
    <el-table-column v-for="metric in displayMetrics" :key="metric.key" :label="metric.label" min-width="96">
     <template #default="{row}"><button class="metric-link" @click="drill(metric.key,row)">{{value(metric.key,row)}}</button></template>
    </el-table-column>

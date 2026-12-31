@@ -63,7 +63,7 @@ def revoke_credentials(db, user_id, *, keep_session_hash=None):
         sessions = sessions.filter(WebSession.token_hash != keep_session_hash)
     sessions.delete(synchronize_session=False)
     ids = select(AgentCredential.id).where(AgentCredential.user_id == user_id)
-    db.query(TaskLease).filter(TaskLease.credential_id.in_(ids)).update({'active': False}, synchronize_session=False)
+    db.query(TaskLease).filter(TaskLease.credential_id.in_(ids)).update({'active': False}, synchronize_session='fetch')
     db.query(AgentCredential).filter(AgentCredential.user_id == user_id).update({'active': False}, synchronize_session=False)
     db.query(EmailVerification).filter(EmailVerification.user_id == user_id).delete(synchronize_session=False)
 

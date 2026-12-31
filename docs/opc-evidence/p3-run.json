@@ -1,0 +1,2406 @@
+{
+  "normal": {
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "scenario": "normal",
+    "start": "2026-12-30T13:54:53.998961+00:00",
+    "finish": "2026-12-30T13:54:57.471027+00:00",
+    "task": "TC-B5FAD3CEA8",
+    "plan": "315ae0e54b641ed423d0a908a5a5f1fdeee9a513564cf3b272c283f0d739d413",
+    "grant": 2,
+    "timeline": [
+      {
+        "step": "S1",
+        "epoch": 1,
+        "generation": 1,
+        "lease_version": 1,
+        "attempt_id": "48955baa5b6941df85e26515cd65d030",
+        "input_digest": "54a7df5dc96a9313d551f6b88f56c85e13e716968639c4ace8aaaef3abaab270",
+        "receipt": "9389b614d7674b6b9429df8e82ce854d",
+        "outcome": "completed",
+        "local": "2026-12-30T13:54:54.397904+00:00",
+        "observed": "2026-12-30T13:54:54.403566+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:54:54.427648+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 16915,
+          "started_at": "2026-12-30T13:54:54.378399+00:00",
+          "ended_at": "2026-12-30T13:54:54.396647+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S2",
+        "epoch": 2,
+        "generation": 1,
+        "lease_version": 2,
+        "attempt_id": "ccc6940252e244bb8e760afa5c297891",
+        "input_digest": "8a9cb5d2108812d8f936652b5c23534b4bd2156954c53531617f5b30131331a2",
+        "receipt": "8a037ee0332f4a01820038d8455edb31",
+        "outcome": "completed",
+        "local": "2026-12-30T13:54:54.925751+00:00",
+        "observed": "2026-12-30T13:54:54.931591+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:54:54.952106+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 16927,
+          "started_at": "2026-12-30T13:54:54.906057+00:00",
+          "ended_at": "2026-12-30T13:54:54.924556+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 19,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S3",
+        "epoch": 3,
+        "generation": 1,
+        "lease_version": 3,
+        "attempt_id": "2a6531d89175464ca0cc007020d01299",
+        "input_digest": "12f92683a150f2a37eb9d8319afb66aa2497dadcab09fb2f4d117cd4157fdc64",
+        "receipt": "0ebc84e2c5564884a86ddec646845c2c",
+        "outcome": "completed",
+        "local": "2026-12-30T13:54:55.424054+00:00",
+        "observed": "2026-12-30T13:54:55.430588+00:00",
+        "registered": [
+          {
+            "kind": "checklist",
+            "sha256": "398084224040f91687668ff5d1bb46e9f602a919876e39188f108f462d3c4fa4"
+          },
+          {
+            "kind": "rollback",
+            "sha256": "f5ce7f15d836d81e4dfa75ff047db53505c08ac4a1c05cad532b778fdc0f3640"
+          }
+        ],
+        "stopped": "2026-12-30T13:54:55.492694+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 16929,
+          "started_at": "2026-12-30T13:54:55.352058+00:00",
+          "ended_at": "2026-12-30T13:54:55.422080+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 70,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S4",
+        "epoch": 4,
+        "generation": 1,
+        "lease_version": 4,
+        "attempt_id": "0e848f4ee7d44b75ba61ae375c943953",
+        "input_digest": "02dff16474c0fb576106e664df55482dd820d76b09ad37fa3dc4d4b26990e212",
+        "receipt": "4a78e32727aa4789b580c0f19f73629e",
+        "outcome": "completed",
+        "local": "2026-12-30T13:54:55.960331+00:00",
+        "observed": "2026-12-30T13:54:55.966222+00:00",
+        "registered": [
+          {
+            "kind": "reply_draft",
+            "sha256": "ef89e03f4267a4f60bc941713d0b9622eab6049e85035c50fb1f9d4e5b104ae8"
+          }
+        ],
+        "stopped": "2026-12-30T13:54:56.008058+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 16932,
+          "started_at": "2026-12-30T13:54:55.898022+00:00",
+          "ended_at": "2026-12-30T13:54:55.958699+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 61,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S5",
+        "epoch": 5,
+        "generation": 1,
+        "lease_version": 5,
+        "attempt_id": "5134988fefec44bbbf75c7f4486f9bb0",
+        "input_digest": "88560add80a2c5d0eacaea427c9d680dc85c8619a15d75178d7dcb6513ad91e6",
+        "receipt": "5f42a690f90348e790ce30604857567c",
+        "outcome": "completed",
+        "local": "2026-12-30T13:54:56.446921+00:00",
+        "observed": "2026-12-30T13:54:56.452862+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:54:56.474934+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 16947,
+          "started_at": "2026-12-30T13:54:56.427545+00:00",
+          "ended_at": "2026-12-30T13:54:56.445758+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S6",
+        "epoch": 6,
+        "generation": 1,
+        "lease_version": 6,
+        "attempt_id": "bbe477d1afa446e0b90f4a4669930858",
+        "input_digest": "6abd4295302eaa35bf288ff48bf2c1bf01bb11a80e168f325724e9afb8788935",
+        "receipt": "99257232b4a448ebbd8f0b324bb84688",
+        "outcome": "completed",
+        "local": "2026-12-30T13:54:56.913743+00:00",
+        "observed": "2026-12-30T13:54:56.919872+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:54:56.942284+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 16949,
+          "started_at": "2026-12-30T13:54:56.894272+00:00",
+          "ended_at": "2026-12-30T13:54:56.912582+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": {
+          "id": "c6932fa7233c4432b5431a6f82e8cd3b",
+          "version": 1,
+          "round": 1,
+          "fingerprint": "3994369c8af7283d03f05029204c11f504975c99a0212bafeacf2f75e4c40c24",
+          "status": "pending_review"
+        }
+      }
+    ],
+    "processes": [
+      {
+        "start": "2026-12-30T13:54:53.156759+00:00",
+        "ended": "2026-12-30T13:54:53.435767+00:00",
+        "pid": 16912,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:53.435846+00:00",
+        "ended": "2026-12-30T13:54:53.764981+00:00",
+        "pid": 16913,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:54.035163+00:00",
+        "ended": "2026-12-30T13:54:54.530385+00:00",
+        "pid": 16914,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:54.554723+00:00",
+        "ended": "2026-12-30T13:54:55.011528+00:00",
+        "pid": 16922,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:55.034159+00:00",
+        "ended": "2026-12-30T13:54:55.554366+00:00",
+        "pid": 16928,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:55.575560+00:00",
+        "ended": "2026-12-30T13:54:56.076359+00:00",
+        "pid": 16930,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:56.100729+00:00",
+        "ended": "2026-12-30T13:54:56.543285+00:00",
+        "pid": 16933,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:56.576636+00:00",
+        "ended": "2026-12-30T13:54:57.065300+00:00",
+        "pid": 16948,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:57.069996+00:00",
+        "ended": "2026-12-30T13:54:57.391942+00:00",
+        "pid": 16950,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "requests": {
+      "opc_device_heartbeat": 8,
+      "list_opc_steps": 7,
+      "claim_opc_step": 6,
+      "record_opc_checkpoint": 6,
+      "report_opc_step": 6,
+      "stop_opc_step": 6,
+      "put_opc_output": 3
+    },
+    "faults": [],
+    "delays": [],
+    "initial": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 6,
+      "files": 3,
+      "received": 6,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 1,
+      "submissions": 1,
+      "decisions": 0,
+      "calls": 0
+    },
+    "simulated_owner": "accept",
+    "team_equal": true,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "delivery": "c6932fa7233c4432b5431a6f82e8cd3b",
+    "sent_at": "2026-12-30T13:54:56.991719+00:00",
+    "stopped": true,
+    "loopback_stopped": true
+  },
+  "retry": {
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "scenario": "retry",
+    "start": "2026-12-30T13:55:04.353939+00:00",
+    "finish": "2026-12-30T13:57:38.408591+00:00",
+    "task": "TC-604F8DDE1A",
+    "plan": "da0c51a62995cb75cf500a6dc4f42c4d5baa062eabd0018c5ca27f286bd59fe5",
+    "grant": 2,
+    "timeline": [
+      {
+        "step": "S1",
+        "epoch": 1,
+        "generation": 1,
+        "lease_version": 1,
+        "attempt_id": "e09c3521a76540c4941aec03bfddffec",
+        "input_digest": "93e2a1abd41509e9c7db7af45a98b567648c8ac57f6dc0fff4b52d9b2b65de36",
+        "receipt": null,
+        "outcome": "transient",
+        "local": null,
+        "observed": null,
+        "registered": [],
+        "stopped": "2026-12-30T13:55:04.748993+00:00",
+        "retry_at": "2026-12-30T13:55:34.748993+00:00",
+        "process": {
+          "pid": 17017,
+          "started_at": "2026-12-30T13:55:04.731539+00:00",
+          "ended_at": "2026-12-30T13:55:04.744185+00:00",
+          "exit_code": 75,
+          "elapsed_ms": 13,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S1",
+        "epoch": 2,
+        "generation": 2,
+        "lease_version": 2,
+        "attempt_id": "cc868bd3486c499986824bb10faa8161",
+        "input_digest": "93e2a1abd41509e9c7db7af45a98b567648c8ac57f6dc0fff4b52d9b2b65de36",
+        "receipt": null,
+        "outcome": "transient",
+        "local": null,
+        "observed": null,
+        "registered": [],
+        "stopped": "2026-12-30T13:55:35.201492+00:00",
+        "retry_at": "2026-12-30T13:57:35.201492+00:00",
+        "process": {
+          "pid": 17291,
+          "started_at": "2026-12-30T13:55:35.184029+00:00",
+          "ended_at": "2026-12-30T13:55:35.196732+00:00",
+          "exit_code": 75,
+          "elapsed_ms": 13,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S1",
+        "epoch": 3,
+        "generation": 3,
+        "lease_version": 3,
+        "attempt_id": "3b0c132949e74d6488e7df237e24aafa",
+        "input_digest": "93e2a1abd41509e9c7db7af45a98b567648c8ac57f6dc0fff4b52d9b2b65de36",
+        "receipt": "373eb12ff64640b7b50f1f0f65c698dd",
+        "outcome": "completed",
+        "local": "2026-12-30T13:57:35.628053+00:00",
+        "observed": "2026-12-30T13:57:35.633716+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:57:35.654949+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 18279,
+          "started_at": "2026-12-30T13:57:35.608536+00:00",
+          "ended_at": "2026-12-30T13:57:35.626898+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S2",
+        "epoch": 4,
+        "generation": 1,
+        "lease_version": 4,
+        "attempt_id": "b46693a863604633b0599dd583be21c0",
+        "input_digest": "aafbae7c86468357b5002a4086e3b7f2c27b4df5da4aa9c1ecbdeb2f69571c0d",
+        "receipt": "6acfac05cb234b28af227be0693bda68",
+        "outcome": "completed",
+        "local": "2026-12-30T13:57:36.051491+00:00",
+        "observed": "2026-12-30T13:57:36.056978+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:57:36.076615+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 18282,
+          "started_at": "2026-12-30T13:57:36.031266+00:00",
+          "ended_at": "2026-12-30T13:57:36.050428+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 19,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S3",
+        "epoch": 5,
+        "generation": 1,
+        "lease_version": 5,
+        "attempt_id": "a54e762bac9a4304ba2c8ae173b28eac",
+        "input_digest": "451b70fc6eaa07653e2503266199c13fd4a9ea608f4a80b276c251da24da52ea",
+        "receipt": "7d62ed3ca1f548d29c66d12853494008",
+        "outcome": "completed",
+        "local": "2026-12-30T13:57:36.515530+00:00",
+        "observed": "2026-12-30T13:57:36.521705+00:00",
+        "registered": [
+          {
+            "kind": "checklist",
+            "sha256": "cd22b58eca64270a00f9372d6f5ad2479f6783feacea606d5e759520dc00701d"
+          },
+          {
+            "kind": "rollback",
+            "sha256": "32b4b2ebe8773db399b0e449eebe099e33b19d110616a994e270685c52dad49e"
+          }
+        ],
+        "stopped": "2026-12-30T13:57:36.577611+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 18284,
+          "started_at": "2026-12-30T13:57:36.445482+00:00",
+          "ended_at": "2026-12-30T13:57:36.513384+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 68,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S4",
+        "epoch": 6,
+        "generation": 1,
+        "lease_version": 6,
+        "attempt_id": "cbd70f23ee7441559b3b02ee49730710",
+        "input_digest": "3852adcd492f183e1f4d03bc9953d822764ebf7a85aceb60998a7db520d3c229",
+        "receipt": "2b9049ced51746ba92ff00ff1e8beec1",
+        "outcome": "completed",
+        "local": "2026-12-30T13:57:37.006601+00:00",
+        "observed": "2026-12-30T13:57:37.012142+00:00",
+        "registered": [
+          {
+            "kind": "reply_draft",
+            "sha256": "2685e1f06e769d5c8eb26034d5391058a8c0c92acfa17f353dc0c031faf88cf3"
+          }
+        ],
+        "stopped": "2026-12-30T13:57:37.049044+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 18298,
+          "started_at": "2026-12-30T13:57:36.950769+00:00",
+          "ended_at": "2026-12-30T13:57:37.005168+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 54,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S5",
+        "epoch": 7,
+        "generation": 1,
+        "lease_version": 7,
+        "attempt_id": "c0f0f9e31d9e438a987fcf631a07df88",
+        "input_digest": "9eb0372f55b27e8c681dcf365caf9026b7281cf471bdda53f80189dd3546978f",
+        "receipt": "562a956fa9504b94ad70a6c925d80950",
+        "outcome": "completed",
+        "local": "2026-12-30T13:57:37.441561+00:00",
+        "observed": "2026-12-30T13:57:37.446965+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:57:37.467956+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 18300,
+          "started_at": "2026-12-30T13:57:37.423303+00:00",
+          "ended_at": "2026-12-30T13:57:37.440513+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 17,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S6",
+        "epoch": 8,
+        "generation": 1,
+        "lease_version": 8,
+        "attempt_id": "4fe94411bd944ddd912810bbfe2ecdbb",
+        "input_digest": "a3d16b3c02910e8c3f5200b240d65e5512afde6aacbec81efa7cf4a5cb245821",
+        "receipt": "2941598249ef4299ae0aa73a3c0ec4fe",
+        "outcome": "completed",
+        "local": "2026-12-30T13:57:37.865299+00:00",
+        "observed": "2026-12-30T13:57:37.870981+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:57:37.893848+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 18303,
+          "started_at": "2026-12-30T13:57:37.846438+00:00",
+          "ended_at": "2026-12-30T13:57:37.864148+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": {
+          "id": "016724ac2fb94bea8718f9a1ced2f3ce",
+          "version": 1,
+          "round": 1,
+          "fingerprint": "d133a69d0be4217a17ee3ff3dbe59dd45cd136080aff57958124fbde8a74f1ff",
+          "status": "pending_review"
+        }
+      }
+    ],
+    "processes": [
+      {
+        "start": "2026-12-30T13:55:03.541932+00:00",
+        "ended": "2026-12-30T13:55:03.821011+00:00",
+        "pid": 17013,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:55:03.821102+00:00",
+        "ended": "2026-12-30T13:55:04.130843+00:00",
+        "pid": 17014,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:55:04.396964+00:00",
+        "ended": "2026-12-30T13:55:04.817934+00:00",
+        "pid": 17015,
+        "command": "scan",
+        "exit": 0,
+        "state": "failed",
+        "code": "S1",
+        "fault": true
+      },
+      {
+        "start": "2026-12-30T13:55:34.852904+00:00",
+        "ended": "2026-12-30T13:55:35.263920+00:00",
+        "pid": 17290,
+        "command": "scan",
+        "exit": 0,
+        "state": "failed",
+        "code": "S1",
+        "fault": true
+      },
+      {
+        "start": "2026-12-30T13:57:35.294494+00:00",
+        "ended": "2026-12-30T13:57:35.713041+00:00",
+        "pid": 18278,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:35.732970+00:00",
+        "ended": "2026-12-30T13:57:36.131864+00:00",
+        "pid": 18281,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:36.151923+00:00",
+        "ended": "2026-12-30T13:57:36.637034+00:00",
+        "pid": 18283,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:36.658255+00:00",
+        "ended": "2026-12-30T13:57:37.105094+00:00",
+        "pid": 18297,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:37.127434+00:00",
+        "ended": "2026-12-30T13:57:37.524886+00:00",
+        "pid": 18299,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:37.546573+00:00",
+        "ended": "2026-12-30T13:57:38.012772+00:00",
+        "pid": 18301,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:38.017869+00:00",
+        "ended": "2026-12-30T13:57:38.329076+00:00",
+        "pid": 18304,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "requests": {
+      "opc_device_heartbeat": 10,
+      "list_opc_steps": 9,
+      "claim_opc_step": 8,
+      "stop_opc_step": 8,
+      "record_opc_checkpoint": 6,
+      "report_opc_step": 6,
+      "put_opc_output": 3
+    },
+    "faults": [],
+    "delays": [
+      {
+        "seconds": 30,
+        "checks": 6,
+        "blocked_early": true,
+        "waited": 30.001
+      },
+      {
+        "seconds": 120,
+        "checks": 24,
+        "blocked_early": true,
+        "waited": 120.002
+      }
+    ],
+    "initial": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 8,
+      "files": 3,
+      "received": 6,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 1,
+      "submissions": 1,
+      "decisions": 0,
+      "calls": 0
+    },
+    "simulated_owner": "accept",
+    "team_equal": true,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "delivery": "016724ac2fb94bea8718f9a1ced2f3ce",
+    "sent_at": "2026-12-30T13:57:37.938665+00:00",
+    "stopped": true,
+    "loopback_stopped": true
+  },
+  "disconnect": {
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "scenario": "disconnect",
+    "start": "2026-12-30T13:54:58.894820+00:00",
+    "finish": "2026-12-30T13:55:02.900627+00:00",
+    "task": "TC-6E51F2BF56",
+    "plan": "fd072be817fb05aab23ef7d9557abafa76b3b701ec430402024ac5df1fc67356",
+    "grant": 2,
+    "timeline": [
+      {
+        "step": "S1",
+        "epoch": 1,
+        "generation": 1,
+        "lease_version": 1,
+        "attempt_id": "48395dfc477147a88badfbf593dfebc6",
+        "input_digest": "1f8948c8c05e642e5bb94643b154cc6b6a7fbc7686f90ced68bb37c694636f26",
+        "receipt": "f3add4273ac04d789dd70e0cfbcb9a71",
+        "outcome": "completed",
+        "local": "2026-12-30T13:54:59.290365+00:00",
+        "observed": "2026-12-30T13:54:59.295975+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:54:59.318567+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 16983,
+          "started_at": "2026-12-30T13:54:59.270989+00:00",
+          "ended_at": "2026-12-30T13:54:59.289219+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S2",
+        "epoch": 2,
+        "generation": 1,
+        "lease_version": 2,
+        "attempt_id": "bfdf86e3943e41238a8a7ba8fb7f8390",
+        "input_digest": "87bdde04d8d95c36e407674382be600e2f739351e398e6bc4ead6b6262867ab0",
+        "receipt": "ba3aa3360c154ad8bf318ff4b8ef552e",
+        "outcome": "completed",
+        "local": "2026-12-30T13:54:59.733968+00:00",
+        "observed": "2026-12-30T13:54:59.739554+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:54:59.760020+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 16985,
+          "started_at": "2026-12-30T13:54:59.715112+00:00",
+          "ended_at": "2026-12-30T13:54:59.732873+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S3",
+        "epoch": 3,
+        "generation": 1,
+        "lease_version": 3,
+        "attempt_id": "af7a7deaf9514ce3a9fa8f0f195faec1",
+        "input_digest": "13e953a2abd4d1147c852e61edffb9930555d5614c24314c0246210f69fa6f77",
+        "receipt": "82c2c7938e274d79b067084e17c0cf75",
+        "outcome": "completed",
+        "local": "2026-12-30T13:55:00.216341+00:00",
+        "observed": "2026-12-30T13:55:00.222082+00:00",
+        "registered": [
+          {
+            "kind": "checklist",
+            "sha256": "07604263e2325f6ebf3b158fab6d2ff7767f1f16ac4ee12c50ddb7949c75a685"
+          },
+          {
+            "kind": "rollback",
+            "sha256": "da41c7ccdf59db2c4706859048539a36fbda7414b3027fa2007493448d1a10fe"
+          }
+        ],
+        "stopped": "2026-12-30T13:55:00.629185+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 16987,
+          "started_at": "2026-12-30T13:55:00.146131+00:00",
+          "ended_at": "2026-12-30T13:55:00.214520+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 68,
+          "stopped": true
+        },
+        "recovered": true,
+        "delivery": null
+      },
+      {
+        "step": "S4",
+        "epoch": 4,
+        "generation": 1,
+        "lease_version": 4,
+        "attempt_id": "0ef4b205bd5a45f58f910671e28e3548",
+        "input_digest": "8839e555ec3127506b114bbb96e59c635c2b48fb2ea5dee69a64ef7473034c2a",
+        "receipt": "44653b0cf7f64b1780b7b57e5a81feab",
+        "outcome": "completed",
+        "local": "2026-12-30T13:55:01.075877+00:00",
+        "observed": "2026-12-30T13:55:01.082449+00:00",
+        "registered": [
+          {
+            "kind": "reply_draft",
+            "sha256": "cefee22c12d21433489815a2ae6cd3db6962c6436b004e68623843dbf513c9ac"
+          }
+        ],
+        "stopped": "2026-12-30T13:55:01.122758+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 16990,
+          "started_at": "2026-12-30T13:55:01.017370+00:00",
+          "ended_at": "2026-12-30T13:55:01.074218+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 57,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S5",
+        "epoch": 5,
+        "generation": 1,
+        "lease_version": 5,
+        "attempt_id": "92153cb3c5db41f984bf5f2d89d59e61",
+        "input_digest": "54f5f332384555898a9c51b4e254d67da37ecd15452a5ac57771fb115dc7a6a7",
+        "receipt": "67d0cc50fa8a495ba5a96a2383342cdb",
+        "outcome": "completed",
+        "local": "2026-12-30T13:55:01.543983+00:00",
+        "observed": "2026-12-30T13:55:01.549631+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:55:01.570240+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 17004,
+          "started_at": "2026-12-30T13:55:01.524054+00:00",
+          "ended_at": "2026-12-30T13:55:01.542622+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 19,
+          "stopped": true
+        },
+        "recovered": false,
+        "delivery": null
+      },
+      {
+        "step": "S6",
+        "epoch": 6,
+        "generation": 1,
+        "lease_version": 6,
+        "attempt_id": "524e0b55cbc240bc96efaaf484336260",
+        "input_digest": "c7ccf5ba965221bdc3d0b19140b1ccc19d51856f29f006a9fb4187e0768f2157",
+        "receipt": "3498a48d6de4468e80b4a23528003962",
+        "outcome": "completed",
+        "local": "2026-12-30T13:55:01.996500+00:00",
+        "observed": "2026-12-30T13:55:02.001847+00:00",
+        "registered": [],
+        "stopped": "2026-12-30T13:55:02.023984+00:00",
+        "retry_at": null,
+        "process": {
+          "pid": 17007,
+          "started_at": "2026-12-30T13:55:01.977428+00:00",
+          "ended_at": "2026-12-30T13:55:01.995242+00:00",
+          "exit_code": 0,
+          "elapsed_ms": 18,
+          "stopped": true
+        },
+        "recovered": true,
+        "delivery": {
+          "id": "fe80142c228748d89aa2b4831d8a3e66",
+          "version": 1,
+          "round": 1,
+          "fingerprint": "1b5424d71fd28039adad5cbf5b0b53dfb63fdfad148f62ffcf282f63b6fb5467",
+          "status": "pending_review"
+        }
+      }
+    ],
+    "processes": [
+      {
+        "start": "2026-12-30T13:54:58.077491+00:00",
+        "ended": "2026-12-30T13:54:58.356476+00:00",
+        "pid": 16979,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:58.356545+00:00",
+        "ended": "2026-12-30T13:54:58.670081+00:00",
+        "pid": 16980,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:58.929389+00:00",
+        "ended": "2026-12-30T13:54:59.381832+00:00",
+        "pid": 16982,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:59.403902+00:00",
+        "ended": "2026-12-30T13:54:59.817488+00:00",
+        "pid": 16984,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:54:59.837684+00:00",
+        "ended": "2026-12-30T13:55:00.296002+00:00",
+        "pid": 16986,
+        "command": "scan",
+        "exit": 1,
+        "state": null,
+        "code": "NETWORK_ERROR",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:55:00.309167+00:00",
+        "ended": "2026-12-30T13:55:00.684223+00:00",
+        "pid": 16988,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:55:00.706926+00:00",
+        "ended": "2026-12-30T13:55:01.186166+00:00",
+        "pid": 16989,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:55:01.209755+00:00",
+        "ended": "2026-12-30T13:55:01.634413+00:00",
+        "pid": 16991,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:55:01.657608+00:00",
+        "ended": "2026-12-30T13:55:02.151214+00:00",
+        "pid": 17005,
+        "command": "scan",
+        "exit": 1,
+        "state": null,
+        "code": "NETWORK_ERROR",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:55:02.156831+00:00",
+        "ended": "2026-12-30T13:55:02.493872+00:00",
+        "pid": 17009,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:55:02.496431+00:00",
+        "ended": "2026-12-30T13:55:02.820804+00:00",
+        "pid": 17010,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "requests": {
+      "opc_device_heartbeat": 10,
+      "list_opc_steps": 7,
+      "claim_opc_step": 6,
+      "record_opc_checkpoint": 6,
+      "report_opc_step": 6,
+      "stop_opc_step": 6,
+      "put_opc_output": 3,
+      "get_opc_step_receipt": 2
+    },
+    "faults": [
+      {
+        "at": "2026-12-30T13:55:00.247091+00:00",
+        "operation": "put_opc_output",
+        "committed": true,
+        "error": "NETWORK_ERROR",
+        "pre_recovery": {
+          "tasks": 1,
+          "starts": 1,
+          "attempts": 3,
+          "files": 1,
+          "received": 2,
+          "open_slots": 1,
+          "active": 1,
+          "pending": 0,
+          "submissions": 0,
+          "decisions": 0,
+          "calls": 0
+        }
+      },
+      {
+        "at": "2026-12-30T13:55:02.094532+00:00",
+        "operation": "stop_opc_step",
+        "committed": true,
+        "error": "NETWORK_ERROR",
+        "pre_recovery": {
+          "tasks": 1,
+          "starts": 1,
+          "attempts": 6,
+          "files": 3,
+          "received": 6,
+          "open_slots": 0,
+          "active": 0,
+          "pending": 1,
+          "submissions": 1,
+          "decisions": 0,
+          "calls": 0
+        }
+      }
+    ],
+    "delays": [],
+    "initial": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 6,
+      "files": 3,
+      "received": 6,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 1,
+      "submissions": 1,
+      "decisions": 0,
+      "calls": 0
+    },
+    "simulated_owner": "accept",
+    "team_equal": true,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "delivery": "fe80142c228748d89aa2b4831d8a3e66",
+    "sent_at": "2026-12-30T13:55:02.074386+00:00",
+    "stopped": true,
+    "loopback_stopped": true
+  },
+  "controls": {
+    "old_client": "OPC_CLIENT",
+    "unsupported": "OPC_CLIENT",
+    "team_tool": "FORBIDDEN",
+    "project_paused": "NOT_FOUND",
+    "offline": "GRANT_CHANGED",
+    "competing_device": "NOT_FOUND",
+    "claims": 1,
+    "unknown_stop": "STOP_REQUIRED",
+    "wrong_release": "NOT_FOUND",
+    "revoked_renewal": "STOP_REQUIRED",
+    "late": "LEASE_CONFLICT",
+    "unauthorized_writes": 0,
+    "stopped": true
+  },
+  "conflict": {
+    "scenario": "conflict",
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "start": "2026-12-30T13:57:40.567311+00:00",
+    "task": "TC-738FF5B46C",
+    "before_signoff": "pending_review",
+    "simulated_owner": "accept",
+    "accepted": 1,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "final": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 6,
+      "files": 3,
+      "received": 6,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 0,
+      "submissions": 1,
+      "decisions": 1,
+      "calls": 0
+    },
+    "questions": 1,
+    "responses": [
+      200,
+      409
+    ],
+    "effects": 1,
+    "repeated_receipt": true,
+    "retained": [
+      "S2"
+    ],
+    "steps": [
+      "S2",
+      "S1",
+      "S3",
+      "S4",
+      "S5",
+      "S6"
+    ],
+    "faults": [],
+    "requests": {
+      "opc_device_heartbeat": 10,
+      "list_opc_steps": 9,
+      "claim_opc_step": 6,
+      "record_opc_checkpoint": 6,
+      "report_opc_step": 6,
+      "stop_opc_step": 6,
+      "put_opc_output": 3
+    },
+    "processes": [
+      {
+        "start": "2026-12-30T13:57:40.610131+00:00",
+        "ended": "2026-12-30T13:57:40.890987+00:00",
+        "pid": 18336,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:40.891075+00:00",
+        "ended": "2026-12-30T13:57:41.209431+00:00",
+        "pid": 18338,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:41.506555+00:00",
+        "ended": "2026-12-30T13:57:41.943810+00:00",
+        "pid": 18352,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:41.951050+00:00",
+        "ended": "2026-12-30T13:57:42.255176+00:00",
+        "pid": 18354,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:42.348709+00:00",
+        "ended": "2026-12-30T13:57:42.654547+00:00",
+        "pid": 18355,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:42.757129+00:00",
+        "ended": "2026-12-30T13:57:43.155866+00:00",
+        "pid": 18356,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:43.176680+00:00",
+        "ended": "2026-12-30T13:57:43.692715+00:00",
+        "pid": 18358,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:43.714730+00:00",
+        "ended": "2026-12-30T13:57:44.227648+00:00",
+        "pid": 18361,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:44.254318+00:00",
+        "ended": "2026-12-30T13:57:44.718560+00:00",
+        "pid": 18363,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:44.744729+00:00",
+        "ended": "2026-12-30T13:57:45.232636+00:00",
+        "pid": 18365,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:45.320125+00:00",
+        "ended": "2026-12-30T13:57:45.789646+00:00",
+        "pid": 18367,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "team_equal": true,
+    "loopback_stopped": true,
+    "finish": "2026-12-30T13:57:45.965183+00:00"
+  },
+  "return-A": {
+    "scenario": "return-A",
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "start": "2026-12-30T13:57:53.293191+00:00",
+    "task": "TC-C211E5C251",
+    "before_signoff": "pending_review",
+    "simulated_owner": "accept",
+    "accepted": 1,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "final": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 11,
+      "files": 6,
+      "received": 11,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 0,
+      "submissions": 2,
+      "decisions": 2,
+      "calls": 0
+    },
+    "triggered": "A",
+    "retained": [
+      "S2"
+    ],
+    "rerun": [
+      "S1",
+      "S3",
+      "S4",
+      "S5",
+      "S6"
+    ],
+    "old_manifest_preserved": true,
+    "changed_files": [
+      "checklist",
+      "reply_draft",
+      "rollback"
+    ],
+    "steps": [
+      "S1",
+      "S2",
+      "S3",
+      "S4",
+      "S5",
+      "S6",
+      "S1",
+      "S3",
+      "S4",
+      "S5",
+      "S6"
+    ],
+    "faults": [],
+    "requests": {
+      "opc_device_heartbeat": 14,
+      "list_opc_steps": 13,
+      "claim_opc_step": 11,
+      "record_opc_checkpoint": 11,
+      "report_opc_step": 11,
+      "stop_opc_step": 11,
+      "put_opc_output": 6
+    },
+    "processes": [
+      {
+        "start": "2026-12-30T13:57:53.331719+00:00",
+        "ended": "2026-12-30T13:57:53.622199+00:00",
+        "pid": 18468,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:53.622272+00:00",
+        "ended": "2026-12-30T13:57:53.943958+00:00",
+        "pid": 18469,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:54.218000+00:00",
+        "ended": "2026-12-30T13:57:54.648334+00:00",
+        "pid": 18470,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:54.669135+00:00",
+        "ended": "2026-12-30T13:57:55.075322+00:00",
+        "pid": 18472,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:55.095390+00:00",
+        "ended": "2026-12-30T13:57:55.597272+00:00",
+        "pid": 18474,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:55.617377+00:00",
+        "ended": "2026-12-30T13:57:56.084806+00:00",
+        "pid": 18476,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:56.107085+00:00",
+        "ended": "2026-12-30T13:57:56.523196+00:00",
+        "pid": 18479,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:56.544933+00:00",
+        "ended": "2026-12-30T13:57:57.011541+00:00",
+        "pid": 18493,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:57.066402+00:00",
+        "ended": "2026-12-30T13:57:57.372973+00:00",
+        "pid": 18495,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:57.468638+00:00",
+        "ended": "2026-12-30T13:57:57.872305+00:00",
+        "pid": 18496,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:57.893261+00:00",
+        "ended": "2026-12-30T13:57:58.400204+00:00",
+        "pid": 18498,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:58.420200+00:00",
+        "ended": "2026-12-30T13:57:58.891789+00:00",
+        "pid": 18526,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:58.914819+00:00",
+        "ended": "2026-12-30T13:57:59.330643+00:00",
+        "pid": 18530,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:59.353753+00:00",
+        "ended": "2026-12-30T13:57:59.811652+00:00",
+        "pid": 18532,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:59.885136+00:00",
+        "ended": "2026-12-30T13:58:00.190249+00:00",
+        "pid": 18534,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "team_equal": true,
+    "loopback_stopped": true,
+    "finish": "2026-12-30T13:58:00.323342+00:00"
+  },
+  "return-B": {
+    "scenario": "return-B",
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "start": "2026-12-30T13:57:46.553538+00:00",
+    "task": "TC-6AFBC8BF53",
+    "before_signoff": "pending_review",
+    "simulated_owner": "accept",
+    "accepted": 1,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "final": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 9,
+      "files": 5,
+      "received": 9,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 0,
+      "submissions": 2,
+      "decisions": 2,
+      "calls": 0
+    },
+    "triggered": "B",
+    "retained": [
+      "S1",
+      "S2",
+      "S4"
+    ],
+    "rerun": [
+      "S3",
+      "S5",
+      "S6"
+    ],
+    "old_manifest_preserved": true,
+    "changed_files": [
+      "checklist",
+      "rollback"
+    ],
+    "steps": [
+      "S1",
+      "S2",
+      "S3",
+      "S4",
+      "S5",
+      "S6",
+      "S3",
+      "S5",
+      "S6"
+    ],
+    "faults": [],
+    "requests": {
+      "opc_device_heartbeat": 12,
+      "list_opc_steps": 11,
+      "claim_opc_step": 9,
+      "record_opc_checkpoint": 9,
+      "report_opc_step": 9,
+      "stop_opc_step": 9,
+      "put_opc_output": 5
+    },
+    "processes": [
+      {
+        "start": "2026-12-30T13:57:46.600217+00:00",
+        "ended": "2026-12-30T13:57:46.907568+00:00",
+        "pid": 18387,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:46.907668+00:00",
+        "ended": "2026-12-30T13:57:47.224471+00:00",
+        "pid": 18389,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:47.483169+00:00",
+        "ended": "2026-12-30T13:57:47.919890+00:00",
+        "pid": 18391,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:47.941029+00:00",
+        "ended": "2026-12-30T13:57:48.466821+00:00",
+        "pid": 18393,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:48.486919+00:00",
+        "ended": "2026-12-30T13:57:48.970339+00:00",
+        "pid": 18421,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:48.990141+00:00",
+        "ended": "2026-12-30T13:57:49.447133+00:00",
+        "pid": 18423,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:49.468417+00:00",
+        "ended": "2026-12-30T13:57:49.882408+00:00",
+        "pid": 18425,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:49.906231+00:00",
+        "ended": "2026-12-30T13:57:50.503563+00:00",
+        "pid": 18428,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:50.566389+00:00",
+        "ended": "2026-12-30T13:57:50.879249+00:00",
+        "pid": 18444,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:50.976190+00:00",
+        "ended": "2026-12-30T13:57:51.457824+00:00",
+        "pid": 18445,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:51.479224+00:00",
+        "ended": "2026-12-30T13:57:51.881385+00:00",
+        "pid": 18459,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:51.902996+00:00",
+        "ended": "2026-12-30T13:57:52.346387+00:00",
+        "pid": 18461,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:57:52.427007+00:00",
+        "ended": "2026-12-30T13:57:52.768631+00:00",
+        "pid": 18463,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "team_equal": true,
+    "loopback_stopped": true,
+    "finish": "2026-12-30T13:57:52.975032+00:00"
+  },
+  "budget": {
+    "scenario": "budget",
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "start": "2026-12-30T13:58:00.938635+00:00",
+    "reason": "budget",
+    "max_minutes": 1,
+    "counts": {
+      "tasks": 1,
+      "starts": 0,
+      "attempts": 0,
+      "files": 0,
+      "received": 0,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 0,
+      "submissions": 0,
+      "decisions": 0,
+      "calls": 0
+    },
+    "steps": [],
+    "faults": [],
+    "requests": {
+      "opc_device_heartbeat": 3,
+      "list_opc_steps": 2
+    },
+    "processes": [
+      {
+        "start": "2026-12-30T13:58:00.984812+00:00",
+        "ended": "2026-12-30T13:58:01.261987+00:00",
+        "pid": 18537,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:01.262071+00:00",
+        "ended": "2026-12-30T13:58:01.564295+00:00",
+        "pid": 18538,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:01.806038+00:00",
+        "ended": "2026-12-30T13:58:02.122686+00:00",
+        "pid": 18552,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:02.123686+00:00",
+        "ended": "2026-12-30T13:58:02.434180+00:00",
+        "pid": 18553,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "team_equal": true,
+    "loopback_stopped": true,
+    "finish": "2026-12-30T13:58:02.572384+00:00"
+  },
+  "stop": {
+    "scenario": "stop",
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "start": "2026-12-30T13:58:09.910268+00:00",
+    "task": "TC-7167841EC1",
+    "before_signoff": "pending_review",
+    "simulated_owner": "accept",
+    "accepted": 1,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "final": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 7,
+      "files": 4,
+      "received": 2,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 0,
+      "submissions": 1,
+      "decisions": 1,
+      "calls": 0
+    },
+    "waiting": 1,
+    "uploads_before_stop": 1,
+    "local_only": [
+      "rollback"
+    ],
+    "manual": [
+      "S3",
+      "S4",
+      "S5",
+      "S6"
+    ],
+    "steps": [
+      "S1",
+      "S2",
+      "S3"
+    ],
+    "faults": [
+      {
+        "at": "2026-12-30T13:58:12.589710+00:00",
+        "operation": "put_opc_output",
+        "committed": true
+      }
+    ],
+    "requests": {
+      "opc_device_heartbeat": 6,
+      "list_opc_steps": 4,
+      "claim_opc_step": 3,
+      "record_opc_checkpoint": 3,
+      "report_opc_step": 2,
+      "stop_opc_step": 3,
+      "put_opc_output": 1,
+      "get_opc_step_receipt": 1
+    },
+    "processes": [
+      {
+        "start": "2026-12-30T13:58:09.952002+00:00",
+        "ended": "2026-12-30T13:58:10.235966+00:00",
+        "pid": 18623,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:10.236044+00:00",
+        "ended": "2026-12-30T13:58:10.552620+00:00",
+        "pid": 18624,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:11.212125+00:00",
+        "ended": "2026-12-30T13:58:11.704002+00:00",
+        "pid": 18626,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:11.727383+00:00",
+        "ended": "2026-12-30T13:58:12.160846+00:00",
+        "pid": 18641,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:12.181599+00:00",
+        "ended": "2026-12-30T13:58:12.637675+00:00",
+        "pid": 18643,
+        "command": "scan",
+        "exit": 1,
+        "state": null,
+        "code": "NETWORK_ERROR",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:12.692702+00:00",
+        "ended": "2026-12-30T13:58:13.041903+00:00",
+        "pid": 18645,
+        "command": "scan",
+        "exit": 0,
+        "state": "failed",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:13.559656+00:00",
+        "ended": "2026-12-30T13:58:14.085649+00:00",
+        "pid": 18646,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "team_equal": true,
+    "loopback_stopped": true,
+    "finish": "2026-12-30T13:58:14.266294+00:00"
+  },
+  "handover": {
+    "scenario": "handover",
+    "version": {
+      "os": "Darwin",
+      "system": "27.3.1",
+      "arch": "arm64",
+      "python": "3.13.18",
+      "runner": "1.0.0",
+      "protocol": "opc_step_v1",
+      "mcp": "2.3.0",
+      "service": "1.0.0",
+      "uvicorn": "0.56.0",
+      "fastapi": "0.167.0",
+      "source": "5bf9e02106a08cd12ab3800a5df2a03392b42eabab0e42a3c76269a35b983988",
+      "base": "af3c17a13aec990e321b34bc5db2c778d8d7a060"
+    },
+    "start": "2026-12-30T13:58:02.884496+00:00",
+    "task": "TC-11C58287D2",
+    "before_signoff": "pending_review",
+    "simulated_owner": "accept",
+    "accepted": 1,
+    "external": {
+      "send": "not_recorded",
+      "implementation": "not_recorded",
+      "deployment": "not_recorded",
+      "settlement": "not_recorded"
+    },
+    "final": {
+      "tasks": 1,
+      "starts": 1,
+      "attempts": 7,
+      "files": 4,
+      "received": 6,
+      "open_slots": 0,
+      "active": 0,
+      "pending": 0,
+      "submissions": 1,
+      "decisions": 1,
+      "calls": 0
+    },
+    "profiles": 2,
+    "devices_physical": 1,
+    "before_stop": "idle",
+    "before_reapproval": "idle",
+    "new_generation": 2,
+    "resumed": [
+      "S3",
+      "S4",
+      "S5",
+      "S6"
+    ],
+    "second_processes": [
+      {
+        "start": "2026-12-30T13:58:05.099939+00:00",
+        "ended": "2026-12-30T13:58:05.382316+00:00",
+        "pid": 18566,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:05.382396+00:00",
+        "ended": "2026-12-30T13:58:05.693775+00:00",
+        "pid": 18567,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:05.733300+00:00",
+        "ended": "2026-12-30T13:58:06.040106+00:00",
+        "pid": 18568,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:06.400778+00:00",
+        "ended": "2026-12-30T13:58:06.716355+00:00",
+        "pid": 18570,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:06.811550+00:00",
+        "ended": "2026-12-30T13:58:07.295881+00:00",
+        "pid": 18583,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:07.315353+00:00",
+        "ended": "2026-12-30T13:58:07.771532+00:00",
+        "pid": 18585,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S4",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:07.793899+00:00",
+        "ended": "2026-12-30T13:58:08.239370+00:00",
+        "pid": 18588,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S5",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:08.263976+00:00",
+        "ended": "2026-12-30T13:58:08.772851+00:00",
+        "pid": 18616,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S6",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:08.773084+00:00",
+        "ended": "2026-12-30T13:58:09.080892+00:00",
+        "pid": 18618,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "steps": [
+      "S1",
+      "S2",
+      "S3"
+    ],
+    "faults": [
+      {
+        "at": "2026-12-30T13:58:05.032637+00:00",
+        "operation": "put_opc_output",
+        "committed": true
+      }
+    ],
+    "requests": {
+      "opc_device_heartbeat": 14,
+      "list_opc_steps": 11,
+      "claim_opc_step": 7,
+      "record_opc_checkpoint": 7,
+      "report_opc_step": 6,
+      "stop_opc_step": 7,
+      "put_opc_output": 4,
+      "get_opc_step_receipt": 1
+    },
+    "processes": [
+      {
+        "start": "2026-12-30T13:58:02.930010+00:00",
+        "ended": "2026-12-30T13:58:03.206005+00:00",
+        "pid": 18556,
+        "command": "doctor",
+        "exit": 0,
+        "state": null,
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:03.206076+00:00",
+        "ended": "2026-12-30T13:58:03.510153+00:00",
+        "pid": 18557,
+        "command": "probe",
+        "exit": 0,
+        "state": "online",
+        "code": null,
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:03.756268+00:00",
+        "ended": "2026-12-30T13:58:04.180845+00:00",
+        "pid": 18558,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S1",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:04.201228+00:00",
+        "ended": "2026-12-30T13:58:04.602412+00:00",
+        "pid": 18561,
+        "command": "scan",
+        "exit": 0,
+        "state": "stopped",
+        "code": "S2",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:04.622894+00:00",
+        "ended": "2026-12-30T13:58:05.084868+00:00",
+        "pid": 18563,
+        "command": "scan",
+        "exit": 1,
+        "state": null,
+        "code": "NETWORK_ERROR",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:06.041956+00:00",
+        "ended": "2026-12-30T13:58:06.388362+00:00",
+        "pid": 18569,
+        "command": "scan",
+        "exit": 0,
+        "state": "failed",
+        "code": "S3",
+        "fault": false
+      },
+      {
+        "start": "2026-12-30T13:58:09.147019+00:00",
+        "ended": "2026-12-30T13:58:09.451799+00:00",
+        "pid": 18619,
+        "command": "scan",
+        "exit": 0,
+        "state": "idle",
+        "code": null,
+        "fault": false
+      }
+    ],
+    "team_equal": true,
+    "loopback_stopped": true,
+    "finish": "2026-12-30T13:58:09.598426+00:00"
+  },
+  "regression": {
+    "default_passed": 2691,
+    "opt_in": {
+      "test_office_browser": 1,
+      "test_opc_automation_browser": 10,
+      "test_opc_browser": 4,
+      "test_opc_business_browser": 7,
+      "test_opc_control_browser": 9,
+      "test_opc_host": 6,
+      "test_opc_matrix_host": 6,
+      "test_opc_p1_acceptance": 3,
+      "test_personal_browser": 24,
+      "test_plugin_browser": 5,
+      "test_plugin_e2e": 14,
+      "test_recognition_local": 4,
+      "test_rule_browser": 6
+    },
+    "supplementary": {
+      "browser": 64,
+      "runner": 12,
+      "bridge": 14,
+      "plugin_ui": 5,
+      "recognition": 4
+    },
+    "team_baseline": {
+      "0044:closed": 8,
+      "0044:original": 8,
+      "0044:trial": 8,
+      "0045:closed": 8,
+      "0045:original": 8,
+      "0045:trial": 8,
+      "0046:closed": 8,
+      "0046:original": 8,
+      "0046:trial": 8,
+      "empty:closed": 8,
+      "empty:original": 8,
+      "empty:trial": 8
+    },
+    "fixtures": "synthetic",
+    "migrations": "0068",
+    "team_comparisons": [
+      "customers",
+      "daily",
+      "dashboard",
+      "dashboard/organization-signals",
+      "documents",
+      "feature-03/notifications",
+      "monthly",
+      "notifications",
+      "projects",
+      "reports/summary",
+      "similar",
+      "tasks",
+      "team-flow",
+      "teams",
+      "users",
+      "weekly",
+      "xlsx"
+    ],
+    "backend_groups": {
+      "test_handoff": 25,
+      "test_handoff_web_guard": 4,
+      "test_knowledge": 5,
+      "test_migrations": 6,
+      "test_opc_acceptance": 10,
+      "test_opc_autonomy": 21,
+      "test_opc_budget": 17,
+      "test_opc_controls": 18,
+      "test_opc_decisions": 5,
+      "test_opc_delivery": 4,
+      "test_opc_entry": 3,
+      "test_opc_events": 9,
+      "test_opc_final": 12,
+      "test_opc_goals": 15,
+      "test_opc_grants": 16,
+      "test_opc_leases": 12,
+      "test_opc_manual": 5,
+      "test_opc_oversight": 12,
+      "test_opc_planning": 11,
+      "test_opc_plans": 13,
+      "test_opc_proposals": 19,
+      "test_opc_protocol": 17,
+      "test_opc_quality": 13,
+      "test_opc_queries": 6,
+      "test_opc_recovery": 16,
+      "test_opc_reports": 3,
+      "test_opc_resolutions": 14,
+      "test_opc_roles": 13,
+      "test_opc_runner": 19,
+      "test_opc_schedule": 15,
+      "test_opc_scope": 16,
+      "test_opc_spaces": 14,
+      "test_opc_team_baseline": 96,
+      "test_opc_transfer": 4,
+      "test_recovery": 10,
+      "test_team_flow": 13,
+      "test_worker_handoff": 34
+    },
+    "frontend_passed": 1027,
+    "assertions": "all passed, no opt-in left",
+    "sha256": {
+      "backend/tests/opc_host.py": "7614bdab567ba6af604f9e633b0424f65c2710bf7ca1b8cb11da63419dfb6841",
+      "backend/tests/test_opc_matrix_host.py": "d58a4d495cda9c3072982ab18f71fcd08d3ee85b4c42612adf559f5d9ed25a11",
+      "backend/tests/test_opc_host.py": "e7ce2be38707c89ede7d2f8fcc40d17616c8a09bcc6c648818c66ade079e858b",
+      "backend/tests/opc_baseline.py": "354d00e46f3bdaf42adfa7cd172ced9072824dfdb2a8ebb86149619c4035d8b7",
+      "backend/tests/test_opc_team_baseline.py": "63d1da1123cbfedd2d0f7f63870b87025b70eba00499a6c47e21dde556b93386",
+      "backend/tests/test_opc_acceptance.py": "2ff719ac17b19e42454612bf3382684e74da77b1c64074f7fd27e4a8e2d1f0a8",
+      "backend/tests/test_opc_plans.py": "d35d83c61fa1d3316346dad16ccef2f82e0deb178f7e4ad3d2195a6b8e1955e3",
+      "backend/tests/baselines/opc_team.json": "3657aa9367e50b8ca7c0e877b97dd956c859075d14f73d3a61b6b90388a8b600",
+      "scripts/verify_opc_p0.sh": "39b244e36d6e8a29d72e5d35092132c8532846b747cdbf5eb9eec4ba3ec4985c",
+      "dist/index.html": "b428fcd76676a323f9211114034ca298a8b3c8dc1dcb9cb66298c9bd81565bf9"
+    },
+    "prior": {
+      "total": 2784,
+      "failures": 1,
+      "skipped": 93,
+      "correction": "Check first save and audited replay separately",
+      "added": 6,
+      "removed": 0
+    },
+    "isolated_demos": [
+      {
+        "scenario": "mcp_live",
+        "enabled": 0,
+        "exit": 0
+      },
+      {
+        "scenario": "mcp_live",
+        "enabled": 1,
+        "exit": 0
+      },
+      {
+        "scenario": "smoke",
+        "enabled": 0,
+        "exit": 0
+      },
+      {
+        "scenario": "smoke",
+        "enabled": 1,
+        "exit": 0
+      },
+      {
+        "scenario": "release_demo",
+        "enabled": 0,
+        "exit": 0
+      },
+      {
+        "scenario": "release_demo",
+        "enabled": 1,
+        "exit": 0
+      },
+      {
+        "scenario": "public_demo_browser",
+        "enabled": 0,
+        "exit": 0
+      },
+      {
+        "scenario": "public_demo_browser",
+        "enabled": 1,
+        "exit": 0
+      },
+      {
+        "scenario": "github_reference_demo",
+        "enabled": 0,
+        "exit": 0
+      },
+      {
+        "scenario": "github_reference_demo",
+        "enabled": 1,
+        "exit": 0
+      }
+    ]
+  }
+}

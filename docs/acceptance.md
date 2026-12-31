@@ -2,6 +2,19 @@
 
 > 本文保留当时的验证记录。当前版本已取消任务工时填报和统计，现行行为见[任务范围和日期筛选](member-task-authoring.md#任务范围和日期筛选)。
 
+## 现行演示脚本（2026-12-30）
+
+脚本会写入任务或验收结果。每条脚本单独启动全新本机演示实例，使用临时数据目录、独立数据库和演示账号，设置 `TASK_CENTER_SEED_DEMO=1`，禁用定时投递。使用当前前端构建，安装 Playwright 与 Chrome。下表从仓库根目录运行，URL 指向本机演示服务，执行后丢弃该实例。
+
+| 命令 | 核验内容 |
+| --- | --- |
+| `TASK_CENTER_TEST_URL=http://127.0.0.1:8000 DEVFLOW_BROWSER_CHANNEL=chrome .venv/bin/python tests/e2e/release_demo.py` | 中文验收后核对团队周报。10 行以内直接找任务，超过 10 行按编号搜索，回到两版交付。 |
+| `TASK_CENTER_TEST_URL=http://127.0.0.1:8000 .venv/bin/python tests/e2e/mcp_live.py` | 合成执行人确认前拒绝领取。确认后更新进度，拒绝 TXT 主交付，上传 DOCX，送验并重放，检查跨项目拒绝。 |
+| `TASK_CENTER_TEST_URL=http://127.0.0.1:8000 .venv/bin/python tests/e2e/smoke.py` | 分角色登录，检查报告范围及布局，再用工单走完发布、执行、退回、重交和验收。 |
+| `DEVFLOW_DEMO_URL=http://127.0.0.1:8000 .venv/bin/python tests/e2e/public_demo_browser.py` | 服务端用 `TASK_CENTER_DEMO_LOCALE=en-US` 初始化。核对 v1 退回、v2 证据、验收状态与周报回链。可用 `DEVFLOW_DEMO_CHROME` 指定 Chrome 可执行文件。 |
+
+## 历史验收范围
+
 日期：2026-12-11。范围：两份v0.2文档首期功能、已批准架构及本轮前移的在线MCP执行接口。SSO、KDocs在线持续同步、规则自动发布和仓库执行属于设计中的后续扩展。本地Excel迁入与项目客户扩展的最新验收见 [真实台账迁入](data-import.md)，本轮新增功能验收见 [项目协作验收](project-workflow.md)。以下保留首期历史验证记录。
 
 ## 1. 交付与运行

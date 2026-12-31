@@ -112,6 +112,41 @@ def test_wait_for_accepted_dependency(mcp_db):
         assert ('blocked', 'help') not in actions()
 
 
+def test_returned_work_waits_for_reopened_dependency_and_recovers(mcp_db):
+    from task_center.services import TaskService
+    prior = published_task(mcp_db, title='先验收')
+    child = published_task(mcp_db, title='下游返工', dependency_ids=[prior['id']])
+    with mcp_db['factory']() as db:
+        manager, worker = (TaskService(db, mcp_db[name]) for name in ('admin', 'alice'))
+
+        def act(service, row, action, **data):
+            return service.action(row['id'], action, dict(expected_version=row['version'], **data))
+
+        def items():
+            return {(row['kind'], row['next_action']) for row in get_notifications(db, worker.actor)['items']
+                    if row['task_id'] == child['id']}
+
+        prior = act(worker, act(worker, prior, 'start'), 'submit', summary='完成前置')
+        prior = act(manager, prior, 'accept')
+        child = act(worker, act(worker, child, 'start'), 'submit', summary='完成下游')
+        child = act(manager, child, 'reject', reason='补材料')
+        assert ('returned','submit') in items()
+        from task_center.core.security import Principal
+        viewer = Principal(worker.actor.id, 'viewer', '只读')
+        assert not get_notifications(db, viewer, filter='returned')['items']
+        prior = act(manager, prior, 'return_accepted', reason='前置需修正',
+                    delivery_id=manager.list_deliveries(prior['id'])[0]['id'])
+        assert ('blocked','help') in items() and ('returned','submit') not in items()
+        assert worker.get_task(child['id'])['return_reason'] == '补材料'
+        with pytest.raises(AppError) as error:
+            act(worker, child, 'submit', summary='过早送验')
+        assert error.value.code == 'DEPENDENCY_BLOCKED'
+        db.rollback()
+        act(manager, act(worker, prior, 'submit', summary='已修正'), 'accept')
+        assert ('returned','submit') in items() and ('blocked','help') not in items()
+        assert act(worker, child, 'submit', summary='补齐材料')['status'] == 'pending_review'
+
+
 def test_flow_root_waits_for_join(mcp_db):
     from task_center.models import Task
     from task_center.execution_records import FlowRun

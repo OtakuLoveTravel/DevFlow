@@ -9,6 +9,7 @@ from task_center.core.errors import AppError
 from task_center.devices import (Device, RunRequest, device_action, request_run, cancel_run,
                                  devices, timestamp)
 from task_center.entrypoints.mcp.models import TaskLease
+from task_center.personal_work import SubmitOwn, handle_own
 from task_center.entrypoints.mcp.service import dispatch, issue_credential
 from task_center.models import Task, UserWorkspace
 from test_agent_runner import setup_runner, run
@@ -232,6 +233,154 @@ def test_device_controls_offline_expiry_cancel_and_reassign(mcp_db):
     with ctx['factory']() as db:
         assert cancel_run(second['id'],db,ctx['alice'])['status'] == 'cancelled'
     assert call(other,'claim_task',**claim)['lease_id']
+
+
+@pytest.mark.parametrize('state', ['pending', 'failed', 'claimed', 'collaborator', 'legacy'])
+def test_reassign_releases_only_departed_executor_unclaimed_request(mcp_db, state):
+    from task_center.core.security import principal_for_user
+    from task_center.models import AuditEvent, ProjectMember, User
+    from task_center.services import TaskService
+
+    ctx = mcp_db
+    task = published_task(ctx)
+    token = ctx['token']
+    device = register(token)
+    tid = task['id']
+    with ctx['factory']() as db:
+        db.add(ProjectMember(project_id='p1', user_id='bob', role='member'))
+        db.commit()
+        req = request_run(tid, dict(device_id=device['id'], expected_version=task['version'],
+                                    request_id='dispatch'), db, ctx['alice'])
+    if state == 'failed':
+        call(token, 'report_preflight', task_id=tid, run_request_id=req['id'],
+             device_key=KEY, reason='WORKSPACE_NOT_CONFIGURED')
+    if state == 'claimed':
+        call(token, 'claim_task', task_id=tid, expected_version=task['version'],
+             device_key=KEY, run_request_id=req['id'])
+
+    with ctx['factory']() as db:
+        manager = TaskService(db, ctx['admin'])
+        version = manager.get_task(tid)['version']
+        def reassign(version, collaborators):
+            return manager.action(tid, 'reassign', dict(assignee_id='bob', collaborator_ids=collaborators,
+                                                        expected_version=version, reason='改由乙处理'))
+        if state == 'legacy':
+            old = db.get(Task, tid)
+            old.assignee_id = 'bob'
+            old.version += 1
+            db.commit()
+        else:
+            check_error('VERSION_CONFLICT', reassign, version - 1, [])
+            db.rollback()
+            assert db.get(RunRequest, req['id']).status == ('pending' if state == 'collaborator' else state)
+            if state == 'pending':
+                db.info['defer_commit'] = True
+                reassign(version, [])
+                assert db.get(RunRequest, req['id']).status == 'cancelled'
+                db.rollback()
+                db.info.pop('defer_commit')
+                assert db.get(RunRequest, req['id']).status == 'pending'
+                assert db.get(Task, tid).assignee_id == 'alice'
+            updated = reassign(version, ['alice'] if state == 'collaborator' else [])
+            if state == 'collaborator':
+                assert updated['execution_reserved'] and db.get(RunRequest, req['id']).status == 'pending'
+                reassign(updated['version'], [])
+
+        request = db.get(RunRequest, req['id'])
+        expected = {'claimed':'claimed', 'legacy':'pending'}.get(state, 'cancelled')
+        assert request.status == expected
+        if expected == 'cancelled':
+            assert '改派' in request.reason
+            audit = db.scalars(select(AuditEvent).where(AuditEvent.action=='agent.device.cancel_reassigned')).one()
+            assert audit.details['run_request_id'] == req['id']
+        if state == 'pending':
+            back = manager.action(tid, 'reassign', dict(assignee_id='alice', collaborator_ids=[],
+                                  expected_version=updated['version'], reason='改回甲核对'))
+            assert not back['execution_reserved'] and request.status == 'cancelled'
+            reassign(back['version'], [])
+        bob = principal_for_user(db.get(User, 'bob'))
+        row = TaskService(db, bob).get_task(tid)
+        if state == 'claimed':
+            from test_orchestration import act
+            assert row['execution_reserved'] and 'submit_own' not in row['allowed_actions']
+            check_error('EXECUTION_RESERVED', handle_own, db, bob, tid, SubmitOwn(
+                expected_version=row['version'], request_id='submit-bob', summary='乙交付'))
+            act(ctx, row, action='verify_stop', reason='原设备确认停止并已同步', stopped_clean_pushed=True)
+            act(ctx, row, action='flow_reset', reason='已复核，恢复办理')
+            db.expire_all()
+            row = TaskService(db, bob).get_task(tid)
+        assert not row['execution_reserved']
+        if state == 'legacy':
+            # 存量的旧请求在甲重新接手时也不应复活。
+            back = manager.action(tid, 'reassign', dict(assignee_id='alice', collaborator_ids=[],
+                                  expected_version=row['version'], reason='改回甲'))
+            assert not back['execution_reserved'] and request.status == 'cancelled'
+            row = reassign(back['version'], [])
+        result = handle_own(db, bob, tid, SubmitOwn(expected_version=row['version'],
+                            request_id='submit-bob', summary='乙交付'))
+        assert result['status'] == 'pending_review'
+
+
+@pytest.mark.parametrize('state', ['pending', 'failed', 'legacy', 'claimed', 'login_only', 'rollback'])
+def test_viewer_reservation_handover(mcp_db, state):
+    from task_center.api import patch_user
+    from task_center.dependency_replacement import replace, Replacement
+    from task_center.devices import reservation
+    from task_center.models import ProjectMember, User, AuditEvent
+    from task_center.services import TaskService
+
+    ctx = mcp_db
+    device = register(ctx['token'])
+    old = published_task(ctx, title='原样件')
+    alt = published_task(ctx, title='替代样件')
+    task = published_task(ctx, title='复核', dependency_ids=[] if state == 'claimed' else [old['id']])
+    tid = task['id']
+    with ctx['factory']() as db:
+        db.add(ProjectMember(project_id='p1', user_id='bob', role='member'))
+        db.commit()
+        req = request_run(tid, dict(device_id=device['id'], expected_version=task['version'],
+                                    request_id='queue'), db, ctx['alice'])
+        if state == 'claimed':
+            call(ctx['token'], 'claim_task', task_id=tid, expected_version=task['version'],
+                 device_key=KEY, run_request_id=req['id'])
+        if state == 'failed':
+            call(ctx['token'], 'report_preflight', task_id=tid, run_request_id=req['id'],
+                 device_key=KEY, reason='WORKSPACE_NOT_CONFIGURED')
+        svc = TaskService(db, ctx['admin'])
+        svc.action(old['id'], 'cancel', dict(expected_version=old['version'], reason='撤回'))
+        if state == 'rollback':
+            with pytest.raises(AppError) as error:
+                patch_user('alice', {'role':'viewer', 'skills':'非法值'}, ctx['admin'], db)
+            assert error.value.code == 'VALIDATION_ERROR'
+            db.rollback()
+            assert db.get(User, 'alice').role != 'viewer'
+            assert reservation(db, tid).status == 'pending'
+            assert not db.scalar(select(AuditEvent).filter_by(action='agent.device.cancel_ineligible'))
+            return
+        if state == 'legacy':
+            db.get(User, 'alice').role = 'viewer'
+            db.commit()
+            assert reservation(db, tid) is None
+            assert not svc.get_task(tid)['execution_reserved']
+        else:
+            patch_user('alice', {'active':False} if state == 'login_only' else {'role':'viewer'},
+                       ctx['admin'], db)
+            row = db.get(RunRequest, req['id'])
+            if state in ('claimed', 'login_only'):
+                assert row.status == ('claimed' if state == 'claimed' else 'pending')
+                if state == 'login_only':
+                    assert svc.get_task(tid)['execution_reserved']
+                return
+            assert row.status == 'cancelled'
+            assert db.scalar(select(AuditEvent).filter_by(action='agent.device.cancel_ineligible'))
+        changed = svc.action(tid, 'reassign', dict(expected_version=task['version'], assignee_id='bob',
+                             collaborator_ids=['alice'], reason='交接'))
+        assert db.get(RunRequest, req['id']).status == 'cancelled'
+        assert not changed['execution_reserved'] and 'alice' in changed['collaborator_ids']
+        updated = replace(db, ctx['admin'], tid, Replacement(
+            request_id='swap', expected_version=changed['version'], old_dependency_id=old['id'],
+            new_dependency_id=alt['id'], replacement_version=alt['version'], reason='替换样件'))
+        assert updated['dependency_ids'] == [alt['id']]
 
 
 def test_interactive_device_cannot_execute_or_be_selected(mcp_db):

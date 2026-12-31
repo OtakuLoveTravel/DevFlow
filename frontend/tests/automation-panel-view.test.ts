@@ -31,6 +31,22 @@ async function render(role:string,preview?:string){
  for(const name of ['el-dialog','el-input','el-button','el-form','el-form-item'])app.component(name,{render:()=>null})
  return renderToString(app)
 }
+it.each([
+ ['正常送验','in_progress','missing',['progress','submit','submit_own'],['更新进展','提交验收']],
+ ['主办待交接','in_progress','missing',['progress','record_test'],['更新进展']],
+ ['双暂停','paused','missing',['edit'],[]],
+ ['严格轮次失效','in_progress','blocked',[],[]],
+ ['协调保留退回','pending_review','review',['reject'],[]]
+] as const)('G07 %s 只展示服务端可办操作',async(title,status,phase,allowed,visible)=>{
+ relayFailure.extra=[{id:'checked',title,status,phase,allowed_actions:allowed,handling:'personal',gaps:[]}]
+ const html=await render('member')
+ const row=html.match(/<article[^>]*>.*?<\/article>/gs)?.find(r=>r.includes(title))
+ expect(row).toBeTruthy()
+ for(const label of ['更新进展','提交验收','恢复任务','我已做完','通过']){
+  expect(row?.includes('>'+label+'<')).toBe((visible as readonly string[]).includes(label))
+ }
+})
+
 it('定向超时和送验按业务状态分别提示，费用说明限启用操作，插件不出现在执行设备中',async()=>{
  for(const language of ['zh-CN','en-US'] as const){
   locale.value=language

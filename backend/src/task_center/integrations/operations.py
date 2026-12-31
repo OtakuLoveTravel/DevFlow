@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from task_center.core.database import DATA_DIR, engine
 from task_center.core.errors import AppError
 from task_center.integrations.records import BackupManifest, now, uid
+from task_center.opc.snapshot import private_files, team_counts
 
 
 logger = logging.getLogger(__name__)
@@ -78,8 +79,24 @@ def _summary(row):
     from task_center.services import serialize
     if row is None:
         return None
-    return {**serialize(row), "file_count": len(row.manifest.get("files", [])),
-            "import_source_count": len(row.manifest.get("import_sources", []))}
+    manifest = dict(row.manifest)
+    files = manifest.get("files", [])
+    if files:
+        # 不能按当前库过滤历史文件。原始清单只用于运维校验，不把个人文件标识传给网页。
+        try:
+            root = DATA_DIR / "backups"
+            path = _registered_directory(root, row) / "database.sqlite3"
+            if root.is_symlink() or path.is_symlink() or not path.is_file():
+                raise AppError("BACKUP_INVALID", "备份数据库不可用")
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+                hidden = private_files(conn)
+            files = manifest["files"] = [item for item in files if item["id"] not in hidden]
+        except (AppError, OSError, sqlite3.Error, KeyError, TypeError):
+            # 目录轮换或无法复核时不回退到原始清单。附件明细和试恢复仍分别报错。
+            manifest.pop("files", None)
+            files = None
+    return {**serialize(row), "manifest": manifest, "file_count": len(files) if files is not None else None,
+            "import_source_count": len(manifest.get("import_sources", []))}
 
 
 def latest_backup(db):
@@ -358,10 +375,14 @@ def preview_restore(db, backup_id):
                 result = restore_backup(directory, target)
                 with closing(sqlite3.connect((target / "db/task-center.sqlite3").as_uri() + "?mode=ro", uri=True)) as db_copy:
                     _integrity(db_copy)
-                    counts = {table: db_copy.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-                              for table in ("tasks", "projects", "users", "report_snapshots")}
-                return {"verified": True, "backup_id": backup_id, "files": result["files"],
-                        "import_sources": result["import_sources"], **counts}
+                    counts = team_counts(db_copy)
+                    mixed = (counts["ready_files"] != result["files"] or any(
+                        counts[key] != db_copy.execute(f"SELECT count(*) FROM {key}").fetchone()[0]
+                        for key in ("projects", "tasks", "report_snapshots")))
+                return {"verified": True, "backup_id": backup_id, "files": counts["ready_files"],
+                        "import_sources": result["import_sources"],
+                        **({"business_scope":"team"} if mixed else {}),
+                        **{key: counts[key] for key in ("tasks", "projects", "users", "report_snapshots")}}
         except (OSError, sqlite3.Error) as exc:
             raise AppError("RESTORE_FAILED", "试恢复失败，请检查备份完整性和磁盘剩余空间", 500) from exc
 

@@ -21,7 +21,7 @@ from task_center.entrypoints.mcp.models import AgentCredential, TaskLease
 from task_center.entrypoints.mcp.service import (_credential_projects, credential_expired, _execute, lease_is_current, tool_visible,
                                                   validate_arguments,
                                                   validate_request_id)
-from task_center.models import (AuditEvent, Availability, TaskEvent, Customer, Delivery, TaskDependency, ProjectCustomer, ProjectMember, ProjectTeam, Task, TaskReview, Team,
+from task_center.models import (AuditEvent, Availability, TaskEvent, Customer, Delivery, ProjectCustomer, ProjectMember, ProjectTeam, Task, TaskReview, Team,
                                 User, now)
 from task_center.services import TaskService, recycled, serialize
 from task_center.task_types import TASK_TYPES
@@ -32,7 +32,7 @@ REVIEW = ('accept', 'reject', 'return_accepted')
 PHASES = {
     'execute': ('ready','missing','claimed','running','blocked','review','peer'),
     'created': ('draft','todo','in_progress','paused','pending_review','accepted','cancelled'),
-    'review': ('review','completed'),
+    'review': ('review','coordination','completed'),
 }
 
 
@@ -79,7 +79,7 @@ def _actions(row, uid):
             yield 'authorize'
     if _reviewer(row, uid):
         for action in REVIEW:
-            if action not in actions:
+            if action not in actions or (action=='accept' and row.get('requires_attribution_review')):
                 continue
             # Mirror TaskService.action for historical imports without a Delivery.
             # The service always makes the final decision when the user confirms.
@@ -139,8 +139,8 @@ def _page_deliveries(db, page, uid, credential):
 
 
 def _blocked_dependencies(db, ids):
-    return set(db.scalars(select(TaskDependency.task_id).join(Task, Task.id == TaskDependency.depends_on_id)
-                          .where(TaskDependency.task_id.in_(ids), Task.status != 'accepted')))
+    from task_center.dependency_rules import blocked_dependencies
+    return blocked_dependencies(db, ids)
 
 
 def _codex_prompt_tasks(db, human, page, stages):
@@ -171,8 +171,8 @@ def _codex_prompt_tasks(db, human, page, stages):
         return set()
     # 预约和交接可能来自同一任务的其他协作者，不能只检查本人的记录。
     blocked = _blocked_dependencies(db,eligible)
-    blocked.update(db.scalars(select(devices.RunRequest.task_id).where(
-        devices.RunRequest.task_id.in_(eligible), devices.RunRequest.status.in_(['pending','failed']))))
+    blocked.update(db.scalars(devices.effective_reservations(devices.RunRequest.task_id).where(
+        devices.RunRequest.task_id.in_(eligible))))
     blocked.update(db.scalars(select(Handoff.task_id).where(
         Handoff.task_id.in_(eligible), Handoff.state.in_(['ready','frozen']))))
     # 执行、冻结和接手阶段已分别由任务租约、交接记录覆盖，额外检查尚未领取的授权。
@@ -198,8 +198,8 @@ def _interactive_page(db, credential, page, stages):
     except AppError:
         return {}
     ids = [row['id'] for row,_ in page]
-    reserved = set(db.scalars(select(devices.RunRequest.task_id).where(
-        devices.RunRequest.task_id.in_(ids), devices.RunRequest.status.in_(['pending','failed']))))
+    reserved = set(db.scalars(devices.effective_reservations(devices.RunRequest.task_id).where(
+        devices.RunRequest.task_id.in_(ids))))
     blocked = _blocked_dependencies(db, ids)
     direct = tool_visible('claim_task_direct', credential)
     busy = busy_code_tasks(db, credential.user_id, [r['id'] for r, _ in page
@@ -316,7 +316,10 @@ def _visible_work(db, actor, view, args, credential) -> _Worklist | None:
         if view == 'review':
             if not _reviewer(row,human.id) or not set(row['allowed_actions']).intersection(REVIEW):
                 continue
-            group = 'completed' if row['status']=='accepted' else 'review'
+            if row['status']=='pending_review' and row['project_status']=='paused':
+                continue
+            group = ('completed' if row['status']=='accepted' else
+                     'coordination' if row.get('needs_coordination') else 'review')
         elif view == 'execute':
             if row['id'] not in stages:
                 continue
@@ -346,7 +349,7 @@ def plan_rows(db, actor, view, credential=None):
             item.update(acceptor_id=row.get('acceptor_id'), latest_delivery_at=row.get('latest_delivery_at'))
             # 同时是执行人和验收人时，个人计划优先取验收行。不能丢掉旧轮次的阻塞条件。
             if view == 'review':
-                for key in ('dependency_blocked','stage_stale'):
+                for key in ('dependency_blocked','stage_stale','needs_coordination'):
                     if row.get(key):
                         item[key] = True
         if work.stages.get(row['id'],{}).get('handling')=='personal':
@@ -378,7 +381,8 @@ def workbench(db, actor, args, credential=None, *, due_first=False):
         raise AppError('VALIDATION_ERROR','当前视图不支持该筛选条件')
     work = _visible_work(db, actor, view, args, credential)
     if work is None:
-        return dict(view=view, as_of=now(), counts=dict.fromkeys(('all', *PHASES[view]), 0),
+        return dict(view=view, as_of=now(), counts=dict.fromkeys(
+                    (k for k in ('all', *PHASES[view]) if k!='coordination' or phase==k), 0),
                     items=[], next_cursor=None)
     human, rows, stages, running_relays, signals = work
     # 桌面工作台按截止日取首页。同日沿用最近更新顺序，暂停和无期限任务不挤占近期工作。
@@ -453,7 +457,9 @@ def workbench(db, actor, args, credential=None, *, due_first=False):
                 'tasks:read' in credential.scopes and _executor(row,human.id) and row['agent_executable'])):
             item['return_reason'] = row['return_reason']
         items.append(item)
-    result = dict(view=view, as_of=now(), counts={'all':len(rows), **{k:counts[k] for k in PHASES[view]}},
+    # 无待协调时保留旧插件的计数字段。显式筛选该项时仍返回 0。
+    result = dict(view=view, as_of=now(), counts={'all':len(rows), **{k:counts[k] for k in PHASES[view]
+                  if k!='coordination' or counts[k] or phase==k}},
                   items=items, next_cursor=items[-1]['id'] if start+limit<len(filtered) else None)
     if view == 'execute' and phase == 'all' and not cursor and credential and codex_relay.paired(credential):
         result['relay_receipts'] = _relay_receipts(db, actor, credential, args)
@@ -696,6 +702,7 @@ class Decision(BaseModel):
     duration_minutes: int | None = Field(default=None,ge=5,le=120)
     ai_instructions: str | None = Field(default=None,max_length=30000)
     reason: str | None = Field(default=None,max_length=4000)
+    round_evidence_confirmed: bool = Field(default=False, strict=True)
 
 
 @router.post('/intents/{ident}/confirm')
@@ -724,6 +731,8 @@ def _confirm_intent(db,actor,ident,data,*,by_relay):
         action = 'set_ai_execution'
     elif action in REVIEW:
         payload.update(delivery_id=intent.delivery_id,reason=(data.reason or '').strip())
+        if action == 'accept':
+            payload['round_evidence_confirmed'] = data.round_evidence_confirmed
         if action in ('reject','return_accepted') and not payload['reason']:
             raise AppError('VALIDATION_ERROR','请填写退回原因')
     db.info['defer_commit'] = True

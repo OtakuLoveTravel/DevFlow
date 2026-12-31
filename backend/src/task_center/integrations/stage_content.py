@@ -1,10 +1,12 @@
 """从同一份已授权的快照或预览提炼正文，不访问动态任务、外部模型或附件。"""
 from collections import defaultdict
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 import re
 
-from task_center.models import ARCHIVED_DELIVERY
-from task_center.integrations.reporting import _task_brief, display_time, effective_completion_time, in_period
+from task_center.delivery_origin import archived
+from task_center.integrations.reporting import (
+    _task_brief, display_time, effective_completion_time, period_bucket, recorded_in_period as _recorded, report_day,
+)
 
 _ACTION = re.compile(r'^(补充|补齐|修复|调整|完善|核对|排查|整理|编写|完成|优化|新增|开发|实现|更新|梳理|统一|改造|验证|清理|对接|发布|升级|解决|测试|修改|设计|搭建|支持)(.{3,})$')
 _MISSING_REASON = '未记录未完成原因'
@@ -14,22 +16,6 @@ def _subject(title):
     """区分动作和名词短语，避免在“排查…”等标题前再次加“启动、推进”。"""
     match = _ACTION.match(title)
     return match.groups() if match else ('', title)
-
-
-def _recorded(value, report):
-    if not in_period(value, report['start'], report['end']):
-        return False
-    cutoff = report.get('cutoff')
-    if not cutoff:
-        return True
-    if len(str(value)) == 10:
-        return value <= display_time(cutoff)[:10]
-    try:
-        stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
-        limit = datetime.fromisoformat(cutoff.replace('Z', '+00:00'))
-        return stamp.replace(tzinfo=stamp.tzinfo or timezone.utc) <= limit.replace(tzinfo=limit.tzinfo or timezone.utc)
-    except (TypeError, ValueError):
-        return False
 
 
 def _brief(value, limit=72):
@@ -54,7 +40,7 @@ def _evidence(task, report):
               and (not subject or e.get('actor_id', subject) == subject)]
     delivered.sort(key=lambda d: (d.get('version') or 0, d['created_at']), reverse=True)
     events.sort(key=lambda e: e['created_at'], reverse=True)
-    records = [d.get('summary') for d in delivered if d.get('summary') != ARCHIVED_DELIVERY]
+    records = [d.get('summary') for d in delivered if not archived(d)]
     records.extend((e.get('details') or {}).get('note') for e in events if e.get('action') == 'progress')
     return evidence_excerpt(_task_brief(task.get('title')), records)
 
@@ -86,6 +72,8 @@ def _reason(task):
 
 def _work(row, fact):
     title = _task_brief(row['title'])
+    if row.get('recorded_by_self'):
+        return f'{title}（本人补录，未经评审）。'
     verb, topic = _subject(title)
     if row['status'] == 'accepted':
         # 成果本身已交代对象时直接保留原句，避免逐句重复标题和“已完成”。
@@ -141,10 +129,24 @@ def _plan(row):
 
 
 def _project_points(items, section):
+    if section == 'completed':
+        recorded = [t for t in items if t.get('recorded_by_self')]
+        if recorded:
+            # 合并、去重和缩写都在同一来源内完成，避免同名任务互相覆盖。
+            other = [t for t in items if not t.get('recorded_by_self')]
+            names = '、'.join(_task_brief(t['title']) for t in recorded[:3])
+            if len(recorded) > 3:
+                names += '等'
+            return [f'完成 {len(items)} 项，其中本人补录 {len(recorded)} 项（未经评审）。',
+                    *_compact_points(other, section), f'本人补录的工作包括{names}。']
+    return _compact_points(items, section)
+
+
+def _compact_points(items, section):
     key = 'plan' if section == 'next_plan' else 'summary'
     focused = list(dict.fromkeys(t[key] for t in items))
     if section == 'completed':
-        # 只有标题的已验收工作合并叙述，把有交付证据的工作放在前面。
+        # 只有标题的完成记录合并叙述，把有交付证据的工作放在前面。
         plain = [t for t in items if t['summary'] == _work(t, '')]
         if len(plain) > 1:
             plain_points = {t['summary'] for t in plain}
@@ -179,7 +181,8 @@ def _summary(stage, monthly):
             topics = []
             for task in rows[:2 if not index else 1]:
                 verb, topic = _subject(_task_brief(task['title']))
-                topics.append((verb or '完成') + '了' + topic)
+                source = '（本人补录，未经评审）' if task.get('recorded_by_self') else ''
+                topics.append((verb or '完成') + '了' + topic + source)
             name = _brief(project['project_name'], 18)
             intro = (current + '在' + name if len(projects) > 1 else current) if not index else name + '方面，'
             lines.append(intro + '，'.join(dict.fromkeys(topics)) + '。')
@@ -208,37 +211,17 @@ def _summary(stage, monthly):
 
 def compose_stage(report: dict) -> dict:
     """只以时间证据归属本期，状态和进度保留快照时的事实。"""
-    start, end, next_end = report['start'], report['end'], report['next_end']
+    end = report['end']
     done, unfinished, scheduled = [], [], []
+    buckets = {'completed': done, 'carryover': unfinished, 'scheduled': scheduled}
     for task in report.get('tasks', []):
-        status = task.get('status')
-        if status not in ('todo', 'in_progress', 'pending_review', 'accepted') or task.get('project_status') == 'paused':
+        bucket = period_bucket(task, report)
+        if bucket is None:
             continue
-        completion = effective_completion_time(task) if status == 'accepted' else None
-        plan_kind = None
-        if status == 'accepted':
-            if not _recorded(completion, report):
-                continue
-            target = done
-        else:
-            actual = in_period(task.get('actual_start_at'), None, end) or any(
-                e.get('action') in ('start','progress','submit') and _recorded(e.get('created_at'), report)
-                for e in task.get('events', []))
-            start_date = task.get('start_date')
-            due = task.get('due_date')
-            if not actual and (start_date or (status == 'todo' and not task.get('progress') and due)):
-                first = start_date or due
-                if first >= end:
-                    if not in_period(first, end, next_end):
-                        continue
-                    plan_kind = 'scheduled'
-            if plan_kind == 'scheduled':
-                target = scheduled
-            else:
-                if not actual and not any(in_period(task.get(k), None, end) for k in ('created_at', 'start_date', 'due_date')):
-                    continue
-                plan_kind = 'carryover'
-                target = unfinished
+        target = buckets[bucket]
+        status = task['status']
+        completion = effective_completion_time(task) if bucket == 'completed' else None
+        plan_kind = None if bucket == 'completed' else bucket
         value = task.get('progress')
         progress = value if type(value) in (int, float) and 0 <= value <= 100 else None
         row = dict(id=task['id'], number=task.get('number') or '', title=task.get('title') or task.get('number') or '',
@@ -246,8 +229,10 @@ def compose_stage(report: dict) -> dict:
                    assignee_name=task.get('assignee_name') or '未分配', status=status,
                    progress=100 if completion else progress, reason=_reason(task) if target is unfinished else '',
                    blocked_reason=(task.get('blocked_reason') or '').strip() if target is unfinished else '',
-                   plan_kind=plan_kind, start_date=task.get('start_date'), due_date=task.get('due_date'),
+                   plan_kind=plan_kind, start_date=report_day(task.get('start_date')), due_date=report_day(task.get('due_date')),
                    completed_at=completion)
+        if completion and task.get('recorded_by_self') is True:
+            row.update(recorded_by_self=True, recorded_at=task.get('created_at'))
         row['summary'] = _work(row, _evidence(task, report)) if target is not scheduled else ''
         row['plan'] = _plan(row) if plan_kind else ''
         target.append(row)

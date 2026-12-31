@@ -13,7 +13,7 @@
   "仅创建运维工单，不会执行部署。": "Creates an operations ticket only. No deployment will run.",
   "仅登记本人完成的工作，不产生验收记录。已有任务请在原单提交。": "Log your own completed work here. This does not record a review. If a task already exists, submit it from the original task.",
   "仅认领": "Claim only",
-  "从最近一次送验起计算，缺少送验时间或上游已变更的任务不计。": "Measured from the latest submission. Excludes tasks with no submission time or a changed upstream version.",
+  "从最近一次送验起计算，缺少送验时间、暂停或待协调的任务不计。": "Measured from the latest submission. Excludes tasks without a submission time, paused tasks and tasks awaiting coordination.",
   "例如，昨天 修复名单导出": "For example, 2026-12-11 Fixed the roster export",
   "保存完成记录": "Save completion",
   "做完了什么": "What did you finish?",

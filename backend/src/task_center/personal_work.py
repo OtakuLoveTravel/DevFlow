@@ -41,6 +41,7 @@ class ClaimStart(PersonalRequest):
 
 
 class SubmitOwn(ClaimStart):
+    record_for: dict | None = None
     summary: str = Field(min_length=1, max_length=10000)
     file_ids: list[str] = Field(default_factory=list, max_length=20)
     links: list[str | dict[str, str]] = Field(default_factory=list, max_length=100)
@@ -49,20 +50,28 @@ class SubmitOwn(ClaimStart):
 
 def reserved_tasks(db: Session, ids: Collection[str]) -> set[str]:
     """只给前端一个占用标志，不暴露设备、派单或其他人的租约。"""
+    return reservation_state(db, ids)[0]
+
+
+def reservation_state(db: Session, ids: Collection[str]) -> tuple[set[str], set[str]]:
+    """返回全部占用与其中待核实的分工变更，列表一次查询一批。"""
     if not ids:
-        return set()
+        return set(), set()
     from task_center.codex_relay import LIVE, CodexRelay
-    from task_center.devices import RunRequest
+    from task_center.devices import RunRequest, effective_reservations
     from task_center.entrypoints.mcp.models import TaskLease
     from task_center.execution_records import Handoff
+    from task_center.handoff import assignment_stop_ids
     reservations = union_all(
         select(TaskLease.task_id).where(TaskLease.active.is_(True)),
-        select(RunRequest.task_id).where(RunRequest.status.in_(('pending','failed'))),
+        effective_reservations(RunRequest.task_id),
         select(Handoff.task_id).where(Handoff.state.in_(('ready','frozen'))),
         select(CodexRelay.task_id).join(Task,Task.id==CodexRelay.task_id).where(
             CodexRelay.version==Task.version, CodexRelay.state.in_(LIVE), CodexRelay.expires_at>now()),
     ).subquery()
-    return set(db.scalars(select(reservations.c.task_id).where(reservations.c.task_id.in_(ids))))
+    waiting = assignment_stop_ids(db, ids)
+    occupied = set(db.scalars(select(reservations.c.task_id).where(reservations.c.task_id.in_(ids))))
+    return occupied | waiting, waiting
 
 
 def _personal(service):
@@ -226,6 +235,9 @@ def handle_own(db: Session, actor: Principal, ident: str, data: ClaimStart | Sub
             raise AppError('DEPENDENCY_BLOCKED','前置任务尚未验收',409)
         if task.blocked_reason:
             raise AppError('TASK_BLOCKED','请先解除任务阻塞',409)
+        if submit:
+            service.require_rework_primary(task, row)
+            service.require_review_recipient(task, row)
         needs_claim = not row['assignee_id']
         if needs_claim:
             row = service.action(ident,'claim',{'expected_version':row['version']})
@@ -239,4 +251,8 @@ def handle_own(db: Session, actor: Principal, ident: str, data: ClaimStart | Sub
             service.action(ident,'submit',{**data.model_dump(exclude={'request_id'}),'expected_version':row['version']})
         return ident
 
-    return _one_task(service, 'submit_own' if submit else 'claim_start', {'id':ident, **data.model_dump()}, perform)
+    # 普通送验沿用旧请求摘要，升级前的 request_id 仍能安全重试。
+    payload=data.model_dump()
+    if payload.get('record_for') is None:
+        payload.pop('record_for',None)
+    return _one_task(service, 'submit_own' if submit else 'claim_start', {'id':ident, **payload}, perform)

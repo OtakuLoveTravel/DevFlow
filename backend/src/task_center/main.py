@@ -37,6 +37,7 @@ from task_center import recovery, offboarding, feature01, feature02, feature03, 
 from task_center.agent_oauth import router as oauth_router
 from starlette.routing import Route
 from task_center.automation import router as automation_router
+from task_center.opc.api import router as opc_router
 
 logger=logging.getLogger('task_center')
 mcp_app=create_mcp_app()
@@ -125,6 +126,7 @@ app.include_router(recovery.router)
 app.include_router(offboarding.router)
 app.include_router(oauth_router)
 app.include_router(automation_router)
+app.include_router(opc_router)
 app.include_router(github_reference_router)
 app.include_router(file_preview_router);app.include_router(dashboard_router);app.include_router(deployment_router);app.include_router(workspace_router);app.include_router(imports_router)
 app.router.routes.append(Route('/mcp',mcp_app,methods=['GET','POST','DELETE']))

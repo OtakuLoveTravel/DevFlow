@@ -7,6 +7,15 @@ const projects=[{id:'p',manager_ids:['other']},{id:'s',status:'paused'}]
 const teams=[{id:'team',manager_id:'other'}]
 const base={assignee_id:'me',status:'in_progress',owner_team_id:'team',project_id:'p'}
 const task=(id:string,extra:Row={})=>({...base,id,...extra})
+it('F08 受阻交付仍可查阅但不计入可验收或再次送验',()=>{
+ const item=task('coord',{status:'pending_review',delivery_count:2,acceptor_id:'me',
+  needs_coordination:true,allowed_actions:['reject']})
+ const queue=board.focusQueue([item],'review',day)
+ expect(queue.groups.filter(g=>g.rows.length).map(g=>g.label)).toEqual(['待协调'])
+ expect(board.waitLabel(item,new Date())).toBe('待协调')
+ expect(board.personalGroup(item,'me')).toBe('waiting')
+ expect(queue.rows).toEqual([item])
+})
 const list=[
  task('today',{due_date:day}),task('late',{due_date:'2026-12-10',blocked_reason:'等待联调'}),
  task('blocked',{blocked_reason:'等待回复'}),task('returned',{returned_for_changes:true}),

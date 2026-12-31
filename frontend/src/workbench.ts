@@ -40,7 +40,7 @@ export function viewTasks(tasks:Row[], view:View, scope:ReturnType<typeof scopeF
 }
 
 const overdue=isOverdue
-export const blocked=(t:Row)=>isOpen(t) && !!(t.blocked_reason||t.dependency_blocked||t.stage_stale)
+export const blocked=(t:Row)=>isOpen(t) && !!(t.blocked_reason||t.dependency_blocked||t.stage_stale||t.needs_coordination)
 export function canPrepareDelivery(row:Row|null,data:Row){
   return !!row&&Number(data.progress)===100&&!data.blocked_reason&&!row.execution_reserved&&
     !row.dependency_blocked&&!row.stage_stale&&row.project_status!=='paused'&&
@@ -78,6 +78,7 @@ export function waitReason(t:Row) {
   if(t.stage_stale)return tr('上游已变更，请从最新一轮交接')
   if(t.project_status==='paused')return tr('项目已暂停')
   if(t.blocked_reason)return t.blocked_reason
+  if(t.dependency_round_blocked)return tr('前置轮次已失效，请从最新一轮交接')
   if(t.dependency_blocked)return tr('等待前置验收')
   if(t.execution_reserved)return tr('已派单、执行中或正在交接')
   if(t.plan_hold){
@@ -93,7 +94,7 @@ export function handoffMetrics(tasks:Row[],asOf:Date){
  const unclaimed=rows.filter(row=>row.status==='todo'&&!row.assignee_id&&!blocked(row)&&!row.execution_reserved&&row.project_status!=='paused'&&
   ['development','test','operations'].includes(row.workflow_stage))
  const overdue=rows.filter(row=>{
-  if(row.status!=='pending_review'||!row.latest_delivery_at||row.stage_stale)return false
+  if(!pending(row)||!row.latest_delivery_at)return false
   const sent=Date.parse(row.latest_delivery_at)
   return Number.isFinite(sent)&&asOf.getTime()-sent>=86400000
  })
@@ -105,11 +106,12 @@ export function handoffMetrics(tasks:Row[],asOf:Date){
  return [
   {label:tr('交接后待认领'),rows:unclaimed,note:tr('已转开发、测试或运维，当前可领取且未分配的任务。')},
   {label:tr('受阻任务'),rows:rows.filter(blocked),note:tr('本人标记受阻、等待前置验收或上游版本已变更的未完成任务，按任务去重。')},
-  {label:tr('待验收满 24 小时'),rows:overdue,note:tr('从最近一次送验起计算，缺少送验时间或上游已变更的任务不计。')},
+  {label:tr('待验收满 24 小时'),rows:overdue,note:tr('从最近一次送验起计算，缺少送验时间、暂停或待协调的任务不计。')},
   {label:tr('本周本人补录'),rows:recorded,note:tr('按实际完成日统计当前范围内执行人自行登记的工作，不代表由验收人确认。')}
  ]
 }
-const pending=(t:Row)=>t.status==='pending_review'
+const pending=(t:Row)=>t.status==='pending_review'&&!t.needs_coordination&&t.phase!=='coordination'&&
+ !t.stage_stale&&!t.dependency_blocked&&!t.dependency_round_blocked&&t.project_status!=='paused'
 const unassigned=(t:Row)=>t.status==='todo' && !t.assignee_id
 const priorities:Record<string,number>={urgent:0,high:1,normal:2,low:3}
 export function riskOrder(tasks:Row[],day:string) {
@@ -119,7 +121,7 @@ export function riskOrder(tasks:Row[],day:string) {
     if(overdue(t,day))return 1
     if(blocked(t))return 2
     if(pending(t))return 3
-    if(t.due_date===day || t.priority==='urgent')return 4
+    if(businessDate(t.due_date)===day || t.priority==='urgent')return 4
     if(unassigned(t))return 5
     return 6
   }
@@ -127,7 +129,7 @@ export function riskOrder(tasks:Row[],day:string) {
     const first=rank(a), difference=first-rank(b)
     if(difference || first===8)return difference
     return (priorities[a.priority]??2)-(priorities[b.priority]??2) ||
-    (a.due_date||'9999').localeCompare(b.due_date||'9999') ||
+    (businessDate(a.due_date)||'9999-12-31').localeCompare(businessDate(b.due_date)||'9999-12-31') ||
     (a.latest_delivery_at||'').localeCompare(b.latest_delivery_at||'') ||
     (b.created_at||'').localeCompare(a.created_at||'') || String(a.id).localeCompare(String(b.id))
   })
@@ -140,11 +142,13 @@ export function focusQueue(tasks:Row[],view:View,day:string) {
   const review=metric(tr('待验收'),'blue',pending), vacant=metric(tr('待认领'),'green',unassigned)
   const draft=metric(tr('待发布'),'green',t=>t.status==='draft')
   const feedback=metric(tr('待反馈工单'),'blue',t=>isOpen(t)&&t.type==='ticket')
-  const today=metric(tr('今日到期'),'green',t=>isOpen(t)&&t.due_date===day)
+  const today=metric(tr('今日到期'),'green',t=>isOpen(t)&&businessDate(t.due_date)===day)
   const groups={
     mine:[metric(tr('退回待改'),'amber',t=>t.returned_for_changes),late,stuck,today],
     owned:[draft,vacant,late,feedback],
-    review:[review,metric(tr('再次送验'),'green',t=>pending(t)&&t.delivery_count>1),late,metric(tr('今日到期'),'amber',t=>t.due_date===day)],
+    review:[review,metric(tr('再次送验'),'green',t=>pending(t)&&t.delivery_count>1),
+      ...(rows.some(t=>t.needs_coordination)?[metric(tr('待协调'),'amber',t=>!!t.needs_coordination)]:[]),
+      late,metric(tr('今日到期'),'amber',t=>businessDate(t.due_date)===day)],
     project:[vacant,late,metric(tr('未结缺陷'),'amber',t=>isOpen(t)&&t.type==='bug'),feedback],
     team:[metric(tr('进行中'),'green',t=>t.status==='in_progress'),stuck,late,review],
     organization:[today,late,stuck,review],
@@ -153,6 +157,7 @@ export function focusQueue(tasks:Row[],view:View,day:string) {
 }
 
 export function waitLabel(t:Row,asOf:Date) {
+  if(t.needs_coordination)return tr('待协调')
   const label=t.delivery_count>1?tr('再次送验'):tr('待验收')
   if(!(Date.parse(t.latest_delivery_at)<=asOf.getTime()))return label
   return label+' · '+fmtDate(t.latest_delivery_at).slice(0,16)
@@ -183,9 +188,11 @@ export function deadlineWeek(tasks:Row[],day:string) {
   const cursor=new Date(day+'T00:00:00Z')
   const buckets=new Map<string,Row[]>()
   for(const t of tasks){
-    if(!isOpen(t)||t.project_status==='paused'||!t.due_date)continue
-    if(!buckets.has(t.due_date))buckets.set(t.due_date,[])
-    buckets.get(t.due_date)!.push(t)
+    if(!isOpen(t)||t.project_status==='paused')continue
+    const due=businessDate(t.due_date)
+    if(!due)continue
+    if(!buckets.has(due))buckets.set(due,[])
+    buckets.get(due)!.push(t)
   }
   return Array.from({length:7},()=>{
     const date=cursor.toISOString().slice(0,10)
@@ -196,7 +203,8 @@ export function deadlineWeek(tasks:Row[],day:string) {
 }
 export function deadlineLabel(t:Row,day:string) {
   if(!t.due_date)return tr('未设期限')
-  const due=t.due_date
+  const due=businessDate(t.due_date)
+  if(!due)return tr('日期异常')
   const offset=(Date.parse(due)-Date.parse(day))/86400000
   if(isOverdue(t,day)&&Number.isInteger(offset))return tr('逾期 ')+(-offset)+tr(' 天')
   if(isOpen(t)&&offset===0)return tr('今天到期')
@@ -207,6 +215,6 @@ export type QueueOrder='priority'|'recent'|'due'
 export function orderTasks(tasks:Row[],order:QueueOrder){
   const time=(t:Row)=>Date.parse(t.updated_at||t.created_at||'')||0
   if(order==='recent')return [...tasks].sort((a,b)=>time(b)-time(a))
-  if(order==='due')return [...tasks].sort((a,b)=>(a.due_date||'9999').localeCompare(b.due_date||'9999'))
+  if(order==='due')return [...tasks].sort((a,b)=>(businessDate(a.due_date)||'9999-12-31').localeCompare(businessDate(b.due_date)||'9999-12-31'))
   return tasks
 }

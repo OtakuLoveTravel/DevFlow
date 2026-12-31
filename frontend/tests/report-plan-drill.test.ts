@@ -21,6 +21,11 @@ describe('分析报告按任务钻取',()=>{
   expect(open.mock.calls[0][1].map((r:any)=>r.id)).toEqual(['t1'])
   state.drill('effective','有效任务',{project_id:'p'},'project')
   expect(open.mock.calls[1][1].map((r:any)=>r.id)).toEqual(['t1','t2'])
+  state.summary={closure:{task_ids:{overdue_open:['t1']}},tasks:[
+   {id:'t1',status:'todo',due_date:'2020-W53-4'},{id:'t2',status:'todo',due_date:'2020-02-30'}
+  ]}
+  state.drill('overdue','逾期')
+  expect(open.mock.calls[2][1].map((r:any)=>r.id)).toEqual(['t1'])
   app.unmount()
  })
 })

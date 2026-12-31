@@ -182,6 +182,12 @@ class Runner:
     def __init__(self, config, platform, now=time.time):
         self.config, self.platform, self.now = config, platform, now
         self.root = Path(config['state_dir']).resolve()
+        self.personal = config.get('protocol') == 'opc_step_v1'
+        if isinstance(config.get('protocol'),str) and config['protocol'].startswith('opc_') and not self.personal:
+            raise RunnerError('OPC_PROTOCOL')
+        if self.personal:
+            from .opc_steps import personal_root
+            self.root = personal_root(self.root, config)
         self.path = self.root / 'state.json'
         self.state = json.loads(self.path.read_text(encoding='utf-8-sig')) if self.path.exists() else {'schema': 1, 'jobs': {}, 'observed': {}}
         if self.state.get('schema') != 1:
@@ -939,6 +945,9 @@ class Runner:
                 result['issues'].append({'task_id':job['task_id'],'code':self.error_code(error)})
 
     async def scan(self, *, allow_dispatch=True, allow_rework=True, completion=False, desktop=None, open_project=None):
+        if self.personal:
+            from .opc_steps import Steps
+            return await Steps(self).scan(allow_dispatch=allow_dispatch)
         if self.paused():
             return {'paused':True, 'dispatches':[], 'submitted':[], 'drafts':[], 'issues':[]}
         events = list(self.completion_events())
@@ -1529,6 +1538,8 @@ class Runner:
 
     async def finish(self, task_id, run_id, directory, thread_id, evidence, *, local_warnings=None):
         # Local checkpoint: usable even when platform connectivity is down.
+        if self.personal:
+            raise RunnerError('OPC_STEP_ONLY')
         if self.paused():
             raise RunnerError('RUNNER_PAUSED')
         job = self.state['jobs'].get(task_id)
@@ -1555,6 +1566,8 @@ class Runner:
         return {'task_id':task_id,'state':'ready_to_submit','commit_sha':actual}
 
     async def submit_ready(self, job):
+        if self.personal or job.get('protocol') == 'opc_step_v1':
+            raise RunnerError('OPC_STEP_ONLY')
         if self.paused():
             raise RunnerError('RUNNER_PAUSED')
         if job['state']!='ready_to_submit' or job.get('intent'):

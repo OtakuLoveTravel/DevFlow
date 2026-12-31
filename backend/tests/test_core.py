@@ -33,6 +33,22 @@ def test_password():
     assert verify_password("Secret123!",h)
     assert not verify_password("wrong",h)
 
+def test_reservation_tables_ready_before_test_collection(ctx, initial_model_tables):
+    from sqlalchemy import inspect
+    from task_center.personal_work import reserved_tasks
+
+    required = {
+        'tasks', 'task_collaborators', 'task_leases', 'agent_devices',
+        'agent_run_requests', 'execution_handoffs', 'codex_relays',
+    }
+    assert required <= initial_model_tables
+    db, admin, *_ = ctx
+    assert required <= set(inspect(db.get_bind()).get_table_names())
+    # 空列表会跳过查询。用真实任务验证临时库能读取所有占用来源。
+    task = draft(db, admin)
+    assert reserved_tasks(db, [task['id']]) == set()
+
+
 def test_lifecycle_and_rework_history(ctx):
     from task_center.services import TaskService
     db, admin, a, b, _ = ctx

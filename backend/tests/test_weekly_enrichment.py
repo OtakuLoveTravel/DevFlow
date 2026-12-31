@@ -63,9 +63,93 @@ def test_renderers_include_weekly_metrics_member_analysis_and_actions():
 def test_completion_evidence_uses_beijing_week_boundary(completion,expected):
     from task_center.integrations.reporting import enrich_weekly_report
     report=sample();report['tasks']=[dict(report['tasks'][1],completed_at=completion,created_at='2026-12-08',due_date='2026-12-11')];report['worklogs']=[]
+    report['cutoff']='2026-12-13T16:00:00+00:00'  # 单独核对完整自然周
     result=enrich_weekly_report(report)
     assert result['weekly_totals']['completed']==int(expected)
-    assert result['task_details'][0]['completed_this_week'] is expected
+    assert [t['id'] for t in result['task_details']]==(['done'] if expected else [])
+
+
+@pytest.mark.parametrize('personal', [False, True])
+def test_weekly_details_use_same_cutoff_and_population_as_body(personal):
+    from task_center.integrations.reporting import enrich_weekly_report, build_excel, build_word
+    from task_center.integrations.stage_content import compose_stage
+    from task_center.extended import weekly_members
+    report = sample()
+    if personal:
+        report.update(report_type='personal', subject_user_id='alice', subject_user_name='甲')
+    done = dict(report['tasks'][1], completed_at=report['cutoff'])
+    base = dict(created_at='2026-12-08', assignee_id='alice', title='不计入本期')
+    report['tasks'] = [done, *(dict(base, status=s, id=s) for s in ('draft', 'cancelled', 'paused')),
+                       dict(base, id='later', number='T-NEXT', status='todo', start_date='2026-12-14'),
+                       dict(base, id='not_yet', status='accepted', completed_at='2026-12-11T10:00:01Z'),
+                       dict(base, id='paused_project', status='todo', project_status='paused')]
+    original = deepcopy(report)
+    stage = compose_stage(dict(report, start=report['week_start'], end='2026-12-14',
+                               next_end='2026-12-21', cadence='weekly'))
+    result = enrich_weekly_report(report)
+    assert stage['totals']['scheduled'] == 1
+    assert [t['id'] for t in result['task_details']] == ['done']
+    assert result['weekly_totals']['completion_rate'] == stage['totals']['progress'] == 100
+    assert result['member_analysis'][0]['weekly_totals']['total'] == 1
+    members = weekly_members(result, report['week_start'], '2026-12-14')
+    assert [t['id'] for t in members['members'][0]['accepted']] == ['done']
+    assert [t['id'] for t in members['next_week']] == ['later']
+    assert not result['improvements']
+    assert [t['id'] for t in result['tasks']] == [t['id'] for t in original['tasks']]
+    assert report == original
+    workbook = load_workbook(BytesIO(build_excel(report)), read_only=True)
+    assert dict(workbook['周报完成情况'].values)['完成率（%）'] == 100
+    assert [row[0] for row in list(workbook['下周新排计划'].values)[1:]] == ['T-NEXT']
+    assert 'T-NEXT' not in str(list(workbook['周报任务明细'].values))
+    doc = Document(BytesIO(build_word(report)))
+    assert sum('T-NEXT' in p.text for p in doc.paragraphs) == 1
+    assert any(row.cells[0].text == '完成率（%）' and float(row.cells[1].text) == 100
+               for row in doc.tables[0].rows)
+    report['tasks'].pop(0)
+    empty = enrich_weekly_report(report)
+    assert empty['task_details'] == [] and empty['weekly_totals']['completion_rate'] == 0
+
+
+@pytest.mark.parametrize('day', ['2026-12-16', '20261216', '2026-W51-3'])
+def test_legacy_dates_match_weekly_body_members_and_exports(day):
+    from task_center.integrations.reporting import enrich_weekly_report, build_excel, build_word
+    from task_center.integrations.stage_content import compose_stage
+    from task_center.extended import weekly_members
+    report = sample()
+    report.update(week_start='2026-12-14', cutoff='2026-12-18T09:00:00Z', tasks=[
+        dict(id='open', number='TC-OLD', title='核验旧样本', status='todo', assignee_id='alice',
+             created_at='2026-12-15', due_date=day)])
+    original = deepcopy(report)
+    result = enrich_weekly_report(report)
+    assert result['weekly_totals']['total'] == result['weekly_totals']['overdue'] == 1
+    assert result['member_analysis'][0]['weekly_totals']['total'] == 1
+    assert [t['id'] for t in weekly_members(result,'2026-12-14','2026-12-21')['carryover']] == ['open']
+    stage = compose_stage(dict(report, start='2026-12-14', end='2026-12-21',next_end='2026-12-28',cadence='weekly'))
+    assert [t['id'] for t in stage['unfinished']] == ['open']
+    book = load_workbook(BytesIO(build_excel(report)), read_only=True)
+    assert list(book['周报任务明细'].values)[1][0] == 'TC-OLD'
+    assert any('TC-OLD' in p.text for p in Document(BytesIO(build_word(report))).paragraphs)
+    assert report == original
+
+
+def test_legacy_dates_across_year_and_invalid_fallback():
+    from task_center.integrations.reporting import period_bucket, enrich_weekly_report
+    period = dict(start='2026-12-28',end='2027-01-04',next_end='2027-01-11',cutoff='2027-01-01T04:00:00Z')
+    base = dict(id='x',status='todo',created_at='2026-12-30')
+    assert period_bucket(dict(base,start_date='2026-W53-5'),period) == 'carryover'
+    assert period_bucket(dict(base,due_date='20270104'),period) == 'scheduled'
+    assert period_bucket(dict(base,start_date='2027-W02-1'),period) is None
+    assert period_bucket(dict(base,start_date='bad',due_date='20270105'),period) == 'scheduled'
+    from task_center.integrations.stage_content import compose_stage
+    stage = compose_stage(dict(period, cadence='weekly',tasks=[dict(base,start_date='bad',due_date='20270105')]))
+    assert stage['next_plan'][0]['due_date'] == '2027-01-05'
+    for instant, expected in [('2026-W53-5','completed'), ('20270101','completed'),
+                              ('2027-01-01T04:00:01Z',None)]:
+        assert period_bucket(dict(base,status='accepted',accepted_at=instant),period) == expected
+    invalid = dict(base,due_date='20261399')
+    result = enrich_weekly_report(dict(week_start=period['start'],tasks=[invalid]))
+    assert result['weekly_totals']['total'] == 1 and not result['weekly_totals']['overdue']
+    assert any('日期异常' in reason for reason in result['explanations'])
 
 
 def test_member_analysis_does_not_copy_other_private_worklog_notes():

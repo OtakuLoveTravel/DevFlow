@@ -24,11 +24,13 @@ const checking=ref(false)
 const locked=computed(()=>!!busy.value||retentionBusy.value||checking.value)
 type Point={id:string;created_at:string;bytes:number;manifest_sha256:string}
 type Recovery={points:Point[];keep:number;revision:string|null;target:string;signing_ready:boolean;space_ready:boolean;required_bytes:number}
-type Drill={backup_id:string;business:Record<string,{count:number;sha256:string}>;quarantined:Record<string,number>}
+type Drill={backup_id:string;business_scope?:'team';business:Record<string,{count:number;sha256?:string}>;quarantined:Record<string,number>}
 const recovery=shallowRef<Recovery|null>(null),drill=shallowRef<Drill|null>(null)
+const teamCountsOnly=computed(()=>drill.value?.business_scope==='team')
 const keep=ref(3)
 const en=computed(()=>locale.value==='en-US')
 const isolatedItems:Record<string,[string,string]>={
+ opc_pilots:['一人公司试点资格','Solo workspace access'],
  agent_credentials:['插件凭证','Plugin credentials'],agent_devices:['设备','Devices'],task_leases:['执行租约','Leases'],
  agent_run_requests:['派单','Dispatches'],codex_relays:['Codex 接力授权','Codex relay grants'],
  task_intents:['待确认操作','Pending confirmations'],mcp_oauth_grants:['OAuth 授权','OAuth grants'],
@@ -209,11 +211,12 @@ onMounted(refresh)
      <code>{{point.id}}</code><code>SHA-256 · {{point.manifest_sha256}}</code>
      <div v-if="drill?.backup_id===point.id" role="status">
       <p>{{en?'Counts and hashes match. The isolated copy was removed.':'数量与摘要一致，隔离副本已清理。'}}</p>
-      <code v-for="(data,name) in drill.business" :key="name">{{name}} · {{data.count}} · {{data.sha256}}</code>
+      <p v-if="teamCountsOnly">{{en?'The full backup was verified. Counts below cover team data only.':'已核验完整备份，下方仅显示团队数据数量。'}}</p>
+      <code v-for="(data,name) in drill.business" :key="name">{{name}} · {{data.count}}<template v-if="data.sha256"> · {{data.sha256}}</template></code>
       <details v-if="drill.quarantined">
        <summary>{{en?'Records disabled or removed in the isolated copy':'查看隔离副本中停用或清除的记录数量'}}</summary>
        <ul><template v-for="(label,key) in isolatedItems" :key="key">
-        <li v-if="key in drill.quarantined">{{label[en?1:0]}} · {{drill.quarantined[key]}}</li>
+        <li v-if="key in drill.quarantined&&(key!=='opc_pilots'||drill.quarantined[key])">{{label[en?1:0]}} · {{drill.quarantined[key]}}</li>
        </template></ul>
       </details>
       <p>{{en?'Before cutover, recheck mail, schedules, devices, leases and plugin credentials.':'正式切换前请复核邮件、计划任务、设备、租约和插件凭证。'}}</p>

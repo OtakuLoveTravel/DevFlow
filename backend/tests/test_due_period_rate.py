@@ -9,6 +9,28 @@ from task_center.integrations.reporting import summary, build_excel, build_word
 from task_center.models import Task
 
 
+def test_canonical_deadline_becomes_overdue_only_after_beijing_midnight(ext_ctx, monkeypatch):
+    from datetime import datetime, timezone
+    from task_center.integrations import reporting
+    from task_center.services import TaskService
+    db, admin, *_ = ext_ctx
+    service = TaskService(db, principal_for_user(admin))
+    row = ext_draft(db, admin)
+    row = service.update_task(row['id'], dict(expected_version=row['version'], due_date='2028-02-29'))
+    service.action(row['id'], 'publish', dict(expected_version=row['version']))
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return stamp.astimezone(tz)
+
+    monkeypatch.setattr(reporting, 'datetime', Clock)
+    stamp = datetime(2028, 2, 29, 15, 59, 59, tzinfo=timezone.utc)
+    assert summary(db, service.actor)['totals']['overdue'] == 0
+    stamp = datetime(2028, 2, 29, 16, tzinfo=timezone.utc)
+    assert summary(db, service.actor)['totals']['overdue'] == 1
+
+
 def test_deadline_period_includes_unfinished_and_matches_exports(ext_ctx):
     db, admin, *_ = ext_ctx
     user = principal_for_user(admin)

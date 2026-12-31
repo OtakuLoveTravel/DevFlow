@@ -15,6 +15,9 @@ import {changeTaskRecycle} from '../composables/taskRecycle'
 import PriorityBadge from './PriorityBadge.vue'
 import TestTicketButton from './TestTicketButton.vue'
 import TaskDispatch from './TaskDispatch.vue'
+import TaskExecutorSelect from './TaskExecutorSelect.vue'
+import TaskPrerequisiteReplacement from './TaskPrerequisiteReplacement.vue'
+import {primaryAssignmentWarning} from '../domain'
 import DeliveryEvidence from './DeliveryEvidence.vue'
 import RelatedTaskDialog from './RelatedTaskDialog.vue'
 import FilePreview from './FilePreview.vue'
@@ -23,6 +26,9 @@ const reviewerDemo=inject<ComputedRef<boolean>>('devflow.reviewerDemo')
 const demoText=(zh:string,en:string)=>locale.value==='en-US'?en:zh
 const onlinePreview=ref<Row|null>(null)
 const aiDialog=ref(false),aiInstructions=ref(''),detailReady=ref(false),deliveryLoadError=ref(false)
+const retryingHistory=ref(false)
+const uploadedHere=ref(new Set<string>())
+const historyReady=computed(()=>detailReady.value&&!deliveryLoadError.value)
 let initialEditHandled=false,initialActionHandled=false,detailRequest=0,disposed=false
 function currentTask(id:string){return !disposed&&props.id===id&&task.value?.id===id}
 const props=defineProps<{id:string;initialEdit?:boolean;initialAction?:string;inline?:boolean;nextReady?:Row}>(),emit=defineEmits(['close','changed','related','settings']),store=useWorkspace(),task=ref<Row|null>(null),loading=ref(false),saving=ref(false),tab=ref('overview'),files=ref<Row[]>([]),events=ref<Row[]>([]),deliveries=ref<Row[]>([]),edit=ref(false),actionName=ref(''),actionData=ref<Row>({}),uploadKind=ref('output'),fileInput=ref<HTMLInputElement>(),shared=ref(false),sensitive=ref(false),preview=ref<Row|null>(null)
@@ -36,12 +42,18 @@ const sourceValues=computed(()=>Object.fromEntries(Object.entries(sourceRecord.v
  .filter(([key])=>!['研发人力预估','研发工作量预估（人/天）'].includes(key))))
 const sourceLinks=computed(()=>sourceRecord.value.raw?.hyperlinks||[])
 function safeLink(value:unknown){return typeof value==='string'&&/^https?:\/\//i.test(value)}
-const labels:Record<string,string>={get set_execution_mode(){return tr('设置执行方式')},get set_owners(){return tr('设置任务负责人')},get claim_start(){return tr('我来做')},get submit_own(){return tr('我已做完')},get claim(){return tr('认领任务')},get pause(){return tr('暂停任务')},get resume(){return tr('继续任务')},get publish(){return tr('确认发布')},get start(){return tr('开始执行')},get progress(){return tr('更新进展')},get submit(){return tr('提交验收')},get accept(){return tr('验收通过')},get return_accepted(){return tr('验收后退回')},get reject(){return tr('退回修改')},get reassign(){return tr('改派执行人')},get reschedule(){return tr('调整计划')},get cancel(){return tr('终止任务')},get release(){return tr('登记上线')},get record_test(){return tr('登记测试')}}
+const labels:Record<string,string>={get retain_delivery(){return tr('保留本版原归属')},get set_execution_mode(){return tr('设置执行方式')},get set_owners(){return tr('设置任务负责人')},get claim_start(){return tr('我来做')},get submit_own(){return tr('我已做完')},get claim(){return tr('认领任务')},get pause(){return tr('暂停任务')},get resume(){return tr('继续任务')},get publish(){return tr('确认发布')},get start(){return tr('开始执行')},get progress(){return tr('更新进展')},get submit(){return tr('提交验收')},get accept(){return tr('验收通过')},get return_accepted(){return tr('验收后退回')},get reject(){return tr('退回修改')},get reassign(){return task.value?.acceptor_blocked?tr('更换验收人'):tr('改派执行人')},get reschedule(){return tr('调整计划')},get cancel(){return tr('终止任务')},get release(){return tr('登记上线')},get record_test(){return tr('登记测试')}}
 const submitting=(name:string)=>name==='submit'||name==='submit_own'
 const editorId=store.user?.id
 const canContinueProgress=computed(()=>actionName.value==='progress'&&canPrepareDelivery(task.value,actionData.value))
 const hasDeliveryText=computed(()=>submitting(actionName.value)&&
-  ['summary','test_evidence','links_text'].some(key=>actionData.value[key]?.trim()))
+  (!!actionData.value.record_for||['summary','test_evidence','links_text'].some(key=>actionData.value[key]?.trim())))
+function setRecording(enabled:unknown){
+ if(!enabled){delete actionData.value.record_for;return}
+ const row=task.value
+ actionData.value.record_for={worker_id:row?.record_candidates?.includes(row.assignee_id)?row.assignee_id:'',
+  reason:'',source:'',participated:false}
+}
 const evidenceOpen=ref(false),resumed=ref(false)
 function saveTypedText(detached=false){
  if(!task.value||editorId!==store.user?.id||!submitting(actionName.value))return
@@ -119,6 +131,10 @@ const stages=['draft','todo','in_progress','pending_review','accepted']
 const compactStages:Record<string,string>={draft:'Draft',todo:'To do',in_progress:'Active',pending_review:'Review',accepted:'Done'}
 const stageIndex=computed(()=>stages.indexOf(task.value?.status==='paused'?task.value.fields?._paused_from:task.value?.status))
 const fileVersions=(id:string)=>orderedDeliveries.value.filter(d=>d.file_ids?.includes(id)).map(d=>'v'+d.version).join('、')
+function fileVersionLabel(id:string){
+ if(uploadedHere.value.has(id))return tr('本次上传')
+ return historyReady.value?(fileVersions(id)||tr('尚未送验')):tr('交付版本未核实')
+}
 const deliveryInput=ref<HTMLInputElement>()
 const eventsLoading=ref(false)
 let eventsLoaded=false
@@ -131,9 +147,9 @@ watch([tab,detailReady],async()=>{
   if(request!==detailRequest)return
   events.value=result
   eventsLoaded=true
-  loadFailures.value=loadFailures.value.filter(label=>label!==tr('活动记录'))
+  loadFailures.value=loadFailures.value.filter(key=>key!=='活动记录')
  }catch{
-  if(request===detailRequest&&!loadFailures.value.includes(tr('活动记录')))loadFailures.value.push(tr('活动记录'))
+  if(request===detailRequest&&!loadFailures.value.includes('活动记录'))loadFailures.value.push('活动记录')
  }finally{if(request===detailRequest)eventsLoading.value=false}
 })
 async function load(){
@@ -143,6 +159,8 @@ async function load(){
  loading.value=true
  detailReady.value=false
  deliveryLoadError.value=false
+ retryingHistory.value=false
+ uploadedHere.value.clear()
  eventsLoading.value=false
  try{
   const result=await api('/tasks/'+id)
@@ -160,7 +178,7 @@ async function load(){
   ])
   if(disposed||request!==detailRequest||props.id!==id)return
   const targets=[files,deliveries,events]
-  loadFailures.value=[tr('附件'),tr('交付记录'),tr('活动记录')].filter((_,i)=>parts[i]!.status==='rejected')
+  loadFailures.value=['附件','交付记录','活动记录'].filter((_,i)=>parts[i]!.status==='rejected')
   parts.forEach((r,i)=>{targets[i]!.value=r.status==='fulfilled'?r.value:[]})
   deliveryLoadError.value=parts[1].status==='rejected'
   eventsLoaded=needsReason&&parts[2].status==='fulfilled'
@@ -169,6 +187,24 @@ async function load(){
  }catch(e){
   if(!disposed&&request===detailRequest&&props.id===id)ElMessage.error((e as Error).message)
  }finally{if(!disposed&&request===detailRequest&&props.id===id)loading.value=false}
+}
+
+async function retryDeliveryHistory(){
+ if(!deliveryLoadError.value||retryingHistory.value||saving.value)return
+ const request=detailRequest,id=props.id
+ retryingHistory.value=true
+ try{
+  const history=await api('/tasks/'+id+'/deliveries')
+  if(request!==detailRequest||!currentTask(id))return
+  // 只恢复历史，保留本次说明、已上传文件、手动选择与原任务版本。
+  deliveries.value=history
+  deliveryLoadError.value=false
+  loadFailures.value=loadFailures.value.filter(key=>key!=='交付记录')
+ }catch(error){
+  if(request===detailRequest&&currentTask(id))ElMessage.error((error as Error).message)
+ }finally{
+  if(request===detailRequest)retryingHistory.value=false
+ }
 }
 
 const orderedDeliveries=computed(()=>[...deliveries.value].sort((a,b)=>b.version-a.version))
@@ -228,14 +264,27 @@ function resumePlan(row:Row){
 function beforeToday(day:Date){return day.toLocaleDateString('en-CA')<today()}
 function beforeStart(day:Date){return beforeToday(day)||day.toLocaleDateString('en-CA')<actionData.value.start_date}
 const outputFiles=computed(()=>files.value.filter(f=>f.kind==='output'))
+const assignmentUsers=computed(()=>{
+ const members=store.projects.find(p=>p.id===task.value?.project_id)?.members
+ return store.users.filter(u=>u.role==='admin'||!members||members.some((m:Row)=>m.user_id===u.id))
+})
+const reviewers=computed(()=>assignmentUsers.value.filter(u=>u.role!=='viewer'&&u.id!==task.value?.acceptor_id))
+function updateAssignees(ids:string[]){
+ actionData.value.assignee_ids=ids
+ actionData.value.needsPrimary=false
+}
 function actionFields(name:string,row:Row):Row{
  switch(name){
   case 'progress':return {progress:row.progress||0,note:'',blocked_reason:row.blocked_reason||'',blocked_until:row.blocked_until||''}
-  case 'submit_own':case 'submit':return {summary:'',test_evidence:'',links_text:'',file_ids:outputFiles.value.filter(f=>!fileVersions(f.id)).map(f=>f.id)}
+  case 'submit_own':case 'submit':return {
+   summary:'',test_evidence:'',links_text:'',
+   file_ids:historyReady.value?outputFiles.value.filter(f=>!fileVersions(f.id)).map(f=>f.id):[]
+  }
   case 'resume':return resumePlan(row)
   case 'set_execution_mode':return {execution_mode:row.execution_mode||'standard'}
   case 'set_owners':return {owner_ids:[...(row.owner_ids||[])]}
-  case 'reassign':return {assignee_ids:[...new Set([row.assignee_id,...(row.collaborator_ids||[])].filter(Boolean))],reason:''}
+  case 'reassign':return {assignee_ids:[...new Set([row.assignee_id,...(row.collaborator_ids||[])].filter(Boolean))],
+   needsPrimary:!row.assignee_id&&!!row.collaborator_ids?.length,keepAssignment:!!row.acceptor_blocked,reason:''}
   case 'reschedule':return {due_date:row.due_date||'',reason:''}
   case 'record_test':return {actual_test_at:new Date().toISOString(),note:''}
   case 'release':return {actual_release_at:new Date().toISOString()}
@@ -246,7 +295,7 @@ function actionFields(name:string,row:Row):Row{
 async function beginAction(name:string){
  if(name==='deliveries'){tab.value='deliveries';return}
  if(!task.value||!actions.value.includes(name))return
- if(['accept','reject','return_accepted'].includes(name)&&(!detailReady.value||deliveryLoadError.value)){
+ if(['accept','reject','return_accepted','retain_delivery'].includes(name)&&(!detailReady.value||deliveryLoadError.value)){
   ElMessage.error(tr('交付记录尚未读取成功，请刷新后核对成果再验收'))
   return
  }
@@ -272,6 +321,15 @@ async function execute(name:string,data:Row,prepare=false){const id=props.id,ori
  saving.value=true
  try{
   let body:Row={...data,expected_version:original.version}
+  if(name==='retain_delivery'){
+   const reason=String(data.reason||'').trim()
+   if(!reason||!original.handover_checkpoint_id||!latestDelivery.value||
+      original.handover_delivery_id!==latestDelivery.value.id){
+    ElMessage.warning(tr('请核对降权前的交付并填写保留原因'))
+    return
+   }
+   body={reason,delivery_id:latestDelivery.value.id,checkpoint_id:original.handover_checkpoint_id,expected_version:original.version}
+  }
   if(name==='return_accepted'||name==='reject'){
    const reason=String(data.reason||'').trim()
    if(!reason){ElMessage.warning(tr('请填写退回原因'));return}
@@ -291,17 +349,43 @@ async function execute(name:string,data:Row,prepare=false){const id=props.id,ori
    body={reason,expected_version:original.version}
   }
   if(name==='reassign'){
-   const ids=[...new Set((data.assignee_ids||[data.assignee_id]).filter(Boolean))]
-   if(!ids.length)throw new Error(tr('请选择至少一位执行人'))
-   body={assignee_id:ids[0],collaborator_ids:ids.slice(1),reason:data.reason,expected_version:original.version}
+   body={reason:data.reason,expected_version:original.version}
+   if(original.acceptor_blocked){
+    if(!reviewers.value.some(u=>u.id===data.acceptor_id)){ElMessage.warning(tr('请选择新验收人'));return}
+    body.acceptor_id=data.acceptor_id
+   }
+   if(!original.acceptor_blocked||!data.keepAssignment){
+    const ids=[...new Set((data.assignee_ids||[data.assignee_id]).filter(Boolean))]
+    if(!ids.length)throw new Error(tr('请选择至少一位执行人'))
+    if(data.needsPrimary){ElMessage.warning(tr('请选择主执行人'));return}
+    const warning=primaryAssignmentWarning(store.users,ids[0],ids)
+    if(warning){ElMessage.warning(warning);return}
+    body.assignee_id=ids[0]
+    body.collaborator_ids=ids.slice(1)
+   }
   }
   if(name==='reschedule')body={due_date:data.due_date||null,reason:data.reason,expected_version:original.version}
   if(submitting(name)){
+   const record=data.record_for
+   if(record&&(!original.record_candidates?.includes(record.worker_id)||!record.source?.trim()||!record.reason?.trim())){
+    ElMessage.warning(tr('请核对实际完成人、材料出处和代录原因。'));return
+   }
    if(!String(data.summary||'').trim()){ElMessage.warning(tr('请填写交付说明'));return}
+   if(original.require_file&&!data.file_ids?.length){ElMessage.warning(tr('送验必须上传产出文件'));return}
    const urls=String(data.links_text||'').split('\n').map(t=>t.trim()).filter(Boolean)
    if(!urls.every(safeLink)){evidenceOpen.value=true;ElMessage.warning(tr('请填写以 http:// 或 https:// 开头的链接，每行一个。'));return}
    body.links=urls.map(url=>({kind:'reference',url}))
    delete body.links_text
+  }
+  if(name==='accept'&&(original.requires_attribution_review||latestDelivery.value?.attribution?.mode==='proxy')&&
+     (latestDelivery.value?.attribution?.mode!=='proxy'||data.attribution_confirmed!==true)){
+   ElMessage.warning(tr('请核对本版代录信息。'));return
+  }
+  if(name==='accept'&&original.has_strict_dependencies){
+   if(!historyReady.value||!actions.value.includes('accept')||data.round_evidence_confirmed!==true){
+    ElMessage.warning(tr('请逐项核对本轮材料，缺件或版本不一致时请退回补齐。'))
+    return
+   }
   }
   if(['accept','reject'].includes(name)&&latestDelivery.value){
    body.delivery_id=latestDelivery.value.id
@@ -343,15 +427,16 @@ async function execute(name:string,data:Row,prepare=false){const id=props.id,ori
   if((e as any).code==='VERSION_CONFLICT'){saveTypedText(true);actionName.value='';await load()}
  }finally{if(currentTask(id))saving.value=false}
 }
-async function saveEdit(data:Row){const id=props.id,original=task.value;if(!original||!currentTask(id)||saving.value)return;saving.value=true;try{const payload=editableTaskPatch(original,data);if(original.fields?.agent_execution_allowed===false&&data.allowAgent===true&&actions.value.includes('set_ai_execution'))payload.fields={...original.fields,agent_execution_allowed:true};let version=original.version;if(Object.hasOwn(payload,'execution_mode')){const updated=await api('/tasks/'+id+'/set_execution_mode','POST',{execution_mode:payload.execution_mode,expected_version:version});if(!currentTask(id))return;version=updated.version;task.value!.version=version;task.value!.execution_mode=payload.execution_mode;delete payload.execution_mode}if(Object.keys(payload).length)await api('/tasks/'+id,'PATCH',{...payload,expected_version:version});if(!currentTask(id))return
+async function saveEdit(data:Row){const id=props.id,original=task.value;if(!original||!currentTask(id)||saving.value)return;saving.value=true;try{const payload=editableTaskPatch(original,data);let version=original.version;if(Object.hasOwn(payload,'execution_mode')){const updated=await api('/tasks/'+id+'/set_execution_mode','POST',{execution_mode:payload.execution_mode,expected_version:version});if(!currentTask(id))return;version=updated.version;task.value!.version=version;task.value!.execution_mode=payload.execution_mode;delete payload.execution_mode}if(Object.keys(payload).length)await api('/tasks/'+id,'PATCH',{...payload,expected_version:version});if(!currentTask(id))return
  const choice=store.recentTaskChoices.find(item=>item.id===id)
  if(choice&&Object.hasOwn(payload,'project_id'))choice.project_id=payload.project_id
  if(choice&&Object.hasOwn(payload,'customer_id'))choice.customer_id=payload.customer_id||null
  edit.value=false;ElMessage.success(tr('任务已保存'));await after()}catch(e){if(currentTask(id))ElMessage.error((e as Error).message)}finally{if(currentTask(id))saving.value=false}}
 
 const defaultAiInstructions=()=>tr('按本任务的描述和验收标准完成交付，验证后提交验收。')
-function openAiConfirmation(){if(!task.value||!currentTask(props.id)||!actions.value.includes('set_ai_execution'))return;if(task.value.execution_mode==='remote'){ElMessage.warning(tr('远程任务需人工处理'));return}aiInstructions.value=task.value.ai_instructions?.trim()||defaultAiInstructions();aiDialog.value=true}
-async function saveAiExecution(confirmed:boolean){const id=props.id,original=task.value;if(!original||!currentTask(id)||saving.value||!actions.value.includes('set_ai_execution'))return;const version=original.version,instructions=confirmed?(aiInstructions.value.trim()||defaultAiInstructions()):String(original.ai_instructions||'');if(confirmed&&original.execution_mode==='remote'){ElMessage.warning(tr('远程任务需人工处理'));return}saving.value=true;try{await api('/tasks/'+id+'/set_ai_execution','POST',{expected_version:version,ai_execution_confirmed:confirmed,ai_instructions:instructions});if(!currentTask(id))return;aiDialog.value=false;ElMessage.success(confirmed?tr('已允许智能体执行'):tr('已撤销执行授权'));await after()}catch(error){if(currentTask(id))ElMessage.error((error as Error).message)}finally{if(currentTask(id))saving.value=false}}
+const aiRestricted=computed(()=>task.value?.fields?.agent_execution_allowed===false)
+function openAiConfirmation(){if(!task.value||!currentTask(props.id)||!actions.value.includes('set_ai_execution'))return;if(aiRestricted.value){ElMessage.warning(tr('此任务的原有设置禁止智能体执行。编辑任务内容不会解除限制。'));return}if(task.value.execution_mode==='remote'){ElMessage.warning(tr('远程任务需人工处理'));return}aiInstructions.value=task.value.ai_instructions?.trim()||defaultAiInstructions();aiDialog.value=true}
+async function saveAiExecution(confirmed:boolean){const id=props.id,original=task.value;if(!original||!currentTask(id)||saving.value||!actions.value.includes('set_ai_execution'))return;const version=original.version,instructions=confirmed?(aiInstructions.value.trim()||defaultAiInstructions()):String(original.ai_instructions||'');if(confirmed&&aiRestricted.value){ElMessage.warning(tr('此任务的原有设置禁止智能体执行。编辑任务内容不会解除限制。'));return}if(confirmed&&original.execution_mode==='remote'){ElMessage.warning(tr('远程任务需人工处理'));return}saving.value=true;try{await api('/tasks/'+id+'/set_ai_execution','POST',{expected_version:version,ai_execution_confirmed:confirmed,ai_instructions:instructions});if(!currentTask(id))return;aiDialog.value=false;ElMessage.success(confirmed?tr('已允许智能体执行'):tr('已撤销执行授权'));await after()}catch(error){if(currentTask(id))ElMessage.error((error as Error).message)}finally{if(currentTask(id))saving.value=false}}
 
 async function saveAiConfirmation(){await saveAiExecution(true)}
 async function revokeAiConfirmation(){await saveAiExecution(false)}
@@ -369,6 +454,7 @@ async function upload(event:Event,forDelivery=false){
   const uploaded=await api('/files','POST',body)
   if(!currentTask(id))return
   if(forDelivery){
+   uploadedHere.value.add(uploaded.id)
    files.value=[...files.value,uploaded]
    if(submitting(actionName.value))actionData.value.file_ids=[...new Set([...actionData.value.file_ids,uploaded.id])]
   }else await after()
@@ -421,15 +507,21 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
     <span v-if="task.recorded_by_self">{{tr('实际完成时间')}} {{fmtDate(task.completed_at)}}</span>
     <span v-else-if="task.due_date">{{task.status==='paused'?tr('原截止'):tr('截止')}} {{task.due_date}}</span>
     <p v-if="phaseReason"><b>{{task.status==='paused'?tr('暂停原因'):tr('终止原因')}}</b>　{{phaseReason}}</p>
+    <p v-if="task.status==='paused'&&task.project_status==='paused'">{{tr('请先恢复项目，再核对任务排期')}}</p>
     <p v-if="next.reason"><b>{{task.blocked_reason?tr('受阻'):tr('退回原因')}}</b>　{{next.reason}} <span v-if="task.blocked_reason&&task.blocked_until">{{ tr('预计解除') }} {{task.blocked_until}}</span></p>
    </div>
    <section v-if="prerequisites.length||task.has_hidden_dependencies" class="prerequisites" :aria-label="tr('前置任务')">
     <h3>{{tr('前置任务')}}</h3>
+    <p v-if="task.dependency_round_blocked">{{tr('前置轮次已失效，请从最新一轮交接')}}</p>
+    <p v-else-if="task.dependency_round_changed">{{tr('上游轮次有变，请复核交付范围')}}</p>
+    <p v-if="task.status==='draft'&&task.has_strict_dependencies">{{tr('跟随本轮验收的草稿由项目主管或管理员确认发布。')}}</p>
     <button v-for="row in prerequisites" :key="row.id" type="button" :disabled="saving||loading" @click="emit('related',row.id)">
-     <span>{{row.title}} · {{row.number}}</span><span>{{statusLabel(row.status)}} →</span>
+     <span>{{row.title}} · {{row.number}} <b v-if="task.strict_dependency_ids?.includes(row.id)">· {{tr('跟随本轮验收')}}</b></span><span>{{statusLabel(row.status)}} →</span>
     </button>
     <p v-if="task.has_hidden_dependencies">{{tr('部分前置任务不可见，请联系项目负责人核对。')}}</p>
    </section>
+   <TaskPrerequisiteReplacement v-if="task.dependency_tasks?.length||task.dependency_replacements?.length"
+    :key="task.id+'@'+task.version" :task="task" :disabled="loading||saving||!detailReady" @changed="after"/>
    <div v-if="offerNext&&nextReady" class="other-work">
     <span>{{tr('现在还能做')}} · <strong>{{nextReady.title}}</strong></span>
     <button type="button" @click="emit('related',nextReady.id)">{{tr('查看下一项')}} →</button>
@@ -458,7 +550,15 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
     </el-dropdown>
     <el-dropdown v-if="!foldTools" @command="exportTask"><el-button :icon="Download">{{ tr('导出') }}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="docx">{{ tr('Word 明细') }}</el-dropdown-item><el-dropdown-item command="xlsx">{{ tr('Excel 明细') }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
    </div>
-   <el-alert v-if="loadFailures.length" :title="loadFailures.join('、')+tr('加载失败，请刷新重试')" type="warning" :closable="false"/>
+   <el-alert v-if="task.assignment_blocked&&task.status!=='draft'" :title="tr('待交接，请核实已有执行安排并改派主执行人')" type="warning" :closable="false">
+    <el-button v-if="actions.includes('retain_delivery')" link type="primary" @click="beginAction('retain_delivery')">{{tr('保留本版原归属')}}</el-button>
+   </el-alert>
+   <p v-if="task.needs_coordination&&task.dependency_blocked" role="status">{{tr('待协调，来源需复核，请联系任务负责人')}}</p>
+   <p v-if="task.handover_confirmed">{{tr('本版已确认原归属，仍需独立验收')}}</p>
+   <el-alert v-if="task.acceptor_blocked" :title="task.assignee_id&&!task.review_recipient_missing?tr('原验收人已转为只读，任务负责人仍可接收交付'):tr('原验收人已转为只读，请联系项目主管更换验收人')" type="warning" :closable="false">
+    <el-button v-if="actions.includes('reassign')" type="primary" link @click="beginAction('reassign')">{{tr('更换验收人')}}</el-button>
+   </el-alert>
+   <el-alert v-if="loadFailures.length" :title="loadFailures.map(key=>tr(key)).join('、')+tr('加载失败，请刷新重试')" type="warning" :closable="false"/>
    <section v-if="task.description||task.deliverable||task.acceptance_criteria||task.require_file" class="brief">
     <div v-if="task.description"><h3>{{ task.recorded_by_self?tr('成果说明'):tr('工作说明') }}</h3><p>{{task.description||tr('暂无说明')}}</p></div>
     <div v-if="!task.recorded_by_self&&(task.deliverable||task.acceptance_criteria||task.require_file)"><h3>{{ tr('完成要求') }}</h3>
@@ -500,30 +600,39 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
        <p v-if="task.ai_instructions" class="preserve-text">{{task.ai_instructions}}</p>
        <p v-if="task.ai_confirmed_at" class="muted small">{{nameOf(store.users,task.ai_confirmed_by)}} {{ tr('于') }} {{fmtDate(task.ai_confirmed_at)}} {{ tr('确认') }}</p>
       </section>
-      <div class="detail-actions"><el-button v-if="actions.includes('set_ai_execution')" :disabled="task.execution_mode==='remote'" @click="openAiConfirmation">{{task.ai_execution_confirmed?tr('修改执行说明'):tr('允许智能体执行')}}</el-button><el-button v-if="actions.includes('set_ai_execution')&&task.ai_execution_confirmed" :disabled="saving" type="warning" plain @click="revokeAiConfirmation">{{ tr('撤销执行授权') }}</el-button></div>
+      <p v-if="aiRestricted" class="muted small">{{ tr('此任务的原有设置禁止智能体执行。编辑任务内容不会解除限制。') }}</p>
+      <div class="detail-actions"><el-button v-if="actions.includes('set_ai_execution')&&!task.stage_stale&&!task.dependency_round_blocked" :disabled="aiRestricted||task.execution_mode==='remote'" @click="openAiConfirmation">{{task.ai_execution_confirmed?tr('修改执行说明'):tr('允许智能体执行')}}</el-button><el-button v-if="actions.includes('set_ai_execution')&&task.ai_execution_confirmed" :disabled="saving" type="warning" plain @click="revokeAiConfirmation">{{ tr('撤销执行授权') }}</el-button></div>
      </details>
-    </el-tab-pane><el-tab-pane v-if="!task.recorded_by_self" :label="narrow?tr('附件 {v0}', {v0: files.length}):tr('文件附件 {v0}', {v0: files.length})" name="files"><div class="upload-toolbar" v-if="canWork||canAddInputs"><div class="inline-controls"><el-select filterable v-model="uploadKind" style="width:140px"><el-option v-if="canWork" :label="tr('交付产出')" value="output"/><el-option v-if="canAddInputs&&task.status==='draft'" :label="tr('交付模板')" value="template"/><el-option v-if="canAddInputs" :label="tr('来源材料')" value="source"/></el-select><el-checkbox v-if="canAddInputs&&uploadKind==='source'" v-model="shared">{{ tr('向成员分享') }}</el-checkbox><el-checkbox v-if="canAddInputs" v-model="sensitive">{{ tr('敏感文件') }}</el-checkbox></div><el-button :icon="Upload" type="primary" plain :loading="saving" @click="fileInput?.click()">{{ tr('上传文件') }}</el-button><input ref="fileInput" type="file" accept=".txt,.md,.csv,.json,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg" hidden @change="upload"/></div><p class="muted small">{{ tr('输入材料按本任务的分享设置展示。模板和产出按任务权限可见，历史版本保留。') }}</p><div v-for="f in files" :key="f.id" class="file-card"><div class="file-kind">{{{source:tr('源'),template:tr('模'),output:tr('果')}[f.kind as string]||tr('文')}}</div><el-image v-if="/\.(png|jpe?g|gif|webp)$/i.test(f.filename||'')" style="width:72px;height:58px;flex-shrink:0" fit="contain" :src="'/api/v1/files/'+f.id+'/download'" :preview-src-list="['/api/v1/files/'+f.id+'/download']" preview-teleported/><div class="file-info"><b>{{f.filename}}</b><span>{{(f.size/1024).toFixed(1)}} KB · {{fmtDate(f.created_at)}}<template v-if="f.kind==='output'"> · {{fileVersions(f.id)||tr('尚未送验')}}</template><template v-if="f.sensitive"> {{ tr('· 敏感') }}</template><template v-if="f.kind==='source'"> · {{f.shared?tr('向参与成员分享'):tr('仅任务管理者可读')}}</template></span></div><el-button text type="primary" @click="onlinePreview=f">{{ tr('在线预览') }}</el-button><el-button text @click="fileText(f)">{{ tr('提取文本') }}</el-button><el-button text type="primary" @click="fileDownload(f)">{{ tr('下载') }}</el-button><el-button v-if="manager&&f.kind==='source'" text @click="toggleShare(f)">{{f.shared?tr('收回分享'):tr('分享给成员')}}</el-button></div><el-empty v-if="!files.length" :description="tr('暂无可见附件')" :image-size="65"/></el-tab-pane><el-tab-pane v-if="!task.recorded_by_self" :label="narrow?tr('交付 {v0}', {v0: deliveries.length}):tr('交付历史 {v0}', {v0: deliveries.length})" name="deliveries">
+    </el-tab-pane><el-tab-pane v-if="!task.recorded_by_self" :label="narrow?tr('附件 {v0}', {v0: files.length}):tr('文件附件 {v0}', {v0: files.length})" name="files"><div class="upload-toolbar" v-if="canWork||canAddInputs"><div class="inline-controls"><el-select filterable v-model="uploadKind" style="width:140px"><el-option v-if="canWork" :label="tr('交付产出')" value="output"/><el-option v-if="canAddInputs&&task.status==='draft'" :label="tr('交付模板')" value="template"/><el-option v-if="canAddInputs" :label="tr('来源材料')" value="source"/></el-select><el-checkbox v-if="canAddInputs&&uploadKind==='source'" v-model="shared">{{ tr('向成员分享') }}</el-checkbox><el-checkbox v-if="canAddInputs" v-model="sensitive">{{ tr('敏感文件') }}</el-checkbox></div><el-button :icon="Upload" type="primary" plain :loading="saving" @click="fileInput?.click()">{{ tr('上传文件') }}</el-button><input ref="fileInput" type="file" accept=".txt,.md,.csv,.json,.docx,.xlsx,.pptx,.pdf,.png,.jpg,.jpeg" hidden @change="upload"/></div><p class="muted small">{{ tr('输入材料按本任务的分享设置展示。模板和产出按任务权限可见，历史版本保留。') }}</p><div v-for="f in files" :key="f.id" class="file-card"><div class="file-kind">{{{source:tr('源'),template:tr('模'),output:tr('果')}[f.kind as string]||tr('文')}}</div><el-image v-if="/\.(png|jpe?g|gif|webp)$/i.test(f.filename||'')" style="width:72px;height:58px;flex-shrink:0" fit="contain" :src="'/api/v1/files/'+f.id+'/download'" :preview-src-list="['/api/v1/files/'+f.id+'/download']" preview-teleported/><div class="file-info"><b>{{f.filename}}</b><span>{{(f.size/1024).toFixed(1)}} KB · {{fmtDate(f.created_at)}}<template v-if="f.kind==='output'"> · {{fileVersionLabel(f.id)}}</template><template v-if="f.sensitive"> {{ tr('· 敏感') }}</template><template v-if="f.kind==='source'"> · {{f.shared?tr('向参与成员分享'):tr('仅任务管理者可读')}}</template></span></div><el-button text type="primary" @click="onlinePreview=f">{{ tr('在线预览') }}</el-button><el-button text @click="fileText(f)">{{ tr('提取文本') }}</el-button><el-button text type="primary" @click="fileDownload(f)">{{ tr('下载') }}</el-button><el-button v-if="manager&&f.kind==='source'" text @click="toggleShare(f)">{{f.shared?tr('收回分享'):tr('分享给成员')}}</el-button></div><el-empty v-if="!files.length" :description="tr('暂无可见附件')" :image-size="65"/></el-tab-pane><el-tab-pane v-if="!task.recorded_by_self" :label="narrow?tr('交付 {v0}', {v0: deliveries.length}):tr('交付历史 {v0}', {v0: deliveries.length})" name="deliveries">
  <p v-if="selectedDelivery&&detailReady&&!targetDelivery" role="alert">{{locale==='en-US'?'Requested delivery unavailable. Check the available versions below.':'指定交付不可用，请核对当前可见版本。'}}</p>
  <div v-for="(delivery,i) in orderedDeliveries" :key="delivery.id" :class="{'selected-delivery':delivery.id===selectedDelivery}">
   <strong v-if="delivery.id===selectedDelivery" :ref="el=>deliveryAnchor=el as HTMLElement"><template v-if="latestDelivery&&delivery.id!==latestDelivery.id">{{locale==='en-US'?'Earlier delivery. Review applies only to the latest version':'正在查看历史交付，验收仅针对最新版本'}} v{{latestDelivery.version}}</template><template v-else>{{locale==='en-US'?'Selected delivery':'当前查看的交付'}}</template></strong>
   <DeliveryEvidence :delivery="delivery" :previous="orderedDeliveries[i+1]" :files="files" @preview="onlinePreview=$event" @download="fileDownload"/>
  </div>
  <el-empty v-if="!deliveries.length&&!deliveryLoadError" :description="tr('尚未送验，交付版本会保留在这里')" :image-size="65"/>
-</el-tab-pane><el-tab-pane :label="narrow?tr('活动'):tr('活动记录')" name="events"><el-timeline v-loading="eventsLoading" style="min-height:48px"><el-timeline-item v-for="e in [...events].reverse()" :key="e.id" :timestamp="fmtDate(e.created_at)"><b>{{nameOf(store.users,e.actor_id)}} · {{labels[e.action]||{record_completed:tr('本人补录'),dispatch_development:tr('转开发'),dispatch_operations:tr('转运维'),dispatch_test:tr('派发测试工单'),created:tr('创建任务'),updated:tr('编辑任务'),discard_draft:tr('删除草稿'),restore_draft:tr('恢复草稿'),discard_task:tr('删除任务'),restore_task:tr('恢复任务'),uploaded:tr('上传文件'),set_ai_execution:tr('设置AI自主执行')}[e.action as string]||e.action}}</b><p v-if="typeof e.details==='string'||e.details?.reason" class="muted preserve-text">{{typeof e.details==='string'?e.details:e.details.reason}}</p>
+</el-tab-pane><el-tab-pane :label="narrow?tr('活动'):tr('活动记录')" name="events"><el-timeline v-loading="eventsLoading" style="min-height:48px"><el-timeline-item v-for="e in [...events].reverse()" :key="e.id" :timestamp="fmtDate(e.created_at)"><b>{{nameOf(store.users,e.actor_id)}} · {{labels[e.action]||{record_completed:tr('本人补录'),dispatch_development:tr('转开发'),dispatch_operations:tr('转运维'),dispatch_test:tr('派发测试工单'),created:tr('创建任务'),updated:tr('编辑任务'),change_acceptor:tr('更换验收人'),discard_draft:tr('删除草稿'),restore_draft:tr('恢复草稿'),discard_task:tr('删除任务'),restore_task:tr('恢复任务'),uploaded:tr('上传文件'),set_ai_execution:tr('设置AI自主执行')}[e.action as string]||e.action}}</b><p v-if="typeof e.details==='string'||e.details?.reason" class="muted preserve-text">{{typeof e.details==='string'?e.details:e.details.reason}}</p>
         <details v-if="e.details&&typeof e.details==='object'&&Object.keys(e.details).some(k=>k!=='reason')"><summary>{{tr('记录详情')}}</summary><p class="muted preserve-text">{{JSON.stringify(e.details,null,2)}}</p></details></el-timeline-item></el-timeline></el-tab-pane></el-tabs></template><el-empty v-else-if="!loading" :description="tr('任务不存在或无权访问')"/></div></el-drawer>
 <RelatedTaskDialog v-if="relatedOpen&&task" :key="task.id" :task="task" @close="relatedOpen=false" @changed="after"/>
-<el-dialog v-model="edit" :title="task?.status==='draft'?tr('编辑任务草稿'):tr('编辑任务')" width="min(1000px,96vw)" class="compact-editor-dialog" align-center :close-on-click-modal="false" destroy-on-close><TaskForm v-if="task?.status==='draft'" :initial="task" :busy="saving" @save="saveEdit" @cancel="edit=false"/><TaskContentForm v-else-if="task" :can-authorize="actions.includes('set_ai_execution')" :initial="task" :busy="saving" @save="saveEdit" @cancel="edit=false"/></el-dialog>
+<el-dialog v-model="edit" :title="task?.status==='draft'?tr('编辑任务草稿'):tr('编辑任务')" width="min(1000px,96vw)" class="compact-editor-dialog" align-center :close-on-click-modal="false" destroy-on-close><TaskForm v-if="task?.status==='draft'" :initial="task" :busy="saving" @save="saveEdit" @cancel="edit=false"/><TaskContentForm v-else-if="task" :initial="task" :busy="saving" @save="saveEdit" @cancel="edit=false"/></el-dialog>
 <el-dialog v-model="aiDialog" :title="task?.ai_execution_confirmed?tr('修改执行说明'):tr('允许智能体执行')" width="min(760px,96vw)" class="compact-editor-dialog" align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" destroy-on-close><el-form label-position="top" :disabled="saving" @submit.prevent="saveAiConfirmation"><strong class="preserve-text">{{task?.number}} {{task?.title}}</strong><p class="muted small">{{ tr('仅授权你的智能体处理这项任务。') }}</p><el-form-item :label="tr('执行说明')"><el-input v-model="aiInstructions" type="textarea" :rows="4" maxlength="20000" show-word-limit :placeholder="tr('写明任务目标、可修改的范围和验证方法')"/></el-form-item><div class="dialog-actions"><el-button v-if="task?.ai_execution_confirmed" :disabled="saving" type="warning" plain @click="revokeAiConfirmation">{{ tr('撤销执行授权') }}</el-button><el-button :disabled="saving" @click="aiDialog=false">{{ tr('取消') }}</el-button><el-button native-type="submit" type="primary" :loading="saving">{{ tr('确认授权') }}</el-button></div></el-form></el-dialog>
-<el-dialog v-if="actionName" :key="actionName" :model-value="true" :title="submitting(actionName)?tr('提交成果'):labels[actionName]" :width="submitting(actionName)||actionName==='progress'?'min(560px,94vw)':'min(780px,96vw)'" class="compact-editor-dialog task-action-editor" align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" @close="closeAction" destroy-on-close><el-form label-position="top" :disabled="saving" @submit.prevent="execute(actionName,actionData)"><section v-if="['accept','reject','return_accepted'].includes(actionName)" class="acceptance-evidence"><b>{{ tr('请先核对本次交付') }}</b><p v-if="actionName==='return_accepted'" class="muted small">{{ tr('退回后保留验收历史。任务将恢复执行，未分配的任务回到待开始。请说明修改要求。') }}</p><p v-if="task?.deliverable||task?.acceptance_criteria">{{ tr('完成要求') }}　{{task?.deliverable||task?.acceptance_criteria}}</p>
+<el-dialog v-if="actionName" :key="actionName" :model-value="true" :title="submitting(actionName)?tr('提交成果'):labels[actionName]" :width="submitting(actionName)||actionName==='progress'?'min(560px,94vw)':'min(780px,96vw)'" class="compact-editor-dialog task-action-editor" align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" @close="closeAction" destroy-on-close><el-form label-position="top" :disabled="saving" @submit.prevent="execute(actionName,actionData)"><section v-if="['accept','reject','return_accepted','retain_delivery'].includes(actionName)" class="acceptance-evidence"><b>{{ tr('请先核对本次交付') }}</b><p v-if="actionName==='return_accepted'" class="muted small">{{ tr('退回后保留验收历史。任务将恢复执行，未分配的任务回到待开始。请说明修改要求。') }}</p><p v-if="task?.deliverable||task?.acceptance_criteria">{{ tr('完成要求') }}　{{task?.deliverable||task?.acceptance_criteria}}</p>
  <p v-if="task?.acceptance_criteria&&task?.deliverable&&task.acceptance_criteria!==task.deliverable">{{ tr('验收标准') }}　{{task.acceptance_criteria}}</p>
  <DeliveryEvidence v-if="latestDelivery" :delivery="latestDelivery" :previous="orderedDeliveries[1]" :files="files" @preview="onlinePreview=$event" @download="fileDownload"/>
  <el-alert v-else :title="tr('暂无交付版本。若为历史任务，请先核实实际完成内容，再提交验收意见。')" type="warning" :closable="false"/>
+ <el-checkbox v-if="actionName==='accept'&&latestDelivery?.attribution?.mode==='proxy'" v-model="actionData.attribution_confirmed">{{tr('已核对本版完成人、参与情况和出处')}}</el-checkbox>
+ <template v-if="actionName==='accept'&&task?.has_strict_dependencies">
+  <p>{{tr('请逐项核对本轮材料，缺件或版本不一致时请退回补齐。')}}</p>
+  <el-checkbox v-model="actionData.round_evidence_confirmed">{{tr('已确认材料齐全且对应本轮成果')}}</el-checkbox>
+ </template>
 </section>
+<p v-if="actionName==='publish'&&task?.has_strict_dependencies">{{tr('发布后按所选前置的验收轮次核验交付。')}}</p>
+<p v-if="actionName==='retain_delivery'">{{tr('请核对降权前的交付并填写保留原因')}}</p>
 <template v-if="task&&actionName==='resume'">
  <section class="acceptance-evidence">
   <b>{{task.number}} · {{task.title}}</b>
   <p>{{ tr('原计划') }}　{{task.start_date||tr('未设置')}} {{ tr('至') }} {{task.due_date||tr('未设置')}}</p>
-  <p>{{ tr('确认新排期后回到「') }}{{statusLabel(task.fields?._paused_from||'todo')}}{{ tr('」。暂停期间不计逾期。') }}</p>
+  <p v-if="!['todo','in_progress','pending_review'].includes(task.fields?._paused_from)">{{tr('原状态缺失，请确认恢复为待开始并填写新排期')}}</p>
+  <p v-else>{{ tr('确认新排期后回到「') }}{{statusLabel(task.fields._paused_from)}}{{ tr('」。暂停期间不计逾期。') }}</p>
  </section>
  <div class="form-grid">
   <el-form-item :label="tr('新的开始日期 *')"><el-date-picker :calendar-project="task?.project_id" v-model="actionData.start_date" type="date" value-format="YYYY-MM-DD" :disabled-date="beforeToday" :clearable="false"/></el-form-item>
@@ -554,15 +663,28 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
   <p v-if="!task.assignee_id">{{tr('提交时会同时认领并开始这张任务。')}}</p>
   <p v-if="task.acceptance_criteria||task.deliverable">{{tr('完成要求')}}　{{task.acceptance_criteria||task.deliverable}}</p>
  </section>
+ <el-checkbox v-if="task?.record_candidates?.length" :model-value="!!actionData.record_for" @change="setRecording">{{tr('代录他人成果')}}</el-checkbox>
+ <template v-if="actionData.record_for">
+  <el-form-item :label="tr('实际完成人')"><el-select v-model="actionData.record_for.worker_id" filterable>
+   <el-option v-for="id in task?.record_candidates" :key="id" :value="id" :label="nameOf(store.users,id)"/>
+  </el-select></el-form-item>
+  <el-form-item :label="tr('材料出处')"><el-input v-model="actionData.record_for.source" maxlength="500"/></el-form-item>
+  <el-form-item :label="tr('代录原因')"><el-input v-model="actionData.record_for.reason" maxlength="500"/></el-form-item>
+  <el-checkbox v-model="actionData.record_for.participated">{{tr('我也参与了实际工作')}}</el-checkbox>
+ </template>
  <p v-if="resumed" class="delivery-draft-hint" role="status">{{tr('已带入之前填写的文字，请核对内容和附件。')}}</p>
  <p v-if="next.reason" class="acceptance-copy">{{task?.blocked_reason?tr('受阻'):tr('上版退回')}}　{{next.reason}}</p>
  <el-form-item :label="tr('交付说明 *')">
   <el-input v-model="actionData.summary" type="textarea" :rows="3" maxlength="10000"
    :placeholder="task?.type==='ticket'?tr('请写明处理结论、实际回复和反馈记录'):tr('做完了什么？例如，已核对全部账单，金额与明细一致。')"/>
  </el-form-item>
+ <div v-if="deliveryLoadError" role="alert" class="delivery-draft-hint">
+  {{tr('交付记录读取失败，未自动选择已有文件。请重试、手动核对文件或上传本版产出。')}}
+  <el-button link type="primary" :loading="retryingHistory" @click="retryDeliveryHistory">{{tr('重试读取交付记录')}}</el-button>
+ </div>
  <el-form-item v-if="outputFiles.length" :label="task?.require_file?tr('选择本次产出文件 *'):tr('选择本次产出文件')">
   <el-select filterable v-model="actionData.file_ids" multiple :placeholder="tr('选择本次产出文件')">
-   <el-option v-for="f in outputFiles" :key="f.id" :label="f.filename" :value="f.id"/>
+   <el-option v-for="f in outputFiles" :key="f.id" :label="f.filename+' · '+fileVersionLabel(f.id)" :value="f.id"/>
   </el-select>
  </el-form-item>
  <div class="delivery-upload">
@@ -577,14 +699,27 @@ watch(()=>props.id,()=>{detailRequest++;relatedOpen.value=false;tab.value='overv
  <el-form-item :label="tr('提交或参考链接（每行一个）')"><el-input v-model="actionData.links_text" type="textarea" :rows="2" placeholder="https://…"/></el-form-item>
  <GitHubReferencePicker v-if="task" kind="pull" :project="task.project_id" :task="task.id" :disabled="saving" @apply="attachPull"/>
  </details>
-</template><el-form-item v-if="actionName==='reassign'" :label="tr('新执行人（可多选）*')"><el-select v-model="actionData.assignee_ids" multiple filterable><el-option v-for="u in store.users" :key="u.id" :label="store.assignmentLabel(u,task||{})" :value="u.id"/></el-select></el-form-item><template v-if="actionName==='reschedule'"><el-form-item :label="tr('新的截止时间')"><el-date-picker :calendar-project="task?.project_id" v-model="actionData.due_date" value-format="YYYY-MM-DD"/></el-form-item></template><el-form-item v-if="['return_accepted','reject','reassign','reschedule','cancel','accept','pause'].includes(actionName)" :label="actionName==='accept'?tr('验收意见'):actionName==='cancel'?tr('终止原因 *'):actionName==='pause'?tr('暂停原因 *'):['reject','return_accepted'].includes(actionName)?tr('退回原因 *'):tr('操作原因 *')"><el-input v-model="actionData.reason" type="textarea" :rows="3" :placeholder="['reject','return_accepted'].includes(actionName)?tr('请说明未满足的标准及需要修改的内容'):tr('记录本次操作的原因与依据')"/></el-form-item><template v-if="actionName==='record_test'"><el-form-item :label="tr('实际测试时间')"><el-date-picker :calendar-project="task?.project_id" v-model="actionData.actual_test_at" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ"/></el-form-item><el-form-item :label="tr('测试结果 / 说明 *')"><el-input v-model="actionData.note" type="textarea" :rows="3" :placeholder="tr('说明测试范围、结果和可复核证据')"/></el-form-item></template><el-form-item v-if="actionName==='release'" :label="tr('实际上线时间')"><el-date-picker :calendar-project="task?.project_id" v-model="actionData.actual_release_at" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ"/></el-form-item>
+</template>
+<template v-if="actionName==='reassign'&&task?.acceptor_blocked">
+ <el-form-item :label="tr('新验收人 *')">
+  <el-select v-model="actionData.acceptor_id" filterable :placeholder="tr('请选择新验收人')">
+   <el-option v-for="u in reviewers" :key="u.id" :value="u.id" :label="u.name"/>
+  </el-select>
+  <p v-if="!reviewers.length">{{tr('暂无可选验收人，请先核对项目成员和角色')}}</p>
+ </el-form-item>
+ <el-checkbox v-model="actionData.keepAssignment">{{tr('保留原分工，未分配的任务继续等待认领')}}</el-checkbox>
+</template>
+<el-form-item v-if="actionName==='reassign'&&(!task?.acceptor_blocked||!actionData.keepAssignment)" :label="tr('新执行人（可多选）*')">
+ <TaskExecutorSelect :model-value="actionData.assignee_ids" :primary-id="actionData.needsPrimary?'':actionData.assignee_ids?.[0]"
+  :users="assignmentUsers" :task="task||{}" @update:model-value="updateAssignees"/>
+</el-form-item><template v-if="actionName==='reschedule'"><el-form-item :label="tr('新的截止时间')"><el-date-picker :calendar-project="task?.project_id" v-model="actionData.due_date" value-format="YYYY-MM-DD"/></el-form-item></template><el-form-item v-if="['retain_delivery','return_accepted','reject','reassign','reschedule','cancel','accept','pause'].includes(actionName)" :label="actionName==='accept'?tr('验收意见'):actionName==='cancel'?tr('终止原因 *'):actionName==='pause'?tr('暂停原因 *'):['reject','return_accepted'].includes(actionName)?tr('退回原因 *'):tr('操作原因 *')"><el-input v-model="actionData.reason" type="textarea" :rows="3" :placeholder="['reject','return_accepted'].includes(actionName)?tr('请说明未满足的标准及需要修改的内容'):tr('记录本次操作的原因与依据')"/></el-form-item><template v-if="actionName==='record_test'"><el-form-item :label="tr('实际测试时间')"><el-date-picker :calendar-project="task?.project_id" v-model="actionData.actual_test_at" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ"/></el-form-item><el-form-item :label="tr('测试结果 / 说明 *')"><el-input v-model="actionData.note" type="textarea" :rows="3" :placeholder="tr('说明测试范围、结果和可复核证据')"/></el-form-item></template><el-form-item v-if="actionName==='release'" :label="tr('实际上线时间')"><el-date-picker :calendar-project="task?.project_id" v-model="actionData.actual_release_at" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ"/></el-form-item>
 <p v-if="hasDeliveryText&&!resumed" class="delivery-draft-hint">{{tr('关闭后只在当前页面保留文字，刷新或退出后清除。')}}</p>
 <div class="dialog-actions detail-form-actions">
  <el-button v-if="hasDeliveryText" link :disabled="saving" @click="discardText">{{tr('放弃填写')}}</el-button>
  <el-button :disabled="saving" @click="closeAction">{{hasDeliveryText?tr('稍后继续'):tr('取消')}}</el-button>
  <el-button v-if="canContinueProgress" :loading="saving" @click="execute('progress',actionData)">{{tr('仅保存进度')}}</el-button>
  <el-button v-if="canContinueProgress" type="primary" native-type="button" :loading="saving" @click="execute('progress',actionData,true)">{{tr('保存并填写交付')}}</el-button>
- <el-button v-else native-type="submit" :disabled="submitting(actionName)&&task?.require_file&&!actionData.file_ids?.length" :type="['cancel','return_accepted'].includes(actionName)?'danger':'primary'" :loading="saving">{{submitting(actionName)?submitLabel:labels[actionName]}}</el-button></div></el-form></el-dialog>
+ <el-button v-else native-type="submit" :disabled="(submitting(actionName)&&task?.require_file&&!actionData.file_ids?.length)||(actionName==='accept'&&latestDelivery?.attribution?.mode==='proxy'&&!actionData.attribution_confirmed)||(actionName==='accept'&&task?.has_strict_dependencies&&!actionData.round_evidence_confirmed)" :type="['cancel','return_accepted'].includes(actionName)?'danger':'primary'" :loading="saving">{{submitting(actionName)?submitLabel:labels[actionName]}}</el-button></div></el-form></el-dialog>
 <FilePreview :file="onlinePreview" @close="onlinePreview=null"/><el-dialog :model-value="!!preview" :title="preview?.filename" width="760px" @close="preview=null"><el-tag>{{preview?.parse_status||tr('解析结果')}}</el-tag><pre class="file-preview">{{preview?.text||tr('文件没有可提取文本，请下载原件或人工补充。')}}</pre><div v-for="(e,i) in preview?.evidence||[]" :key="i" class="evidence">{{typeof e==='string'?e:JSON.stringify(e)}}</div></el-dialog>
 </template>
 

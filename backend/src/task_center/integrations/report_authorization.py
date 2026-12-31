@@ -9,6 +9,7 @@ from task_center.core.security import Principal, principal_for_user
 from task_center.integrations.records import ReportSnapshot, snapshot_refs
 from task_center.models import File, Project, Task, TaskFile, User
 from task_center.services import TaskService
+from task_center.opc.visibility import require_team_report
 
 
 def history_rows(db: Session, team_id: str, user_id: str | None, cadence: str):
@@ -38,6 +39,7 @@ class ReportAccess:
         self.service = TaskService(db, actor)
         task_ids, file_ids = set(), set()
         for report in reports:
+            task_ids.update(item['id'] for item in report.get('recorded_tasks', []))
             for item in report.get('tasks', []):
                 task_ids.add(item['id'])
                 file_ids.update(a['id'] for a in item.get('attachments', []))
@@ -111,10 +113,11 @@ class ReportAccess:
         return access._fields(report)
 
     def _fields(self, report: dict) -> dict:
+        require_team_report(report)
         actor, svc = self.actor, self.service
         cache = svc._view_cache
         result = {'role': actor.role, 'tasks': {}, 'files': {}, 'worklogs': {}}
-        for item in report.get('tasks', []):
+        for item in [*report.get('tasks', []), *report.get('recorded_tasks', [])]:
             task = self.tasks.get(item['id'])
             if not task or not svc.can_access(task):
                 raise AppError('EXPORT_SCOPE_CHANGED', '工单授权已变化，请重新生成导出', 403, {'scope_kind': 'task'})
@@ -176,9 +179,10 @@ class ReportAccess:
         return data
 
     def check_personal(self, snapshot, projects) -> None:
+        require_team_report(snapshot.data)
         if not set(snapshot.data.get('_project_ids') or ()).issubset(projects):
             raise AppError('SNAPSHOT_SCOPE_CHANGED', '个人报告的项目授权已变化', 403)
-        for item in snapshot.data.get('tasks', []):
+        for item in [*snapshot.data.get('tasks', []), *snapshot.data.get('recorded_tasks', [])]:
             task = self.tasks.get(item['id'])
             if (not task or task.project_id not in projects or task.owner_team_id != snapshot.team_id
                     or not self.service.can_access(task)):

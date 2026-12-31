@@ -10,6 +10,17 @@ const renderer=createRenderer<Node,Node>({createElement:()=>({children:[]}),crea
 function mount(report:any,personal=false){const pinia=createPinia(),store=useWorkspace(pinia);store.user={id:'u',name:'甲',role:'manager'};store.projects=[{id:'p',name:'项目甲'},{id:'q',name:'项目乙'}];store.users=[{id:'u',name:'张三'}];const app=renderer.createApp({...WeeklyReportContent,render:()=>h('div')},{report,personal});app.provide(ssrContextKey,{modules:new Set()});app.use(pinia);app.mount({children:[]});return{state:(app as any)._instance.setupState,app}}
 const source=()=>({subject_user_id:'u',week_start:'2026-12-07',totals:{planning_basis:'person_planned_date_union_v1'},weekly_totals:{total:3,completed:1,actual_minutes:480,completion_efficiency:50,completed_actual_minutes:480,blocked:1},task_details:[{id:'a',project_id:'p',status:'accepted',progress:100,title:'本周交付',completed_this_week:true,period_planned_minutes:120,estimated_minutes:9999},{id:'b',project_id:'p',status:'in_progress',progress:50,title:'接口联调',blocked_reason:'等待确认'},{id:'c',project_id:'q',status:'todo',progress:0,title:'下周接续'},{id:'paused',project_id:'q',status:'paused',progress:100},{id:'cancelled',project_id:'q',status:'cancelled',progress:100}],member_analysis:[{user_id:'u',name:'张三'}],planned_entries:[{task_id:'a',user_id:'u',work_date:'2026-12-07',minutes:120},{task_id:'a',user_id:'v',work_date:'2026-12-07',minutes:240}]})
 describe('周报直接阅读与个人团队分流',()=>{
+ it('F07 主办、参与和仅代录分别下钻，不混入补录、未完成或其他成员',()=>{
+  const {state,app}=mount(source(),true),open=vi.fn()
+  state.details={open}
+  const row={user_id:'u',task_details:[
+   {id:'a',assignee_id:'u',completed_this_week:true},{id:'b',assignee_id:'v',completed_this_week:true},
+   {id:'c',assignee_id:'u',completed_this_week:true,recorded_by_self:true},{id:'d',assignee_id:'u'}
+  ],recorded_tasks:[{id:'e'}]}
+  for(const role of state.contributions)state.drillRole(row,role.key,role.label)
+  expect(open.mock.calls.map((args:any[])=>args[1].map((r:any)=>r.id))).toEqual([['a'],['b'],['e']])
+  app.unmount()
+ })
  it('报告正文、任务说明和来源不再以折叠控件隐藏',()=>{
   for(const file of ['WeeklyReportContent.vue','ReportsPanel.vue','PersonalReports.vue']){
    const text=readFileSync(new URL('../src/components/'+file,import.meta.url),'utf8')

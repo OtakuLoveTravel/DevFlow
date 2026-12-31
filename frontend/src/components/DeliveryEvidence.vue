@@ -21,6 +21,12 @@ const changes=computed(()=>{
 <template>
  <article class="delivery-evidence">
   <header><strong>{{ tr('交付版本 v') }}{{delivery.version}}</strong><span>{{nameOf(store.users,delivery.created_by)}} · {{fmtDate(delivery.created_at)}}</span></header>
+  <div v-if="delivery.attribution?.mode==='proxy'">
+   <b>{{tr('实际完成人')}} · {{nameOf(store.users,delivery.attribution.worker_id)}}</b>
+   <p>{{nameOf(store.users,delivery.created_by)}} · {{delivery.attribution.participated?tr('代录并参与'):tr('仅代录')}}</p>
+   <p>{{tr('材料出处')}} · {{delivery.attribution.source}}</p>
+   <p>{{tr('代录原因')}} · {{delivery.attribution.reason}}</p>
+  </div>
   <p v-if="previous" class="comparison">{{ tr('对比 v') }}{{previous.version}} · {{changes?tr('已更新')+changes:tr('说明、证据、文件和链接均未变化')}}</p>
   <details v-if="previous && changes" class="comparison">
    <summary>{{ tr('对照上一版') }}</summary>

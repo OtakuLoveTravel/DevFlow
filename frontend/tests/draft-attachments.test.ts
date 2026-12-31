@@ -2,6 +2,7 @@ import {beforeEach,afterEach,describe,it,expect,vi} from 'vitest'
 import {createHash} from 'node:crypto'
 import {createRenderer,h,ssrContextKey,nextTick} from 'vue'
 import {createPinia} from 'pinia'
+import {ElMessage} from 'element-plus'
 import {useWorkspace} from '../src/stores/workspace'
 import TasksPanel from '../src/components/TasksPanel.vue'
 import {uploadDraftAttachments,type PendingAttachment} from '../src/composables/useDraftAttachments'
@@ -18,7 +19,12 @@ async function server(path:any,options?:RequestInit):Promise<Response>{
  const url=String(path),method=options?.method||'GET'
  if(url==='/api/v1/tasks'&&method==='POST'){draft={id:'draft-one',status:'draft',version:1,...JSON.parse(String(options?.body))};return response(draft)}
  if(url==='/api/v1/tasks/draft-one'&&method==='GET')return response(draft)
- if(url==='/api/v1/tasks/draft-one'&&method==='PATCH'){draft={...draft,...JSON.parse(String(options?.body)),version:draft.version+1};return response(draft)}
+ if((url==='/api/v1/tasks/draft-one'&&method==='PATCH')||(url==='/api/v1/tasks/draft-one/set_execution_mode'&&method==='POST')){
+  const {expected_version,...changes}=JSON.parse(String(options?.body))
+  if(expected_version!==draft.version)return response({code:'VERSION_CONFLICT',message:'版本已变更'},409)
+  draft={...draft,...changes,version:draft.version+1}
+  return response(draft)
+ }
  if(url.startsWith('/api/v1/tasks'))return response(draft?[draft]:[])
  if(url.startsWith('/api/v1/files?'))return response(stored)
  if(url==='/api/v1/files'&&method==='POST'){
@@ -35,6 +41,77 @@ const writes=(path:string)=>vi.mocked(fetch).mock.calls.filter(([p,o])=>String(p
 beforeEach(()=>{stored=[];draft=null;failName='';loseResponse=false;vi.stubGlobal('document',{hidden:false});vi.stubGlobal('fetch',vi.fn(server))})
 afterEach(()=>vi.unstubAllGlobals())
 describe('新任务附件上传与重试',()=>{
+ it('同字段并发编辑停止重试，保留弹窗和附件，不能静默使用新版本覆盖',async()=>{
+  const {state,app}=mount();await flush();state.dialog=true
+  const queue=[item('ok.txt'),item('retry.txt')]
+  failName='retry.txt'
+  await state.save(payload,queue)
+  draft={...draft,title:'同事的标题',version:2}
+  // 先补传一次仍失败，后台读取不能把未展示的标题变成本地基线。
+  await state.save(payload,queue)
+  failName=''
+  await state.save({...payload,title:'我的标题'},queue)
+  expect(draft).toMatchObject({title:'同事的标题',version:2})
+  expect(state.dialog).toBe(true)
+  expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('同一项'))
+  expect(queue.map(row=>row.status)).toEqual(['uploaded','failed'])
+  expect(vi.mocked(fetch).mock.calls.filter(([,o])=>o?.method==='PATCH')).toHaveLength(0)
+  await state.save({...payload,title:'同事的标题'},queue)
+  expect(draft.version).toBe(2)
+  expect(stored).toHaveLength(2)
+  expect(writes('/api/v1/tasks')).toHaveLength(1)
+  app.unmount()
+ })
+ it('只补传或修改不同字段时保留同事修改，不重复建单',async()=>{
+  for(const fileOnly of [true,false]){
+   const {state,app}=mount();await flush();state.dialog=true
+   failName='retry-'+fileOnly+'.txt'
+   const queue=[item(failName)]
+   await state.save(payload,queue)
+   draft={...draft,title:'同事的标题',version:2}
+   failName=''
+   await state.save(fileOnly?payload:{...payload,description:'补充说明'},queue)
+   expect(draft).toMatchObject({title:'同事的标题',description:fileOnly?'说明':'补充说明',version:fileOnly?2:3})
+   expect(state.dialog).toBe(false)
+   app.unmount()
+  }
+  expect(writes('/api/v1/tasks')).toHaveLength(2)
+ })
+ it('读回后又有人保存时版本冲突，下一次也不能覆盖对方或续写已发布单',async()=>{
+  const {state,app}=mount();await flush();state.dialog=true
+  const queue=[item('b.txt')];failName='b.txt'
+  await state.save(payload,queue);failName=''
+  vi.mocked(fetch).mockImplementationOnce(async()=>{
+   const previous=response(draft)
+   draft={...draft,title:'刚刚更新',version:2}
+   return previous
+  })
+  const edited={...payload,title:'本地标题'}
+  await state.save(edited,queue)
+  await state.save(edited,queue)
+  draft={...draft,status:'todo',version:3}
+  await state.save(edited,queue)
+  expect(draft.title).toBe('刚刚更新')
+  expect(vi.mocked(fetch).mock.calls.filter(([,o])=>o?.method==='PATCH')).toHaveLength(1)
+  expect(state.dialog).toBe(true)
+  expect(stored).toHaveLength(0)
+  app.unmount()
+ })
+ it('执行方式已改而正文失败，下一次只重试正文',async()=>{
+  const {state,app}=mount();await flush();state.dialog=true
+  const queue=[item('b.txt')];failName='b.txt'
+  await state.save(payload,queue);failName=''
+  const edited={...payload,execution_mode:'remote',title:'修订标题'}
+  vi.mocked(fetch).mockImplementationOnce(server).mockImplementationOnce(server)
+   .mockResolvedValueOnce(response({message:'保存失败'},503))
+  await state.save(edited,queue)
+  expect(draft).toMatchObject({execution_mode:'remote',title:payload.title,version:2})
+  await state.save(edited,queue)
+  expect(writes('/api/v1/tasks/draft-one/set_execution_mode')).toHaveLength(1)
+  expect(draft).toMatchObject({title:'修订标题',version:3})
+  expect(state.dialog).toBe(false)
+  app.unmount()
+ })
  it('同批同名等长且修改时间相同的文件按实际内容去重，响应丢失与再次保存都不重传',async()=>{
   const queue:PendingAttachment[]=['x,1','x,2','x,1'].map((content,index)=>({
    uid:String(index),file:new File([content],'data.csv',{lastModified:1700000000000}),status:'pending'

@@ -8,7 +8,8 @@ import ProjectScopeFields from './components/ProjectScopeFields.vue'
 import {useNarrowScreen} from './composables/useNarrowScreen'
 import LanguageSwitch from './components/LanguageSwitch.vue'
 import MobileInstall from './components/MobileInstall.vue'
-import {computed,defineAsyncComponent,onMounted,provide,ref,watch} from 'vue'
+import {computed,defineAsyncComponent,onBeforeUnmount,onMounted,provide,ref,watch} from 'vue'
+import {listenForChange,modeFor,retirePage} from './workspaceBoundary'
 import {useRoute,useRouter} from 'vue-router'
 import {ElMessage} from 'element-plus'
 import {Grid,List,User,Calendar,DataAnalysis,ChatDotRound,Setting,SwitchButton,Plus,Connection,Loading,Menu,Close,OfficeBuilding,Share,Operation,Monitor,Document} from '@element-plus/icons-vue'
@@ -24,6 +25,7 @@ const Feature06=defineAsyncComponent(()=>import('./components/Feature06.vue'))
 const VirtualOffice=defineAsyncComponent(()=>import('./components/VirtualOffice.vue'))
 const Dashboard=defineAsyncComponent(()=>import('./components/Dashboard.vue'))
 const FirstProject=defineAsyncComponent(()=>import('./components/FirstProject.vue'))
+const OpcWorkspace=defineAsyncComponent(()=>import('./components/OpcWorkspace.vue'))
 const TasksPanel=defineAsyncComponent(()=>import('./components/TasksPanel.vue'))
 const SettingsPanel=defineAsyncComponent(()=>import('./components/SettingsPanel.vue'))
 const PlatformReview=defineAsyncComponent(()=>import('./components/PlatformReview.vue'))
@@ -81,9 +83,10 @@ const groups=computed(()=>[
   {path:'/branches',label:t('Git 分支'),icon:Share,restricted:true},
   {path:'/settings',label:t('系统设置'),icon:Setting}]}])
 const viewer=computed(()=>store.user?.role==='viewer')
+const showOpc=computed(()=>!viewer.value&&store.user?.opc_available===true)
 const firstProject=computed(()=>store.ready&&store.user?.role==='admin'&&!store.user.agent_id&&!store.user.delegated_by&&!store.projects.length)
 // 普通成员从登录首页或「我的任务」进入今日计划。保留具体页面的深链接和管理入口。
-const startWithPlan=computed(()=>!desktop&&!viewer.value&&!!store.user&&!isManager(store.user))
+const startWithPlan=computed(()=>store.mode==='team'&&!desktop&&!viewer.value&&!!store.user&&!isManager(store.user))
 watch(()=>store.ready&&!store.user?.must_change_password&&store.user?.id,id=>{
  if(!id||!startWithPlan.value||route.fullPath!=='/')return
  void router.replace('/feature-02')
@@ -148,9 +151,61 @@ watch(()=>store.user?.id,()=>{
 },{flush:'sync'})
 async function changePassword(){if(!passwordForm.value.next||passwordForm.value.next!==passwordForm.value.confirm){ElMessage.warning(t('请输入一致的新密码'));return}changingPassword.value=true;try{await store.changePassword(passwordForm.value.current,passwordForm.value.next);passwordForm.value={current:'',next:'',confirm:''};ElMessage.success(t('密码已修改'))}catch(e){ElMessage.error((e as Error).message)}finally{changingPassword.value=false}}
 watch(()=>store.projectId,()=>{if(store.projectId&&store.customerId&&!store.projectCustomers.some(r=>r.project_id===store.projectId&&r.customer_id===store.customerId))store.customerId=''})
-onMounted(()=>{
- void store.restore()
- void api('/demo/availability').then(data=>{demoEnabled.value=data?.enabled===true}).catch(()=>{})
+let stopListening:(()=>void)|undefined
+let verification=0
+const checkingSpace=ref(false)
+async function verifyPage(reason:'focus'|'account'|'access'|'personal'){
+ if(!store.ready||!store.user||store.user.must_change_password||signingOut.value)return
+ if(store.mode==='opc'){
+  const current=++verification
+  checkingSpace.value=true
+  try{await store.refresh()}finally{if(current===verification)checkingSpace.value=false}
+  return
+ }
+ if(reason==='personal'||(reason==='focus'&&store.user.opc_available===undefined))return
+ const user=store.user
+ try{
+  const me=await api('/auth/me')
+  if(store.user!==user)return
+  if(me.id!==user.id||me.role!==user.role){window.location.reload();return}
+  user.opc_available=me.opc_available
+  user.opc_admin=me.opc_admin
+ }catch(e){
+  if((e as {status?:number}).status===401)window.location.reload()
+  else if(store.user===user)user.opc_available=false
+ }
+}
+function focusPage(){if(!document.hidden)void verifyPage('focus')}
+function leavePage(event:PageTransitionEvent){
+ retirePage()
+ if(event.persisted)document.documentElement.style.visibility='hidden'
+}
+function resumePage(event:PageTransitionEvent){
+ if(event.persisted)window.location.reload()
+}
+watch(()=>store.opcError,code=>{
+ if(code==='unavailable'&&store.mode==='opc'&&typeof window!=='undefined')window.location.replace('/')
+})
+onMounted(async()=>{
+ const mode=modeFor(window.location.pathname)
+ // 重置当前页面的状态。团队页主动保存的便笺密文只由原页面和退出流程管理。
+ const restoring=store.restore(mode)
+ stopListening=listenForChange(verifyPage)
+ window.addEventListener('focus',focusPage)
+ window.addEventListener('pagehide',leavePage)
+ window.addEventListener('pageshow',resumePage)
+ // 恢复账号和回到匿名登录页都会更新请求边界。待本页身份稳定后才读取演示开关。
+ await restoring
+ if(mode==='team'&&store.mode===mode&&store.ready){
+  try{demoEnabled.value=(await api('/demo/availability'))?.enabled===true}
+  catch{demoEnabled.value=false}
+ }
+})
+onBeforeUnmount(()=>{
+ stopListening?.()
+ window.removeEventListener('focus',focusPage)
+ window.removeEventListener('pagehide',leavePage)
+ window.removeEventListener('pageshow',resumePage)
 })
 </script>
 <template>
@@ -173,6 +228,7 @@ onMounted(()=>{
   </section>
  </div>
  <div v-else-if="store.user.must_change_password" class="boot-state"><LanguageSwitch/><h2>{{t('首次登录，请修改临时密码')}}</h2><p>{{t('修改后即可进入工作空间。')}}</p><el-form style="width:min(380px,90vw)" label-position="top" @submit.prevent="changePassword"><el-form-item :label="t('当前临时密码')"><el-input v-model="passwordForm.current" type="password" show-password autocomplete="current-password"/></el-form-item><el-form-item :label="t('新密码（至少8位）')"><el-input v-model="passwordForm.next" type="password" show-password autocomplete="new-password"/></el-form-item><el-form-item :label="t('确认新密码')"><el-input v-model="passwordForm.confirm" type="password" show-password autocomplete="new-password"/></el-form-item><el-button native-type="submit" type="primary" :loading="changingPassword">{{t('修改密码并进入')}}</el-button><el-button @click="logout">{{t('退出登录')}}</el-button></el-form></div>
+ <OpcWorkspace v-else-if="store.mode==='opc'" :key="store.user.id" :checking="checkingSpace" @logout="logout"/>
  <div v-else class="app-shell" :class="{'nav-expanded':menu,'desktop-shell':desktop}" @keydown.esc="menu=false">
   <button v-if="menu" class="nav-shade" :aria-label="t('收起导航')" @click="menu=false"/>
   <aside v-if="!desktop" id="workspace-nav" class="sidebar">
@@ -207,6 +263,9 @@ onMounted(()=>{
      </div>
     </div>
     <div class="topbar-right">
+     <a v-if="showOpc" class="opc-entry" href="/opc" :aria-label="demoText('一人公司','Solo workspace')" :title="demoText('一人公司','Solo workspace')">
+      <el-icon><OfficeBuilding/></el-icon><span>{{demoText('一人公司','Solo workspace')}}</span>
+     </a>
      <template v-if="desktop">
       <span>{{store.user.name}}</span>
       <el-button text :icon="SwitchButton" :title="t('退出登录')" :aria-label="t('退出登录')" @click="logout"/>
@@ -277,6 +336,9 @@ onMounted(()=>{
  </div>
 </template>
 <style>
+.topbar .opc-entry{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;min-height:32px;color:#11674f;font-size:13px;font-weight:600;text-decoration:none;padding:0 6px;border-radius:5px}
+.topbar .opc-entry:hover{background:#e8f3ee}
+@media(max-width:1060px){.topbar .opc-entry span{display:none}.topbar .opc-entry{justify-content:center;min-width:32px;font-size:18px}}
 .workspace-links{display:flex;flex:none;flex-wrap:wrap;gap:0 20px;border-bottom:1px solid #dce8e2}
 .viewer-notice{max-width:42em;padding:12px 0;line-height:1.6;overflow-wrap:anywhere}
 .viewer-notice p{margin:0 0 8px}

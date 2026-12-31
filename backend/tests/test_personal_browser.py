@@ -168,6 +168,75 @@ def test_convert_already_finished_todo_in_place(ui, api_ctx):
     expect(dialog(ui)).to_contain_text('加入我的待办')
 
 
+def test_retry_draft_does_not_replace_another_edit(ui, api_ctx):
+    from playwright.sync_api import expect
+    from task_center.models import Customer, ProjectCustomer
+    client, login, factory, _ = api_ctx
+    with factory() as db:
+        db.add(Customer(id='customer', name='演示客户'))
+        db.flush()
+        db.add(ProjectCustomer(project_id='project', customer_id='customer'))
+        db.commit()
+    login('admin')
+    ui.goto(ORIGIN+'/mine')
+    click(ui, '新建任务')
+    dialog(ui).get_by_text('团队草稿', exact=True).click()
+    form = dialog(ui).locator('.task-form')
+    title = form.locator('.task-title-input input')
+    title.fill('导出原稿')
+    ui.route(ORIGIN+'/api/v1/files', lambda route: route.fulfill(status=503, json={'message':'测试上传失败'}), times=1)
+    form.locator('input[type=file]').set_input_files(dict(name='retry.txt', mimeType='text/plain', buffer=b'retry'))
+    click(form, '保存草稿')
+    expect(form.locator('.attachment-list')).to_contain_text('上传失败')
+    row, = client.get(TASKS).json()
+    path = TASKS+'/'+row['id']
+    changed = client.patch(path, json=dict(title='同事更新', expected_version=row['version']))
+    assert changed.is_success
+    title.fill('我的改动')
+    click(form, '保存草稿')
+    expect(ui.locator('.el-message--error')).to_contain_text('同一项已被修改')
+    expect(title).to_have_value('我的改动')
+    assert client.get(path).json()['title'] == '同事更新'
+    title.fill('同事更新')
+    click(form, '保存草稿')
+    expect(form).not_to_be_visible()
+    final, = client.get(TASKS).json()
+    assert final['version'] == changed.json()['version']
+    assert len(client.get('/api/v1/files', params={'task_id':row['id']}).json()) == 1
+
+
+def test_resubmit_after_history_failure_uses_only_new_file(ui, api_ctx):
+    from playwright.sync_api import expect
+    client, login, _, _ = api_ctx
+    login('admin')
+    task = published(client, '核对第二版样表', require_file=True)
+    login('alice')
+    path = TASKS+'/'+task['id']
+    task = action(client, task, 'start')
+    old = client.post('/api/v1/files', files={'file':('sample.txt', b'old', 'text/plain')},
+                      data={'task_id':task['id'], 'kind':'output'}).json()['id']
+    task = action(client, task, 'submit', file_ids=[old], summary='旧样表')
+    login('bob')
+    action(client, task, 'reject', reason='补批量样表')
+    login('alice')
+    ui.route(ORIGIN+path+'/deliveries', lambda route: route.fulfill(status=503, json={'message':'临时失败'}), times=1)
+    ui.goto(ORIGIN+'/tasks/'+task['id']+'?action=submit_own')
+    form = dialog(ui)
+    expect(form).to_contain_text('未自动选择已有文件')
+    expect(form.locator('button[type=submit]')).to_be_disabled()
+    form.locator('textarea').first.fill('补交批量样表')
+    form.locator('.delivery-upload input').set_input_files(dict(name='sample.txt', mimeType='text/plain', buffer=b'new'))
+    expect(form).to_contain_text('本次上传')
+    click(form, '重试读取交付记录')
+    expect(form).not_to_contain_text('未自动选择已有文件')
+    expect(form.locator('textarea').first).to_have_value('补交批量样表')
+    confirm(ui)
+    latest, prior = client.get(path+'/deliveries').json()
+    assert prior['file_ids'] == [old]
+    new, = latest['file_ids']
+    assert new != old and client.get('/api/v1/files/'+new+'/download').content == b'new'
+
+
 def test_delivery_text_survives_a_closed_dialog(ui, api_ctx):
     from playwright.sync_api import expect
     client, login, _, _ = api_ctx
@@ -636,6 +705,51 @@ def test_long_titles_and_reasons_stay_in_their_rows(ui, api_ctx):
     ui.keyboard.press('Escape')
     expect(subject).to_be_focused()
     expect(ui.locator('.plan-tabs [aria-pressed=true]')).to_contain_text('我在等')
+
+
+def test_related_tasks_failure_removes_old_results_until_retry(ui, api_ctx):
+    from playwright.sync_api import expect
+    client, login, _, _ = api_ctx
+    login('admin')
+    task = published(client, '切换范围前的任务')
+    ui.set_viewport_size({'width':1280, 'height':800})
+    ui.goto(ORIGIN + '/tasks')
+    title = ui.locator('.desktop-tasks').get_by_role('button',name=task['title'],exact=True)
+    expect(title).to_be_visible()
+    ui.locator('.desktop-tasks .el-table__body .el-checkbox').first.click()
+    expect(ui.locator('.task-batch')).to_be_visible()
+    ui.route('**/api/v1/tasks?*task_scope=related*',
+             lambda route:route.fulfill(status=503, json={'message':'暂时不可用'}), times=1)
+    ui.get_by_text('我的相关任务',exact=True).first.click()
+    expect(ui.locator('.task-list-empty')).to_contain_text('任务加载失败')
+    expect(title).to_have_count(0)
+    expect(ui.locator('.task-batch')).to_have_count(0)
+    expect(ui.locator('.task-tools').get_by_role('button',name='导出')).to_have_count(0)
+    click(ui, '重新加载')
+    expect(title).to_be_visible()
+    expect(ui.locator('.task-batch')).to_have_count(0)
+    assert client.get(TASKS + '/' + task['id']).json()['version'] == task['version']
+
+
+def test_edit_restricted_published_title_without_authorizing_ai(ui, api_ctx):
+    from playwright.sync_api import expect
+    client, login, _, _ = api_ctx
+    login('admin')
+    task = published(client, '原有设置任务', fields={'agent_execution_allowed':False})
+    ui.set_viewport_size({'width':1280, 'height':800})
+    ui.goto(ORIGIN + '/tasks/' + task['id'])
+    expect(ui.locator('.detail-heading')).to_have_text(task['title'])
+    click(ui.locator('.detail-wrap'), '更多操作')
+    ui.get_by_role('menuitem', name='编辑', exact=True).click()
+    editor = dialog(ui)
+    expect(editor).to_contain_text('编辑任务内容不会解除限制')
+    expect(editor.get_by_text('解除智能执行限制')).to_have_count(0)
+    editor.locator('.task-content-form input').first.fill('人工处理任务')
+    confirm(ui)
+    expect(ui.locator('.detail-heading')).to_have_text('人工处理任务')
+    saved = client.get(TASKS + '/' + task['id']).json()
+    assert saved['fields'] == task['fields'] and not saved['ai_execution_confirmed']
+    assert saved['version'] == task['version'] + 1
 
 
 def test_open_desktop_detail_by_keyboard_and_return_to_title(ui, api_ctx):

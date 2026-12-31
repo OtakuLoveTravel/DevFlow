@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from task_center import feature03, feature05, feature06, main
 from task_center.core.security import get_principal
 from task_center.deployments import TEXT_FIELDS
-from task_center.entrypoints.mcp.platform_catalog import ACTIONS, BY_NAME
+from task_center.entrypoints.mcp.platform_catalog import ACTIONS, BY_NAME, WEB_ONLY_ROUTES
 from task_center.entrypoints.mcp.platform_fields import describe, validate
 from task_center.entrypoints.mcp.platform_io import SECRET_FIELDS
 from task_center.services import TaskService
@@ -24,11 +24,23 @@ def test_catalog_follows_every_authenticated_business_route():
     routes = {(verb, route.path) for route in iter_route_contexts(main.app.routes)
               if isinstance(route.original_route, APIRoute) and authenticated(route.dependant)
               for verb in route.methods}
-    # 仅由已登录本人从插件确认页使用，工具本身无权确认自己的请求。
-    routes -= {(method, '/api/v1/platform-reviews/{ident}') for method in ('GET','POST')}
+    offered = {(a.method, a.path) for a in ACTIONS}
+    assert offered.isdisjoint(WEB_ONLY_ROUTES)
+    assert all(reason.strip() for reason in WEB_ONLY_ROUTES.values())
     assert len(ACTIONS) == len(BY_NAME)
-    assert routes == {(a.method,a.path) for a in ACTIONS}
+    assert routes == offered | WEB_ONLY_ROUTES.keys()
     assert len(ACTIONS) == len({(a.method,a.path,a.selector) for a in ACTIONS})
+
+
+def test_dependency_replacement_requires_human_judgement():
+    assert ('POST', '/api/v1/tasks/{ident}/replace-dependency') in WEB_ONLY_ROUTES
+    assert not any(a.route == '/tasks/{ident}/{action}' and
+                   a.selector in {'replace-dependency', 'replace_dependency'} for a in ACTIONS)
+
+
+def test_handover_confirmation_is_web_only():
+    assert ('POST','/api/v1/tasks/{ident}/retain_delivery') in WEB_ONLY_ROUTES
+    assert not any(a.selector=='retain_delivery' for a in ACTIONS)
 
 
 def test_dynamic_buttons_are_individually_registered():

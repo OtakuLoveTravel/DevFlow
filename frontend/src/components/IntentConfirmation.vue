@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,ref} from 'vue'
+import {computed,ref,watch} from 'vue'
 import {ElMessage} from 'element-plus'
 import {api,download,query} from '../api/client'
 import {fmtDate,nameOf,type Row} from '../domain'
@@ -35,7 +35,11 @@ const valid=computed(()=>path.value&&(!props.relayReview||automatic.value&&item.
   (!review.value||noDelivery.value||!!item.value.delivery_id&&item.value.delivery_id===item.value.delivery?.id))
 const needsReason=computed(()=>['reject','return_accepted'].includes(action.value))
 const input=ref(''),busy=ref(false),failure=ref(''),done=ref(false),preview=ref<Row|null>(null)
+const needsRoundCheck=computed(()=>action.value==='accept'&&item.value?.task?.has_strict_dependencies)
+const roundConfirmed=ref(false)
+watch(item,()=>{roundConfirmed.value=false})
 const canSubmit=computed(()=>valid.value&&!busy.value&&!done.value&&!failure.value&&
+  (!needsRoundCheck.value||roundConfirmed.value)&&
   (!(needsReason.value||needsInstructions.value)||!!input.value.trim()))
 async function confirm(){
   if(!canSubmit.value)return
@@ -44,7 +48,7 @@ async function confirm(){
   const body=automatic.value?{max_handoffs:handoffs.value,duration_minutes:minutes.value,
     ...(needsInstructions.value?{ai_instructions:text}:{})}:action.value==='authorize'?{ai_instructions:text}:needsReason.value||action.value==='accept'&&text?{reason:text}:{}
   try{
-    await api(path.value+'/confirm','POST',body)
+    await api(path.value+'/confirm','POST',needsRoundCheck.value?{...body,round_evidence_confirmed:true}:body)
     done.value=true
   }catch(e){
     failure.value=(e as Error).message||t('操作结果未知，请到任务详情核对。')
@@ -99,6 +103,10 @@ async function saveFile(file:Row){
       <p v-if="action==='return_accepted'" role="alert">{{t('退回后保留验收历史。任务将恢复执行，未分配的任务回到待开始。请说明修改要求。')}}</p>
       <p v-if="action==='revoke'" role="alert">{{t('撤销后，本人在此任务上的 AI 执行授权失效。')}}</p>
       <p v-if="action==='publish'">{{ t('发布会通知相应成员，不会自动确认 AI 执行。') }}</p>
+      <template v-if="needsRoundCheck">
+        <p>{{t('请逐项核对本轮材料，缺件或版本不一致时请退回补齐。')}}</p>
+        <label><input type="checkbox" v-model="roundConfirmed" :disabled="busy"/> {{t('已确认材料齐全且对应本轮成果')}}</label>
+      </template>
       <label v-if="needsInstructions||needsReason||action==='accept'">
         {{needsInstructions?t('执行说明 *'):needsReason?t('退回原因 *'):t('验收意见')}}
         <textarea v-model="input" rows="5" :disabled="busy" :maxlength="needsInstructions?20000:2000"

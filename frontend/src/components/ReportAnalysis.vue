@@ -44,6 +44,11 @@ function drill(metric:string,label:string,row?:Row,kind?:string){
  if(kind==='member')tasks=tasks.filter(task=>task.assignee_id===(row?.user_id||row?.id))
  if(kind==='project')tasks=tasks.filter(task=>task.project_id===(row?.project_id||row?.id))
  const options={start:range.value[0],end:range.value[1]?endExclusive(range.value[1]):undefined}
+ if(metric==='overdue'&&summary.value.closure?.task_ids?.overdue_open){
+  const ids=new Set(summary.value.closure.task_ids.overdue_open)
+  details.value?.open(label,tasks.filter(task=>ids.has(task.id)),'')
+  return
+ }
  if(metric==='on_time'){
   const ids=new Set(summary.value.closure?.task_ids?.period_due||[])
   details.value?.open(label,tasks.filter(task=>ids.has(task.id)),t('区间内截止日已过的有效任务共 {known} 项，按期完成 {onTime} 项。按北京时间计算，包含未完成任务。',{known:totals.value.on_time_denominator,onTime:totals.value.on_time_numerator}))
@@ -104,6 +109,9 @@ onBeforeUnmount(()=>analysisRequest++)
      <div><span>{{t('区间完成数')}}</span><button class="metric-number" @click="drill('accepted_period',t('区间完成数'))">{{totals.accepted_in_period??totals.accepted_count??totals.accepted??0}}<small>{{t('项')}}</small></button></div>
      <div><span>{{t('区间到期任务按期率')}}</span><button class="metric-number" @click="drill('on_time',t('区间到期任务按期率'))">{{totals.on_time_rate!==undefined&&totals.on_time_rate!==null?`${Number(totals.on_time_rate).toFixed(1)}%`:t('暂无样本')}}<small v-if="totals.on_time_denominator"> {{totals.on_time_numerator}}/{{totals.on_time_denominator}}</small></button></div>
     </div>
+    <p v-if="totals.invalid_due_date_count||totals.missing_due_date_count" role="status">
+     {{t('截止日期异常 {invalid} 项，未设置 {missing} 项，均未计入到期任务。',{invalid:totals.invalid_due_date_count||0,missing:totals.missing_due_date_count||0})}}
+    </p>
     <section class="report-disclosure">
      <h3>{{t('成员任务')}}</h3>
      <div v-if="members.length>1||memberKeyword" class="list-search-toolbar"><el-input v-model="memberKeyword" clearable :placeholder="t('筛选明细：搜索成员名称')" :aria-label="t('筛选明细：搜索成员名称')"/></div>

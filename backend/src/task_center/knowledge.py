@@ -7,7 +7,8 @@ from sqlalchemy import inspect, select, or_
 from sqlalchemy.orm import aliased
 from task_center.integrations.task_history import stamp
 from task_center.content06 import Input, Write, Revision, append, heads, latest, require, visible, manager
-from task_center.models import Task, ProjectCustomer, Delivery, TaskReview, ARCHIVED_DELIVERY
+from task_center.delivery_origin import archived_sql
+from task_center.models import Task, ProjectCustomer, Delivery, TaskReview
 
 Content = Annotated[str, Field(min_length=1,max_length=2000)]
 
@@ -90,7 +91,7 @@ def search_similar_tasks(db,actor,a,credential=None):
 def accepted_delivery(db, task_id):
     return db.scalar(select(Delivery).join(TaskReview,TaskReview.delivery_id==Delivery.id).where(
         Delivery.task_id==task_id, TaskReview.task_id==task_id, TaskReview.result=='accept',
-        Delivery.summary!=ARCHIVED_DELIVERY).order_by(Delivery.version.desc()).limit(1))
+        Delivery.summary.is_not(None), ~archived_sql()).order_by(Delivery.version.desc()).limit(1))
 
 
 def prepare_knowledge(db,actor,a,credential=None):

@@ -1,7 +1,37 @@
 """完成时间记录业务动作，不把任务跨度折算成工时。"""
+import pytest
 from sqlalchemy import select
 from test_api import api_ctx, make_task
 from task_center.models import DateEffort, Delivery, Task, Team, WorkLog
+
+
+@pytest.mark.parametrize('value', ['20261220','2026-W52-1','2026-W01-1','2026-02-29','2026-13-01',False,0])
+def test_due_date_requires_canonical_calendar_day(api_ctx, value):
+    client, login, factory, _ = api_ctx
+    login('admin')
+    row = make_task(client)
+    path = '/api/v1/tasks/' + row['id']
+    response = client.patch(path, json={'expected_version':row['version'], 'due_date':value})
+    assert response.status_code == 400 and response.json()['code'] == 'VALIDATION_ERROR'
+    with factory() as db:
+        assert db.get(Task, row['id']).version == row['version']
+
+
+def test_non_date_edit_preserves_legacy_day_until_explicit_repair(api_ctx):
+    client, login, factory, _ = api_ctx
+    login('admin')
+    row = make_task(client)
+    path = '/api/v1/tasks/' + row['id']
+    with factory() as db:
+        db.get(Task, row['id']).due_date = '20261220'
+        db.commit()
+    edited = client.patch(path, json={'expected_version':row['version'], 'title':'新标题'}).json()
+    assert edited['due_date'] == '20261220'
+    assert client.post(path + '/publish', json={'expected_version':edited['version']}).status_code == 400
+    for value in ['', None, '2028-02-29']:
+        edited = client.patch(path, json={'expected_version':edited['version'], 'due_date':value}).json()
+        assert edited['due_date'] == value
+    assert client.post(path + '/publish', json={'expected_version':edited['version']}).status_code == 200
 
 
 def test_task_actions_keep_dates_and_never_produce_effort(api_ctx):

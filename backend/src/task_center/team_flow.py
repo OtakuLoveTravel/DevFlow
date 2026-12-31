@@ -6,7 +6,8 @@ from hashlib import sha256
 from sqlalchemy import select
 
 from task_center.core.errors import AppError
-from task_center.models import ARCHIVED_DELIVERY, Delivery, ProjectMember, Task, TaskEvent, User, now
+from task_center.delivery_origin import archived_sql
+from task_center.models import Delivery, ProjectMember, Task, TaskEvent, User, now
 from task_center.services import TaskService
 
 
@@ -89,7 +90,7 @@ def _history(db, tasks, web_activity):
     deliveries = select(
         Delivery.id, Delivery.task_id, Delivery.created_by, Delivery.created_at, Delivery.version,
     ).where(
-        Delivery.task_id.in_(tasks), Delivery.summary.is_distinct_from(ARCHIVED_DELIVERY),
+        Delivery.task_id.in_(tasks), ~archived_sql(),
     ).order_by(Delivery.created_at, Delivery.version, Delivery.id)
     for event_id, task_id, sender, created_at, version in db.execute(deliveries):
         task = tasks[task_id]
@@ -328,6 +329,8 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
             members.add(event['to_id'])
 
     # 前置编号只包含可见任务。绘制连线用编号，是否受阻使用服务层对全部前置的判断。
+    from task_center.submission_gate import submitted_edges
+    released = submitted_edges(db, tasks)
     dependencies = {key for task in tasks.values() for key in task['dependency_ids']}
     accepted = set(db.scalars(select(Task.id).where(Task.id.in_(dependencies), Task.status == 'accepted')))
     # 只展示有权查看的在途交接阶段，不把交接正文或租约带到办公室。
@@ -354,8 +357,8 @@ def build_team_flow(db, actor, project_id=None, *, task_id=None, cursor_owner=No
                     updated_at=_timestamp(task['updated_at']), blocked=blocked and active,
                     needs_claim=needs_claim, steps=steps[key], sessions=sessions.get(key, []),
                     needs_review=binding.get('needs_review', False),
-                    received=binding.get('received', [dep for dep in deps if dep in accepted and dep in tasks]),
-                    missing=binding.get('missing', [dep for dep in deps if dep not in accepted and dep in tasks]),
+                    received=binding.get('received', [dep for dep in deps if dep in tasks and (dep in accepted or (key, dep) in released)]),
+                    missing=binding.get('missing', [dep for dep in deps if dep in tasks and dep not in accepted and (key, dep) not in released]),
                     deliveries=versions[key], next_actions=[], next_steps=[])
         # Preserve graph edges, including history. Only unfinished visible work gets a next step.
         if status != 'cancelled' and (active or node['needs_review']):

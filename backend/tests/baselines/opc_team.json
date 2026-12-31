@@ -1,0 +1,41 @@
+{
+  "legacy": {
+    "status": "accepted", "version": 7, "customer_id": "b", "assignee_id": "worker",
+    "acceptor_id": "owner", "owner_ids": ["owner"], "delivery_count": 1
+  },
+  "solo": {
+    "states": ["draft", "todo", "in_progress", "pending_review", "accepted"],
+    "gaps": ["review:owner", "review:self_review"]
+  },
+  "sources": {
+    "owner": ["private", "sensitive", "shared"],
+    "worker": ["sensitive", "shared"],
+    "viewer": ["shared"],
+    "subscription": ["result-a", "sensitive", "shared"]
+  },
+  "subscription": {
+    "checkpoints": {
+      "published": {"authorized_by": null, "lease_holder": null, "deliveries": 0},
+      "authorized": {"authorized_by": "worker", "lease_holder": null, "deliveries": 0},
+      "first_claim": {"authorized_by": "worker", "lease_holder": "worker", "deliveries": 0},
+      "first_submission": {"authorized_by": "worker", "lease_holder": null, "deliveries": 1},
+      "rework_claim": {"authorized_by": "worker", "lease_holder": "worker", "deliveries": 1},
+      "second_submission": {"authorized_by": "worker", "lease_holder": null, "deliveries": 2}
+    },
+    "states": ["draft", "todo", "todo", "in_progress", "pending_review", "in_progress",
+               "in_progress", "pending_review", "accepted"],
+    "reviews": [[1, "reject", "owner"], [2, "accept", "owner"]],
+    "daily": {
+      "added": 1, "completed": 1, "progressed": 1, "blocked": 0,
+      "pending_review": 0, "carryover": 0, "next_day": 0, "total": 1
+    }
+  },
+  "team_template": {
+    "steps": ["需求分析", "前端开发", "后端开发", "测试数据整理", "回归测试", "文档整理", "人工验收"],
+    "parent": {"type": "document", "customer_id": "a", "require_file": true},
+    "child": {
+      "type": "development", "customer_id": null, "require_file": false,
+      "status": "todo", "assignee_id": "worker", "ai_execution_confirmed": false
+    }
+  }
+}

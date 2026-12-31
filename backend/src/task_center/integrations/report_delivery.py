@@ -158,6 +158,17 @@ def _report_html(content, links):
             parts.append('<ul style="margin-top:4px;padding-left:22px">')
             parts.extend(f'<li>{escape(point)}</li>' for point in group['points'])
             parts.append('</ul>')
+    if roles := content.get('contributions'):
+        parts.append(f'<h2 style="font-size:19px">{escape(roles["title"])}</h2>')
+        parts.append('<table style="width:100%;text-align:left"><tr>')
+        parts.extend(f'<th>{escape(label)}</th>' for label in roles['headings'])
+        parts.append('</tr>')
+        for row in roles['rows']:
+            parts.append('<tr>'+''.join(f'<td>{escape(str(value))}</td>' for value in row)+'</tr>')
+        parts.append('</table>')
+        for name, detail in roles['records']:
+            parts.append(f'<p>{escape(roles["headings"][3])} · {escape(name)} · {escape(detail)}</p>')
+        parts.append(f'<p>{escape(roles["note"])}</p>')
     parts.append(f'<p style="font-size:13px;color:#596572">{escape(content["note"])}</p>')
     parts.extend(f'<p><a href="{escape(url)}">{escape(label)}</a></p>' for label, url in links)
     return ''.join(parts) + '</div>'

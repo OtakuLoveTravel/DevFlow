@@ -10,10 +10,17 @@ export function availableModelProviders(config:Row):Row[]{
  return (config.providers||[]).filter((p:Row)=>p.configured&&p.models?.length)
 }
 export const canCreateTasks=(user:Row|null,_projects:Row[])=>!!user&&user.active!==false&&!user.agent_id
+export function pausedDraft(task:Row){return !task.staged&&task.status==='draft'&&task.project_status==='paused'}
+export function primaryAssignmentWarning(users:Row[],primary:unknown,ids:unknown[]){
+ if(!primary&&ids.length&&ids.every(id=>users.some(u=>u.id===id&&u.role==='viewer')))return tr('只有只读成员，请指定可办理的主执行人')
+ if(primary&&users.some(u=>u.id===primary&&u.role==='viewer'))return tr('只读成员无法开工，请改选可办理的主执行人')
+ return ''
+}
+export function blockedDraft(task:Row){return pausedDraft(task)||(task.status==='draft'&&task.assignment_blocked===true)}
 export function allowedActions(task:Row,user:Row):string[]{
- if(Array.isArray(task.allowed_actions))return task.allowed_actions
+ if(Array.isArray(task.allowed_actions))return blockedDraft(task)?task.allowed_actions.filter((name:string)=>name!=='publish'):task.allowed_actions
  const result:string[]=[],manager=isManager(user), mine=task.assignee_id===user.id
- if(task.status==='draft'&&manager)result.push('publish')
+ if(task.status==='draft'&&manager&&!blockedDraft(task))result.push('publish')
  if(task.status==='todo'&&(mine||manager))result.push('start')
  if(task.status==='in_progress'&&(mine||manager))result.push('progress','submit')
  if(task.status==='pending_review'&&(manager||task.acceptor_id===user.id))result.push('accept','reject')
@@ -23,7 +30,10 @@ export function allowedActions(task:Row,user:Row):string[]{
  if(manager&&task.status==='accepted')result.push('release')
  return result
 }
-export function isOverdue(task:Row,today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})){return !!task.due_date&&task.project_status!=='paused'&&['todo','in_progress','pending_review'].includes(task.status)&&task.due_date<today}
+export function isOverdue(task:Row,today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'})){
+ const due=businessDate(task.due_date)
+ return !!due&&task.project_status!=='paused'&&['todo','in_progress','pending_review'].includes(task.status)&&due<today
+}
 export const parseSkills=(value:string)=>[...new Set(value.split(/[,，\n]/).map(t=>t.trim()).filter(Boolean))]
 export function fmtDate(value?:string){
  if(!value)return '—'
@@ -64,10 +74,20 @@ export function taskNextStep(task:Row,latest:Row|null){
   action:action==='deliveries'||allowed.includes(action)?action:'',responsible,label,reason
  })
  if(task.recorded_by_self)return step('','',tr('本人补录 · 未经评审'))
+ if(pausedDraft(task))return step('',owner,tr('项目已暂停，可保留草稿，恢复后再核对发布'))
+ if(blockedDraft(task))return step('',owner,tr('发布前请指定可办理的主执行人'))
+ if(task.status==='pending_review'&&(task.needs_coordination||task.phase==='coordination')){
+  if(task.project_status==='paused')return step('',owner,tr('项目已暂停'))
+  if(task.stage_stale)return step('deliveries','',tr('待协调')+' · '+tr('上游已变更，请从最新一轮交接'))
+  return step('deliveries','',tr('待协调，请核对交付及受阻原因'))
+ }
  if(task.stage_stale)return step('',owner,tr('上游已变更，请从最新一轮交接'))
+ if(task.dependency_round_blocked)return step('',owner,tr('前置轮次已失效，请从最新一轮交接'))
+ if(task.acceptor_blocked&&(!task.assignee_id||task.review_recipient_missing))return step('reassign',owner,tr('原验收人已转为只读，请联系项目主管更换验收人'))
  if(task.dependency_blocked)return step('',owner,tr('等待前置验收'))
  if(task.execution_reserved)return step('',task.assignee_id,tr('已派单、执行中或正在交接'))
  if(task.project_status==='paused')return step('',owner,tr('项目已暂停'))
+ if(task.review_recipient_missing&&task.status==='pending_review')return step('deliveries','',tr('原接收人已无法审单，请项目主管核对交付'))
  switch(task.status){
   case 'draft':return step('publish',owner,tr('核对并发布'))
   case 'paused':return step('resume',owner,tr('等待恢复'))
@@ -112,7 +132,14 @@ export function taskFieldDefinitions(type:string,fields:Row={}):{key:string;labe
 export function editableTaskPatch(original:Row,edited:Row):Row{
  const published=['project_id','title','type','priority','customer_id','description','acceptance_criteria','deliverable','due_date']
  const allowed=original.status&&original.status!=='draft'?published:['execution_mode','owner_ids','customer_id','title','type','priority','assignee_id','acceptor_id','description','deliverable','acceptance_criteria','start_date','due_date','test_date','review_date','release_date','require_file','fields','collaborator_ids','dependency_ids','source_file_ids','template_file_ids','milestone_id','recommendation_id']
- return Object.fromEntries(allowed.filter(key=>Object.hasOwn(edited,key)&&JSON.stringify(original[key]??null)!==JSON.stringify(edited[key]??null)).map(key=>[key,edited[key]]))
+ const patch:Row=Object.fromEntries(allowed.filter(key=>Object.hasOwn(edited,key)&&JSON.stringify(original[key]??null)!==JSON.stringify(edited[key]??null)).map(key=>[key,edited[key]]))
+ if(original.has_hidden_dependencies)delete patch.dependency_ids
+ else if(allowed.includes('dependency_ids')&&Array.isArray(edited.strict_dependency_ids)&&
+  (patch.dependency_ids||JSON.stringify(original.strict_dependency_ids||[])!==JSON.stringify(edited.strict_dependency_ids))){
+  patch.dependency_ids=edited.dependency_ids??original.dependency_ids??[]
+  patch.strict_dependency_ids=edited.strict_dependency_ids
+ }
+ return patch
 }
 export function applyRecommendationBatch(form:Row,response:Row[]|Row):Row[]{
  const candidates:Row[]=Array.isArray(response)?response:response.candidates||[]
@@ -157,14 +184,48 @@ export function taskStatusSummary(tasks:Row[]):Record<string,number>{
  for(const task of tasks){result[task.status]=(result[task.status]||0)+1;if(!['draft','cancelled'].includes(task.status))result.effective++;if(task.status==='todo'&&!task.assignee_id)result.unassigned++}
  return result
 }
-export function businessDate(value?:string){if(!value)return '';const formatted=fmtDate(value);return formatted==='—'?'':formatted.slice(0,10)}
+function calendarDate(value:string){
+ // 只对读取的日期做兼容。1 月 4 日所在周是 ISO 第一周，以周四所在年核实第 53 周。
+ const week=/^(\d{4})(-?)W(\d{2})(?:\2([1-7]))?$/.exec(value)
+ if(week){
+  const year=Number(week[1]),number=Number(week[3])
+  if(!year||number<1||number>53)return ''
+  const fourth=new Date(week[1]+'-01-04T00:00:00Z')
+  const monday=fourth.getTime()+((number-1)*7-(fourth.getUTCDay()+6)%7)*86400000
+  if(new Date(monday+3*86400000).getUTCFullYear()!==year)return ''
+  const result=new Date(monday+(Number(week[4]||1)-1)*86400000)
+  return result.getUTCFullYear()>9999?'':result.toISOString().slice(0,10)
+ }
+ const day=value.replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3')
+ if(/^\d{4}-\d{2}-\d{2}$/.test(day)){
+  const d=new Date(day+'T00:00:00Z')
+  return d.getUTCFullYear()>0&&d.toISOString().slice(0,10)===day?day:''
+ }
+ return ''
+}
+export function businessTime(value?:string):{day:string,instant?:number}{
+ if(!value||typeof value!=='string')return {day:''}
+ const index=value.search(/[T ]/)
+ if(index<0)return {day:calendarDate(value)}
+ // 先校验日历和时间，避免浏览器把 2 月 30 日或 24 时自动顺延。无时区的旧时间按 UTC 读取。
+ const day=calendarDate(value.slice(0,index))
+ const clock=/^([01]\d|2[0-3])(?::?([0-5]\d)(?::?([0-5]\d))?)?(?:[.,](\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?$/.exec(value.slice(index+1))
+ if(!day||!clock)return {day:''}
+ const [,hours,minutes='00',seconds='00',fraction='0',zone='Z']=clock
+ const offset=zone.length===3?zone+':00':zone
+ const stamp=day+'T'+hours+':'+minutes+':'+seconds+'.'+fraction.slice(0,3).padEnd(3,'0')+offset
+ const result=fmtDate(stamp).split(' ')[0]
+ if(result==='—'||result.length>10)return {day:''}
+ return {day:result.padStart(10,'0'),instant:Date.parse(stamp)}
+}
+export function businessDate(value?:string){return businessTime(value).day}
 export function completionDate(task:Row){return businessDate(task.accepted_at||task.completed_at)}
 export interface TrendWeek {week_start:string;created:number;completed:number}
 export function weekStartDate(value:string){const d=new Date(value+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));return d.toISOString().slice(0,10)}
 export function weeklyTaskTrend(tasks:Row[],asOf=new Date()):TrendWeek[]{
  const current=weekStartDate(businessDate(asOf.toISOString())),lastDay=businessDate(asOf.toISOString())
  const weeks=Array.from({length:8},(_,i)=>{const d=new Date(current+'T12:00:00Z');d.setUTCDate(d.getUTCDate()-(7-i)*7);return {week_start:d.toISOString().slice(0,10),created:0,completed:0}})
- function add(value:string|undefined,key:'created'|'completed'){const day=businessDate(value);if(!day||day>lastDay||((value?.length||0)>10&&new Date(value!).getTime()>asOf.getTime()))return;const week=weeks.find(w=>w.week_start===weekStartDate(day));if(week)week[key]++}
+ function add(value:string|undefined,key:'created'|'completed'){const {day,instant}=businessTime(value);if(!day||day>lastDay||(instant!==undefined&&instant>asOf.getTime()))return;const week=weeks.find(w=>w.week_start===weekStartDate(day));if(week)week[key]++}
  for(const task of tasks){add(task.created_at,'created');add(task.accepted_at||task.completed_at,'completed')}
  return weeks
 }
@@ -184,7 +245,10 @@ export function selectMetricTasks(tasks:Row[],metric:string,options:Row={}):Row[
   if(metric==='created')return inRange(businessDate(task.created_at))
   if(metric==='completed')return inRange(completionDate(task))
   if(metric==='accepted_period')return task.status==='accepted'&&inRange(completionDate(task))
-  if(metric==='on_time_denominator'||metric==='on_time')return task.status==='accepted'&&!!task.due_date&&inRange(completionDate(task))&&(metric==='on_time_denominator'||completionDate(task)<=task.due_date)
+  if(metric==='on_time_denominator'||metric==='on_time'){
+   const due=businessDate(task.due_date),completed=completionDate(task)
+   return task.status==='accepted'&&!!due&&inRange(completed)&&(metric==='on_time_denominator'||completed<=due)
+  }
   return task.status===metric
  })
 }

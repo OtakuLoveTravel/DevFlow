@@ -2,10 +2,12 @@ import {beforeEach,afterEach,describe,expect,it,vi} from 'vitest'
 import {createRenderer,h,ssrContextKey,nextTick,ref} from 'vue'
 import {createPinia} from 'pinia'
 import {useWorkspace} from '../src/stores/workspace'
+import {locale} from '../src/i18n'
 import TaskDetail from '../src/components/TaskDetail.vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import SettingsPanel from '../src/components/SettingsPanel.vue'
 import TaskForm from '../src/components/TaskForm.vue'
+import TaskExecutorSelect from '../src/components/TaskExecutorSelect.vue'
 import TaskContentForm from '../src/components/TaskContentForm.vue'
 import WorkspaceSettings from '../src/components/WorkspaceSettings.vue'
 import PersonalReports from '../src/components/PersonalReports.vue'
@@ -161,7 +163,7 @@ describe('项目工作流真实组件交互',()=>{
   const TestPanel={...AssistantPanel,render:()=>h('div')};const wrapper={__keepRender:true,setup(){const path=ref('/tasks'),panel=ref<any>();return {path,panel,...useAssistantLauncher(()=>({id:'u'}),()=>path.value,()=>{})}},render(this:any){return h('div',this.assistantVisited?[h(TestPanel,{ref:'panel',style:{display:this.assistantOpen?'block':'none'}})]:[])}};const {state,app}=mount(wrapper);state.openAssistant();await flush();const instance=state.panel,chat=instance.$.setupState;chat.input='尚未发送的内容';chat.current={id:'conversation',messages:[],drafts:[]};state.closeAssistant();state.path='/reports';await flush();state.openAssistant();await flush();expect(state.panel).toBe(instance);expect(chat.input).toBe('尚未发送的内容');expect(chat.current.id).toBe('conversation');expect(writes()).toHaveLength(0);app.unmount()
  })
  it('部署原始说明只在显式查看时请求，省略附件且关闭立即清除',async()=>{
-  const {state,app}=mount(DeploymentsPanel);await flush();await state.open({id:'d'});expect(writes()).toHaveLength(0)
+  const {state,app}=mount(DeploymentsPanel);await flush();await state.open({id:'d',can_edit:true});expect(writes()).toHaveLength(0)
   vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({source:JSON.stringify({file_name:'部署.xlsx',raw_rows:[{说明:'先备份再更新'}],original_file_base64:'SECRET_FILE'})})));await state.viewSource();expect(JSON.parse(String(writes()[0]![1]!.body))).toEqual({kind:'source'});expect(state.sourceText).toContain('先备份再更新');expect(state.sourceText).not.toContain('SECRET_FILE');state.sourceOpen=false;await nextTick();expect(state.sourceText).toBe('');app.unmount()
  })
  it('总览0值和项目数字仍能下钻，趋势只列所选周真实完成',async()=>{
@@ -192,7 +194,7 @@ describe('项目工作流真实组件交互',()=>{
   app.unmount()
  })
  it('客户实施固定客户加载且新增仅允许该客户关联项目，维护人不能改人员授权',async()=>{
-  const {state,store,app}=mount(DeploymentsPanel,{customerId:'customer'});await flush();expect(vi.mocked(fetch).mock.calls.some(([p])=>String(p).includes('customer_id=customer'))).toBe(true);store.projectCustomers=[{project_id:'p',customer_id:'customer'}];store.customerId='other';store.projectId='q';await state.open();expect(state.form.customer_id).toBe('customer');expect(state.form.project_id).toBe('p');Object.assign(state.form,{name:'客户生产',implementation_owner_ids:['u']});await state.save();expect(JSON.parse(String(writes().at(-1)![1]!.body))).toMatchObject({customer_id:'customer',project_id:'p',implementation_owner_ids:['u']});app.unmount()
+  const {state,store,app}=mount(DeploymentsPanel,{customerId:'customer'});await flush();expect(vi.mocked(fetch).mock.calls.some(([p])=>String(p).includes('customer_id=customer'))).toBe(true);store.projectCustomers=[{project_id:'p',customer_id:'customer'}];store.customerId='other';store.projectId='q';await flush();await state.open();expect(state.form.customer_id).toBe('customer');expect(state.form.project_id).toBe('p');Object.assign(state.form,{name:'客户生产',implementation_owner_ids:['u']});await state.save();expect(JSON.parse(String(writes().at(-1)![1]!.body))).toMatchObject({customer_id:'customer',project_id:'p',implementation_owner_ids:['u']});app.unmount()
  })
  it('个人和团队读取指定历史周报，禁止将其他版本误作历史导出',async()=>{
   const {state,app}=mount(ReportsPanel,{},'admin')
@@ -222,6 +224,64 @@ describe('项目工作流真实组件交互',()=>{
  it('客户项目实施固定关系且不能创建无客户记录',async()=>{
   const {state,store,app}=mount(DeploymentsPanel,{customerId:'c',projectId:'p',projectCustomerId:'pc'});await flush();store.projectCustomers=[{id:'pc',project_id:'p',customer_id:'c'}];await state.open();Object.assign(state.form,{name:'生产实施'});await state.save();expect(JSON.parse(String(writes().at(-1)![1]!.body))).toMatchObject({project_id:'p',customer_id:'c',project_customer_id:'pc'});app.unmount()
   vi.mocked(fetch).mockClear();const global=mount(DeploymentsPanel);await flush();await global.state.open();global.state.form.name='没有客户';await global.state.save();expect(writes()).toHaveLength(0);global.app.unmount()
+ })
+ it.each([false,true])('G06 跨页勾选带上快捷项和日期闭区间，个人范围 %s',async mine=>{
+  const {state,app,store}=mount(TasksPanel,{createKey:0,mine})
+  await flush()
+  state.rows=Array.from({length:31},(_,i)=>({id:'row'+i,status:'pending_review',acceptor_id:store.user.id,
+   latest_delivery_at:'2026-12-20T16:00:00Z',allowed_actions:['accept','reject']}))
+  state.dateField='latest_delivery_at'
+  state.dateStart='2026-12-21'
+  state.dateEnd='2026-12-21'
+  state.setQuickFilter('review')
+  await nextTick()
+  state.selection=[state.rows[30],state.rows[0]]
+  for(const format of ['docx','xlsx']){
+   vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({message:'列表已变化'}),{status:404}))
+   await state.exportRows(format)
+   const params=new URL(String(vi.mocked(fetch).mock.calls.at(-1)![0]),'http://local').searchParams
+   expect(params.get('task_ids')).toBe('row30,row0')
+   expect(params.get('mine')).toBe(mine?'true':null)
+   expect(params.get('quick_filter')).toBe('review')
+   expect(params.get('date_field')).toBe('latest_delivery_at')
+   expect(params.get('date_start')).toBe('2026-12-21')
+   expect(params.get('date_end')).toBe('2026-12-21')
+  }
+  app.unmount()
+ })
+ it('我的全部记录导出保留历史范围与勾选顺序',async()=>{
+  const {state,app}=mount(TasksPanel,{createKey:0,mine:true})
+  await flush()
+  state.setMineView('all')
+  await flush()
+  state.rows=['todo','accepted','paused'].map(status=>({id:status,status,assignee_id:'u'}))
+  await nextTick()
+  state.selection=[state.rows[2],state.rows[1]]
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({message:'测试下载'}),{status:422}))
+  await state.exportRows('xlsx')
+  const params=new URL(String(vi.mocked(fetch).mock.calls.at(-1)![0]),'http://local').searchParams
+  expect(params.get('mine')).toBe('true')
+  expect(params.get('mine_history')).toBe('true')
+  expect(params.get('task_ids')).toBe('paused,accepted')
+  app.unmount()
+ })
+ it('个人可认领与任务中心待认领分别要求服务端复核原条件',async()=>{
+  for(const mine of [true,false]){
+   const {state,app}=mount(TasksPanel,{createKey:0,mine})
+   await flush()
+   state.rows=[{id:'open',status:'todo',assignee_id:null,allowed_actions:['claim','claim_start']}]
+   if(mine)state.setQuickFilter('claimable')
+   else state.unassigned=true
+   await nextTick()
+   vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({message:'已变更'}),{status:404}))
+   await state.exportRows('docx')
+   const params=new URL(String(vi.mocked(fetch).mock.calls.at(-1)![0]),'http://local').searchParams
+   expect(params.get('task_ids')).toBe('open')
+   expect(params.get(mine?'claimable':'unassigned_only')).toBe('true')
+   expect(params.has(mine?'unassigned_only':'claimable')).toBe(false)
+   expect(params.has('mine')).toBe(false)
+   app.unmount()
+  }
  })
  it('待认领导出使用完整筛选结果并清除筛选外选择',async()=>{
   const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.rows=[...Array.from({length:25},(_,i)=>({id:'open'+i,status:'todo',assignee_id:null})),{id:'assigned',status:'todo',assignee_id:'u'}];state.selection=[state.rows[25]];state.unassigned=true;await nextTick();expect(state.selection).toEqual([])
@@ -284,9 +344,9 @@ describe('项目工作流真实组件交互',()=>{
   const {state,app}=mount(PersonalReports,{},'manager');await flush();state.edit({id:'s',report_type:'personal',team_id:'t',subject_user_ids:['u','v'],weekday:3,time:'16:30',enabled:true});await state.save();expect(String(writes()[0]![0])).toBe('/api/v1/report-subscriptions/s');expect(JSON.parse(String(writes()[0]![1]!.body)).subject_user_ids).toEqual(['u','v']);app.unmount()
  })
  it('部署编辑不回写空密码，携带版本且关闭后清除显式查看值',async()=>{
-  const {state,app}=mount(DeploymentsPanel,{},'manager');await flush();await state.open({id:'d'});await state.reveal('server');expect(state.revealed.server).toBe('private');await state.save();const request=writes().find(([path])=>String(path)==='/api/v1/deployments/d')!;const body=JSON.parse(String(request[1]!.body));expect(body.expected_version).toBe(3);expect(body).not.toHaveProperty('server_password');expect(state.revealed).toEqual({});app.unmount()
+  const {state,app}=mount(DeploymentsPanel,{},'manager');await flush();await state.open({id:'d',can_edit:true});await state.reveal('server');expect(state.revealed.server).toBe('private');await state.save();const request=writes().find(([path])=>String(path)==='/api/v1/deployments/d')!;const body=JSON.parse(String(request[1]!.body));expect(body.expected_version).toBe(3);expect(body).not.toHaveProperty('server_password');expect(state.revealed).toEqual({});app.unmount()
  })
- it('部署人员保存说明时不回写只有项目负责人能修改的关联字段',async()=>{const {state,app}=mount(DeploymentsPanel);await flush();await state.open({id:'d'});state.form.can_manage_deployers=false;await state.save();const body=JSON.parse(String(writes()[0]![1]!.body));expect(body).not.toHaveProperty('deployer_ids');expect(body).not.toHaveProperty('project_id');expect(body).not.toHaveProperty('customer_id');app.unmount()})
+ it('部署人员保存说明时不回写只有项目负责人能修改的关联字段',async()=>{const {state,app}=mount(DeploymentsPanel);await flush();await state.open({id:'d',can_edit:true});state.form.can_manage_deployers=false;await state.save();const body=JSON.parse(String(writes()[0]![1]!.body));expect(body).not.toHaveProperty('deployer_ids');expect(body).not.toHaveProperty('project_id');expect(body).not.toHaveProperty('customer_id');app.unmount()})
  it.each([['工作总览',Dashboard],['任务列表',TasksPanel]])('%s停留三分钟不轮询，手动刷新仍可更新',async(_name,component)=>{
   vi.useFakeTimers();const {state,app}=mount(component,{createKey:0});await flush();vi.mocked(fetch).mockClear();await vi.advanceTimersByTimeAsync(180000);expect(fetch).not.toHaveBeenCalled();await state.load();await flush();expect(fetch).toHaveBeenCalled();app.unmount()
  })
@@ -376,6 +436,21 @@ describe('新建任务附件选择',()=>{
  })
 
 
+it('G05 助手区分本次发布、已发布和回收项，重试不会报整批成功',async()=>{
+ const {state,app}=mount(AssistantPanel)
+ await flush()
+ state.current={id:'conv',drafts:['new','published','gone'].map(id=>({id,status:'draft',version:1,title:id}))}
+ state.selectedDrafts=['new','published','gone']
+ vi.mocked(fetch).mockImplementation(async(_,options)=>new Response(JSON.stringify(
+  options?.method==='POST'?[{ok:true,task_id:'new'},{ok:true,already_published:true,task_id:'published'},
+   {ok:false,task_id:'gone',code:'TASK_RECYCLED',message:'任务已回收，请先恢复或从选择中移除'}]:{id:'conv',drafts:[]})))
+ await state.publishDrafts()
+ expect(ElMessage.warning).toHaveBeenCalledWith(expect.stringMatching(/本次发布 1 条，已发布 1 条，未发布 1 条.*恢复/s))
+ expect(ElMessage.success).not.toHaveBeenCalledWith('选中草稿已发布')
+ expect(state.selectedDrafts).toEqual([])
+ app.unmount()
+})
+
 it('没有可用模型时输入回车不创建空会话或发送消息',async()=>{
  const {state,app}=mount(AssistantPanel)
  await flush()
@@ -446,6 +521,24 @@ it('智能助手只在显式确认后请求创建真实任务，生成建议不�
 
 it('执行人可多选，改派发送全体执行关系；计划仅提交截止时间',async()=>{const form=mount(TaskForm);await flush();form.state.executorIds=['u','v'];expect(form.state.form.assignee_id).toBe('u');expect(form.state.form.collaborator_ids).toEqual(['v']);form.app.unmount();const detail=mount(TaskDetail,{id:'task'});await flush();detail.state.task={id:'task',version:7,status:'todo',assignee_id:'u',collaborator_ids:['v'],allowed_actions:['reassign','reschedule']};await detail.state.beginAction('reassign');expect(detail.state.actionData.assignee_ids).toEqual(['u','v']);await detail.state.execute('reassign',{assignee_ids:['v','u'],reason:'多人共同执行',start_date:'2020-01-01'});expect(JSON.parse(String(writes().at(-1)![1]!.body))).toEqual({assignee_id:'v',collaborator_ids:['u'],reason:'多人共同执行',expected_version:7});detail.state.task={id:'task',version:7,status:'todo'};await detail.state.execute('reschedule',{due_date:'2026-12-15',reason:'确认截止',start_date:'2020-01-01',test_date:'2020-01-01'});expect(JSON.parse(String(writes().at(-1)![1]!.body))).toEqual({due_date:'2026-12-15',reason:'确认截止',expected_version:7});detail.app.unmount()})
 it('任务详情不把回收站能力或未知动作渲染为空白按钮',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'draft',allowed_actions:['publish','discard_draft','set_owners','future_action'],version:1};expect(state.secondaryActions).toEqual(['set_owners']);app.unmount()})
+it.each([true,false])('原验收人只读时须明确更换，保留分工=%s',async keepAssignment=>{
+ const {state,store,app}=mount(TaskDetail,{id:'task'})
+ await flush()
+ store.users=[{id:'read',role:'viewer'},{id:'review',role:'member'},{id:'dev',role:'member'}]
+ state.task={id:'task',version:9,status:'todo',acceptor_id:'read',acceptor_blocked:true,allowed_actions:['reassign']}
+ await state.beginAction('reassign')
+ expect(state.actionData.keepAssignment).toBe(true)
+ const data={assignee_ids:['dev'],reason:'补签',keepAssignment}
+ await state.execute('reassign',{...data,acceptor_id:'read'})
+ expect(writes()).toHaveLength(0)
+ await state.execute('reassign',{...data,acceptor_id:'review'})
+ expect(JSON.parse(String(writes().at(-1)![1]!.body))).toEqual({
+  expected_version:9,acceptor_id:'review',reason:'补签',...(keepAssignment?{}:{assignee_id:'dev',collaborator_ids:[]})
+ })
+ app.unmount()
+})
+
+
 it('操作表单仅传当前动作字段，发布和送验不会携带改派、计划或测试时间',async()=>{
  const {state,app}=mount(TaskDetail,{id:'task'})
  await flush()
@@ -478,6 +571,29 @@ it('普通成员根据后端任务动作显示草稿编辑与发布能力',async
 it('执行人筛选带入请求并在筛选变化后回到第一页',async()=>{const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.page=4;state.filters.assignee_id='v';await flush();expect(state.page).toBe(1);expect(vi.mocked(fetch).mock.calls.some(([url])=>String(url).includes('assignee_id=v'))).toBe(true);state.filters.assignee_id='';await flush();expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).not.toContain('assignee_id=');app.unmount()})
 
 it('任务中心行内编辑进入同一任务并打开编辑弹窗，普通行点击不强制编辑',async()=>{const {state,app}=mount(TasksPanel,{createKey:0});await flush();state.openEdit({id:'task',status:'todo',allowed_actions:['edit']});expect(state.selected).toBe('task');expect(state.selectedEdit).toBe(true);state.close();state.open({id:'other'});expect(state.selectedEdit).toBe(false);state.openEdit({id:'forbidden',status:'todo',allowed_actions:[]});expect(state.selected).toBe('other');app.unmount()})
+
+it.each([false,true,undefined])('历史限制为 %s 时内容修改不会写入授权字段',async allowed=>{
+ const original={id:'task',status:'todo',type:'development',version:7,title:'原任务',priority:'normal',project_id:'p',
+   description:'',deliverable:'',acceptance_criteria:'',allowed_actions:['edit','set_ai_execution'],
+   fields:allowed===undefined?{}:{agent_execution_allowed:allowed},execution_mode:'standard'}
+ const detail=mount(TaskDetail,{id:'task'})
+ await flush()
+ detail.state.task=original
+ let saved:any
+ const editor=mount(TaskContentForm,{initial:original,onSave:(row:any)=>saved=row})
+ editor.state.form.title='只改标题'
+ editor.state.submit()
+ expect(saved).not.toHaveProperty('allowAgent')
+ detail.state.openAiConfirmation()
+ expect(detail.state.aiDialog).toBe(allowed!==false)
+ if(allowed===false)await detail.state.saveAiExecution(true)
+ detail.state.aiDialog=false
+ await detail.state.saveEdit({...saved,allowAgent:true})
+ expect(writes()).toHaveLength(1)
+ expect(JSON.parse(String(writes()[0]![1]!.body))).toEqual({title:'只改标题',expected_version:7})
+ editor.app.unmount()
+ detail.app.unmount()
+})
 
 it('正式任务编辑只提交允许的内容字段，不夹带状态、分工或AI授权',async()=>{const {state,app}=mount(TaskDetail,{id:'task'});await flush();state.task={id:'task',status:'todo',version:7,allowed_actions:['edit'],title:'旧标题',description:'旧说明',ai_execution_confirmed:true,ai_instructions:'原AI说明'};await state.saveEdit({title:'新标题',description:'新说明',due_date:'2026-12-20',status:'accepted',assignee_id:'v',owner_ids:['v'],owner_team_id:'other',execution_mode:'remote',fields:{agent_execution_allowed:true},ai_execution_confirmed:true,ai_instructions:'绕过确认'});const requests=writes();expect(requests).toHaveLength(1);expect(requests[0]![0]).toBe('/api/v1/tasks/task');expect(JSON.parse(String(requests[0]![1]!.body))).toEqual({title:'新标题',description:'新说明',due_date:'2026-12-20',expected_version:7});app.unmount()})
 
@@ -559,6 +675,15 @@ it('助手建议区仅保留待确认建议与未发布草稿，已发布和已�
  expect(state.drafts).toEqual([]);expect(writes()).toHaveLength(0);app.unmount()
 })
 
+it('助手发布时选入暂停项目则保留已选草稿，不自动发布其他项目',async()=>{
+ const {state,app}=mount(AssistantPanel);await flush()
+ state.current={id:'conv',drafts:[{id:'draft',status:'draft',version:3},{id:'pause',project_status:'paused',status:'draft',version:1}]}
+ state.selectedDrafts=['draft','pause']
+ await state.publishDrafts()
+ expect(writes()).toHaveLength(0)
+ expect(state.selectedDrafts).toEqual(['draft','pause'])
+ app.unmount()
+})
 it('助手发布后刷新建议区，混合选择不向接口提交已处理任务',async()=>{
  const {state,app}=mount(AssistantPanel);await flush()
  state.current={id:'conv',drafts:[{id:'draft',status:'draft',version:3},{id:'done',status:'accepted',version:5}]};state.selectedDrafts=['draft','done']
@@ -608,6 +733,72 @@ it('未认领任务上传到本人文件区，提交时才关联至原任务',as
  expect(state.actionData.file_ids).toEqual(['new'])
  expect(state.actionName).toBe('submit_own')
  app.unmount()
+})
+
+describe('交付历史读取失败的附件选择',()=>{
+ function openDelivery(action:string){
+  const row={id:'task',version:7,status:'in_progress',assignee_id:'u',require_file:true,allowed_actions:[action]}
+  let fail=true
+  vi.mocked(fetch).mockImplementation(async(path,options)=>{
+   const url=String(path)
+   if(url==='/api/v1/tasks/task')return Response.json(row)
+   if(url.endsWith('/deliveries'))return fail
+    ?Response.json({message:'读取失败'},{status:503})
+    :Response.json([{version:1,file_ids:['old']}])
+   if(url.includes('/files?'))return Response.json([{id:'old',kind:'output',filename:'样表.csv'}])
+   if(url==='/api/v1/files'&&options?.method==='POST')return Response.json({id:'new',kind:'output',filename:'样表.csv'})
+   return Response.json({...row,status:'pending_review',version:8})
+  })
+  return {...mount(TaskDetail,{id:'task',initialAction:action}),recover:()=>{fail=false}}
+ }
+ it.each(['submit','submit_own'])('%s 历史未核实时必传文件不能空交，同名新文件独立送验',async name=>{
+  const {state,app}=openDelivery(name)
+  await vi.waitFor(()=>expect(state.detailReady).toBe(true))
+  expect(state.deliveryLoadError).toBe(true)
+  expect(state.fileVersionLabel('old')).toBe('交付版本未核实')
+  expect(state.outputFiles).toHaveLength(1)
+  expect(state.actionData.file_ids).toEqual([])
+  state.actionData.summary='本次提交'
+  await state.execute(name,state.actionData)
+  expect(writes()).toHaveLength(0)
+  await state.upload({target:{files:[new File(['data'],'样表.csv')]}},true)
+  await state.execute(name,state.actionData)
+  const [path,options]=writes().at(-1)!
+  expect(String(path)).toBe('/api/v1/tasks/task/'+(name==='submit'?'submit':'submit-own'))
+  expect(JSON.parse(String(options?.body))).toMatchObject({summary:'本次提交',file_ids:['new']})
+  app.unmount()
+ })
+ it('重新核实历史不丢失本轮输入和新附件，已有文件仍允许主动复用',async()=>{
+  const {state,app,recover}=openDelivery('submit')
+  await vi.waitFor(()=>expect(state.detailReady).toBe(true))
+  state.actionData.summary='保存说明'
+  await state.upload({target:{files:[new File(['data'],'样表.csv')]}},true)
+  expect(state.fileVersionLabel('new')).toBe('本次上传')
+  recover()
+  const original=locale.value
+  try{
+   locale.value='en-US'
+   await state.retryDeliveryHistory()
+  }finally{locale.value=original}
+  expect(state.deliveryLoadError).toBe(false)
+  expect(state.loadFailures).toEqual([])
+  expect(state.actionData).toMatchObject({summary:'保存说明',file_ids:['new']})
+  expect(state.fileVersions('old')).toBe('v1')
+  state.actionData.file_ids=['old']
+  await state.execute('submit',state.actionData)
+  expect(JSON.parse(String(writes().at(-1)![1]?.body)).file_ids).toEqual(['old'])
+  app.unmount()
+ })
+ it('首次送验历史确认为空时仍可自动选择未交付的文件',async()=>{
+  const {state,app}=mount(TaskDetail,{id:'task'})
+  await vi.waitFor(()=>expect(state.detailReady).toBe(true))
+  state.task={id:'task',version:1,status:'in_progress',allowed_actions:['submit']}
+  state.files=[{id:'first',kind:'output'}]
+  state.deliveries=[]
+  await state.beginAction('submit')
+  expect(state.actionData.file_ids).toEqual(['first'])
+  app.unmount()
+ })
 })
 
 it('在送验窗口上传新成果，保留说明并选中本版文件，历史文件不自动复用',async()=>{
@@ -716,6 +907,58 @@ describe('详情暂停、继续与终止',()=>{
  })
 })
 
+it('只读主办提示改选，允许明确把关闭登录的共同执行人设为主执行人，保留其余分工',async()=>{
+ const users=[{id:'read',role:'viewer'},{id:'offline',active:false,role:'member'},{id:'another',role:'member'}]
+ let updated:string[]|undefined
+ const {state,app}=mount(TaskExecutorSelect,{users,task:{},primaryId:'read',modelValue:['read','offline','another'],'onUpdate:modelValue':(ids:string[])=>updated=ids})
+ expect(state.warning).toContain('只读')
+ expect(state.candidates.map((u:any)=>u.id)).toEqual(['offline','another'])
+ expect(updated).toBeUndefined()
+ state.choosePrimary('read')
+ expect(updated).toBeUndefined()
+ state.choosePrimary('offline')
+ expect(updated).toEqual(['offline','read','another'])
+ app.unmount()
+})
+it('主办为空可保留可办协作人待认领，全只读时提示，改派给只读成员不发请求',async()=>{
+ const users=[{id:'read',role:'viewer'},{id:'v',role:'member'}]
+ for(const ids of [[],['v'],['read','v'],['read']]){
+  const picker=mount(TaskExecutorSelect,{users,task:{},primaryId:'',modelValue:ids})
+  if(ids.length===1&&ids[0]==='read')expect(picker.state.warning).toContain('只读')
+  else expect(picker.state.warning).toBe('')
+  picker.app.unmount()
+ }
+ let saved:any
+ const form=mount(TaskForm,{initial:{id:'draft',project_id:'p',owner_team_id:'t',title:'待认领',assignee_id:null,collaborator_ids:['v']},onSave:(body:any)=>saved=body})
+ form.state.form.title='保留待认领'
+ form.state.submit()
+ expect(saved).toMatchObject({assignee_id:null,collaborator_ids:['v']})
+ form.state.executorIds=['v','u']
+ form.state.submit()
+ expect(saved).toMatchObject({assignee_id:null,collaborator_ids:['v','u']})
+ form.app.unmount()
+ const {state,store,app}=mount(TaskDetail,{id:'task'})
+ await flush()
+ store.users=users
+ state.task={id:'task',version:7,status:'todo',assignee_id:'v',allowed_actions:['reassign']}
+ await state.execute('reassign',{assignee_ids:['read','v'],reason:'换人'})
+ expect(writes()).toHaveLength(0)
+ expect(ElMessage.warning).toHaveBeenCalledWith(expect.stringContaining('只读'))
+ app.unmount()
+})
+it('只读主办的存量任务可筛选交接，关闭登录的正常分工及历史项不纳入',async()=>{
+ const {state,app}=mount(TasksPanel,{createKey:0})
+ await flush()
+ state.rows=[{id:'old',status:'in_progress',assignment_blocked:true,assignee_id:'read'},
+ {id:'ok',status:'todo',assignee_id:'offline'},{id:'new',status:'draft',assignment_blocked:true,allowed_actions:['publish','edit']},
+ {id:'past',status:'accepted',assignee_id:'read'}]
+ expect(state.quickOptions.find((i:any)=>i.key==='handover')?.count).toBe(1)
+ state.setQuickFilter('handover')
+ expect(state.pagedRows.map((r:any)=>r.id)).toEqual(['old'])
+ expect(state.moreRowActions(state.rows[2])).not.toContain('publish')
+ expect(state.inlineEdit(state.rows[2])).toBe(true)
+ app.unmount()
+})
 it('只读成员跨项目建单，默认由该项目负责人验收，停用登录仍可选人', async()=>{
  let saved:any
  const {state,store,app}=mount(TaskForm,{onSave:(body:any)=>saved=body},'viewer')
@@ -1105,6 +1348,215 @@ it('授权默认仅当前项目，过期关闭，拒绝无需勾选或传入项�
 })
 
 import IntentConfirmation from '../src/components/IntentConfirmation.vue'
+import TaskPrerequisites from '../src/components/TaskPrerequisites.vue'
+import TaskPrerequisiteReplacement from '../src/components/TaskPrerequisiteReplacement.vue'
+import {editableTaskPatch,taskNextStep} from '../src/domain'
+import {waitReason} from '../src/workbench'
+
+describe('R02 替换终止前置',()=>{
+ const downstream=()=>({id:'down',version:3,status:'in_progress',project_id:'p',can_replace_dependency:true,
+  dependency_ids:['old','environment'],dependency_tasks:[
+   {id:'old',number:'T1',status:'cancelled'},{id:'environment',number:'T2',status:'todo'}]})
+ const candidate={id:'new',version:9,status:'todo',project_id:'p'}
+ it('仅选同项目尚未关联的有效替代单，确认前不可提交，失败不丢输入且重试沿用请求号',async()=>{
+  const onChanged=vi.fn()
+  const {state,app}=mount(TaskPrerequisiteReplacement,{task:downstream(),onChanged},'manager')
+  expect(fetch).not.toHaveBeenCalled()
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json([candidate,...[
+   {id:'down'},{id:'old'},{id:'environment'},{id:'other',project_id:'q'},{status:'draft'},
+   {status:'cancelled'},{recorded_by_self:true},{stage_stale:true},{dependency_round_blocked:true},{version:0}
+  ].map((changes,i)=>({...candidate,id:'ref'+i,...changes}))]))
+  await state.open()
+  expect(state.options.map((r:any)=>r.id)).toEqual(['new'])
+  expect(state.terminated.map((r:any)=>r.id)).toEqual(['old'])
+  state.oldId='old';state.newId='new';state.reason='  脱敏样表的列序和范围一致  '
+  await state.save()
+  expect(writes()).toHaveLength(0)
+  state.confirmed=true
+  vi.mocked(fetch).mockRejectedValueOnce(new Error('offline'))
+  await state.save()
+  expect(state.error).toBeTruthy()
+  expect(state.visible).toBe(true)
+  expect(state.reason.trim()).toBe('脱敏样表的列序和范围一致')
+  expect(onChanged).not.toHaveBeenCalled()
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({id:'down',version:4}))
+  await Promise.all([state.save(),state.save()])
+  expect(writes()).toHaveLength(2)
+  expect(writes()[1]![0]).toBe('/api/v1/tasks/down/replace-dependency')
+  expect(writes()[1]![1]!.body).toEqual(writes()[0]![1]!.body)
+  expect(JSON.parse(String(writes()[0]![1]!.body))).toEqual({
+   old_dependency_id:'old',new_dependency_id:'new',expected_version:3,replacement_version:9,
+   reason:'脱敏样表的列序和范围一致',request_id:expect.any(String)})
+  expect(onChanged).toHaveBeenCalledTimes(1)
+  expect(state.visible).toBe(false)
+  app.unmount()
+ })
+ it.each([
+  [{can_replace_dependency:false},'主管'],[{status:'pending_review'},'退回'],[{project_status:'paused'},'暂停'],
+  [{execution_reserved:true},'停机'],[{workflow_stage:'test'},'交接'],[{assignment_blocked:true},'改派']
+ ] as const)('不能替换时只说明当前可见的下一步 %o',async(changes,tip)=>{
+  const {state,app}=mount(TaskPrerequisiteReplacement,{task:{...downstream(),...changes}},'manager')
+  expect(state.hint).toContain(tip)
+  await state.open()
+  expect(state.visible).toBe(false)
+  expect(fetch).not.toHaveBeenCalled()
+  app.unmount()
+ })
+ it('不可见前置时不查询候选，也不显示变更原因及旧单号',async()=>{
+  const {state,app}=mount(TaskPrerequisiteReplacement,{task:{...downstream(),has_hidden_dependencies:true,
+   dependency_replacements:[{reason:'受限说明',old_number:'hidden'}]}},'manager')
+  await state.open()
+  expect(fetch).not.toHaveBeenCalled()
+  expect(state.history).toEqual([])
+  expect(state.hint).toBe('')
+  app.unmount()
+ })
+ it('关闭后忽略迟到的候选，切换账号不允许继续提交',async()=>{
+  const {state,app,store}=mount(TaskPrerequisiteReplacement,{task:downstream()},'manager')
+  let complete!:(r:Response)=>void
+  vi.mocked(fetch).mockImplementationOnce(()=>new Promise(resolve=>complete=resolve))
+  const pending=state.open()
+  state.close()
+  complete(Response.json([candidate]))
+  await pending
+  expect(state.options).toEqual([])
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json([candidate]))
+  await state.open()
+  state.oldId='old';state.newId='new';state.reason='目标不变';state.confirmed=true
+  store.user={id:'other',role:'member'}
+  await state.save()
+  expect(writes()).toHaveLength(0)
+  app.unmount()
+ })
+})
+describe('R01 前置轮次',()=>{
+ it('展开后仅提供可见同项目候选，勾选绑定一项，移除时同步解除该项',async()=>{
+  const onChange=vi.fn()
+  const task={id:'draft',status:'draft',project_id:'p',dependency_ids:['a','b'],strict_dependency_ids:['a']}
+  const {state,app}=mount(TaskPrerequisites,{task,onChange})
+  expect(fetch).not.toHaveBeenCalled()
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json([
+   task,{id:'a',project_id:'p'},{id:'b',project_id:'p'}, {id:'hidden',project_id:'q'},
+   {id:'old',project_id:'p',stage_stale:true},{id:'logged',project_id:'p',recorded_by_self:true},
+   {id:'cancelled',project_id:'p',status:'cancelled'}
+  ]))
+  await state.load()
+  expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe('/api/v1/tasks?project_id=p')
+  expect(state.options.map((item:any)=>item.id)).toEqual(['a','b'])
+  state.toggleRound('b',true)
+  expect(onChange).toHaveBeenLastCalledWith(['a','b'],['a','b'])
+  state.choose(['b'])
+  expect(onChange).toHaveBeenLastCalledWith(['b'],[])
+  expect(editableTaskPatch(task,{...task,strict_dependency_ids:[]})).toEqual({dependency_ids:['a','b'],strict_dependency_ids:[]})
+  app.unmount()
+ })
+ it('隐藏关系禁止改选，编辑正文不会回写可见子集',async()=>{
+  const task={status:'draft',project_id:'p',has_hidden_dependencies:true,dependency_ids:['a'],strict_dependency_ids:['a']}
+  const onChange=vi.fn()
+  const {state,app}=mount(TaskPrerequisites,{task,onChange})
+  await state.load()
+  state.toggleRound('a',false)
+  state.choose([])
+  expect(fetch).not.toHaveBeenCalled()
+  expect(onChange).not.toHaveBeenCalled()
+  expect(editableTaskPatch(task,{title:'更新',dependency_ids:[],strict_dependency_ids:[]})).toEqual({title:'更新'})
+  app.unmount()
+ })
+ it('普通轮次提醒不阻塞，指定同版成果失效时需重新交接',()=>{
+  const task={status:'todo',assignee_id:'u',allowed_actions:['start'],dependency_round_changed:true}
+  expect(waitReason(task)).toBe('')
+  expect(taskNextStep(task,null).action).toBe('start')
+  const blocked={...task,dependency_blocked:true,dependency_round_blocked:true}
+  expect(waitReason(blocked)).toContain('交接')
+  expect(taskNextStep(blocked,null).action).toBe('')
+ })
+it('F07 代录要核对来源和原因，保留同版代录选择',async()=>{
+  const {state,app}=mount(TaskDetail,{id:'task'})
+  await flush()
+  state.task={id:'task',version:10,status:'in_progress',assignee_id:'other',record_candidates:['other'],allowed_actions:['submit_own']}
+  state.detailReady=true
+  state.deliveries=[]
+  await state.beginAction('submit_own')
+  state.setRecording(true)
+  state.actionData.summary='现场回单'
+  await state.execute('submit_own',state.actionData)
+  expect(writes()).toHaveLength(0)
+  Object.assign(state.actionData.record_for,{source:'记录23',reason:'现场离线'})
+  state.closeAction()
+  await state.beginAction('submit_own')
+  await state.execute('submit_own',state.actionData)
+  expect(JSON.parse(String(writes()[0]?.[1]?.body)).record_for).toEqual({worker_id:'other',participated:false,source:'记录23',reason:'现场离线'})
+  app.unmount()
+ })
+ it('F07 验收本版需分别确认代录与本轮材料',async()=>{
+  const {state,app}=mount(TaskDetail,{id:'task'})
+  await flush()
+  state.task={id:'task',version:10,status:'pending_review',has_strict_dependencies:true,allowed_actions:['accept']}
+  state.detailReady=true
+  state.deliveries=[{id:'v2',version:2,attribution:{mode:'proxy'}}]
+  await state.beginAction('accept')
+  await state.execute('accept',{round_evidence_confirmed:true})
+  await state.execute('accept',{attribution_confirmed:true})
+  expect(writes()).toHaveLength(0)
+  await state.execute('accept',{attribution_confirmed:true,round_evidence_confirmed:true})
+  expect(JSON.parse(String(writes()[0]?.[1]?.body))).toMatchObject({delivery_id:'v2',attribution_confirmed:true,round_evidence_confirmed:true})
+  app.unmount()
+ })
+
+
+ it('F11 主管保留本版原归属必须核对交付并填理由',async()=>{
+  const {state,app}=mount(TaskDetail,{id:'task'})
+  await flush()
+  state.task={id:'task',version:10,status:'pending_review',allowed_actions:['retain_delivery'],
+   handover_delivery_id:'v2',handover_checkpoint_id:'change'}
+  state.detailReady=true
+  state.deliveries=[{id:'v1',version:1}]
+  await state.beginAction('retain_delivery')
+  await state.execute('retain_delivery',{reason:'已核实'})
+  state.deliveries=[{id:'v2',version:2}]
+  await state.execute('retain_delivery',{reason:' '})
+  expect(writes()).toHaveLength(0)
+  await state.execute('retain_delivery',{reason:'已核实'})
+  expect(JSON.parse(String(writes()[0]?.[1]?.body))).toEqual({reason:'已核实',delivery_id:'v2',expected_version:10,checkpoint_id:'change'})
+  app.unmount()
+ })
+ it('验收清单不默认确认同版，重新打开要求重新核对，提交绑定当前交付',async()=>{
+  const {state,app}=mount(TaskDetail,{id:'task'})
+  await flush()
+  state.task={id:'task',version:10,status:'pending_review',has_strict_dependencies:true,allowed_actions:['accept','reject']}
+  state.detailReady=true
+  state.deliveries=[{id:'v1',version:1},{id:'v2',version:2}]
+  await state.beginAction('accept')
+  await state.execute('accept',state.actionData)
+  expect(writes()).toHaveLength(0)
+  state.actionData.round_evidence_confirmed=true
+  state.closeAction()
+  await state.beginAction('accept')
+  expect(state.actionData.round_evidence_confirmed).toBeFalsy()
+  state.actionData.round_evidence_confirmed=true
+  await state.execute('accept',state.actionData)
+  expect(JSON.parse(String(writes()[0]?.[1]?.body))).toMatchObject({delivery_id:'v2',delivery_version:2,expected_version:10,round_evidence_confirmed:true})
+  app.unmount()
+ })
+ it('插件验收确认页同样需人工核对，换交付后取消原勾选',async()=>{
+  const item={id:'abc',task_id:'task',task:{id:'task',version:4,has_strict_dependencies:true},expected_version:4,
+   action:'accept',delivery_id:'v1',delivery:{id:'v1'}}
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(item))
+  const {state,app}=mount(IntentConfirmation,{intent:'abc'})
+  await flush()
+  await state.confirm()
+  expect(writes()).toHaveLength(0)
+  state.roundConfirmed=true
+  expect(state.canSubmit).toBe(true)
+  state.item={...item,delivery_id:'v2',delivery:{id:'v2'}}
+  await nextTick()
+  expect(state.canSubmit).toBe(false)
+  state.roundConfirmed=true
+  await state.confirm()
+  expect(JSON.parse(String(writes()[0]?.[1]?.body))).toEqual({round_evidence_confirmed:true})
+  app.unmount()
+ })
+})
 import WorkbenchRows from '../src/components/WorkbenchRows.vue'
 import DeviceManager from '../src/components/DeviceManager.vue'
 

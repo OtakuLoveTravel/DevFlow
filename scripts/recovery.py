@@ -14,6 +14,7 @@ def main():
     parser.add_argument('target', type=Path)
     parser.add_argument('--manifest-sha256', required=True)
     parser.add_argument('--upgrade', action='store_true', help='只对新卷运行当前版本迁移')
+    parser.add_argument('--target-backend',type=Path,help='核对待接管程序的 backend 目录，缺省使用当前程序')
     args = parser.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend/src'))
     with TemporaryDirectory(prefix='devflow-check-') as scratch:
@@ -23,7 +24,8 @@ def main():
         from task_center.core.errors import AppError
         from task_center.recovery import restore
         try:
-            result = restore(args.source, args.target, args.upgrade, args.manifest_sha256)
+            result = restore(args.source, args.target, args.upgrade, args.manifest_sha256,
+                             target_backend=args.target_backend)
             print(json.dumps(result, ensure_ascii=False, indent=2))
         except AppError as exc:
             parser.exit(1, exc.message + '\n')

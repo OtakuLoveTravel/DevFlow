@@ -27,6 +27,20 @@ def _task(ident, title, status='todo', **values):
                          created_at='2024-12-03T04:00:00Z'), **values})
 
 
+def test_stage_only_self_recorded_and_legacy_completion_are_not_inferred_from_status():
+    task = dict(id='one', title='归档', status='accepted', completed_at='2025-01-05')
+    report = dict(tasks=[task], start='2024-12-30', end='2025-01-06', next_end='2025-01-13')
+    legacy = compose_stage(report)
+    assert 'recorded_by_self' not in legacy['completed'][0]
+    assert '本人补录' not in str(legacy) and '已验收' not in str(legacy)
+    task.update(recorded_by_self=True, created_at='2025-01-06')
+    recorded = compose_stage(report)
+    assert recorded['totals'] == legacy['totals']
+    assert '未经评审' in recorded['completed'][0]['summary']
+    assert '其中本人补录 1 项' in recorded['sections']['completed'][0]['points'][0]
+    assert compose_stage(dict(report, start='2025-01-06',end='2025-01-13'))['totals']['total'] == 0
+
+
 def _fixtures(factory):
     with factory() as db:
         db.add_all([

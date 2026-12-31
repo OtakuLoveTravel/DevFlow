@@ -6,7 +6,7 @@ from docx import Document
 from openpyxl import load_workbook
 
 from test_api import api_ctx
-from test_stage_reports import API, PARAMS, _fixtures
+from test_stage_reports import API, PARAMS, _fixtures, _task
 from task_center.integrations.records import ReportSnapshot
 from task_center.integrations.report_delivery import report_email
 
@@ -44,6 +44,53 @@ def test_localized_snapshot_does_not_change_scope_or_facts(api_ctx, cadence, mon
         assert '登录' in report_email(snapshot)
         assert snapshot.data == original
     assert client.get(API, params=params).json()['stage'] == saved['stage']
+
+
+@pytest.mark.parametrize('cadence', ['weekly', 'monthly'])
+@pytest.mark.parametrize('scope', ['personal', 'team'])
+def test_self_recorded_completion_survives_grouping_and_localization(api_ctx, cadence, scope):
+    client, login, factory, _ = api_ctx
+    login('admin' if scope == 'team' else 'alice')
+    with factory() as db:
+        db.add_all([
+            _task('self', '整理样表', 'accepted', recorded_by_self=True, completed_at='2025-01-05',
+                  created_at='2025-01-06T01:00:00Z'),
+            _task('legacy', '历史完成', 'accepted', completed_at='2025-01-04'),
+            *[_task(str(i), name, 'accepted', accepted_at='2025-01-03T04:00:00Z')
+              for i, name in enumerate(['导出数据','检查单据','确认格式','整理样表'])],
+        ])
+        db.commit()
+    params = dict(PARAMS, date='2025-01-05', cadence=cadence, report_type=scope)
+    saved = client.post(API + '/generate', json=params).json()
+    stage = saved['stage']
+    rows = {t['id']:t for t in stage['completed']}
+    assert stage['totals']['completed'] == stage['totals']['total'] == 6
+    assert [t['id'] for t in rows.values() if t.get('recorded_by_self')] == ['self']
+    assert rows['self']['completed_at'] == '2025-01-05' and rows['self']['recorded_at'].startswith('2025-01-06')
+    assert not rows['self'].get('accepted_at') and not rows['legacy'].get('accepted_at')
+    assert '本人补录' in stage['summary']
+    points = stage['sections']['completed'][0]['points']
+    assert any('其中本人补录 1 项' in p and '未经评审' in p for p in points)
+    assert sum('样表' in p for p in points) == 2
+    params['snapshot_id'] = saved['snapshot_id']
+    with factory() as db:
+        snapshot = db.get(ReportSnapshot, params['snapshot_id'])
+        original = deepcopy(snapshot.data)
+        for language, marker in [('zh-CN','本人补录'), ('en-US','Self-recorded')]:
+            headers = {'Accept-Language':language}
+            message = report_email(snapshot, language)
+            assert marker in message and 'Delivered: 整理样表' not in message
+            if cadence == 'weekly' and language == 'zh-CN':
+                assert '状态：已完成（本人补录，未经评审）' in message
+            word = Document(BytesIO(client.get(API + '/export', params=params, headers=headers).content))
+            assert marker in '\n'.join(p.text for p in word.paragraphs)
+            response = client.get(API + '/export', params=dict(params,format='xlsx'), headers=headers)
+            sheet = load_workbook(BytesIO(response.content)).worksheets[1]
+            labels = {row[1]:row[4] for row in list(sheet.values)[1:]}
+            assert [key for key, value in labels.items() if marker in value] == ['T-self']
+            assert sheet['M2'].value.startswith('2025-01-06')
+            assert not sheet['M3'].value
+        assert snapshot.data == original
 
 
 def test_daily_email_uses_explicit_recipient_language(monkeypatch):

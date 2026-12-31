@@ -23,7 +23,7 @@ import TaskSecondaryActions from './TaskSecondaryActions.vue'
 import PriorityBadge from './PriorityBadge.vue'
 import {uploadDraftAttachments,exceedsAttachmentLimit,type PendingAttachment} from '../composables/useDraftAttachments'
 import {useKeywordPagination} from '../composables/useKeywordFilter'
-import {clampPage} from '../domain'
+import {blockedDraft,clampPage,pausedDraft} from '../domain'
 const props=defineProps<{mine?:boolean;createKey:number}>(),store=useWorkspace(),route=useRoute(),router=useRouter(),rows=ref<Row[]>([]),loading=ref(true),saving=ref(false),dialog=ref(false),selection=ref<Row[]>([]),selected=ref(''),selectedEdit=ref(false),selectedAction=ref(''),filters=ref({status:'',type:'',q:'',team_id:'',assignee_id:''}),page=ref(1),pageSize=ref(20),unassigned=ref(false)
 const emit=defineEmits<{createHandled:[]}>()
 const recycleOpen=ref(false),recycled=ref<Row[]>([]),recycleLoading=ref(false),recycleSelection=ref<Row[]>([]),batchBusy=ref(false)
@@ -46,15 +46,27 @@ function clearScope(){
 const viewer=computed(()=>store.user?.role==='viewer')
 const canManageRecycle=computed(()=>viewer.value||store.user?.role==='admin'||store.projects.some(project=>project.manager_ids?.includes(store.user?.id)||project.members?.some((member:Row)=>member.user_id===store.user?.id&&member.role==='manager')))
 function canRecycle(row:Row,action:string){return row.status===(action==='discard'?'draft':'cancelled')&&row.allowed_actions?.includes(action==='discard'?'discard_draft':'restore_draft')&&Number.isInteger(row.version)}
-const canDiscard=computed(()=>selection.value.length>0&&selection.value.length<=100&&selection.value.every(row=>canRecycle(row,'discard')))
+const canDiscard=computed(()=>listReady.value&&selection.value.length>0&&selection.value.length<=100&&selection.value.every(row=>canRecycle(row,'discard')))
 const canRestore=computed(()=>recycleSelection.value.length>0&&recycleSelection.value.length<=100&&recycleSelection.value.every(row=>canRecycle(row,'restore')))
-function canPublish(row:Row){return !row.staged&&row.status==='draft'&&row.allowed_actions?.includes('publish')&&typeof row.id==='string'&&!!row.id.trim()&&Number.isInteger(row.version)&&row.version>0}
-const canPublishSelection=computed(()=>selection.value.length>0&&selection.value.length<=100&&selection.value.every(canPublish)&&new Set(selection.value.map(row=>row.id)).size===selection.value.length)
+function canPublish(row:Row){return !row.staged&&row.status==='draft'&&!blockedDraft(row)&&row.allowed_actions?.includes('publish')&&typeof row.id==='string'&&!!row.id.trim()&&Number.isInteger(row.version)&&row.version>0}
+const pausedSelection=computed(()=>selection.value.filter(pausedDraft))
+const needsPrimarySelection=computed(()=>selection.value.filter(row=>row.status==='draft'&&row.assignment_blocked))
+const publishableSelection=computed(()=>selection.value.filter(canPublish))
+function selectPublishable(){
+ if(batchBusy.value||!listReady.value||!selection.value.some(blockedDraft)||!publishableSelection.value.length)return
+ const remaining=publishableSelection.value
+ // 桌面表格自行维护勾选，移动端直接绑定 selection。
+ for(const row of selection.value)if(!canPublish(row))taskTable.value?.toggleRowSelection(row,false)
+ selection.value=remaining
+}
+const canPublishSelection=computed(()=>listReady.value&&selection.value.length>0&&selection.value.length<=100&&selection.value.every(canPublish)&&new Set(selection.value.map(row=>row.id)).size===selection.value.length)
 async function publishSelection(){
  if(batchBusy.value||!canPublishSelection.value)return
+ const request=loadRequest
  const captured=selection.value.map(row=>({id:row.id,expected_version:row.version}));batchBusy.value=true
  try{
   try{await ElMessageBox.confirm(tr('确认发布所选 {v0} 条草稿？发布后将进入待开始并通知相关成员。', {v0: captured.length}),tr('批量发布任务'),{confirmButtonText:tr('确认发布'),cancelButtonText:tr('取消'),type:'warning'})}catch{return}
+  if(!stillInList(request,captured))return
   await api('/tasks/batch-publish','POST',{tasks:captured});selection.value=[];ElMessage.success(tr('已发布 {v0} 条任务', {v0: captured.length}));await load(false)
  }catch(error){const status=(error as {status?:number}).status;const rejected=typeof status==='number'&&[400,401,403,404,409,422].includes(status);ElMessage.error((rejected?tr('本次批量发布已取消，修改已回滚。请刷新后重试：'):tr('发布结果尚未确认，请先刷新任务列表核对状态，再进行操作：'))+(error as Error).message)}finally{batchBusy.value=false}
 }
@@ -64,9 +76,12 @@ async function openRecycled(){recycleOpen.value=true;await loadRecycled()}
 watch(()=>[store.projectId,store.customerId],()=>{if(recycleOpen.value)loadRecycled()})
 watch(filteredRecycled,current=>{const ids=new Set(current.map(row=>row.id));recycleSelection.value=recycleSelection.value.filter(row=>ids.has(row.id))},{flush:'sync'})
 async function batchDrafts(action:'discard'|'restore',items:Row[]){
+ if(action==='discard'&&!listReady.value)return
  if(batchBusy.value||!items.length||items.length>100||!items.every(row=>canRecycle(row,action)))return
+ const request=loadRequest
  const captured=items.map(row=>({id:row.id,expected_version:row.version}));batchBusy.value=true
  if(action==='discard'){try{await ElMessageBox.confirm(tr('将所选 {v0} 份未发布草稿移入任务回收站？附件保留，之后可以恢复。', {v0: captured.length}),tr('删除所选草稿'),{confirmButtonText:tr('移入回收站'),cancelButtonText:tr('取消'),type:'warning'})}catch{batchBusy.value=false;return}}
+ if(action==='discard'&&!stillInList(request,captured)){batchBusy.value=false;return}
  try{await api('/tasks/batch-drafts','POST',{action,tasks:captured});if(action==='discard')store.forgetTasks(captured.map(item=>item.id));selection.value=[];recycleSelection.value=[];ElMessage.success(action==='discard'?tr('草稿已移入回收站，可恢复'):tr('草稿已恢复到任务列表'));await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}catch(error){selection.value=[];recycleSelection.value=[];ElMessage.error((error as Error).message);await Promise.all([load(false),...(recycleOpen.value?[loadRecycled()]:[])])}finally{batchBusy.value=false}
 }
 const sortField=ref('risk'),sortDirection=ref('desc'),quickFilter=ref('all'),taskScope=ref('all'),mineView=ref('pending')
@@ -132,6 +147,7 @@ function matchesQuick(row:Row,key:string){
  if(['ready','waiting','claimable'].includes(key))return groupOf(row)===key
  if(personalView.value&&(!groupOf(row)||groupOf(row)==='claimable'))return false
  if(key==='execution')return isExecuting(row)
+ if(key==='handover')return !!row.assignment_blocked&&['todo','in_progress','pending_review','paused'].includes(row.status)
  if(key==='review')return personalView.value?groupOf(row)==='review':isReviewTask(row)
  if(key==='overdue'||key==='blocked')return ['todo','in_progress','pending_review'].includes(row.status)&&
   (key==='overdue'?isOverdue(row):blocked(row))
@@ -159,7 +175,7 @@ const quickOptions=computed(()=>{
   {key:'all',label:tr('全部')},{key:'execution',label:tr('我执行')},{key:'review',label:tr('待我验收')},
   {key:'todo',label:tr('待开始')},{key:'in_progress',label:tr('进行中')},
   {key:'overdue',label:narrow.value?tr('逾期'):tr('逾期未完成')},{key:'blocked',label:tr('受阻')},
-  {key:'ai_unconfirmed',label:tr('可交给 AI')}
+  {key:'handover',label:tr('待交接')},{key:'ai_unconfirmed',label:tr('可交给 AI')}
  ]
  const base=filterBaseRows.value
  return groups.flatMap(({key,label})=>{
@@ -190,7 +206,7 @@ const hasCriteria=computed(()=>!!(activeCriteria.value.length||filters.value.q.t
  sortField.value!=='risk'||(!props.mine&&taskScope.value==='related')))
 const hasFilters=computed(()=>hasCriteria.value||quickFilter.value!=='all')
 const showAiColumn=computed(()=>allColumns.value||pagedRows.value.some(row=>row.ai_execution_confirmed))
-const taskTable=ref<{sort:(field:string,order:TableOrder['order'])=>void;clearSort:()=>void}>()
+const taskTable=ref<{sort:(field:string,order:TableOrder['order'])=>void;clearSort:()=>void;toggleRowSelection:(row:Row,checked:boolean)=>void}>()
 const taskOrder=computed<TableOrder|undefined>(()=>sortField.value==='risk'?undefined:{
  prop:sortField.value,order:sortDirection.value==='asc'?'ascending':'descending'
 })
@@ -319,7 +335,7 @@ function inlineEdit(row:Row){
 }
 function moreRowActions(row:Row){
  return [...(row.status==='todo'?['submit_own']:[]),...(row.allowed_actions?.includes('claim_start')?['claim']:[]),
-  'reject','return_accepted','publish',...(!inlineProgress(row)?['progress']:[]),...(!inlineEdit(row)?['edit']:[]),
+  'reject','return_accepted',...(!blockedDraft(row)?['publish']:[]),...(!inlineProgress(row)?['progress']:[]),...(!inlineEdit(row)?['edit']:[]),
   ...(row.blocked_reason&&!row.dependency_blocked&&!row.execution_reserved&&!row.stage_stale?['submit']:[]),'set_ai_execution','reschedule','reassign','set_owners','pause','cancel','discard_draft','discard_task']
   .filter(name=>name==='set_ai_execution'?canConfirmAi(row):row.allowed_actions?.includes(name))
 }
@@ -361,34 +377,68 @@ function rowAction(row:Row,name:string){
  openTaskAction(row,name)
 }
 watch(sortField,()=>{sortDirection.value='desc';page.value=1},{flush:'sync'});watch(sortDirection,()=>page.value=1)
-watch(filteredRows,current=>{const ids=new Set(current.map(row=>row.id));selection.value=selection.value.filter(row=>ids.has(row.id))},{flush:'sync'})
+function selectionChanged(){
+ ElMessage.warning(tr('任务列表已变化，请核对后重新选择'))
+}
+watch(filteredRows,current=>{
+ if(!selection.value.length)return
+ const available=new Map(current.map(row=>[row.id,row]))
+ let versionChanged=false
+ selection.value=selection.value.flatMap(item=>{
+  const row=available.get(item.id)
+  if(!row)return []
+  if(row.version===item.version)return [row]
+  versionChanged=true
+  return []
+ })
+ if(versionChanged&&!batchBusy.value)selectionChanged()
+},{flush:'sync'})
 const pagedRows=computed(()=>filteredRows.value.slice((page.value-1)*pageSize.value,page.value*pageSize.value))
 let loadRequest=0,lastSearch=''
-const loadFailed=ref(false)
+const loadFailed=ref(false),loadedQuery=ref<string>()
+function taskQuery(search:string){
+ return '/tasks'+query({...filters.value,q:search,customer_id:store.customerId,project_id:store.projectId,
+   mine:props.mine?true:undefined,personal_plan:personalView.value||undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,
+   include_unassigned:personalView.value&&store.user?.role!=='viewer'?true:undefined,
+   task_scope:!props.mine&&taskScope.value==='related'?'related':undefined})
+}
+const listReady=computed(()=>!loading.value&&!loadFailed.value&&loadedQuery.value===taskQuery(lastSearch))
+function stillInList(request:number,captured:{id:string,expected_version:number}[]){
+ const current=request===loadRequest&&listReady.value&&captured.every(item=>
+  filteredRows.value.some(row=>row.id===item.id&&row.version===item.expected_version))
+ if(!current)selectionChanged()
+ return current
+}
+function clearResults(){
+ loadedQuery.value=undefined
+ rows.value=[]
+ selection.value=[]
+ closeProgress()
+}
 async function load(reset=true,search=filters.value.q.trim()){
- const request=++loadRequest
+ const request=++loadRequest,url=taskQuery(search)
  loading.value=true
  loadFailed.value=false
  lastSearch=search
+ if(loadedQuery.value!==url)clearResults()
  try{
   if(reset)page.value=1
-  const result=await api('/tasks'+query({...filters.value,q:search,customer_id:store.customerId,project_id:store.projectId,
-   mine:props.mine?true:undefined,personal_plan:personalView.value||undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,
-   include_unassigned:personalView.value&&store.user?.role!=='viewer'?true:undefined,
-   task_scope:!props.mine&&taskScope.value==='related'?'related':undefined}))
+  const result=await api(url)
   if(request===loadRequest){
    rows.value=result
+   loadedQuery.value=url
    page.value=clampPage(page.value,filteredRows.value.length,pageSize.value)
   }
  }catch(e){
   if(request===loadRequest){
+   clearResults()
    loadFailed.value=true
    ElMessage.error((e as Error).message)
   }
  }finally{if(request===loadRequest)loading.value=false}
 }
 const emptyState=computed(()=>{
- if(loadFailed.value)return {description:tr('任务加载失败'),action:{label:tr('重新加载'),icon:Refresh,run:()=>load()}}
+ if(loadFailed.value)return {description:tr('任务加载失败'),action:{label:tr('重新加载'),icon:Refresh,run:()=>load(false)}}
  if(personalView.value&&quickFilter.value==='all'&&filterBaseRows.value.some(row=>groupOf(row)==='claimable')){
   return {description:tr('暂无待处理任务'),action:{label:tr('查看可认领任务'),icon:Search,run:()=>setQuickFilter('claimable')}}
  }
@@ -413,6 +463,8 @@ const emptyState=computed(()=>{
   ?{label:tr('创建第一项任务'),icon:Plus,run:openNewDraft}:null}
 })
 const savedDraft=ref<Row|null>(null),lastDraftPayload=ref<Row>({})
+// 表单的缺省值和服务端保存的值可能不同。重试时只推进本表单已确认的字段。
+let confirmedDraftFields:Row={}
 type EntryMode='todo'|'completed'|'team'
 const entryMode=ref<EntryMode>('team'),visitedTeam=ref(false)
 const personalEditor=ref<InstanceType<typeof PersonalTaskEntry>>()
@@ -428,7 +480,7 @@ watch(()=>store.user?.id,()=>{
 const canSelectEntry=computed(()=>!savedDraft.value&&personalSetup(store.user,store.projects)==='ready')
 const creatingTeam=computed(()=>entryMode.value==='team'||!canSelectEntry.value)
 const savingEntry=computed(()=>saving.value||!!personalEditor.value?.busy)
-function resetDraft(){savedDraft.value=null;lastDraftPayload.value={}}
+function resetDraft(){savedDraft.value=null;lastDraftPayload.value={};confirmedDraftFields={}}
 function openNewDraft(personal=false){
  if(savingEntry.value||dialog.value)return
  resetDraft()
@@ -461,29 +513,69 @@ async function save(data:Row,attachments:PendingAttachment[]=[]){
  if(attachments.length>20||attachments.some(item=>exceedsAttachmentLimit(item.file)||!item.file.size)){ElMessage.warning(tr('每个任务最多20个非空附件，除 DOCX、XLSX、PPTX 和 PDF 外单文件不能超过20 MiB'));return}
  saving.value=true
  try{
-  if(!savedDraft.value){savedDraft.value=await api('/tasks','POST',data);lastDraftPayload.value=JSON.parse(JSON.stringify(data))}
+  if(!savedDraft.value){
+   const created=await api('/tasks','POST',data)
+   savedDraft.value=created
+   confirmedDraftFields={...created}
+   lastDraftPayload.value=JSON.parse(JSON.stringify(data))
+  }
   else{
    let current=await api('/tasks/'+savedDraft.value.id)
    if(current.status!=='draft')throw new Error(tr('该草稿已进入其他状态，请在任务详情继续维护'))
    const changes=editableTaskPatch(lastDraftPayload.value,data)
-   if(Object.hasOwn(changes,'execution_mode')){current=await api('/tasks/'+current.id+'/set_execution_mode','POST',{execution_mode:changes.execution_mode,expected_version:current.version});delete changes.execution_mode}
+   const touched=Object.keys(changes)
+   for(const key of touched){
+    const remote=JSON.stringify(current[key]??null)
+    if(remote===JSON.stringify(changes[key]??null))delete changes[key]
+    else if(remote!==JSON.stringify(confirmedDraftFields[key]??null)){
+     throw new Error(tr('草稿中的同一项已被修改，未覆盖他人的内容。请保留输入并在任务详情核对。'))
+    }
+   }
+   if(Object.hasOwn(changes,'execution_mode')){
+    current=await api('/tasks/'+current.id+'/set_execution_mode','POST',{execution_mode:changes.execution_mode,expected_version:current.version})
+    savedDraft.value=current
+    confirmedDraftFields.execution_mode=current.execution_mode
+    lastDraftPayload.value.execution_mode=data.execution_mode
+    delete changes.execution_mode
+   }
    if(Object.keys(changes).length)current=await api('/tasks/'+current.id,'PATCH',{...changes,expected_version:current.version})
+   for(const key of touched)confirmedDraftFields[key]=current[key]
    savedDraft.value=current;lastDraftPayload.value=JSON.parse(JSON.stringify(data))
   }
   store.rememberTask(savedDraft.value!)
   const result=await uploadDraftAttachments(savedDraft.value!.id,attachments)
   if(result.failed){ElMessage.warning(tr('草稿已保存，{v0}个附件尚未上传成功；可重试失败项，成功附件不会重复上传', {v0: result.failed}));await load(false);return}
-  const ident=savedDraft.value!.id;dialog.value=false;resetDraft();ElMessage.success(tr('草稿已保存，发布后通知执行人'));await load(!props.mine);selected.value=ident
+  const ident=savedDraft.value!.id,paused=pausedDraft(savedDraft.value!)
+  dialog.value=false;resetDraft();ElMessage.success(paused?tr('草稿已保存，项目恢复后再核对发布'):tr('草稿已保存，发布后通知执行人'));await load(!props.mine);selected.value=ident
   if(!props.mine)await router.push('/tasks/'+ident)
  }catch(error){ElMessage.error((error as Error).message);if(savedDraft.value)await load(false)}finally{saving.value=false}
 }
-async function exportRows(format:string){if(!filteredRows.value.length){ElMessage.info(tr('当前列表没有可导出的任务'));return}try{await download('/exports'+query({format,customer_id:store.customerId,project_id:store.projectId,team_id:filters.value.team_id,status:filters.value.status,type:filters.value.type,mine:props.mine&&quickFilter.value!=='claimable'||undefined,mine_history:props.mine&&mineView.value!=='pending'?true:undefined,task_scope:!props.mine&&taskScope.value==='related'?'related':undefined,q:filters.value.q,task_ids:(selection.value.length?selection.value:filteredRows.value).map(x=>x.id).join(',')}),tr('任务列表.{v0}', {v0: format}))}catch(e){ElMessage.error((e as Error).message)}}
+async function exportRows(format:string){
+ if(!listReady.value)return
+ if(!filteredRows.value.length){ElMessage.info(tr('当前列表没有可导出的任务'));return}
+ const chosen=selection.value.length?selection.value:filteredRows.value
+ const {team_id,status,type,assignee_id,q}=filters.value
+ try{
+  await download('/exports'+query({
+   format,customer_id:store.customerId,project_id:store.projectId,team_id,status,type,assignee_id,q:q.trim(),
+   mine:props.mine&&quickFilter.value!=='claimable'||undefined,
+   claimable:personalView.value&&quickFilter.value==='claimable'||undefined,
+   unassigned_only:!props.mine&&unassigned.value||undefined,
+   mine_history:props.mine&&mineView.value!=='pending'?true:undefined,
+   task_scope:!props.mine&&taskScope.value==='related'?'related':undefined,
+   quick_filter:quickFilter.value,
+   date_field:dateSummary.value?dateField.value:undefined,
+   date_start:dateStart.value||undefined,date_end:dateEnd.value||undefined,
+   task_ids:chosen.map(row=>row.id).join(',')
+  }),tr('任务列表.{v0}', {v0: format}))
+ }catch(e){ElMessage.error((e as Error).message)}
+}
 watch(()=>props.createKey,key=>{if(key){openNewDraft();emit('createHandled')}},{immediate:true});watch(()=>[props.mine,store.projectId,store.customerId,filters.value.status,filters.value.type,filters.value.team_id,filters.value.assignee_id,taskScope.value,mineView.value],()=>load());watch(()=>route.params.id,id=>{
  const next=String(id||'')
  if(next!==selected.value){selectedAction.value=next&&route.query?.action==='submit_own'?'submit_own':'';selectedEdit.value=false}
  selected.value=next
 },{immediate:true});onMounted(()=>load())
-watch(()=>[store.projectId,store.customerId,props.mine],()=>{rows.value=[];selection.value=[];closeProgress();quickFilter.value='all'});watch(()=>filters.value.status,value=>{
+watch(()=>[store.projectId,store.customerId,props.mine],()=>{quickFilter.value='all'});watch(()=>filters.value.status,value=>{
  quickFilter.value='all'
  if(value!=='todo')unassigned.value=false
  if(props.mine&&((mineView.value==='completed'&&value!=='accepted')||
@@ -539,12 +631,12 @@ watch(quickFilter,value=>{
       <el-button :icon="MoreFilled" :aria-label="tr('列表工具')" :title="tr('列表工具')"/>
       <template #dropdown><el-dropdown-menu>
        <el-dropdown-item command="refresh" :icon="Refresh">{{tr('刷新任务')}}</el-dropdown-item>
-       <el-dropdown-item v-if="filteredRows.length" divided command="xlsx">{{tr('Excel 明细')}}{{selection.length?' ('+selection.length+')':''}}</el-dropdown-item>
-       <el-dropdown-item v-if="filteredRows.length" command="docx">{{tr('Word 汇报')}}{{selection.length?' ('+selection.length+')':''}}</el-dropdown-item>
+       <el-dropdown-item v-if="listReady&&filteredRows.length" divided command="xlsx">{{tr('Excel 明细')}}{{selection.length?' ('+selection.length+')':''}}</el-dropdown-item>
+       <el-dropdown-item v-if="listReady&&filteredRows.length" command="docx">{{tr('Word 汇报')}}{{selection.length?' ('+selection.length+')':''}}</el-dropdown-item>
       </el-dropdown-menu></template>
      </el-dropdown>
      <template v-else>
-     <el-button :icon="Refresh" circle :title="tr('刷新任务')" :aria-label="tr('刷新任务')" @click="load()"/><el-dropdown v-if="filteredRows.length" @command="exportRows"><el-button :icon="Download">{{selection.length?tr('导出 {v0} 项', {v0: selection.length}):tr('导出')}}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="xlsx">{{ tr('Excel 明细') }}</el-dropdown-item><el-dropdown-item command="docx">{{ tr('Word 汇报') }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+     <el-button :icon="Refresh" circle :title="tr('刷新任务')" :aria-label="tr('刷新任务')" @click="load()"/><el-dropdown v-if="listReady&&filteredRows.length" @command="exportRows"><el-button :icon="Download">{{selection.length?tr('导出 {v0} 项', {v0: selection.length}):tr('导出')}}</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="xlsx">{{ tr('Excel 明细') }}</el-dropdown-item><el-dropdown-item command="docx">{{ tr('Word 汇报') }}</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
      </template>
     </div>
    </div>
@@ -598,6 +690,11 @@ watch(quickFilter,value=>{
    </div>
    <div v-if="selection.length" class="task-batch">
     <span>{{ tr('已选') }} {{selection.length}} {{ tr('项') }}</span>
+    <template v-if="pausedSelection.length||needsPrimarySelection.length">
+     <span v-if="pausedSelection.length" role="status" class="paused-drafts">{{tr('以下草稿的项目已暂停，暂不能发布')}} · {{pausedSelection.map(row=>row.number||row.title||row.id).join('、')}}</span>
+     <span v-if="needsPrimarySelection.length" role="status" class="paused-drafts">{{tr('发布前请指定可办理的主执行人')}} · {{needsPrimarySelection.map(row=>row.number||row.title||row.id).join('、')}}</span>
+     <el-button v-if="publishableSelection.length" :disabled="batchBusy||!listReady" @click="selectPublishable">{{tr('仅选可发布项')}} ({{publishableSelection.length}})</el-button>
+    </template>
     <el-button v-if="canPublishSelection" type="primary" :disabled="batchBusy" :loading="batchBusy" :title="tr('仅可发布已选中且本人有发布权限的任务草稿，一次最多100条')" @click="publishSelection">{{ tr('发布所选草稿') }}</el-button><el-button v-if="canDiscard" :title="tr('只支持本人有管理权限的未发布草稿，正式任务请使用终止操作')" type="danger" plain :disabled="batchBusy" :loading="batchBusy" @click="batchDrafts('discard',selection)">{{ tr('删除所选草稿') }}</el-button>
    </div>
   </div>
@@ -627,7 +724,9 @@ watch(quickFilter,value=>{
   </div>
   <p class="mobile-meta">
    <PriorityBadge :priority="row.priority"/>
+   <strong v-if="row.assignment_blocked">{{row.status==='draft'?tr('发布前请指定可办理的主执行人'):tr('待交接')}}</strong>
    <span v-if="row.recorded_by_self">{{tr('本人补录 · 未经评审')}}</span>
+   <span v-if="row.dependency_round_changed&&!row.dependency_round_blocked">{{tr('上游轮次有变，请复核交付范围')}}</span>
    <span>{{row.project_name||nameOf(store.projects,row.project_id)}} · {{types[row.type]}} · {{nameOf(store.users,row.assignee_id)}}</span>
   </p>
   <p v-if="row.blocked_reason||row.returned_for_changes" class="overdue">{{row.returned_for_changes?tr('退回待改 '):''}}{{row.blocked_reason?tr('受阻 · ')+row.blocked_reason:''}}</p>
@@ -661,10 +760,12 @@ watch(quickFilter,value=>{
     <span v-if="!allColumns&&row.customer_name"> · {{row.customer_name}}</span>
     <span v-if="(mine||taskScope==='related'||row.status==='pending_review')&&relationLabel(row)"> · {{relationLabel(row)}}</span>
     <span v-if="row.recorded_by_self"> · {{tr('本人补录 · 未经评审')}}</span>
+    <span v-if="row.dependency_round_changed&&!row.dependency_round_blocked"> · {{tr('上游轮次有变，请复核交付范围')}}</span>
     <span v-if="!row.blocked_reason&&waitReason(row)" :class="personalHold(row)?'plan-hold':'overdue'"> · {{waitReason(row)}}</span>
     <span v-if="dateSummary&&dateField!=='due_date'&&(!allColumns||!['created_at','completed_at'].includes(dateField))"> · {{dateFields[dateField]}} {{taskDay(row)}}</span>
     <span v-else-if="!allColumns&&!dateSummary&&mineView==='completed'&&(row.accepted_at||row.completed_at)"> · {{tr('实际完成时间')}} {{completionDate(row)}}</span>
     <strong v-if="row.returned_for_changes"> {{ tr('· 退回待改') }}</strong>
+    <strong v-if="row.assignment_blocked"> · {{row.status==='draft'?tr('发布前请指定可办理的主执行人'):tr('待交接')}}</strong>
     <strong v-if="row.blocked_reason" :title="row.blocked_reason"> {{ tr('· 受阻') }} · {{row.blocked_reason}}</strong>
    </small>
   </div>
@@ -858,6 +959,7 @@ watch(quickFilter,value=>{
 }
 .criteria-summary{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
 .task-batch{font-size:13px;color:#22634f}
+.paused-drafts{max-width:min(100%,30rem);max-height:4.5em;overflow:auto;overflow-wrap:anywhere}
 .tasks-panel .el-button+.el-button{margin-left:0}
 .tasks-panel .chips{display:flex;align-items:center;gap:6px;padding:5px 12px 9px;flex:none}
 .tasks-panel .chips .el-button{border-radius:3px;padding:5px 9px;background:transparent;border-color:transparent;color:#47625a;height:29px;min-height:29px}

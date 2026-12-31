@@ -581,11 +581,22 @@ def test_weekly_export_uses_fixed_snapshot_and_requires_existing_snapshot(ext_ct
     db,admin,alice,bob,_,_=ext_ctx; actor=principal_for_user(admin)
     with pytest.raises(AppError) as error: export_weekly('team','2026-12-07','xlsx',db,actor)
     assert error.value.code=='SNAPSHOT_NOT_FOUND'
-    original=ext_draft(db,admin,'快照原始内容');db.get(Task,original['id']).created_at='2026-12-10T00:00:00+00:00';db.commit();weekly_snapshot(db,actor,'team','2026-12-07',['admin@test'],True)
-    ext_draft(db,admin,'快照后新增内容')
+    def in_week(title, status):
+        task = db.get(Task, ext_draft(db, admin, title)['id'])
+        task.created_at = '2026-12-10T00:00:00+00:00'
+        task.status = status
+        db.commit()
+        return task
+    original = in_week('快照原始内容', 'todo')
+    in_week('同周未发布草稿', 'draft')
+    weekly_snapshot(db,actor,'team','2026-12-07',['admin@test'],True)
+    original.title = '保存后修改的标题'
+    db.commit()
+    in_week('快照后新增内容', 'todo')
     response=export_weekly('team','2026-12-07','xlsx',db,actor)
     workbook=load_workbook(BytesIO(response.body)); values=[str(cell) for row in workbook['任务明细'].values for cell in row]
     assert '快照原始内容' in values and '快照后新增内容' not in values
+    assert '同周未发布草稿' not in values and '保存后修改的标题' not in values
     word=export_weekly('team','2026-12-07','docx',db,actor)
     assert word.body.startswith(b'PK')
 

@@ -17,6 +17,7 @@ from task_center.integrations.records import (
     AssistantDraft, BackupManifest, DraftRevision, ExportJob, Message, ReportSnapshot, Setting, now,
 )
 from task_center.models import AuditEvent, Delivery, File, Task, TaskFile
+from task_center.opc.snapshot import private_files
 
 POLICY = 'retention_policy'
 HISTORY = 'cleanup_history'
@@ -98,7 +99,9 @@ def snapshot_files(db, backup_id):
                 expected = {f['id']: f['size'] for f in ops._latest(db).manifest['files']}
                 if {k: v['size'] for k, v in files.items()} != expected:
                     raise AppError('BACKUP_INVALID', '附件与清单不一致')
-                return list(files.values())
+                # 完整性核验仍比较全卷。只在返回给团队管理页面前按快照内的归属过滤。
+                hidden = private_files(conn)
+                return [row for fid, row in files.items() if fid not in hidden]
         except sqlite3.Error as exc:
             raise AppError('BACKUP_INVALID', '无法读取备份附件，请先校验备份') from exc
 

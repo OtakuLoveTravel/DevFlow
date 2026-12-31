@@ -1,6 +1,7 @@
 """Public, intentionally narrow MCP tool contracts."""
 from __future__ import annotations
 from task_center.task_types import TASK_TYPES
+from task_center.opc import contract as opc_contract
 
 STRING = {'type': 'string'}
 POSITIVE_INT = {'type': 'integer', 'minimum': 1}
@@ -193,6 +194,8 @@ PLATFORM_SCHEMAS = {
     'platform_receipt': schema({'request_id': REQUEST}, ['request_id']),
 }
 TOOL_SCHEMAS.update(PLATFORM_SCHEMAS)
+TOOL_SCHEMAS.update(opc_contract.SCHEMAS)
+TOOL_DESCRIPTIONS.update(opc_contract.DESCRIPTIONS)
 TOOL_DESCRIPTIONS.update({
     'platform_catalog': '按本人实时权限发现平台功能。按网页路径 page、模块 module 或关键词 keyword 查操作，传 action 看 ids、query、body 和本人确认要求。',
     'platform_query': '查询本人有权访问的业务记录。先用 platform_catalog 查 action。列表支持 offset、limit，文件按 byte_offset 分块返回。',

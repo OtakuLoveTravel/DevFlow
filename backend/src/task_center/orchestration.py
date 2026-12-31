@@ -263,6 +263,9 @@ def guard_transition(db, task, action, actor, *, clearing_block=False):
                 for t in (db.get(Task, run.children[key]) for key in spec['after'])), 'RETEST_REQUIRED')
 
 
+CONTROL_RESETS = ('start', 'resume', 'reject', 'return_accepted', 'flow_retry', 'flow_reset', 'flow_return')
+
+
 def execution_policy(db, task):
     """按实例和服务端时间计算控制状态。查询绝不伪造停止或推进重试。"""
     from datetime import UTC, datetime, timedelta
@@ -274,15 +277,14 @@ def execution_policy(db, task):
     lease = db.scalar(select(TaskLease).where(TaskLease.task_id == task.id))
     run = db.get(FlowRun, node.root_id) if node else None
     spec = next(n for n in run.snapshot['nodes'] if n['id'] == node.node_id) if run else None
-    actions = ('start', 'resume', 'reject', 'return_accepted', 'execution_stop', 'execution_takeover',
-               'execution_stopped', 'execution_failed', 'flow_retry', 'flow_reset', 'flow_return')
+    actions = (*CONTROL_RESETS, 'execution_stop', 'execution_takeover', 'execution_stopped', 'execution_failed')
     events = list(db.scalars(select(TaskEvent).where(TaskEvent.task_id == task.id,
                   TaskEvent.action.in_(actions)).order_by(TaskEvent.created_at, TaskEvent.id)))
     retries = sum(e.action == 'flow_retry' for e in events)
     start = task.actual_start_at
     failure = stop = ack = None
     for e in events:
-        if e.action in ('start', 'resume', 'reject', 'return_accepted', 'flow_retry', 'flow_reset', 'flow_return'):
+        if e.action in CONTROL_RESETS:
             start = e.created_at
             failure = stop = ack = None
         elif e.action == 'execution_failed':
@@ -290,6 +292,8 @@ def execution_policy(db, task):
         elif e.action == 'execution_stopped':
             ack = e.id
         elif e.action in ('execution_stop', 'execution_takeover'):
+            if e.details.get('source') == 'assignment' and (not lease or e.details.get('attempt') != attempt(lease)):
+                continue
             stop = e.id
             ack = None
     if task.status != 'in_progress':

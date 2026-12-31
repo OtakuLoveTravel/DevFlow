@@ -3,34 +3,24 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 import re
-from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from task_center.core.errors import AppError
+from task_center.opc.visibility import require_team_filters, team_key
+from task_center.delivery_origin import archived
 from task_center.models import ARCHIVED_DELIVERY
 from task_center.task_types import TASK_TYPES, material_text
 from task_center.integrations.records import ReportSnapshot, Notification, uid, now
 
-SHANGHAI = ZoneInfo('Asia/Shanghai')
+from task_center.report_dates import SHANGHAI, report_day, weekly_start
 STATUS_NAMES = {'draft':'草稿','todo':'待开始','in_progress':'进行中','pending_review':'待验收','accepted':'已完成','cancelled':'已终止','paused':'已暂停'}
 CLOSURE_METRICS=[('closure_rate','任务闭环率（%）'),('open_count','未闭环任务'),('pending_acceptance_count','待验收（报告身份）'),('overdue_open_count','逾期未闭环'),('week_closed_count','本周闭环'),('on_time_closure_rate','已完成且日期已知任务中的按期占比（%）'),('on_time_closed_count','台账按期完成数'),('on_time_eligible_count','台账已完成且日期已知任务数')]
 TYPE_NAMES = {**TASK_TYPES,'file':'文件任务','task':'开发任务'}
 
 
 def in_period(value, start=None, end=None):
-    if not value:
-        return False
-    try:
-        if 'T' in str(value) or ' ' in str(value):
-            stamp = datetime.fromisoformat(str(value).replace('Z','+00:00'))
-            if stamp.tzinfo is None:
-                stamp = stamp.replace(tzinfo=timezone.utc)
-            value = stamp.astimezone(SHANGHAI).date().isoformat()
-        else:
-            value = date.fromisoformat(str(value)).isoformat()
-        return (not start or value >= start) and (not end or value < end)
-    except ValueError:
-        return False
+    day = report_day(value)
+    return day is not None and (not start or day >= start) and (not end or day < end)
 
 
 def display_time(value):
@@ -41,7 +31,7 @@ def display_time(value):
         stamp=datetime.fromisoformat(str(value).replace('Z','+00:00'))
         if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
         return stamp.astimezone(SHANGHAI).strftime('%Y-%m-%d %H:%M:%S')
-    except (ValueError,TypeError):return str(value)
+    except (ValueError,TypeError,OverflowError):return str(value)
 
 
 def effective_completion_time(task):
@@ -49,11 +39,52 @@ def effective_completion_time(task):
     return task.get('accepted_at') or task.get('completed_at')
 
 
+def recorded_in_period(value, report):
+    if not in_period(value, report['start'], report['end']):
+        return False
+    cutoff = report.get('cutoff')
+    if not cutoff:
+        return True
+    if 'T' not in str(value) and ' ' not in str(value):
+        limit = report_day(cutoff)
+        return limit is not None and report_day(value) <= limit
+    try:
+        stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        limit = datetime.fromisoformat(cutoff.replace('Z', '+00:00'))
+        return stamp.replace(tzinfo=stamp.tzinfo or timezone.utc) <= limit.replace(tzinfo=limit.tzinfo or timezone.utc)
+    except (TypeError, ValueError):
+        return False
+
+
+def period_bucket(task: dict, period: dict) -> str | None:
+    """正文、明细和成员分析以同一快照判断完成、结转及仅下期排程。"""
+    status = task.get('status')
+    if status not in ('todo', 'in_progress', 'pending_review', 'accepted') or task.get('project_status') == 'paused':
+        return None
+    if status == 'accepted':
+        return 'completed' if recorded_in_period(effective_completion_time(task), period) else None
+
+    end = period['end']
+    started = in_period(task.get('actual_start_at'), None, end) or any(
+        e.get('action') in ('start', 'progress', 'submit') and recorded_in_period(e.get('created_at'), period)
+        for e in task.get('events', []))
+    if started:
+        return 'carryover'
+    first = report_day(task.get('start_date'))
+    if not first and status == 'todo' and not task.get('progress'):
+        first = report_day(task.get('due_date'))
+    if first and first >= end:
+        return 'scheduled' if in_period(first, end, period['next_end']) else None
+    if any(in_period(task.get(key), None, end) for key in ('created_at', 'start_date', 'due_date')):
+        return 'carryover'
+    return None
+
+
 def same_report_facts(captured: dict, current: dict) -> bool:
     """比较共同的报告内容。团队周报的操作按钮与本人参与标记随查看人变化。"""
     if any(captured.get(key) != current.get(key) for key in (
         'team_name', 'subject_user_name', '_project_ids', '_team_project_ids', 'member_roster',
-        'worklogs', 'planned_entries', 'stage', 'execution_scope',
+        'worklogs', 'planned_entries', 'stage', 'execution_scope', 'recorded_tasks',
     )):
         return False
     old, new = captured.get('tasks', []), current.get('tasks', [])
@@ -86,13 +117,12 @@ def capture_return_reasons(db: Session, visible_tasks: list[dict]) -> None:
 
 
 def checked_period(start, end):
-    try:
-        if start: date.fromisoformat(start)
-        if end: date.fromisoformat(end)
-    except (ValueError, TypeError):
-        raise AppError('VALIDATION_ERROR','统计日期须为 YYYY-MM-DD')
-    if start and end and start >= end:
+    lower, upper = report_day(start), report_day(end)
+    if (start is not None and not lower) or (end is not None and not upper):
+        raise AppError('VALIDATION_ERROR','统计日期须为有效日期')
+    if lower and upper and lower >= upper:
         raise AppError('VALIDATION_ERROR','结束日期必须晚于开始日期（结束日不包含在区间内）')
+    return lower, upper
 
 
 def task_report_view(report):
@@ -127,26 +157,55 @@ def task_report_view(report):
     return result
 
 
-def weekly_executors(task, start, end):
-    """本人执行、共同执行或当周留下实际执行证据。验收、派发和原台账归档不计入。"""
+def weekly_roles(task, start, end):
+    """同人同单只归入一栏。纯代录覆盖代办的开工和进度，独立测试或另一份实际交付优先。"""
     users = set(task.get('collaborator_ids') or [])
+    recorded, independent, tested = set(), set(), set()
     if task.get('assignee_id'):
         users.add(task['assignee_id'])
     for item in task.get('events', []):
-        if item.get('action') in ('start', 'progress', 'submit') and in_period(item.get('created_at'), start, end):
-            users.add(item.get('actor_id'))
+        if in_period(item.get('created_at'), start, end):
+            if item.get('action') in ('start','progress','submit'):
+                users.add(item.get('actor_id'))
+            if item.get('action')=='record_test':
+                tested.add(item.get('actor_id'))
+    latest=max((d.get('version') or 0 for d in task.get('deliveries', [])),default=0)
     for item in task.get('deliveries', []):
-        if item.get('summary') != ARCHIVED_DELIVERY and in_period(item.get('created_at'), start, end):
-            users.add(item.get('created_by'))
+        if archived(item):
+            continue
+        actor = item.get('created_by')
+        info = item.get('attribution') or {}
+        if info.get('mode')=='proxy':
+            # 跨周验收时，本次代录不会因为协作人仍在名单中而变成执行成果。
+            if not in_period(item.get('created_at'), start, end) and (item.get('version') or 0)!=latest:
+                continue
+            if actor and not info.get('participated'):
+                recorded.add(actor)
+            independent.add(info.get('worker_id'))
+            if info.get('participated'):
+                independent.add(actor)
+        elif in_period(item.get('created_at'), start, end):
+            independent.add(actor)
+    independent.update(recorded & tested)
+    users.update(independent)
     users.discard(None)
-    return users
+    recorded.difference_update(independent)
+    recorded.discard(task.get('assignee_id'))
+    return users-recorded, recorded
 
 
-def summary(db, actor, filters=None, *, compact=False):
+def weekly_executors(task, start, end):
+    return weekly_roles(task,start,end)[0]
+
+
+def summary(db, actor, filters=None, *, compact=False, list_export=False):
     from task_center.services import TaskService
     filters = {k:v for k,v in (filters or {}).items() if v is not None and v != ''}
+    require_team_filters(filters)
     start, end = filters.get('start'), filters.get('end')
-    checked_period(start,end)
+    lower, upper = checked_period(start,end)
+    if lower: filters['start'] = lower
+    if upper: filters['end'] = upper
     svc = TaskService(db, actor)
     task_filters = {'team_id':filters.get('team_id'),'project_id':filters.get('project_id'),'customer_id':filters.get('customer_id')}
     listing_filters={**task_filters,'mine':filters.get('mine'),'status':filters.get('status'),'mine_history':filters.get('mine_history'),'task_scope':filters.get('task_scope')}
@@ -155,6 +214,18 @@ def summary(db, actor, filters=None, *, compact=False):
     if isinstance(selected,str): selected=[tid.strip() for tid in selected.split(',') if tid.strip()]
     if selected is not None and (not isinstance(selected,list) or len(selected)>5000 or any(not isinstance(tid,str) for tid in selected)): raise AppError('VALIDATION_ERROR','任务筛选须为最多5000个任务ID')
     selected=list(dict.fromkeys(selected or []))
+    if list_export:
+        if not selected:
+            raise AppError('VALIDATION_ERROR', '请重新选择要导出的任务')
+        # 清单必须按本次列表条件逐项可见。变更后的选择整体报错，避免生成不完整的交接文件。
+        listing_filters.update({key: filters.get(key) for key in ('type', 'q', 'assignee_id')})
+        if filters.get('claimable') or filters.get('unassigned_only'):
+            listing_filters['unassigned_only'] = True
+        listing = {k:v for k,v in listing_filters.items() if v}
+        with svc.task_list_scope(listing, selected_ids=selected, require_listed=True) as tasks:
+            from task_center.list_export import recheck
+            recheck(db,actor,tasks,filters)
+            return _summarize(svc, tasks, filters, compact, list_export=True)
     if filters.get('task_id'): selected=[filters['task_id']]
     listing = {k:v for k,v in listing_filters.items() if v}
     scoped_ids = None
@@ -167,10 +238,18 @@ def summary(db, actor, filters=None, *, compact=False):
             raise AppError('NOT_FOUND','筛选范围内未找到工单',404)
         if scoped_ids is not None:
             tasks=[t for t in tasks if t['id'] in scoped_ids]
-        return _summarize(svc, tasks, filters, selected, compact)
+        return _summarize(svc, tasks, filters, compact)
 
 
-def _summarize(svc, tasks, filters, selected, compact):
+def _paused(task):
+    return task.get('status') == 'paused' or task.get('project_status') == 'paused'
+
+
+def _has_paused_details(report):
+    return any(_paused(task) for task in report.get('task_details', report.get('tasks', [])))
+
+
+def _summarize(svc, tasks, filters, compact, *, list_export=False):
     from task_center.services import serialize
     from task_center.models import User, Project, TaskEvent, Delivery, Task
 
@@ -182,9 +261,11 @@ def _summarize(svc, tasks, filters, selected, compact):
     if personal_id and filters.get('personal_project_ids') is not None:
         allowed = set(filters['personal_project_ids'])
         tasks = [t for t in tasks if t['project_id'] in allowed]
-    tasks = [t for t in tasks if t.get('status') != 'paused' and t.get('project_status') != 'paused']
+    # 只在显式清单导出中保留暂停项的证据。所有统计、个人报告和快照仍排除暂停项。
+    details = tasks if list_export else None
+    tasks = [t for t in tasks if not _paused(t)]
     users, projects, customers = cache['users'], cache['projects'], cache['customers']
-    task_ids = [t['id'] for t in tasks]
+    task_ids = [t['id'] for t in (details if list_export else tasks)]
     events, deliveries = defaultdict(list), defaultdict(list)
     # 个人归属的计算需要执行证据，精简响应也须先判定归属再省略明细。
     needs_evidence = not compact or bool(personal_id)
@@ -193,30 +274,53 @@ def _summarize(svc, tasks, filters, selected, compact):
         delivery_query = select(Delivery).where(Delivery.task_id.in_(task_ids))
         if personal_id:
             event_query = event_query.where(TaskEvent.actor_id == personal_id)
-            delivery_query = delivery_query.where(Delivery.created_by == personal_id)
         for event in db.scalars(event_query):
             if event.action not in ('worklog', 'correct_effort_dates'):
                 events[event.task_id].append(serialize(event))
         for delivery in db.scalars(delivery_query):
-            deliveries[delivery.task_id].append(serialize(delivery))
+            # 个人归属也需要知道其他人提交的最新版本，但不返回他人的交付内容。
+            if personal_id and delivery.created_by!=personal_id:
+                payload={'version':delivery.version,'created_at':delivery.created_at}
+                if archived(delivery):
+                    payload['summary']=ARCHIVED_DELIVERY
+            else:
+                payload=serialize(delivery)
+                payload.pop('attribution',None)
+            if delivery.attribution:
+                # 个人和团队报告只需归属，材料出处和原因留在授权交付详情。
+                payload['attribution']={k:v for k,v in delivery.attribution.items() if k not in ('source','reason')}
+            deliveries[delivery.task_id].append(payload)
 
+    recorded_tasks = []
     if personal_id:
-        tasks = [t for t in tasks if personal_id in weekly_executors(
-            dict(t, events=events[t['id']], deliveries=deliveries[t['id']]), start, end)]
+        selected = []
+        for t in tasks:
+            active_users, recorders=weekly_roles(dict(t,events=events[t['id']],deliveries=deliveries[t['id']]),start,end)
+            deliveries[t['id']]=[d for d in deliveries[t['id']] if d.get('created_by')==personal_id]
+            if personal_id in active_users:
+                selected.append(t)
+            elif personal_id in recorders and t['status']=='accepted' and in_period(effective_completion_time(t),start,end):
+                recorded_tasks.append({k:t.get(k) for k in ('id','project_id','number','title','status')})
+        tasks = selected
         if not compact:
             capture_return_reasons(db, tasks)
     active = [t for t in tasks if t['status'] not in ('draft','cancelled')]
     accepted = [t for t in active if t['status']=='accepted']
     accepted_period = [t for t in accepted if in_period(effective_completion_time(t),start,end)]
-    today = datetime.now(SHANGHAI).date().isoformat()
-    # The period selects deadlines, including unfinished work. The current Beijing day is still open.
-    due = [t for t in active if t.get('due_date') and t['due_date'] < today
-           and in_period(t['due_date'],start,end)]
-    ontime = [t for t in due if t['status']=='accepted' and in_period(
-        effective_completion_time(t),end=(date.fromisoformat(t['due_date'])+timedelta(days=1)).isoformat())]
-    totals = {'total':len(tasks),'effective':len(active),'accepted':len(accepted),'accepted_in_period':len(accepted_period),'progress':round(len(accepted)/len(active)*100,1) if active else 0,'blocked':sum(bool(t.get('blocked_reason')) for t in active),'overdue':sum(bool(t.get('due_date') and t['due_date'] < today and t['status']!='accepted') for t in active),'pending_review':sum(t['status']=='pending_review' for t in active),'on_time_numerator':len(ontime),'on_time_denominator':len(due),'status_counts':dict(Counter(t['status'] for t in tasks)),'type_counts':dict(Counter(t['type'] for t in tasks))}
+    stamp = datetime.now(SHANGHAI)
+    today = stamp.date().isoformat()
+    # 期间只筛选已过期的截止日。用归日后的完成日直接比较，避免日期上限加一天。
+    days = {t['id']:report_day(t.get('due_date')) for t in active}
+    due = [t for t in active if (day := days[t['id']]) and day < today
+           and (not start or start <= day) and (not end or day < end)]
+    ontime = [t for t in due if t['status']=='accepted' and
+              (done := report_day(effective_completion_time(t))) and done <= days[t['id']]]
+    totals = {'total':len(tasks),'effective':len(active),'accepted':len(accepted),'accepted_in_period':len(accepted_period),'progress':round(len(accepted)/len(active)*100,1) if active else 0,'blocked':sum(bool(t.get('blocked_reason')) for t in active),'pending_review':sum(t['status']=='pending_review' for t in active),'on_time_numerator':len(ontime),'on_time_denominator':len(due),'status_counts':dict(Counter(t['status'] for t in tasks)),'type_counts':dict(Counter(t['type'] for t in tasks))}
     from task_center.task_closure import closure_statistics,closure_percentage
-    closure=closure_statistics(tasks,actor.id)
+    closure=closure_statistics(tasks,actor.id,stamp.isoformat())
+    totals.update(overdue=closure['overdue_open_count'],
+                  missing_due_date_count=sum(not t.get('due_date') for t in active),
+                  invalid_due_date_count=sum(bool(t.get('due_date')) and not days[t['id']] for t in active))
     totals.update({key:value for key,value in closure.items() if key not in ('task_ids','definition','as_of','week_start')})
     totals['progress']=closure['closure_rate']
     totals['on_time_rate']=closure_percentage(len(ontime),len(due)) if due else None
@@ -243,7 +347,7 @@ def _summarize(svc, tasks, filters, selected, compact):
     project_rows = grouped_totals('project_id', projects, '')
     customer_rows = grouped_totals('customer_id', customers, '未关联客户')
     detailed = []
-    for t in tasks:
+    for t in (details if list_export else tasks):
         tid = t['id']
         row = dict(t, assignee_name=users.get(t.get('assignee_id'),'未分配'),
                    project_name=projects.get(t['project_id'],''), customer_name=customers.get(t.get('customer_id'),''))
@@ -267,7 +371,7 @@ def _summarize(svc, tasks, filters, selected, compact):
             if team:ids.add(team.manager_id)
         roster=[{'user_id':user.id,'name':user.name} for user in db.scalars(select(User).where(User.id.in_(ids)).order_by(User.name,User.id))]
     for person in roster:members.setdefault(person['user_id'],{'user_id':person['user_id'],'name':person['name'],'tasks':0,'accepted':0,'blocked':0})
-    return {'closure':closure,'totals':totals,'by_member':list(members.values()),'member_roster':roster,'by_project':project_rows,'by_customer':customer_rows,'tasks':detailed,'filters':filters,'generated_at':now(),'timezone':'Asia/Shanghai','interval':'[start, end)'}
+    return {**({'recorded_tasks':recorded_tasks} if recorded_tasks else {}),'closure':closure,'totals':totals,'by_member':list(members.values()),'member_roster':roster,'by_project':project_rows,'by_customer':customer_rows,'tasks':detailed,'filters':filters,'generated_at':now(),'timezone':'Asia/Shanghai','interval':'[start, end)'}
 
 
 WEEKLY_METRICS = [('total','任务总数'), ('completed','本周已完成任务'), ('completion_rate','完成率（%）'),
@@ -293,31 +397,44 @@ def enrich_weekly_report(report):
     from copy import deepcopy
     data=task_report_view(report)
     if not data.get('week_start'):return data
-    start=date.fromisoformat(data['week_start']).isoformat()
+    start=weekly_start(data['week_start'],align=False).isoformat()
     end=(date.fromisoformat(start)+timedelta(days=7)).isoformat()
     as_of=(date.fromisoformat(end)-timedelta(days=1)).isoformat()
     cutoff=display_time(data.get('cutoff'))[:10]
     if cutoff and cutoff<as_of:as_of=cutoff
-    tasks=[t for t in data.get('tasks',[]) if t.get('status')!='paused' and t.get('project_status')!='paused']
+    tasks=[t for t in data.get('tasks',[]) if not _paused(t)]
+    period = dict(start=start, end=end, next_end=(date.fromisoformat(end)+timedelta(days=7)).isoformat(),
+                  cutoff=data.get('cutoff'))
     details=[]
+    data['next_week'] = []
+    invalid_plans = 0
     for original in tasks:
-        task=deepcopy(original);status=task.get('status');completion=effective_completion_time(task)
-        completed=status=='accepted' and in_period(completion,start,end)
+        bucket = period_bucket(original, period)
+        if original.get('status') in ('todo','in_progress','pending_review') and any(
+                original.get(key) and not report_day(original[key]) for key in ('start_date','due_date')):
+            invalid_plans += 1
+        if bucket is None:
+            continue
+        task=deepcopy(original)
+        for key in ('start_date','due_date'):
+            if task.get(key):
+                task[key] = report_day(task[key])
+        if bucket == 'scheduled':
+            data['next_week'].append(task)
+            continue
+        completion=effective_completion_time(task)
+        completed=bucket=='completed'
         reasons=[]
         if completed:reasons.append('本周完成')
-        if (any(e.get('action') in ('start','progress','submit') and in_period(e.get('created_at'),start,end)
+        if (any(e.get('action') in ('start','progress','submit') and recorded_in_period(e.get('created_at'),period)
                 for e in task.get('events',[])) or
-                any(d.get('summary')!=ARCHIVED_DELIVERY and in_period(d.get('created_at'),start,end)
+                any(not archived(d) and recorded_in_period(d.get('created_at'),period)
                     for d in task.get('deliveries',[]))):
             reasons.append('本周有进展')
-        # 导入入库时间不能把早已完成的历史任务当成本周新增。
-        old_completed=status=='accepted' and in_period(completion,None,start)
-        if in_period(task.get('created_at'),start,end) and not old_completed:reasons.append('本周新建')
+        if recorded_in_period(task.get('created_at'),period):reasons.append('本周新建')
         planned=any(in_period(task.get(key),start,end) for key in ('start_date','due_date','test_date','review_date','release_date'))
         if planned:reasons.append('本周计划节点')
-        evidence=[task.get(key) for key in ('created_at','start_date','due_date')]
-        if status not in ('draft','cancelled','accepted') and any(in_period(value,None,end) for value in evidence):reasons.append('当前未完成结转')
-        if not reasons:continue
+        if not completed:reasons.append('当前未完成结转')
         task.update(inclusion_reasons=reasons,completed_this_week=completed,effective_completion_time=completion)
         details.append(task)
 
@@ -325,20 +442,22 @@ def enrich_weekly_report(report):
         completed = sum(t['completed_this_week'] for t in selected)
         unfinished = [t for t in selected if t.get('status') not in ('accepted','cancelled')]
         return dict(total=len(selected), completed=completed,
-            completion_rate=round(completed/len(selected)*100,1) if selected else 0,
+            completion_rate=round(100*completed/len(selected),1) if selected else 0,
             blocked=sum(bool(t.get('blocked_reason')) for t in unfinished),
             overdue=sum(bool(t.get('due_date') and t['due_date'] < as_of) for t in unfinished),
             unassigned=sum(not t.get('assignee_id') for t in unfinished),
             missing_plan=sum(not t.get('due_date') for t in unfinished))
 
     explanations=[
-        '统计本周有进展、送验、完成、新建或计划节点的任务，以及此前结转的在办任务。',
+        '统计截至报告生成时本周已完成和仍未完成的任务。仅下周排期的任务只列入下周计划。',
         '按验收时间统计完成数。本人补录按实际完成日计算，未经评审。历史任务缺少验收时间时，采用来源完成日期。',
         '按执行人、共同执行人和本周执行记录归属。多人参与的同一项任务，团队只计一次。',
         '受阻和逾期以报告生成时的任务状态为准。'
     ]
     unknown=sum(t.get('status')=='accepted' and not effective_completion_time(t) for t in tasks)
     if unknown:explanations.append(f'{unknown} 项已完成任务缺少完成日期，未计入本周完成数。')
+    if invalid_plans:
+        explanations.append(f'{invalid_plans} 项在办任务的计划日期异常，已按其他有效记录归期，请核对原始日期。')
 
     def observations(selected):
         unfinished = [t for t in selected if t.get('status') not in ('accepted','cancelled')]
@@ -379,9 +498,24 @@ def enrich_weekly_report(report):
     data.setdefault('report_type','personal' if personal else 'team')
     if personal:members={data['subject_user_id']:data.get('subject_user_name') or data['subject_user_id']}
     by_executor = defaultdict(list)
+    recorders = defaultdict(list)
+    if personal:
+        recorders[data['subject_user_id']]=data.get('recorded_tasks',[])
+    if any(not archived(d) and not d.get('attribution')
+           for t in details for d in t.get('deliveries',[])):
+        data['legacy_attribution'] = True
+        explanations.append('旧交付未区分代录和本人参与，沿用原执行记录，不根据文字猜测。')
+    explanations.append('主办完成、共同参与和仅代录按本周已完成任务分列，个人之间不可相加。仅代录不计执行成果，本人补录未经评审。')
     for task in details:
-        for ident in weekly_executors(task, start, end):
+        executing, only_recorded = weekly_roles(task,start,end)
+        for ident in executing:
+            if not personal:
+                members.setdefault(ident,ident)
             by_executor[ident].append(task)
+        if not personal and task.get('completed_this_week'):
+            for ident in only_recorded:
+                members.setdefault(ident,ident)
+                recorders[ident].append({k:task.get(k) for k in ('id','number','title','status')})
     member_rows=[]
     for ident,name in members.items():
         selected=[dict(task) for task in (details if personal else by_executor[ident])]
@@ -390,8 +524,12 @@ def enrich_weekly_report(report):
             task['deliveries']=[d for d in task.get('deliveries',[]) if d.get('created_by')==ident]
             task['fields']={};task['plans']=[];task['plan_versions']=[];task.pop('execution_context',None)
         row_counts=metrics(selected)
+        finished=[t for t in selected if t.get('completed_this_week') and not t.get('recorded_by_self')]
+        primary=sum(t.get('assignee_id')==ident for t in finished)
+        contribution=dict(primary=primary,participant=len(finished)-primary,record_only=len(recorders[ident]))
         row_analysis,row_improvements=observations(selected)
-        member_rows.append({'user_id':ident,'name':name,'weekly_totals':row_counts,'task_details':selected,'analysis':row_analysis,'explanations':list(explanations),'improvements':row_improvements,'narrative':narrative(selected,row_counts)})
+        role_fields=dict(contribution_counts=contribution,recorded_tasks=recorders[ident])
+        member_rows.append({**role_fields,'user_id':ident,'name':name,'weekly_totals':row_counts,'task_details':selected,'analysis':row_analysis,'explanations':list(explanations),'improvements':row_improvements,'narrative':narrative(selected,row_counts)})
     data.update(weekly_totals=counts,task_details=details,member_analysis=member_rows,analysis=analysis,explanations=explanations,improvements=improvements,narrative=narrative(details,counts))
     return data
 
@@ -399,7 +537,10 @@ def enrich_weekly_report(report):
 def _deadline_labels(report):
     if 'on_time_numerator' in report.get('totals', {}):
         return [('on_time_rate','区间到期任务按期率（%）'),('on_time_numerator','区间到期且按期完成数'),
-                ('on_time_denominator','区间已到期任务数（含未完成）')]
+                ('on_time_denominator','区间已到期任务数（含未完成）')] + [
+                    (key,label) for key,label in [('invalid_due_date_count','截止日期异常'),
+                                                  ('missing_due_date_count','未设截止日期')]
+                    if key in report['totals']]
     return [('on_time_rate','区间已完成且日期已知任务中的按期占比（%）'),
             ('on_time_denominator','区间已完成且日期已知任务数')]
 
@@ -408,6 +549,10 @@ def _completion_status(task: dict) -> str:
     if task.get('recorded_by_self'):
         return '已完成（本人补录，未经评审）'
     return STATUS_NAMES.get(task.get('status'),task.get('status',''))
+
+
+def _weekly_title(task):
+    return str(task.get('title') or '') + ('（本人补录，未经评审）' if task.get('recorded_by_self') else '')
 
 
 def _report_stat(report,key):
@@ -421,6 +566,8 @@ def build_excel(report):
     from openpyxl.styles import Font, PatternFill, Alignment
     wb=Workbook(); overview=wb.active; overview.title='统计汇总'
     overview.append(['研发任务中心统计','数值']); overview.append(['生成时间',display_time(report.get('generated_at'))]); overview.append(['时区','Asia/Shanghai']); overview.append(['筛选条件',str(report.get('filters',{}))]); overview.append(['区间规则','开始日包含，结束日不包含'])
+    if _has_paused_details(report):
+        overview.append(['清单范围', '明细含暂停任务或暂停项目下的任务，汇总统计已排除这些任务。'])
     if report.get('snapshot'): overview.append(['周报固定快照',report.get('snapshot_id','')]); overview.append(['周起始',report.get('week_start','')]); overview.append(['快照截止',display_time(report.get('cutoff'))])
     if report.get('revision'):overview.append(['报告版本',report['revision']]); overview.append(['前版快照',report.get('supersedes_id') or '无'])
     labels={'total':'工单总数','effective':'有效工单','accepted':'当前已完成','accepted_in_period':'区间完成数','progress':'项目进度（%）','blocked':'受阻数','overdue':'逾期数','pending_review':'待验收数'}
@@ -447,20 +594,27 @@ def build_excel(report):
     if report.get('members') and 'weekly_totals' not in report:
         ws=wb.create_sheet('周报逐人分类'); ws.append(['成员','分类','工单编号','标题','阻塞原因'])
         for member in report['members']:
-            for key,label in [('accepted','本周验收'),('blocked','当前阻塞'),('carryover','结转任务'),('next_week','下周计划')]:
-                for task in member.get(key,[]): ws.append([member.get('name'),label,task.get('number'),task.get('title'),task.get('blocked_reason')])
+            for key,label in [('accepted','本周完成'),('blocked','当前阻塞'),('carryover','结转任务'),('next_week','下周计划')]:
+                for task in member.get(key,[]): ws.append([member.get('name'),label,task.get('number'),_weekly_title(task),task.get('blocked_reason')])
     if 'weekly_totals' in report:
         ws=wb.create_sheet('周报完成情况');ws.append(['指标','结果'])
         for key,label in WEEKLY_METRICS:ws.append([label,report['weekly_totals'].get(key)])
         for paragraph in report.get('narrative',[]):ws.append(['本周说明',paragraph])
+        if report.get('next_week'):
+            ws = wb.create_sheet('下周新排计划')
+            ws.append(['编号', '标题', '项目', '执行人', '计划开始', '计划完成'])
+            for task in report['next_week']:
+                ws.append([task.get(k) for k in ('number','title','project_name','assignee_name','start_date','due_date')])
         ws=wb.create_sheet('周报任务明细');ws.append(['编号','标题','当前状态','归入本周原因','本周完成','完成时间','执行人','开始计划','完成计划','说明','阻塞说明'])
         for task in report.get('task_details',[]):ws.append([task.get('number'),task.get('title'),_completion_status(task),'、'.join(task.get('inclusion_reasons',[])),'是' if task.get('completed_this_week') else '否',display_time(task.get('effective_completion_time')),task.get('assignee_name'),task.get('start_date'),task.get('due_date'),task.get('description'),task.get('blocked_reason')])
         overview.append(['范围说明','统计汇总为全部授权任务的当前台账；本周任务和指标请查看周报完成情况、周报任务明细。'])
-        ws=wb.create_sheet('成员任务分析');ws.append(['成员']+[label for key,label in WEEKLY_METRICS]+['本周说明','问题','提升措施'])
-        for member in report.get('member_analysis',[]):ws.append([member['name']]+[member['weekly_totals'].get(key) for key,label in WEEKLY_METRICS]+['\n'.join(member.get('narrative',[])),'\n'.join(row['description'] for row in member['analysis']),'\n'.join(row['action'] for row in member['improvements'])])
+        ws=wb.create_sheet('成员任务分析');ws.append(['成员']+[label for key,label in WEEKLY_METRICS]+['本周说明','问题','提升措施','主办完成','共同参与','仅代录'])
+        for member in report.get('member_analysis',[]):ws.append([member['name']]+[member['weekly_totals'].get(key) for key,label in WEEKLY_METRICS]+['\n'.join(member.get('narrative',[])),'\n'.join(row['description'] for row in member['analysis']),'\n'.join(row['action'] for row in member['improvements'])]+[member.get('contribution_counts',{}).get(k,'未区分') for k in ('primary','participant','record_only')])
         ws=wb.create_sheet('成员周报任务');ws.append(['成员','任务编号','标题','当前状态','本周完成','说明'])
         for member in report.get('member_analysis',[]):
             for task in member['task_details']:ws.append([member['name'],task.get('number'),task.get('title'),_completion_status(task),'是' if task.get('completed_this_week') else '否',task.get('description')])
+            for task in member.get('recorded_tasks',[]):
+                ws.append([member['name'],task.get('number'),task.get('title'),'仅代录','否','不计入执行成果'])
         ws=wb.create_sheet('分析与说明');ws.append(['类别','说明'])
         for row in report.get('analysis',[]):ws.append([row['title'],row['description']])
         for text in report.get('explanations',[]):ws.append(['口径说明',text])
@@ -485,6 +639,8 @@ def build_word(report):
     doc=Document(); doc.add_heading('研发任务中心工作报告',0)
     doc.add_paragraph('生成时间：'+display_time(report.get('generated_at'))); doc.add_paragraph('统计时区：Asia/Shanghai；结束日期不包含在统计区间内。')
     doc.add_paragraph('筛选条件：'+str(report.get('filters',{})))
+    if _has_paused_details(report):
+        doc.add_paragraph('明细含暂停任务或暂停项目下的任务，汇总统计已排除这些任务。')
     if report.get('snapshot'): doc.add_paragraph('固定周报快照：'+str(report.get('snapshot_id',''))+'；周起始：'+str(report.get('week_start',''))+'；截止：'+str(display_time(report.get('cutoff'))))
     if report.get('report_type')=='personal':doc.add_paragraph('报告成员：'+report.get('subject_user_name',''))
     if 'weekly_totals' in report:
@@ -495,9 +651,22 @@ def build_word(report):
         weekly_table.rows[0].cells[0].text='指标';weekly_table.rows[0].cells[1].text='结果'
         for key,label in WEEKLY_METRICS:
             cells=weekly_table.add_row().cells;cells[0].text=label;value=report['weekly_totals'].get(key);cells[1].text='暂不可计算' if value is None else str(value)
+        if report.get('next_week'):
+            doc.add_heading('下周新排计划', 1)
+            for task in report['next_week']:
+                doc.add_paragraph(f"{task.get('number','')} {task.get('title','')}　"
+                                  f"{task.get('assignee_name') or '未分配'}　"
+                                  f"{task.get('start_date') or '未定'} 至 {task.get('due_date') or '未定'}")
         doc.add_heading('成员任务情况分析',1)
         for member in report.get('member_analysis',[]):
             doc.add_heading(member['name'],2)
+            roles=member.get('contribution_counts')
+            if roles:
+                doc.add_paragraph(f"主办完成 {roles['primary']}　共同参与 {roles['participant']}　仅代录 {roles['record_only']}")
+            else:
+                doc.add_paragraph('旧报告未区分代录和本人参与。')
+            for item in member.get('recorded_tasks',[]):
+                doc.add_paragraph(f"仅代录　{item.get('number','')} {item.get('title','')}")
             for text in member.get('narrative',[]):doc.add_paragraph(text)
             for row in member['analysis']:doc.add_paragraph(row['description'])
             for row in member['improvements']:doc.add_paragraph('接下来：'+row['action'])
@@ -534,8 +703,8 @@ def build_word(report):
         doc.add_heading('周报逐人分类',1)
         for member in report['members']:
             doc.add_heading(member.get('name',''),2)
-            for key,label in [('accepted','本周验收'),('blocked','当前阻塞'),('carryover','结转任务'),('next_week','下周计划')]:
-                doc.add_paragraph(label+'：'+('；'.join(str(t.get('number',''))+' '+str(t.get('title','')) for t in member.get(key,[])) or '暂无'))
+            for key,label in [('accepted','本周完成'),('blocked','当前阻塞'),('carryover','结转任务'),('next_week','下周计划')]:
+                doc.add_paragraph(label+'：'+('；'.join(str(t.get('number',''))+' '+_weekly_title(t) for t in member.get(key,[])) or '暂无'))
     if 'task_details' in report:doc.add_heading('本周任务明细',1)
     for t in report.get('task_details',report.get('tasks',[])):
         doc.add_heading(f"{t.get('number','')} {t.get('title','')}",1)
@@ -564,9 +733,10 @@ def export_authorization(db,actor,report):
     return ReportAccess(db, actor, [report]).authorization(report)
 
 
-def check_export_authorization(db,actor,report):
+def check_export_authorization(db,actor,report,*,access=None):
     original=report.get('_authorization')
-    if original is None or export_authorization(db,actor,report)!=original:
+    current=access.authorization(report) if access else export_authorization(db,actor,report)
+    if original is None or current!=original or ('_scope' in report and report['_scope']!=team_key(actor.id,current)):
         raise AppError('EXPORT_SCOPE_CHANGED','导出权限或字段范围已变化，请重新生成',403)
 
 

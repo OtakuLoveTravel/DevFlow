@@ -3,8 +3,8 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from math import isfinite
 
-from task_center.models import ARCHIVED_DELIVERY
-from task_center.integrations.reporting import enrich_weekly_report, STATUS_NAMES, display_time, in_period
+from task_center.delivery_origin import archived
+from task_center.integrations.reporting import enrich_weekly_report, _completion_status, display_time, in_period
 
 
 def text(value):
@@ -48,7 +48,9 @@ def summary_lines(tasks, counts):
     active = [task for task in tasks if task.get('status') not in ('accepted', 'cancelled', 'draft')]
     lines = []
     if done:
-        lines.append('这周完成了' + '、'.join('“' + task_name(t) + '”' for t in done[:3]) + ('等工作。' if len(done) > 3 else '。'))
+        lines.append('这周完成了' + '、'.join('“' + task_name(t) + '”' +
+                     ('（本人补录，未经评审）' if t.get('recorded_by_self') else '')
+                     for t in done[:3]) + ('等工作。' if len(done) > 3 else '。'))
     if active:
         lines.append('还在跟进' + '、'.join('“' + task_name(t) + '”' for t in active[:3]) + ('等任务，具体进度见下面的明细。' if len(active) > 3 else '，具体进度见下面的明细。'))
     if not lines:
@@ -72,10 +74,12 @@ def render_weekly_email(report):
     personal = data.get('report_type') == 'personal'
     tasks = data['task_details']
     lines = [stage_text(data), '', '工作明细与进度']
-    if not tasks:
+    if not tasks and personal and data.get('recorded_tasks'):
+        lines.append('本周没有执行成果，代录明细见下方任务归属。')
+    elif not tasks:
         lines.append('本周暂无符合时间范围的任务记录。')
     for index, task in enumerate(tasks, 1):
-        status = STATUS_NAMES.get(task.get('status'), task.get('status') or '未记录')
+        status = _completion_status(task) or '未记录'
         context = ' / '.join(text(task.get(key)) for key in ('project_name', 'customer_name') if text(task.get(key)))
         lines.extend(['', f"{index}. {text(task.get('number'))} {task_name(task)}".strip(), f"项目 / 客户：{context or '未记录'}", f"状态：{status} · 当前进度：{progress(task)}"])
         people = list(dict.fromkeys([text(task.get('assignee_name')), *[text(n) for n in task.get('collaborator_names', [])]]))
@@ -84,6 +88,8 @@ def render_weekly_email(report):
             lines.append('截止时间：' + display_time(task['due_date']))
         if task.get('effective_completion_time'):
             lines.append('实际完成时间：' + display_time(task['effective_completion_time']))
+        if task.get('recorded_by_self') and task.get('created_at'):
+            lines.append('登记时间：' + display_time(task['created_at']))
         if task.get('description'):
             lines.append('工作内容：' + text(task['description']))
         records = []
@@ -93,7 +99,7 @@ def render_weekly_email(report):
                 records.append(f"{display_time(event['created_at'])} 进展：{text(note)}")
         for delivery in task.get('deliveries', []):
             if (within_week(delivery.get('created_at'), data) and text(delivery.get('summary'))
-                    and delivery.get('summary') != ARCHIVED_DELIVERY):
+                    and not archived(delivery)):
                 records.append(f"{display_time(delivery['created_at'])} 交付成果：{text(delivery['summary'])}")
         lines.extend(dict.fromkeys(records))
         if not records:
@@ -111,6 +117,8 @@ def render_weekly_email(report):
         lines.extend(['', '成员工作情况'])
         for member in data.get('member_analysis', []):
             lines.extend(['', text(member.get('name')) or '未命名成员', *summary_lines(member['task_details'], member['weekly_totals'])])
+    from task_center.integrations.weekly_contributions import contribution_table, contribution_lines
+    lines.extend(['', *contribution_lines(contribution_table(data,enriched=True))])
     lines.extend(['', '改进建议'])
     lines.extend('- ' + text(item['action']) for item in data.get('improvements', []))
     lines.extend(['', '进度以快照生成时的记录为准。'])

@@ -173,8 +173,8 @@ def get_today_plan(db,actor,day:date,credential=None):
                     done.append(item)
             elif item.get('day', '') > key:
                 later.append(item)
-            elif (item.get('waiting') or item.get('execution_reserved') or item.get('dependency_blocked') or item.get('stage_stale')
-                  or item['phase'] in ('blocked', 'peer') or item['status'] == 'paused'
+            elif (item.get('waiting') or item.get('execution_reserved') or item.get('dependency_blocked') or item.get('stage_stale') or item.get('needs_coordination')
+                  or item['phase'] in ('blocked', 'peer', 'coordination') or item['status'] == 'paused'
                   or item.get('project_status') == 'paused' or (view == 'execute' and item['status'] == 'pending_review')):
                 waiting.append(item)
             elif view == 'review':

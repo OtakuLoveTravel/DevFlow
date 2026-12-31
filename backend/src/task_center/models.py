@@ -1,7 +1,9 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Integer, Boolean, JSON, ForeignKey, UniqueConstraint, Index, Text
+from sqlalchemy import Column, String, Integer, Boolean, JSON, ForeignKey, UniqueConstraint, Index, Text, text
 from task_center.core.database import Base
+from task_center.opc import models as opc_models  # noqa: F401 — 注册新库及 Alembic 元数据
+from task_center.opc import scope as opc_scope  # noqa: F401 — 团队服务、后台任务和 MCP 使用同一默认范围
 
 def uid(): return uuid.uuid4().hex
 def now(): return datetime.now(timezone.utc).isoformat()
@@ -98,7 +100,10 @@ class Availability(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
-    __table_args__ = (Index("ix_task_project_state", "project_id", "status", "due_date"), Index("ix_task_assignee", "assignee_id", "status"), Index("ix_task_team", "owner_team_id", "status"))
+    __table_args__ = (Index("ix_task_project_state", "project_id", "status", "due_date"),
+                      Index("ix_task_assignee", "assignee_id", "status"),
+                      Index("ix_task_team", "owner_team_id", "status"),
+                      Index("ix_opc_private_task_ids", "id", sqlite_where=text(opc_scope.PRIVATE_TASK_SQL)))
     id = pk(); number = Column(String, unique=True, nullable=False); title = Column(String, nullable=False)
     type = Column(String, default="development"); priority = Column(String, default="normal")
     project_id = fk("projects"); owner_team_id = fk("teams"); assignee_id = fk("users", True); acceptor_id = fk("users", True)
@@ -145,6 +150,8 @@ class TaskDependency(Base):
     __tablename__ = "task_dependencies"
     __table_args__ = (UniqueConstraint("task_id", "depends_on_id"),)
     id = pk(); task_id = fk("tasks"); depends_on_id = fk("tasks")
+    # NULL 为普通前置，空串等待首次验收，非空为已锁定的来源轮次。
+    source_round = Column(String, nullable=True)
 
 class WorkLog(Base):
     __tablename__ = "work_logs"
@@ -161,6 +168,7 @@ class Delivery(Base):
     id = pk(); task_id = fk("tasks"); version = Column(Integer); summary = Column(Text)
     file_ids = Column(JSON, default=list); links = Column(JSON, default=list); test_evidence = Column(Text, default="")
     delivery_review = Column(Text)
+    attribution = Column(JSON, nullable=True)
     delivery_review_hints = Column(JSON, default=list, nullable=False, server_default='[]')
     worklog_ids = Column(JSON, default=list); created_by = fk("users"); created_at = Column(String, default=now)
 
@@ -193,7 +201,7 @@ class AuditEvent(Base):
 
 class TaskFile(Base):
     __tablename__='task_files'
-    __table_args__=(UniqueConstraint('task_id','file_id'),)
+    __table_args__=(UniqueConstraint('task_id','file_id'), Index('ix_task_files_file_task','file_id','task_id'))
     id=pk();task_id=fk('tasks');file_id=fk('files');shared=Column(Boolean,default=False)
 
 class DateEffort(Base):

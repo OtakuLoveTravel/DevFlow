@@ -49,6 +49,9 @@ def parser():
 
 
 async def execute(args, config):
+    if config.get('protocol') == 'opc_step_v1':
+        from task_center.agent_runner.opc_steps import command
+        return await command(args.command,config)
     if args.command=='doctor':
         import shutil
         if sys.version_info<(3,12):raise RunnerError('PYTHON_3_12_REQUIRED')
@@ -138,7 +141,7 @@ def main():
                 args.desktop=desktop_projects(sys.stdin.buffer)
             except ValueError:
                 raise RunnerError('PROJECT_LIST_INVALID') from None
-        if args.command == 'wait-completion':
+        if args.command == 'wait-completion' and config.get('protocol') != 'opc_step_v1':
             if config.get('client','codex') != 'codex' or Path.cwd().resolve() != Path(config['controller_directory']).resolve():
                 raise RunnerError('CONTROLLER_PROJECT_MISMATCH')
             print(json.dumps({'reason': Runner.wait_completion(config)}))
